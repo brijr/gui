@@ -101,7 +101,7 @@ export interface OutsideTarget {
   closed: AbortSignal
   /** What the user has picked in design mode, waiting for their next message in Gui's chat */
   selection: () => Picked[]
-  backends: Pick<McpBackends, 'tools' | 'recordings' | 'board'>
+  backends: Pick<McpBackends, 'tools' | 'recordings' | 'board' | 'onActivity'>
   /**
    * A call finished. What Gui does when its own agent's turn ends: a walkthrough's pointer
    * stays a moment, then goes.
@@ -341,6 +341,7 @@ export function buildOutsideServer(
     target?.backends.recordings ?? nothing,
     true,
     false,
+    (options) => target?.backends.onActivity?.({ ...options, outside: true }) ?? (() => {}),
   )
   registerBoardTools(tools, target?.backends.board ?? nothing)
   return server

@@ -153,6 +153,7 @@ import { type Outlined, Picker } from './picker'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
+import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { detectProject, startFramework } from './project'
@@ -251,6 +252,8 @@ const MAX_DROPPED_PICKS = 50
 const AGENT_START_WAIT_MS = 45_000
 /** The walkthrough's last step stays this long after the agent's turn ends */
 const GUIDE_LINGER_MS = 5000
+/** A pointer without a caption stays briefly after the turn, long enough for a key badge */
+const POINTER_LINGER_MS = 1200
 /** The picture of a stopped app's page (`stillPreview`): wide enough for a 2× canvas, light */
 const STILL_WIDTH = 1600
 const STILL_QUALITY = 70
@@ -444,6 +447,8 @@ export class ProjectTab implements ChatPanelOwner {
   readonly morph: PreviewMorph
   /** The viewport the agent's width checks show for a moment, in place of the user's */
   private readonly agentViewport: AgentViewport
+  /** Whether an agent (Gui's chat or an outside MCP client) is actively using the preview */
+  private readonly presence: PreviewPresence
   private readonly panel: ChatPanel
   /**
    * Where the preview is laid out, in the window: the view's bounds, except mid-morph, when
@@ -694,6 +699,8 @@ export class ProjectTab implements ChatPanelOwner {
         visible: false,
         still: null,
         website: null,
+        agent: null,
+        agentViewport: false,
       },
       agentId: getPrefs().agentId,
       chatVisible: true,
@@ -750,12 +757,22 @@ export class ProjectTab implements ChatPanelOwner {
         this.panel.landFloat()
       },
     })
+    this.presence = new PreviewPresence((agent) => {
+      if (this.disposed) return
+      this.patchPreview({ agent })
+      this.host.tabChanged(this, false)
+    })
     this.agentViewport = new AgentViewport({
       current: () => this.state.preview.viewport,
       show: (viewport, morph) => this.showViewport(viewport, morph),
       settle: async () => {
         await Promise.race([this.morph.settled(), sleep(MORPH_WAIT_MS)])
         await sleep(SETTLE_MS)
+      },
+      onChange: (shown) => {
+        if (this.disposed) return
+        this.patchPreview({ agentViewport: shown !== null })
+        this.syncPresenceHold()
       },
     })
     this.panel = new ChatPanel(this)
@@ -834,7 +851,7 @@ export class ProjectTab implements ChatPanelOwner {
   /** What the tab strip shows next to the name; a waiting permission card comes first. */
   get status(): TabStatus {
     if (this.resources.chat?.awaitingPermission) return 'attention'
-    if (this.resources.chat?.turnRunning) return 'working'
+    if (this.resources.chat?.turnRunning || this.presence.outsideActive) return 'working'
     const { devServer, setup } = this.state
     const crashed = devServer.status === 'exited' && (devServer.exitCode !== 0 || !devServer.cameUp)
     const failed = this.resources.chat?.meta.status === 'error' || setup?.dependencies === 'failed'
@@ -1699,6 +1716,7 @@ export class ProjectTab implements ChatPanelOwner {
             closed: resources.signal,
           })
         : null,
+      (options) => (current() ? this.presence.begin(options) : () => {}),
     ).catch((error: unknown) => {
       console.error('[gui] preview tools unavailable', error)
       return null
@@ -1870,6 +1888,12 @@ export class ProjectTab implements ChatPanelOwner {
       // Once the turn ends, the website is the user's to use, and the preview is at their viewport.
       this.holdWebsite()
       if (turn.status !== 'running') this.agentViewport.restore()
+      if (
+        (turn.status === 'cancelled' || turn.status === 'error') &&
+        !this.presence.outsideActive
+      ) {
+        this.presence.clear()
+      }
       // Its variations go once the turn that made them is undone.
       this.variations.onTurn(turn)
       // Working, or a permission card answered: the tab strip shows it.
@@ -1910,6 +1934,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       // The agent may have switched branches itself.
       void this.refreshBranch()
+      if (!this.presence.outsideActive) this.syncPresenceHold()
       this.lingerGuide()
       // The agent may have just set the project up; it's left alone while it works.
       if (this.appWatcher) void this.checkForApp()
@@ -2177,6 +2202,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.agentViewport.restore(false)
     // A website the project's agent opened goes with it, and its session is cleared.
     this.closeWebsite()
+    this.presence.clear()
     this.variations.clear()
     this.opening = null
     this.stopWatchingForApp()
@@ -3228,8 +3254,24 @@ export class ProjectTab implements ChatPanelOwner {
       contentView.addChildView(website.picker.view, chat === -1 ? undefined : chat + 1)
     }
     this.patchPreview({ website: url.toString() })
+    this.syncPresenceHold()
     // Shown mid-turn: held (`holdWebsite`, from layout) until the turn ends.
     this.layout()
+  }
+
+  /** Keeps PreviewPresence's hold aligned with a mid-turn website or temporary agent viewport. */
+  private syncPresenceHold() {
+    if (this.disposed) return
+    if (this.website && !this.website.closed && this.resources.chat?.turnRunning === true) {
+      this.presence.setHold({ label: 'Using website', outside: false })
+    } else if (this.agentViewport.shown !== null) {
+      this.presence.setHold({
+        label: `Checking ${viewportSpec(this.agentViewport.shown).name}`,
+        outside: false,
+      })
+    } else {
+      this.presence.setHold(null)
+    }
   }
 
   /**
@@ -3241,10 +3283,15 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private holdWebsite() {
     const website = this.website
-    if (!website || website.closed) return
+    if (!website || website.closed) {
+      this.syncPresenceHold()
+      return
+    }
     const held = this.resources.chat?.turnRunning === true
-    if (held && !website.picker.guiding) this.guideStep(website.picker, null, null)
+    if (held && website.painted && !website.picker.guiding)
+      this.guideStep(website.picker, null, null)
     website.hold(held)
+    this.syncPresenceHold()
   }
 
   /** Back to the app: the website closes and its session is wiped for the next one. */
@@ -3261,6 +3308,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     void website.close()
     if (this.disposed) return
+    this.syncPresenceHold()
     this.patchPreview({ website: null })
     this.layout()
   }
@@ -3284,6 +3332,7 @@ export class ProjectTab implements ChatPanelOwner {
       navigated: (url) => {
         if (this.website?.url === url) this.patchPreview({ website: url })
       },
+      ready: () => this.layout(),
       gone: () => {
         if (!this.website) return
         if (this.resources.chat?.turnRunning)
@@ -3354,6 +3403,11 @@ export class ProjectTab implements ChatPanelOwner {
         // Once the pointer is there, as the click it shows goes through
         if (click) picker.guideClick()
       },
+      showAt: (at) => {
+        if (!picker.guiding && !this.guideStep(picker, null, null)) return
+        picker.guideShowAt(at)
+      },
+      scroll: (ms) => picker.followScroll(ms),
       key: (label) => picker.guideKey(label),
     }
   }
@@ -3400,11 +3454,20 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.website?.picker.holding) this.website?.picker.endGuide()
   }
 
+  /** Fades the walkthrough or pointer out smoothly once its linger ends. */
+  private fadeOutGuide() {
+    this.clearGuideEnd()
+    this.picker.fadeOutGuide()
+    if (!this.website?.picker.holding) this.website?.picker.fadeOutGuide()
+  }
+
   /** The walkthrough's last step stays a moment to be read, then gets out of the way. */
   private lingerGuide() {
     if (!this.picker.guiding && !this.website?.picker.guiding) return
     this.clearGuideEnd()
-    this.guideEndTimer = setTimeout(() => this.endGuide(), GUIDE_LINGER_MS)
+    const hasCaption = this.picker.hasCaption || this.website?.picker.hasCaption === true
+    const lingerMs = hasCaption ? GUIDE_LINGER_MS : POINTER_LINGER_MS
+    this.guideEndTimer = setTimeout(() => this.fadeOutGuide(), lingerMs)
   }
 
   private clearGuideEnd() {
@@ -4842,9 +4905,11 @@ export class ProjectTab implements ChatPanelOwner {
     this.preview.setBounds(live?.rect ?? bounds)
     this.preview.setVisible(visible)
     // A website the agent opened lies over the app, in its viewport, whether or not the app
-    // has a page to show; with the app on a phone, it stays out of sight.
+    // has a page to show; with the app on a phone, it stays out of sight. Wait for its first
+    // navigation to paint so it never flashes blank.
     const website = this.website
-    const websiteShown = website !== null && !this.showsPhone && area.width > 0 && !covered
+    const websiteShown =
+      website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
       website.view.setBounds(bounds)
       website.view.setVisible(websiteShown)
@@ -5369,6 +5434,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.disposed = true
     this.declineOpenRequest()
     this.agentViewport.dispose()
+    this.presence.dispose()
     this.stopListeningToChrome()
     this.clearFrameCheck()
     this.panel.dispose()
