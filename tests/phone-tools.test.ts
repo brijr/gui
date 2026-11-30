@@ -247,13 +247,17 @@ function registered() {
   const server = {
     registerTool: (name: string, _config: unknown, call: Call) => void calls.set(name, call),
   }
-  registerPreviewTools(server as never, tools, {} as never)
+  const activities: { label: string; silent?: boolean }[] = []
+  registerPreviewTools(server as never, tools, {} as never, true, true, (options) => {
+    activities.push(options)
+    return () => {}
+  })
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const result = await calls.get(name)?.(args)
     const said = result?.content.map((item) => item.text ?? '').join('\n') ?? ''
     return { error: result?.isError === true, said }
   }
-  return { on, call }
+  return { on, call, activities }
 }
 
 describe('the tools on a phone', () => {
@@ -278,16 +282,17 @@ describe('the tools on a phone', () => {
     ['preview_back', {}],
   ] as const) {
     test(`${name} ${JSON.stringify(args)} says what works there`, async () => {
-      const { on, call } = registered()
+      const { on, call, activities } = registered()
       const { error, said } = await call(name, args)
       expect(error).toBe(true)
       expect(said).toStartWith("The preview is on an iPhone, where this doesn't work: use ")
       expect(on.inputs).toEqual([])
+      expect(activities).toEqual([])
     })
   }
 
   test('the rest act on it', async () => {
-    const { on, call } = registered()
+    const { on, call, activities } = registered()
     expect(await call('preview_type', { text: 'hi' })).toEqual({
       error: false,
       said: 'Typed on the iPhone.',
@@ -305,6 +310,14 @@ describe('the tools on a phone', () => {
     )
     expect((await call('preview_reload')).error).toBe(false)
     expect(on.urls).toEqual([null, 'http://localhost:5173/pricing', 'again'])
+    expect(activities.map((a) => a.label)).toEqual([
+      'Typing',
+      'Pressing key',
+      'Tapping',
+      'Waiting on preview',
+      'Opening page',
+      'Reloading preview',
+    ])
   })
 
   test('back on a page, places are refused', async () => {
