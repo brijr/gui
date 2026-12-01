@@ -315,7 +315,8 @@ class Expo {
   kept = async () => (await readdir(this.folder)).sort()
 }
 
-describe('Expo Go’s copies', () => {
+// Expo Go runs on the macOS iPhone simulator and its test harness uses /usr/bin/tar and chmod.
+describe.skipIf(process.platform === 'win32')('Expo Go’s copies', () => {
   test('downloaded with its progress, kept, and not asked for again', async () => {
     const expo = new Expo()
     const go = new ExpoGo(await expo.open())
