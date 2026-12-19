@@ -19,6 +19,7 @@ import type {
   ChatSummary,
   CliActionResult,
   CustomAgentEntry,
+  CustomViewport,
   DrawerTab,
   GuideStrips,
   ImageAttachment,
@@ -146,6 +147,7 @@ export const Send = {
   forward: 'preview:forward',
   reload: 'preview:reload',
   setViewport: 'preview:viewport',
+  addViewportPreset: 'preview:add-viewport-preset',
   zoomPreview: 'preview:zoom',
   setPreviewTarget: 'preview:target',
   watchDevice: 'device:watch',
@@ -184,6 +186,7 @@ export const Send = {
   displayFrame: 'motion:frame',
   setFocusMode: 'layout:focus-mode',
   setShortcutsOpen: 'layout:shortcuts',
+  setViewportSheetOpen: 'layout:viewport-sheet',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
   setDrawerHeight: 'drawer:height',
@@ -254,6 +257,7 @@ export const Send = {
   setNotifyWhenWaiting: 'settings:notify-when-waiting',
   setNotifyWhenDone: 'settings:notify-when-done',
   setSoundEffects: 'settings:sound-effects',
+  deleteViewportPreset: 'settings:delete-viewport-preset',
   reportError: 'app:report-error',
   openCustomAgentsFile: 'settings:open-agents-file',
   newBoard: 'board:new',
@@ -266,6 +270,7 @@ export const Send = {
   boardPressed: 'board:pressed',
   boardArrange: 'board:arrange',
   boardAddFrame: 'board:add-frame',
+  boardAddCustomFrame: 'board:add-custom-frame',
   boardDuplicate: 'board:duplicate',
   boardCopy: 'board:copy',
   boardCut: 'board:cut',
@@ -491,6 +496,11 @@ export interface GuiApi {
   boardArrange(frames: FrameArrangement[]): void
   /** A new frame at `at` on the board, or beside what's selected */
   boardAddFrame(preset: FramePreset, at: { x: number; y: number } | null): void
+  /**
+   * Custom Size… on the board: adds the size to the viewport and Frame menus, as
+   * `addViewportPreset` does, and a new frame at it beside what's selected
+   */
+  boardAddCustomFrame(name: string, width: number, height: number): void
   boardDuplicate(ids: string[]): void
   /** Frames on the clipboard, in Gui's own format (with a PNG of one) */
   boardCopy(ids: string[]): void
@@ -589,6 +599,12 @@ export interface GuiApi {
   forward(): void
   reload(): void
   setViewport(viewport: Viewport): void
+  /**
+   * Custom Size…: adds a preview size to the viewport menu (`WindowState.viewportPresets`),
+   * named `name` (empty to be named by its size), and shows the preview at it. One already
+   * there of that size takes the new name. Ignored outside CUSTOM_VIEWPORT_SIDE.
+   */
+  addViewportPreset(name: string, width: number, height: number): void
   /** Zooms the viewport shown in (`step` 1), out (-1), or back to 100% or fitting (0) */
   zoomPreview(step: 1 | -1 | 0): void
   /**
@@ -703,6 +719,8 @@ export interface GuiApi {
   setFocusMode(on: boolean): void
   /** Shows or closes the Keyboard Shortcuts sheet (`WindowState.shortcutsOpen`) */
   setShortcutsOpen(open: boolean): void
+  /** Shows or closes Custom Size…'s sheet (`WindowState.viewportSheetOpen`) */
+  setViewportSheetOpen(open: boolean): void
   /** Shows or hides the chat panel, as the toolbar's button does */
   toggleChat(): void
 
@@ -994,6 +1012,8 @@ export interface GuiApi {
   setNotifyWhenDone(on: boolean): void
   /** Soft synthesized chimes for finished threads, waiting prompts, and errors */
   setSoundEffects(on: boolean): void
+  /** Takes the preview size `viewport` out of the viewport menu; a preview showing it keeps it */
+  deleteViewportPreset(viewport: CustomViewport): void
   /** Main wants a synthesized chime played in this window's chrome */
   onPlaySound(cb: (sound: GuiSound) => void): Unsubscribe
   /** Agents outside Gui may use its tools; resolves once it listens (or failed to: see Settings) */

@@ -9,13 +9,17 @@ import { currentModelValue, parseRecents, withRecent } from '../shared/recent-mo
 import {
   type AgentId,
   currentAgentId,
+  customSize,
   DEFAULT_AGENT_ID,
   isAgentId,
   isKeepAwakeMode,
   type KeepAwakeMode,
+  MAX_VIEWPORT_PRESETS,
   type PanelCorner,
   type RecentModel,
   type RulerGuide,
+  type ViewportPreset,
+  viewportPreset,
   type WhileWorking,
 } from '../shared/types'
 import { asidePath, replaceFileSync } from './atomic-file'
@@ -66,6 +70,8 @@ export interface Prefs {
   keepAwakeMode: KeepAwakeMode
   /** The rulers and guides over the preview are showing (⇧R) */
   rulers: boolean
+  /** Preview sizes the user added (Custom Size…), in the order added; Settings deletes them */
+  viewportPresets: ViewportPreset[]
   /** Each project's ruler guides, by project root; kept here, never in the project */
   guides: Record<string, RulerGuide[]>
   /** What each project's preview was last chosen to be, by project root */
@@ -117,6 +123,7 @@ const DEFAULTS: Prefs = {
   whileWorking: 'queue',
   keepAwakeMode: 'off',
   rulers: false,
+  viewportPresets: [],
   guides: {},
   previewTargets: {},
   outsideAgents: false,
@@ -256,6 +263,20 @@ function panelCorner(value: unknown, fallback: PanelCorner): PanelCorner {
   }
 }
 
+/** The presets a hand-edited file holds that the menu can offer, one per size. */
+function viewportPresets(value: unknown): ViewportPreset[] {
+  if (!Array.isArray(value)) return []
+  const presets = new Map<string, ViewportPreset>()
+  for (const each of value) {
+    if (!each || typeof each !== 'object') continue
+    const { name, viewport } = each as Record<string, unknown>
+    const size = customSize(viewport)
+    const preset = size && viewportPreset(name, size.width, size.height)
+    if (preset && !presets.has(preset.viewport)) presets.set(preset.viewport, preset)
+  }
+  return [...presets.values()].slice(0, MAX_VIEWPORT_PRESETS)
+}
+
 export function getPrefs(): Prefs {
   if (cached) return cached
   try {
@@ -286,6 +307,7 @@ export function getPrefs(): Prefs {
         ? parsed.keepAwakeMode
         : DEFAULTS.keepAwakeMode,
       rulers: parsed.rulers === true,
+      viewportPresets: viewportPresets(parsed.viewportPresets),
       guides: guides(parsed.guides),
       previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
@@ -330,6 +352,7 @@ export function getPrefs(): Prefs {
       apps: {},
       agentSettings: {},
       recentModels: [],
+      viewportPresets: [],
       guides: {},
       previewTargets: {},
       trustedRemoteOrigins: [],

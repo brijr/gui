@@ -14,6 +14,7 @@ import { useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morp
 import { ShortcutsSheet } from './shortcuts-sheet'
 import { TabStrip } from './tab-strip'
 import { focusAddressBar, PreviewAgentPill, Toolbar } from './toolbar'
+import { ViewportSheet } from './viewport-sheet'
 import { captureVoice } from './voice-capture'
 
 export function App() {
@@ -21,6 +22,7 @@ export function App() {
   const state = useWindowState()
   const focusMode = state?.focusMode ?? false
   const sheet = state?.shortcutsOpen ?? false
+  const viewportSheet = state?.viewportSheetOpen ?? false
   const bars = useRef<HTMLDivElement>(null)
   const morphs = useRef<HTMLDivElement>(null)
   // Focus mode slides the tab strip and the toolbar up out of the window as the preview grows
@@ -65,13 +67,13 @@ export function App() {
   // Esc ends focus mode here; on the page, main sees it first (tab.ts). The sheet's own Esc
   // only closes the sheet.
   useEffect(() => {
-    if (!focusMode || sheet) return
+    if (!focusMode || sheet || viewportSheet) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) gui.setFocusMode(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [focusMode, sheet])
+  }, [focusMode, sheet, viewportSheet])
 
   return (
     // Clipped, never scrolled: the drawer and the bars slide in from past the window's edges,
@@ -129,6 +131,11 @@ export function App() {
             <Drawer state={state} />
           </Fragment>
           <ShortcutsSheet open={sheet} />
+          <ViewportSheet
+            open={viewportSheet}
+            viewport={state.preview.viewport}
+            forFrame={state.board !== null && !state.board.open}
+          />
           {/* The bars run under the chat sidebar to slide with it, and they drag the window.
               macOS takes this page's drag areas as the window's, over the sidebar's own view,
               so its buttons would drag instead of click. This keeps that strip out of them.

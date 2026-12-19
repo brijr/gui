@@ -4,12 +4,15 @@ import {
   type AgentId,
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
+  type CustomViewport,
   DEFAULT_AGENT_ID,
   type SettingsSection,
   type SettingsState,
   type StorageKind,
   type StorageUsage,
+  type ViewportPreset,
   type WhileWorking,
+  withViewportPreset,
 } from '../shared/types'
 import { agentHealth } from './agent-status'
 import { customAgentEntries, deleteCustomAgent, saveCustomAgent } from './agents'
@@ -39,7 +42,7 @@ import {
 } from './storage'
 import { followSurface, surfaceColor } from './theme'
 import { listTrusted, untrust } from './trust'
-import { allTabs, focusWindow, showWindow } from './window'
+import { allTabs, focusWindow, shareViewportPresets, showWindow } from './window'
 
 let win: BrowserWindow | null = null
 /** Section to show once the Settings page has loaded and asked for its state. */
@@ -145,6 +148,7 @@ async function buildState(): Promise<SettingsState> {
     soundEffects: prefs.soundEffects,
     outsideAgents: outsideAgentsState(),
     cli,
+    viewportPresets: prefs.viewportPresets,
   }
 }
 
@@ -210,6 +214,20 @@ export function setNotifyWhenDone(on: boolean) {
 
 export function setSoundEffects(on: boolean) {
   setPrefs({ soundEffects: on })
+}
+
+/** Custom Size…: in every window's viewport menu from now on, and in Settings to delete. */
+export function addViewportPreset(preset: ViewportPreset) {
+  setPrefs({ viewportPresets: withViewportPreset(getPrefs().viewportPresets, preset) })
+  shareViewportPresets()
+}
+
+/** Out of the viewport menus; a preview showing it keeps it until the user picks another. */
+export function deleteViewportPreset(viewport: CustomViewport) {
+  const presets = getPrefs().viewportPresets
+  if (!presets.some((preset) => preset.viewport === viewport)) return
+  setPrefs({ viewportPresets: presets.filter((preset) => preset.viewport !== viewport) })
+  shareViewportPresets()
 }
 
 export async function saveCustom(originalName: string | null, entry: CustomAgentEntry) {

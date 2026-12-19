@@ -3,7 +3,14 @@ import type { RecentBoard, RecentProject, Rect, WindowState } from '../shared/ty
 
 export type TabState = Omit<
   WindowState,
-  'tabs' | 'activeTab' | 'focusMode' | 'shortcutsOpen' | 'trafficLights' | 'drawerHeight'
+  | 'tabs'
+  | 'activeTab'
+  | 'focusMode'
+  | 'shortcutsOpen'
+  | 'trafficLights'
+  | 'drawerHeight'
+  | 'viewportPresets'
+  | 'viewportSheetOpen'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */
@@ -21,6 +28,8 @@ export interface TabHost {
    */
   readonly sheetShown: boolean
   setFocusMode(on: boolean): void
+  /** Shows Custom Size…'s sheet over the window (WindowState.viewportSheetOpen). */
+  setViewportSheetOpen(open: boolean): void
   /** Shows the tab with this id, as clicking it in the strip does. */
   selectTab(id: string): void
   /** The tab whose views are in the window; only it lays out and talks to the chrome. */

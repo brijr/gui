@@ -85,6 +85,7 @@ import {
   VARIATION_ACTIONS,
   type VariationAction,
   VIEWPORTS,
+  viewportPreset,
 } from '../shared/types'
 import { isVoiceAction, isVoiceCaptureFailure } from '../shared/voice'
 import { accountEvents, accountState, getAccount, mustSignIn } from './account'
@@ -169,10 +170,12 @@ import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
 import { linuxPasswordStore } from './secure-storage'
 import {
+  addViewportPreset,
   archiveRecentChat,
   clearRecent,
   confirmAndClear,
   deleteCustom,
+  deleteViewportPreset,
   getSettings,
   isSettingsContents,
   openSettings,
@@ -1462,6 +1465,9 @@ function registerIpc() {
   onSettings(Send.setNotifyWhenWaiting, (on) => typeof on === 'boolean' && setNotifyWhenWaiting(on))
   onSettings(Send.setNotifyWhenDone, (on) => typeof on === 'boolean' && setNotifyWhenDone(on))
   onSettings(Send.setSoundEffects, (on) => typeof on === 'boolean' && setSoundEffects(on))
+  onSettings(Send.deleteViewportPreset, (viewport) => {
+    if (isCustomViewport(viewport)) deleteViewportPreset(viewport)
+  })
   onSettings(Send.openCustomAgentsFile, () => void openCustomAgents())
   ipcMain.on(Send.reportError, (event, error: unknown) => {
     if (!isAppContents(event.sender) || !error || typeof error !== 'object') return
@@ -1475,8 +1481,15 @@ function registerIpc() {
   on(Send.forward, (tab) => tab.forward())
   on(Send.reload, (tab) => tab.reload())
   on(Send.setViewport, (tab, viewport) => {
-    // A custom size only when it's the open canvas frame's own (the tab checks).
+    // A custom size only when it's the open canvas frame's own or one the user typed (the tab
+    // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
+  })
+  on(Send.addViewportPreset, (tab, name, width, height) => {
+    const preset = viewportPreset(name, width, height)
+    if (!preset) return
+    addViewportPreset(preset)
+    tab.setViewport(preset.viewport)
   })
   on(Send.zoomPreview, (tab, step) => {
     if (step === 1 || step === -1 || step === 0) tab.zoom(step)
@@ -1630,6 +1643,9 @@ function registerIpc() {
   onWindow(Send.setFocusMode, (win, on) => typeof on === 'boolean' && win.setFocusMode(on))
   onWindow(Send.setShortcutsOpen, (win, open) => {
     if (typeof open === 'boolean') win.setShortcutsOpen(open)
+  })
+  onWindow(Send.setViewportSheetOpen, (win, open) => {
+    if (typeof open === 'boolean') win.setViewportSheetOpen(open)
   })
   on(Send.toggleChat, (tab) => tab.toggleChat())
   on(Send.resizeLogs, (tab, cols, rows) => {

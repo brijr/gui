@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { BoardManifest } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
 import { waitFor } from './helpers/env'
+import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent } from './helpers/tool-agent'
@@ -52,6 +53,48 @@ test('new frames take the next free name, however quickly they’re added', asyn
     return state.frames.length === 3 ? state.frames.map((frame) => frame.name) : null
   }, 'the new frame')
   expect(names).toEqual(['Mobile', 'Mobile 3', 'Mobile 4'])
+})
+
+test('Custom Size… in the Frame menu adds a named frame, and the size stays in the menu', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  await openCanvas(session)
+  const { chrome, app } = session
+  const frameButton = chrome.getByRole('button', { name: 'Frame', exact: true })
+  const sheet = chrome.getByRole('dialog', { name: 'Custom size' })
+
+  expect(await chooseFromButtonMenu(app, frameButton, 'Custom Size…')).toEqual([
+    'Desktop  1440 × 900',
+    'Tablet  820 × 1180',
+    'Mobile  390 × 844',
+    'Custom Size…',
+  ])
+  await expect(sheet).toBeVisible()
+  await sheet.getByRole('textbox', { name: 'Name' }).fill('Banner')
+  await sheet.getByRole('textbox', { name: 'Width' }).fill('1200')
+  await sheet.getByRole('textbox', { name: 'Height' }).fill('628')
+  await sheet.getByRole('button', { name: 'Add frame' }).click()
+  await expect(sheet).toHaveCount(0)
+
+  const first = await waitFor(async () => {
+    const state = await board(session)
+    return state.frames.length === 1 ? state.frames[0] : null
+  }, 'the new frame')
+  expect(first).toMatchObject({ name: 'Banner', width: 1200, height: 628 })
+  expect((await session.state()).viewportPresets).toEqual([
+    { name: 'Banner', viewport: '1200x628' },
+  ])
+
+  // The size is the menu's now: another frame at it takes the next name.
+  expect(await chooseFromButtonMenu(app, frameButton, 'Banner  1200 × 628')).toContain(
+    'Banner  1200 × 628',
+  )
+  const names = await waitFor(async () => {
+    const state = await board(session)
+    return state.frames.length === 2 ? state.frames.map((frame) => frame.name) : null
+  }, 'the second frame')
+  expect(names).toEqual(['Banner', 'Banner 2'])
 })
 
 test('undo on a canvas: the user’s own change first, never the agent’s turn from a live frame, and turns undo and redo without asking', async ({

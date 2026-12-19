@@ -3,7 +3,68 @@ import { EventEmitter } from 'node:events'
 import type { Inspector } from '../src/main/inspector'
 import { placePreview, ViewportEmulation, zoomed } from '../src/main/viewport'
 import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../src/shared/layout'
-import { frameLabel, frameViewport, isCustomViewport, viewportSpec } from '../src/shared/types'
+import {
+  customViewportOf,
+  frameLabel,
+  frameViewport,
+  isCustomViewport,
+  MAX_PRESET_NAME,
+  MAX_VIEWPORT_PRESETS,
+  type ViewportPreset,
+  viewportPreset,
+  viewportSpec,
+  withViewportPreset,
+} from '../src/shared/types'
+
+describe('a preview size the user adds', () => {
+  test('is whole and in range on both sides', () => {
+    expect(customViewportOf(1280, 720)).toBe('1280x720')
+    expect(customViewportOf(100, 4000)).toBe('100x4000')
+    expect(customViewportOf(99, 720)).toBeNull()
+    expect(customViewportOf(1280, 4001)).toBeNull()
+    expect(customViewportOf(1280.5, 720)).toBeNull()
+    expect(customViewportOf('1280', 720)).toBeNull()
+    expect(customViewportOf(Number.NaN, 720)).toBeNull()
+  })
+
+  test('keeps its name trimmed and short; a bad size or name is none', () => {
+    expect(viewportPreset('  Pixel 8 ', 412, 915)).toEqual({ name: 'Pixel 8', viewport: '412x915' })
+    expect(viewportPreset('', 412, 915)).toEqual({ name: '', viewport: '412x915' })
+    expect(viewportPreset('x'.repeat(100), 412, 915)?.name).toHaveLength(MAX_PRESET_NAME)
+    expect(viewportPreset('Tiny', 50, 50)).toBeNull()
+    expect(viewportPreset(7, 412, 915)).toBeNull()
+  })
+
+  test('goes last in the menu; one of the same size takes the new name in its place', () => {
+    const phone: ViewportPreset = { name: 'Phone', viewport: '360x640' }
+    const wide: ViewportPreset = { name: 'Wide', viewport: '1920x1080' }
+    expect(withViewportPreset([phone], wide)).toEqual([phone, wide])
+    expect(withViewportPreset([phone, wide], { name: 'Small', viewport: '360x640' })).toEqual([
+      { name: 'Small', viewport: '360x640' },
+      wide,
+    ])
+    const many = Array.from(
+      { length: MAX_VIEWPORT_PRESETS },
+      (_, i): ViewportPreset => ({ name: '', viewport: `${1000 + i}x700` }),
+    )
+    const kept = withViewportPreset(many, phone)
+    expect(kept).toHaveLength(MAX_VIEWPORT_PRESETS)
+    expect(kept.at(-1)).toEqual(phone)
+    expect(kept).not.toContain(many[0])
+  })
+
+  test('is named as the user named it, else by its size', () => {
+    const presets: ViewportPreset[] = [
+      { name: 'Pixel 8', viewport: '412x915' },
+      { name: '', viewport: '1280x720' },
+    ]
+    expect(viewportSpec('412x915', presets)).toMatchObject({ name: 'Pixel 8', mobile: false })
+    expect(frameLabel('412x915', 1, presets)).toEqual({ name: 'Pixel 8', detail: ' · 412 × 915' })
+    expect(viewportSpec('1280x720', presets).name).toBe('1280 × 720')
+    expect(frameLabel('1280x720', 0.5, presets)).toEqual({ name: '1280 × 720', detail: ' · 50%' })
+    expect(viewportSpec('412x915').name).toBe('412 × 915')
+  })
+})
 
 const area = (width: number, height: number) => ({ x: 0, y: 0, width, height })
 /** The room a device frame has in `area`, less its margin and label. */

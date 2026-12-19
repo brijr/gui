@@ -178,7 +178,14 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
 }) => {
   const session = await launch({ fixture: 'vite', env: { GUI_E2E_DEVICE: '1' } })
   const { app, chrome } = session
-  expect(await onPhone(session)).toEqual(['Desktop', 'Laptop', 'Tablet', 'Mobile', 'iPhone'])
+  expect(await onPhone(session)).toEqual([
+    'Desktop',
+    'Laptop',
+    'Tablet',
+    'Mobile',
+    'iPhone',
+    'Custom Size…',
+  ])
   await expect(viewportButton(chrome)).toHaveAccessibleName('Viewport: iPhone')
   expect(await pageShown(session)).toBe(false)
 

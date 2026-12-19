@@ -397,9 +397,69 @@ export function isCustomViewport(value: unknown): value is CustomViewport {
   return customSize(value) !== null
 }
 
-export function viewportSpec(id: Viewport): ViewportSpec {
+/** The sides a preset's size can have (Custom Size…), in CSS px. */
+export const CUSTOM_VIEWPORT_SIDE = { min: 100, max: 4000 } as const
+/** The longest name a preset keeps. */
+export const MAX_PRESET_NAME = 40
+/**
+ * More presets than anyone adds. It keeps the toolbar's "…" menu within its 32 items
+ * (shared/toolbar-menu.ts) at its longest, a canvas frame's: Reload, the sizes (the frame's
+ * own, the devices, these, the phones, Custom Size…), Screenshot, Design Mode and Voice.
+ */
+export const MAX_VIEWPORT_PRESETS = 15
+
+/**
+ * A preview size the user added (Custom Size…): in the viewport menu, after the devices,
+ * until they delete it in Settings.
+ */
+export interface ViewportPreset {
+  /** What the menu and the frame call it; empty to be named by its size */
+  name: string
+  /** Its size, `1280x720`: the viewport it shows as */
+  viewport: CustomViewport
+}
+
+/** `1280x720` when both sides are whole and in CUSTOM_VIEWPORT_SIDE. */
+export function customViewportOf(width: unknown, height: unknown): CustomViewport | null {
+  const side = (value: unknown) =>
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CUSTOM_VIEWPORT_SIDE.min &&
+    value <= CUSTOM_VIEWPORT_SIDE.max
+  return side(width) && side(height) ? `${width as number}x${height as number}` : null
+}
+
+/** A preset from what the user typed, its name trimmed to MAX_PRESET_NAME; null for a bad size. */
+export function viewportPreset(name: unknown, width: unknown, height: unknown) {
+  const viewport = customViewportOf(width, height)
+  if (!viewport || typeof name !== 'string') return null
+  return { name: name.trim().slice(0, MAX_PRESET_NAME), viewport } satisfies ViewportPreset
+}
+
+/**
+ * The presets with `preset` added at the end; one of the same size takes its name in its place.
+ * Past MAX_VIEWPORT_PRESETS the oldest goes.
+ */
+export function withViewportPreset(
+  presets: readonly ViewportPreset[],
+  preset: ViewportPreset,
+): ViewportPreset[] {
+  if (!presets.some((each) => each.viewport === preset.viewport))
+    return [...presets, preset].slice(-MAX_VIEWPORT_PRESETS)
+  return presets.map((each) => (each.viewport === preset.viewport ? preset : each))
+}
+
+/** The preset's name, else its size: "Pixel 8", "1280 × 720". */
+const presetName = (presets: readonly ViewportPreset[], id: CustomViewport) =>
+  presets.find((preset) => preset.viewport === id)?.name || null
+
+/** The viewport `id`, named as the user named it when it's one of their `presets`. */
+export function viewportSpec(id: Viewport, presets: readonly ViewportPreset[] = []): ViewportSpec {
   const size = customSize(id)
-  if (size) return { id, name: `${size.width} × ${size.height}`, size, mobile: false }
+  if (size) {
+    const name = presetName(presets, id as CustomViewport) ?? `${size.width} × ${size.height}`
+    return { id, name, size, mobile: false }
+  }
   return VIEWPORTS.find((viewport) => viewport.id === id) ?? VIEWPORTS[0]
 }
 
@@ -424,11 +484,13 @@ export function frameViewport(frame: { width: number; height: number }): Viewpor
  * The line above a device frame: its name, then "· 1440 × 900", and "· 80%" when it's drawn
  * smaller (floored, so a frame drawn even slightly smaller never reads 100%).
  */
-export function frameLabel(id: Viewport, scale: number) {
-  const { name, size } = viewportSpec(id)
+export function frameLabel(id: Viewport, scale: number, presets: readonly ViewportPreset[] = []) {
+  const { name, size } = viewportSpec(id, presets)
   const percent = Math.floor(scale * 100)
-  // A frame's own size is named by its size alone.
-  const dimensions = size && !customSize(id) ? ` · ${size.width} × ${size.height}` : ''
+  // A frame's own size is named by its size alone; a preset the user named, by its name first.
+  const custom = isCustomViewport(id)
+  const named = custom && presetName(presets, id) !== null
+  const dimensions = size && (!custom || named) ? ` · ${size.width} × ${size.height}` : ''
   const detail = `${dimensions}${percent < 100 ? ` · ${percent}%` : ''}`
   return { name, detail }
 }
@@ -745,6 +807,10 @@ export interface WindowState {
   trafficLights: boolean
   /** The drawer's terminal area as tall as the user left it (prefs); the window clamps it to fit */
   drawerHeight: number
+  /** Preview sizes the user added (Custom Size…), in the order added (prefs) */
+  viewportPresets: ViewportPreset[]
+  /** Custom Size…'s sheet is open over the window, to add one */
+  viewportSheetOpen: boolean
 }
 
 /** A frame on a canvas, as the board draws it. */
@@ -1695,6 +1761,8 @@ export interface SettingsState {
   outsideAgents: OutsideAgentsState
   /** The `gui` shell command and open-in-gui agent skill (main/cli-install.ts) */
   cli: CliInstallState
+  /** Preview sizes the user added (Custom Size…), which Settings can delete */
+  viewportPresets: ViewportPreset[]
 }
 
 export interface CliInstallState {

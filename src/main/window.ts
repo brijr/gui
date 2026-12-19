@@ -82,6 +82,11 @@ export function allTabs() {
   return allWindows().flatMap((win) => win.tabs)
 }
 
+/** The user's preview sizes changed (prefs): every window's viewport menu lists them. */
+export function shareViewportPresets() {
+  for (const win of windows) win.viewportPresetsChanged()
+}
+
 /** Every tab's start screen lists the canvases as they are now. */
 export function shareBoards(boards: RecentBoard[]) {
   for (const tab of allTabs()) tab.setRecentBoards(boards)
@@ -104,8 +109,11 @@ export class ProjectWindow implements TabHost {
   private lights: { x: number; y: number } = TRAFFIC_LIGHTS
   /** Focus mode (WindowState.focusMode). */
   private focus = false
-  /** The Keyboard Shortcuts sheet is open (WindowState.shortcutsOpen). */
-  private sheet = false
+  /**
+   * The chrome's sheet open over the window: Keyboard Shortcuts (WindowState.shortcutsOpen) or
+   * Custom Size… (WindowState.viewportSheetOpen).
+   */
+  private sheet: 'shortcuts' | 'viewport' | null = null
   /** The sheet has closed and is still fading out, with the tab's views kept hidden till then. */
   private sheetLeaving: NodeJS.Timeout | null = null
   /** Tabs closed in this window, for File → Reopen Closed Tab */
@@ -204,11 +212,11 @@ export class ProjectWindow implements TabHost {
   }
 
   get shortcutsOpen() {
-    return this.sheet
+    return this.sheet === 'shortcuts'
   }
 
   get sheetShown() {
-    return this.sheet || this.sheetLeaving !== null
+    return this.sheet !== null || this.sheetLeaving !== null
   }
 
   isActive(tab: ProjectTab) {
@@ -222,10 +230,17 @@ export class ProjectWindow implements TabHost {
       tabs: this.tabInfos(),
       activeTab: this.active.id,
       focusMode: this.focus,
-      shortcutsOpen: this.sheet,
+      shortcutsOpen: this.sheet === 'shortcuts',
       trafficLights: IS_MAC && !this.win.isFullScreen(),
       drawerHeight: getPrefs().drawerHeight,
+      viewportPresets: getPrefs().viewportPresets,
+      viewportSheetOpen: this.sheet === 'viewport',
     }
+  }
+
+  /** The user's preview sizes changed (prefs): this window's viewport menu lists them. */
+  viewportPresetsChanged() {
+    this.sendState()
   }
 
   setCanvasRect(rect: Rect) {
@@ -270,11 +285,22 @@ export class ProjectWindow implements TabHost {
    * views on top of the chrome, so they're hidden while it's open; it has the keyboard.
    */
   setShortcutsOpen(open: boolean) {
-    if (open === this.sheet) return
+    this.setSheet('shortcuts', open)
+  }
+
+  /** Custom Size…: the chrome's sheet that adds a preview size, over the window likewise. */
+  setViewportSheetOpen(open: boolean) {
+    this.setSheet('viewport', open)
+  }
+
+  /** Opens `sheet` in place of any other, or closes it when it's the one open. */
+  private setSheet(sheet: 'shortcuts' | 'viewport', open: boolean) {
+    const next = open ? sheet : this.sheet === sheet ? null : this.sheet
+    if (next === this.sheet) return
     hideWindowTooltip(this.win)
-    this.sheet = open
+    this.sheet = next
     this.sendState()
-    if (open) {
+    if (next) {
       // Opened again while it fades out: the views are still hidden.
       if (this.sheetLeaving) clearTimeout(this.sheetLeaving)
       this.sheetLeaving = null

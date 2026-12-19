@@ -280,8 +280,12 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   await session.app.evaluate(setContentSize, LARGE_WINDOW)
   await sleep(300)
   expect(await chooseFromButtonMenu(session.app, viewport, 'Laptop')).toEqual(
-    // The phones this machine can show come after them.
-    [...VIEWPORTS.map(({ name }) => name), ...(process.platform === 'darwin' ? ['iPhone'] : [])],
+    // The phones this machine can show after them, then a way to add a size of one's own.
+    [
+      ...VIEWPORTS.map(({ name }) => name),
+      ...(process.platform === 'darwin' ? ['iPhone'] : []),
+      'Custom Size…',
+    ],
   )
   await expect(viewport).toHaveAccessibleName('Viewport: Laptop')
   await expect(viewport).toHaveAttribute('title', 'Laptop · 1440 × 900')
@@ -362,6 +366,95 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   await waitFor(async () => (await session.state()).preview.error, 'the crash')
   await session.chrome.evaluate(() => window.gui.reload())
   await waitFor(async () => (await session.state()).preview.visible, 'the preview again')
+  await expectFrame(session, 'mobile')
+})
+
+test('a size the user adds is named, shown, kept in the menu, and deleted in Settings', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.app.evaluate(setContentSize, LARGE_WINDOW)
+  const { chrome, app } = session
+  const viewport = chrome.getByRole('button', { name: /^Viewport: / })
+  const sheet = chrome.getByRole('dialog', { name: 'Custom size' })
+  const name = sheet.getByRole('textbox', { name: 'Name' })
+  const width = sheet.getByRole('textbox', { name: 'Width' })
+  const height = sheet.getByRole('textbox', { name: 'Height' })
+  const add = sheet.getByRole('button', { name: 'Add size' })
+
+  // Custom Size… opens a sheet over the window, the name ready to type, on the preview's size.
+  await chooseFromButtonMenu(app, viewport, 'Custom Size…')
+  await expect(sheet).toBeVisible()
+  await expect(name).toBeFocused()
+  await expect(width).toHaveValue('1280')
+  expect((await session.state()).viewportSheetOpen).toBe(true)
+
+  // Esc closes it, and nothing changes.
+  await name.press('Escape')
+  await expect(sheet).toHaveCount(0)
+  expect((await session.state()).viewportSheetOpen).toBe(false)
+  await expect(viewport).toHaveAccessibleName('Viewport: Desktop')
+
+  // A side out of range can't be added; only digits go in.
+  await chooseFromButtonMenu(app, viewport, 'Custom Size…')
+  await width.fill('50')
+  await expect(width).toHaveAttribute('aria-invalid', 'true')
+  await expect(add).toBeDisabled()
+  await width.fill('1024px')
+  await expect(width).toHaveValue('1024')
+  await height.fill('700')
+  await name.fill('Small laptop')
+  await name.press('Enter')
+
+  await expect(sheet).toHaveCount(0)
+  await pageAt(session, { width: 1024, height: 700 }, 'the page at 1024×700')
+  await expect(viewport).toHaveAccessibleName('Viewport: Small laptop')
+  // Off the button, whose tooltip takes its title while the pointer rests on it.
+  await chrome.mouse.move(400, 600)
+  await expect(viewport).toHaveAttribute('title', 'Small laptop · 1024 × 700')
+  await expect(frameLabel(session)).toHaveText(/^Small laptop · 1024 × 700/)
+  expect((await session.state()).viewportPresets).toEqual([
+    { name: 'Small laptop', viewport: '1024x700' },
+  ])
+
+  // It's in the menu, after the devices, and comes back from there.
+  expect(await chooseFromButtonMenu(app, viewport, 'Laptop')).toEqual([
+    ...VIEWPORTS.map(({ name }) => name),
+    'Small laptop',
+    ...(process.platform === 'darwin' ? ['iPhone'] : []),
+    'Custom Size…',
+  ])
+  await expectFrame(session, 'laptop')
+  await chooseFromButtonMenu(app, viewport, 'Small laptop')
+  await pageAt(session, { width: 1024, height: 700 }, 'the page at 1024×700 again')
+
+  // Deleted in Settings, it leaves the menu; the preview keeps the size it shows.
+  await chrome.evaluate(() => window.gui.openSettings('general'))
+  const opened = () =>
+    app
+      .context()
+      .pages()
+      .find((page) => page.url().endsWith('/settings.html'))
+  await expect.poll(() => !!opened()).toBe(true)
+  const settings = opened()
+  if (!settings) throw new Error('Missing settings window')
+  await settings.getByRole('button', { name: 'Delete Small laptop' }).click()
+  await expect(settings.getByText('Sizes you add show here.')).toBeVisible()
+  await waitFor(
+    async () => (await session.state()).viewportPresets.length === 0,
+    'the size deleted',
+  )
+  // Closed, so the project's window is the first again for the frame's checks.
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()
+      .find((win) => win.getTitle() === 'Settings')
+      ?.close()
+  })
+  await expect.poll(() => !!opened()).toBe(false)
+  expect((await session.state()).preview.viewport).toBe('1024x700')
+  await expect(viewport).toHaveAccessibleName('Viewport: 1024 × 700')
+  expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).not.toContain('Small laptop')
   await expectFrame(session, 'mobile')
 })
 

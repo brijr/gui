@@ -2,7 +2,13 @@ import { useState } from 'react'
 import { YOUR_COMPUTER_SENTENCE } from '../../../shared/platform'
 import { shortcutText } from '../../../shared/shortcuts'
 import { GUI_SOUNDS, type GuiSound } from '../../../shared/sounds'
-import type { KeepAwakeMode, SettingsState, WhileWorking } from '../../../shared/types'
+import {
+  customSize,
+  type KeepAwakeMode,
+  type SettingsState,
+  type ViewportPreset,
+  type WhileWorking,
+} from '../../../shared/types'
 import { Button } from '../components/ui/button'
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control'
 import { Switch } from '../components/ui/switch'
@@ -41,7 +47,7 @@ const WHILE_WORKING_OPTIONS: readonly { value: WhileWorking; label: string }[] =
   { value: 'steer', label: 'Steer' },
 ]
 
-/** Settings → General: app-wide chat layout, message queuing, notifications, sounds, and power behavior. */
+/** Settings → General: app-wide chat layout, message queuing, notifications, sounds, preview sizes, and power behavior. */
 export function GeneralSection({ settings }: { settings: SettingsState }) {
   const position = settings.chatSidebar ? settings.chatSidebarSide : 'floating'
   const [previewIndex, setPreviewIndex] = useState(0)
@@ -156,6 +162,21 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
         </List>
       </SettingsGroup>
 
+      <SettingsGroup heading="Preview sizes">
+        <p className="text-pretty text-small text-muted">
+          Sizes you add with Custom Size… in the viewport menu, listed there after the devices.
+        </p>
+        {settings.viewportPresets.length > 0 ? (
+          <List>
+            {settings.viewportPresets.map((preset) => (
+              <ViewportPresetRow key={preset.viewport} preset={preset} />
+            ))}
+          </List>
+        ) : (
+          <p className="text-pretty text-small text-muted">Sizes you add show here.</p>
+        )}
+      </SettingsGroup>
+
       <SettingsGroup heading="Power">
         <List>
           <ListItem
@@ -180,5 +201,30 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
         </List>
       </SettingsGroup>
     </>
+  )
+}
+
+/** A size the user added: its name and size, and Delete, which takes it out of the menu. */
+function ViewportPresetRow({ preset }: { preset: ViewportPreset }) {
+  const size = customSize(preset.viewport)
+  const dimensions = size ? `${size.width} × ${size.height}` : preset.viewport
+  const name = preset.name || dimensions
+  return (
+    <ListItem
+      heading={
+        <span className="truncate" title={name}>
+          {name}
+        </span>
+      }
+      detail={preset.name ? <span className="tabular-nums">{dimensions}</span> : undefined}
+      trailing={
+        <Button
+          aria-label={`Delete ${name}`}
+          onClick={() => gui.deleteViewportPreset(preset.viewport)}
+        >
+          Delete
+        </Button>
+      }
+    />
   )
 }

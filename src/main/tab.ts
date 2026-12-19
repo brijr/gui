@@ -72,6 +72,7 @@ import {
   type ChatForm,
   type ChatGrab,
   type ChatSnapshot,
+  customSize,
   type DevServerState,
   type DrawerState,
   type DrawerTab,
@@ -109,6 +110,7 @@ import {
   type VariationAction,
   type Viewport,
   type ViewportFrame,
+  type ViewportPreset,
   viewportSpec,
   type WorkspaceApp,
 } from '../shared/types'
@@ -1689,11 +1691,27 @@ export class ProjectTab implements ChatPanelOwner {
    * a time, each named once the one before it is on the board, so quick adds never share a name.
    */
   boardAddFrame(preset: FramePreset, at: { x: number; y: number } | null) {
+    const { name, width, height } =
+      FRAME_PRESETS.find((option) => option.id === preset) ?? FRAME_PRESETS[0]
+    return this.addFrameAt(name, width, height, at)
+  }
+
+  /** A frame at a size the user added (Custom Size…, or theirs in the Frame menu), named by it. */
+  boardAddPresetFrame(preset: ViewportPreset) {
+    const size = customSize(preset.viewport)
+    if (!size) return Promise.resolve()
+    return this.addFrameAt(preset.name || 'Frame', size.width, size.height, null)
+  }
+
+  private addFrameAt(
+    name: string,
+    width: number,
+    height: number,
+    at: { x: number; y: number } | null,
+  ) {
     const board = this.resources.board
     if (!board) return Promise.resolve()
     const added = this.addingFrames.then(async () => {
-      const { name, width, height } =
-        FRAME_PRESETS.find((option) => option.id === preset) ?? FRAME_PRESETS[0]
       const frame = await board.create({
         name: nextFrameName(name, board.frames),
         width,
@@ -1949,11 +1967,12 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * A viewport the user can choose: a device's, the open canvas frame's own size, or the size
-   * the agent is checking (to keep it).
+   * A viewport the user can choose: a device's, a size they added (Custom Size…), the open
+   * canvas frame's own size, or the size the agent is checking (to keep it).
    */
   private canShow(viewport: Viewport) {
     if (!isCustomViewport(viewport) || viewport === this.agentViewport.shown) return true
+    if (getPrefs().viewportPresets.some((preset) => preset.viewport === viewport)) return true
     const board = this.resources.board
     const frame = board?.openId ? board.frame(board.openId) : null
     return frame !== null && frameViewport(frame) === viewport
@@ -5027,7 +5046,10 @@ export class ProjectTab implements ChatPanelOwner {
       }
     }
     // The user's own, while the agent's check shows another for a moment.
-    const { name, size } = viewportSpec(this.agentViewport.user ?? this.state.preview.viewport)
+    const { name, size } = viewportSpec(
+      this.agentViewport.user ?? this.state.preview.viewport,
+      getPrefs().viewportPresets,
+    )
     if (size) return { name, ...size, fixed: true }
     const zoom = this.zoomOf('desktop') ?? 1
     const { width, height } = placePreview('desktop', this.previewArea(), zoom).bounds
@@ -6671,14 +6693,28 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  /** The toolbar's Frame menu: a new frame at one of the preset sizes, beside what's selected. */
+  /**
+   * The toolbar's Frame menu: a new frame at one of the preset sizes or the user's own, beside
+   * what's selected, or at a size they add (Custom Size…'s sheet).
+   */
   showAddFrameMenu(at: { x: number; y: number }) {
     if (!this.resources.board) return
-    const template = FRAME_PRESETS.map(
-      (preset): MenuItemConstructorOptions => ({
-        label: `${preset.name}  ${preset.width} × ${preset.height}`,
-        click: () => void this.boardAddFrame(preset.id, null),
-      }),
+    const presets = getPrefs().viewportPresets
+    const template: MenuItemConstructorOptions[] = FRAME_PRESETS.map((preset) => ({
+      label: `${preset.name}  ${preset.width} × ${preset.height}`,
+      click: () => void this.boardAddFrame(preset.id, null),
+    }))
+    if (presets.length) template.push({ type: 'separator' })
+    for (const preset of presets) {
+      const { name, size } = viewportSpec(preset.viewport, presets)
+      template.push({
+        label: preset.name && size ? `${name}  ${size.width} × ${size.height}` : name,
+        click: () => void this.boardAddPresetFrame(preset),
+      })
+    }
+    template.push(
+      { type: 'separator' },
+      { label: 'Custom Size…', click: () => this.host.setViewportSheetOpen(true) },
     )
     hideWindowTooltip(this.host.win)
     Menu.buildFromTemplate(template).popup({

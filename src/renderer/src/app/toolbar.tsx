@@ -10,6 +10,7 @@ import {
 import {
   type BoardState,
   type CustomViewport,
+  customSize,
   type DeviceViewport,
   frameViewport,
   isCustomViewport,
@@ -19,6 +20,7 @@ import {
   type ToolbarMenuItem,
   type UpdateOffer,
   VIEWPORTS,
+  type ViewportPreset,
   viewportSpec,
   type WindowState,
 } from '../../../shared/types'
@@ -148,6 +150,9 @@ const VIEWPORT_ITEMS: ToolbarMenuItem[] = VIEWPORT_CHOICES.map(({ value, label, 
   shortcut,
 }))
 
+/** The size menu's way to add a size of the user's own (its sheet: viewport-sheet.tsx). */
+const CUSTOM_SIZE_ID = 'viewport:custom'
+
 /** The toolbar's padding at rest, and whether the chat sidebar is sliding beside it. */
 function useBar(state: WindowState, lights: boolean) {
   const header = useRef<HTMLElement>(null)
@@ -188,9 +193,16 @@ export function Toolbar({ state }: { state: WindowState }) {
     if (more.length) more.push({ type: 'separator' })
     more.push(...items)
   }
-  // A size of its own in a project is the agent's, checking a width for a moment.
-  const checking = isCustomViewport(preview.viewport) ? preview.viewport : null
-  if (!shown('viewport')) section(...viewportItems(preview, checking))
+  const presets = state.viewportPresets
+  // A size of its own in a project that isn't one the user added is the agent's, checking a
+  // width for a moment.
+  const checking =
+    isCustomViewport(preview.viewport) &&
+    preview.agentViewport &&
+    !isPreset(presets, preview.viewport)
+      ? preview.viewport
+      : null
+  if (!shown('viewport')) section(...viewportItems(preview, checking, presets))
   const tools: ToolbarMenuItem[] = []
   if (!shown('rulers'))
     tools.push({
@@ -246,6 +258,7 @@ export function Toolbar({ state }: { state: WindowState }) {
           {shown('viewport') && (
             <ViewportButton
               preview={preview}
+              presets={presets}
               own={checking}
               ownTitle="The agent’s check"
               agentChecking={preview.target === 'web' && preview.agentViewport}
@@ -435,28 +448,45 @@ function ChatButton({ visible }: { visible: boolean }) {
   )
 }
 
+const isPreset = (presets: readonly ViewportPreset[], viewport: string) =>
+  presets.some((preset) => preset.viewport === viewport)
+
 /**
  * The size menu: an open canvas frame's own size (`own`) first when it has one, then the
- * viewports, then the phones this machine can show (a canvas has none).
+ * viewports, the sizes the user added (`presets`) and the phones this machine can show (a
+ * canvas has none), and last Custom Size….
  */
-function viewportItems(preview: PreviewState, own: CustomViewport | null) {
+function viewportItems(
+  preview: PreviewState,
+  own: CustomViewport | null,
+  presets: readonly ViewportPreset[],
+) {
   const { viewport, target, devices } = preview
+  // One radio group, with no separator in it: Electron checks a group's first item when none
+  // is, and Windows draws every item of a group with a circle.
   const items: ToolbarMenuItem[] = [...VIEWPORT_ITEMS]
-  if (own)
-    items.unshift(
-      { type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name },
-      { type: 'separator' },
-    )
-  if (devices.length) items.push({ type: 'separator' })
+  if (own) items.unshift({ type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name })
+  for (const preset of presets)
+    if (preset.viewport !== own)
+      items.push({
+        type: 'radio',
+        id: `viewport:${preset.viewport}`,
+        label: viewportSpec(preset.viewport, presets).name,
+      })
   for (const kind of devices)
     items.push({ type: 'radio', id: `device:${kind}`, label: DEVICE_NAMES[kind] })
   const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
-  return items.map((item) =>
-    item.type === 'separator' ? item : { ...item, checked: item.id === shown },
-  )
+  return [
+    ...items.map((item) =>
+      item.type === 'separator' ? item : { ...item, checked: item.id === shown },
+    ),
+    { type: 'separator' },
+    { id: CUSTOM_SIZE_ID, label: 'Custom Size…' },
+  ] satisfies ToolbarMenuItem[]
 }
 
 function chooseViewport(id: string) {
+  if (id === CUSTOM_SIZE_ID) return gui.setViewportSheetOpen(true)
   const device = id.replace(/^device:/, '')
   if (isDeviceKind(device)) return gui.setPreviewTarget(device)
   const viewport = id.replace(/^viewport:/, '')
@@ -492,11 +522,13 @@ export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
  */
 function ViewportButton({
   preview,
+  presets,
   own = null,
   ownTitle = 'The frame’s size',
   agentChecking = false,
 }: {
   preview: PreviewState
+  presets: readonly ViewportPreset[]
   own?: CustomViewport | null
   ownTitle?: string
   agentChecking?: boolean
@@ -506,6 +538,10 @@ function ViewportButton({
   const { viewport, target } = preview
   const isPhone = isDeviceKind(target)
   const isOwn = !isPhone && Boolean(own && viewport === own)
+  // A size the user added, by its name, with its size in the tooltip.
+  const added = !isPhone && !isOwn ? customSize(viewport) : null
+  const addedName = viewportSpec(viewport, presets).name
+  const addedSize = added && `${added.width} × ${added.height}`
   const current = isPhone
     ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
     : isOwn && own
@@ -514,7 +550,13 @@ function ViewportButton({
           title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own).name}`,
           icon: Crop,
         }
-      : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
+      : added
+        ? {
+            label: addedName,
+            title: `${addedName === addedSize ? 'Custom size' : addedName} · ${addedSize}`,
+            icon: Crop,
+          }
+        : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
   const title =
     agentChecking && !isPhone && !isOwn && current
       ? `The agent’s check · ${current.title}`
@@ -540,7 +582,7 @@ function ViewportButton({
         const box = button.current?.getBoundingClientRect()
         if (!box) return
         setOpen(true)
-        const items = viewportItems(preview, own)
+        const items = viewportItems(preview, own, presets)
         const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
         setOpen(false)
         if (id) chooseViewport(id)
@@ -640,7 +682,7 @@ function BoardToolbar({
   if (open) {
     if (!shown('reload'))
       section({ id: 'reload', label: 'Reload Frame', shortcut: 'reload', enabled: !!preview.url })
-    if (!shown('viewport')) section(...viewportItems(preview, own))
+    if (!shown('viewport')) section(...viewportItems(preview, own, state.viewportPresets))
     section(
       ...(shown('screenshot')
         ? []
@@ -818,7 +860,12 @@ function BoardToolbar({
             />
           )}
           {shown('viewport') && (
-            <ViewportButton preview={preview} own={own} agentChecking={preview.agentViewport} />
+            <ViewportButton
+              preview={preview}
+              presets={state.viewportPresets}
+              own={own}
+              agentChecking={preview.agentViewport}
+            />
           )}
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">

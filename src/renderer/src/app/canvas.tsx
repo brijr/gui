@@ -10,6 +10,7 @@ import {
   projectTemplates,
   type SetupConsent,
   type ViewportFrame,
+  type ViewportPreset,
   type WindowState,
   type WorkspaceApp,
 } from '../../../shared/types'
@@ -100,9 +101,10 @@ export function Canvas({ state }: { state: WindowState }) {
   if (state.board)
     return (
       <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
-        {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
+        {preview.frame && preview.visible && !sheetOver(state) && !morphing && (
           <ViewportEdge
             frame={preview.frame}
+            presets={state.viewportPresets}
             agentActive={preview.agent !== null}
             agentViewport={preview.agentViewport}
           />
@@ -128,10 +130,11 @@ export function Canvas({ state }: { state: WindowState }) {
 
   return (
     <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
-      {/* Main hides the preview under the shortcuts sheet, and so its frame goes too. */}
-      {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
+      {/* Main hides the preview under a sheet, and so its frame goes too. */}
+      {preview.frame && preview.visible && !sheetOver(state) && !morphing && (
         <ViewportEdge
           frame={preview.frame}
+          presets={state.viewportPresets}
           agentActive={preview.agent !== null}
           agentViewport={preview.agentViewport}
         />
@@ -181,19 +184,24 @@ function turnRunning(state: WindowState) {
  * A fixed viewport's frame around the preview, which is the device's screen, named: "Laptop ·
  * 1440 × 900" (a canvas frame's own size: "1080 × 1080"), with the scale when it's drawn smaller.
  */
+/** A sheet of the chrome is open: main hides the preview and the chat under it. */
+const sheetOver = (state: WindowState) => state.shortcutsOpen || state.viewportSheetOpen
+
 function ViewportEdge({
   frame,
+  presets,
   agentActive = false,
   agentViewport = false,
 }: {
   frame: ViewportFrame
+  presets: readonly ViewportPreset[]
   agentActive?: boolean
   agentViewport?: boolean
 }) {
   return (
     <DeviceFrame
       rect={frame.rect}
-      {...frameLabel(frame.viewport, frame.scale)}
+      {...frameLabel(frame.viewport, frame.scale, presets)}
       agentActive={agentActive}
       agentViewport={agentViewport}
     />
