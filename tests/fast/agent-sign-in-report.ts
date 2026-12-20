@@ -13,7 +13,7 @@ import { join } from 'node:path'
 // first message rather than by its failure.
 
 const dir = mkdtempSync(join(tmpdir(), 'gui-sign-in-report-'))
-afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 mock.module('electron', () => ({
   app: { isPackaged: false, getPath: () => dir, on: () => undefined },
@@ -100,7 +100,8 @@ async function started(mode: string) {
     standIns,
     JSON.stringify({ claude: { command: process.execPath, args: [script, mode] } }),
   )
-  const session = new AgentSession('claude', dir, noop)
+  // Windows keeps a child's working directory locked until the child has exited.
+  const session = new AgentSession('claude', import.meta.dirname, noop)
   sessions.push(session)
   await session.start({ mcpServers: [] })
   return session
