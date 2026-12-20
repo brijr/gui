@@ -4,7 +4,7 @@ Builds from source are yours: they don't ask for a Gui account (you can still si
 
 ## Packaging
 
-`CSC_IDENTITY_AUTO_DISCOVERY=false bun run dist` builds an unsigned arm64 `.app`, `.dmg`, and `.zip` (the agent CLIs aren't included; see [Agents](architecture.md)). For a signed, notarized build, put a Developer ID Application certificate in your keychain (or set `CSC_LINK` + `CSC_KEY_PASSWORD`) and one set of notarization credentials (`APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key) before `bun run dist`. `electron-builder.yml` explains each fuse and entitlement. Unsigned builds get a new ad-hoc signature each time, so macOS asks for keychain access on first launch.
+`CSC_IDENTITY_AUTO_DISCOVERY=false bun run dist` builds unsigned `.app`, `.dmg`, and `.zip` for both Apple silicon and Intel (the Mac the build runs on is in `release/mac/`, the other architecture in `release/mac-<arch>/`; the agent CLIs aren't included; see [Agents](architecture.md)). For a signed, notarized build, put a Developer ID Application certificate in your keychain (or set `CSC_LINK` + `CSC_KEY_PASSWORD`) and one set of notarization credentials (`APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key) before `bun run dist`. `electron-builder.yml` explains each fuse and entitlement. Unsigned builds get a new ad-hoc signature each time, so macOS asks for keychain access on first launch.
 
 ## Releases
 
@@ -14,7 +14,7 @@ Before a release, add it to the top of `www/src/changelog.ts` (the site's /chang
 
 Official releases check `usegui.com/releases` at launch and every 4 hours, download a new version in the background, and offer it quietly: **Gui → Restart to Update** and a button after the address bar, never a dialog; otherwise it installs on the next quit (**Gui → Check for Updates…** checks now).
 
-An installed copy follows the channel of its own version: `0.1.0-alpha.N` reads `alpha-mac.yml`, a stable version reads `latest-mac.yml`. An alpha release writes only `alpha-mac.yml`. A stable release writes `latest-mac.yml`, `alpha-mac.yml` and `beta-mac.yml`, so copies installed from an alpha update to it and follow stable releases from then on. `usegui.com/download` serves the newest stable DMG (`Gui-arm64.dmg`), and the newest alpha's (`Gui-alpha-arm64.dmg`) until there is one.
+An installed copy follows the channel of its own version: `0.1.0-alpha.N` reads `alpha-mac.yml`, a stable version reads `latest-mac.yml`. The feed is one file with an entry per architecture, and an installed copy picks its own (an Intel Mac gets `Gui-<version>-x64.zip`, an Apple silicon one `Gui-<version>-arm64.zip`). An alpha release writes only `alpha-mac.yml`. A stable release writes `latest-mac.yml`, `alpha-mac.yml` and `beta-mac.yml`, so copies installed from an alpha update to it and follow stable releases from then on. `usegui.com/download` serves the newest stable DMG for a Mac (`Gui-arm64.dmg` for Apple silicon, `Gui-x64.dmg` for Intel, or `/download/Gui-x64.dmg` by name), and the newest alpha's (`Gui-alpha-…`) until there is one.
 
 ## Crash reports
 

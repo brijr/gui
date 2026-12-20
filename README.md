@@ -7,7 +7,7 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the AI c
   <img alt="Gui showing a website in its preview, with the chat panel open and Claude Code as the agent" src="www/src/assets/hero-start-light.png">
 </picture>
 
-**[Download](https://usegui.com/download)** for Mac (Apple silicon, `brew install --cask brijr/gui/gui`), [Windows](https://usegui.com/download/Gui-x64-setup.exe) (x64), or [Linux](https://usegui.com/download/linux) (`curl -fsSL https://usegui.com/install.sh | sh`) · [usegui.com](https://usegui.com) · alpha
+**[Download](https://usegui.com/download)** for Mac (Apple silicon and Intel, `brew install --cask brijr/gui/gui` on Apple silicon), [Windows](https://usegui.com/download/Gui-x64-setup.exe) (x64), or [Linux](https://usegui.com/download/linux) (`curl -fsSL https://usegui.com/install.sh | sh`) · [usegui.com](https://usegui.com) · alpha
 
 ## What it does
 
@@ -46,7 +46,7 @@ Gui runs the agents it finds on your PATH, and offers a Sign in button that runs
 
 ## Build from source
 
-You need macOS 13+ (Apple silicon), [Bun](https://bun.sh) 1.4+, git (Xcode Command Line Tools) and at least one agent from the table. Projects that need Node.js (or a newer Node.js than your computer has) can run on Gui's own Node.js without changing your system install.
+You need macOS 13+ (Apple silicon or Intel), [Bun](https://bun.sh) 1.4+, git (Xcode Command Line Tools) and at least one agent from the table. Projects that need Node.js (or a newer Node.js than your computer has) can run on Gui's own Node.js without changing your system install.
 
 ```bash
 git clone https://github.com/brijr/gui.git
@@ -55,7 +55,7 @@ bun install
 bun run dev
 ```
 
-To install your build as `/Applications/Gui.app`, with the `gui` terminal command that opens a folder in it, run `bun run install-app`. Packaging needs Xcode 26+; iPhone and Expo previews need macOS 14+, Xcode, and an iOS Simulator runtime. Builds from source don't ask for a Gui account, don't take updates from usegui.com, and never send crash reports or usage data; only official releases do.
+To install your build as `/Applications/Gui.app`, with the `gui` terminal command that opens a folder in it, run `bun run install-app`. Packaging needs Xcode 26+; iPhone and Expo previews need macOS 14+, Xcode, and an iOS Simulator runtime (Apple silicon only). Builds from source don't ask for a Gui account, don't take updates from usegui.com, and never send crash reports or usage data; only official releases do.
 
 ### Windows
 
