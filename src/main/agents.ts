@@ -203,10 +203,18 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     ownPermissions: true,
   },
   opencode: {
-    launch: cli('opencode', 'acp'),
+    launch: {
+      ...cli('opencode', 'acp'),
+      // OpenCode v1 and v2 are different products; Gui's ACP use and skills discovery are
+      // checked against v2.2.6. A v1 `opencode` on PATH reads as too old by policy, with how
+      // to update it: v1 needs `upgrade --major` to reach v2 (v2's own `upgrade` ignores the
+      // flag, but anyone under the floor is on v1).
+      minVersion: { version: '2.2.6', update: 'opencode upgrade --major' },
+    },
     signIn: 'Sign in from Settings → Agents, or run `opencode auth login` in a terminal.',
     inAppSignIn: false,
-    installUrl: 'https://opencode.ai/docs/',
+    // The terminal CLI's install page: the curl script, npm, bun and brew commands.
+    installUrl: 'https://opencode.ai/terminal',
     terminalSignIn: {
       command: 'opencode auth login',
       hint: 'Pick a provider, then follow the steps.',
