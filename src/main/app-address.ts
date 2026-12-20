@@ -6,9 +6,11 @@ import { request as httpsRequest } from 'node:https'
  * - `page`: a web page (HTML, or a redirect to one), the app to preview
  * - `error-page`: HTML, but an error (an API's "Cannot GET /")
  * - `slow`: no answer yet (a dev server compiling the page on its first request)
- * - `other`: JSON, text, or not HTTP at all (an API, a websocket, a debugger)
+ * - `other`: JSON, text, or not HTTP at all (an API, a debugger)
+ * - `socket`: only takes websockets (`426 Upgrade Required`: Bun's debugger, a server's
+ *   own socket port), which never shows a page, so it is never the app
  */
-export type PageKind = 'page' | 'error-page' | 'slow' | 'other'
+export type PageKind = 'page' | 'error-page' | 'slow' | 'other' | 'socket'
 
 /** An address the dev server printed, or a port it's listening on. */
 export interface AddressCandidate {
@@ -24,7 +26,13 @@ export interface AddressCandidate {
 /** How long a page that isn't clearly a web page has to wait for a better one to appear. */
 export const SETTLE_MS = 2500
 
-const KIND_RANK: Record<PageKind, number> = { page: 3, slow: 2, 'error-page': 1, other: 0 }
+const KIND_RANK: Record<PageKind, number> = {
+  page: 3,
+  slow: 2,
+  'error-page': 1,
+  other: 0,
+  socket: -1,
+}
 
 /**
  * The address to preview, or null to keep waiting. A web page the server printed wins at
@@ -32,12 +40,14 @@ const KIND_RANK: Record<PageKind, number> = { page: 3, slow: 2, 'error-page': 1,
  * Anything else must have been there for SETTLE_MS, so a web page that starts a moment
  * after its API can still win, and a printed address still coming up isn't passed over for
  * another port: then a web page beats anything else, and a printed address one found by port.
+ * A port that only takes websockets is never picked, however long it is alone.
  */
 export function pickAddress(
-  candidates: AddressCandidate[],
+  found: AddressCandidate[],
   now: number,
   printedAny = false,
 ): AddressCandidate | null {
+  const candidates = found.filter((c) => c.kind !== 'socket')
   const order = (a: AddressCandidate, b: AddressCandidate) =>
     (a.printed ?? Number.POSITIVE_INFINITY) - (b.printed ?? Number.POSITIVE_INFINITY) ||
     a.port - b.port
@@ -103,7 +113,9 @@ export function probePage(url: string, host: string): Promise<PageKind> {
       const status = res.statusCode ?? 0
       const type = String(res.headers['content-type'] ?? '').toLowerCase()
       const html = type.includes('text/html') || type.includes('application/xhtml')
-      if (status >= 300 && status < 400 && res.headers.location) done('page')
+      const upgrade = String(res.headers.upgrade ?? '').toLowerCase()
+      if (status === 426 || upgrade.includes('websocket')) done('socket')
+      else if (status >= 300 && status < 400 && res.headers.location) done('page')
       else if (html) done(status < 400 ? 'page' : 'error-page')
       else done('other')
     })
