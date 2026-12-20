@@ -17,8 +17,8 @@ interface DialogProps {
   heading: ReactNode
   /** More actions in the header, before Close */
   actions?: ReactNode
-  /** md: text and lists (512px). lg: media (672px). */
-  size?: 'md' | 'lg'
+  /** md: text and lists (512px). lg: media (672px). xl: images to look closely at (896px). */
+  size?: 'md' | 'lg' | 'xl'
   /** Buttons along the bottom, primary last */
   footer?: ReactNode
   /**
@@ -85,7 +85,7 @@ export function Dialog({
       onClose={onClosed}
       className={cn(
         'no-drag m-auto flex w-full flex-col overflow-hidden rounded-xl border border-line bg-overlay p-0 text-fg shadow-sheet outline-none not-open:hidden backdrop:bg-scrim',
-        size === 'md' ? 'max-w-lg' : 'max-w-2xl',
+        size === 'md' ? 'max-w-lg' : size === 'lg' ? 'max-w-2xl' : 'max-w-4xl',
         // In and out: the dialog and its backdrop stay in the top layer while they fade.
         'transition-[opacity,scale,display,overlay] transition-discrete duration-(--motion-panel) ease-out',
         'opacity-0 open:opacity-100 starting:open:opacity-0',

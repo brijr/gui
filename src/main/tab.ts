@@ -72,6 +72,7 @@ import {
   type ChatForm,
   type ChatGrab,
   type ChatSnapshot,
+  type ComparisonSide,
   type DevServerState,
   type DrawerState,
   type DrawerTab,
@@ -6013,6 +6014,31 @@ export class ProjectTab implements ChatPanelOwner {
   /** The message box's Show conversation: the floating panel grows to show it. */
   expandChat() {
     this.panel.expandChat()
+  }
+
+  /** A turn's before and after images, over the window, starting with `show` (the one clicked). */
+  openComparison(turnId: string, show: ComparisonSide) {
+    const preview = this.resources.chat?.previewOf(turnId)
+    if (!preview?.after || !this.host.isActive(this)) return
+    this.host.openComparison({
+      show,
+      before: preview.before,
+      after: preview.after,
+      size: preview.size ?? null,
+      frame: preview.frame ?? null,
+      fill: preview.fill ?? null,
+    })
+  }
+
+  /**
+   * The before and after over the window closed: the chat has the keyboard back, on the image
+   * that opened them, as its page left it.
+   */
+  returnToChat() {
+    const popout = this.panel.popoutWindow
+    if (popout) focusWindow(popout)
+    else if (!this.host.win.isFocused()) return
+    this.chatView.webContents.focus()
   }
 
   consumeCatchClick() {

@@ -1,9 +1,15 @@
 import type { BrowserWindow } from 'electron'
-import type { RecentBoard, RecentProject, Rect, WindowState } from '../shared/types'
+import type { ComparisonView, RecentBoard, RecentProject, Rect, WindowState } from '../shared/types'
 
 export type TabState = Omit<
   WindowState,
-  'tabs' | 'activeTab' | 'focusMode' | 'shortcutsOpen' | 'trafficLights' | 'drawerHeight'
+  | 'tabs'
+  | 'activeTab'
+  | 'focusMode'
+  | 'shortcutsOpen'
+  | 'comparison'
+  | 'trafficLights'
+  | 'drawerHeight'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */
@@ -16,11 +22,13 @@ export interface TabHost {
   /** Focus mode: the preview alone, without the chat (WindowState.focusMode). */
   readonly focusMode: boolean
   /**
-   * The chrome's shortcuts sheet is over the window, open or still fading out, where the tab's
-   * views would hide it.
+   * A sheet of the chrome's (the shortcuts, a change's before and after) is over the window,
+   * open or still fading out, where the tab's views would hide it.
    */
   readonly sheetShown: boolean
   setFocusMode(on: boolean): void
+  /** Shows a change's before and after images over the window (WindowState.comparison). */
+  openComparison(view: Omit<ComparisonView, 'id'>): void
   /** Shows the tab with this id, as clicking it in the strip does. */
   selectTab(id: string): void
   /** The tab whose views are in the window; only it lays out and talks to the chrome. */

@@ -13,7 +13,14 @@ import {
 } from '../shared/layout'
 import { IS_MAC } from '../shared/platform'
 import { type Place, placeIndex } from '../shared/shortcuts'
-import type { RecentBoard, RecentProject, Rect, TabInfo, WindowState } from '../shared/types'
+import type {
+  ComparisonView,
+  RecentBoard,
+  RecentProject,
+  Rect,
+  TabInfo,
+  WindowState,
+} from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
 import { windowChrome } from './os'
 import { getPrefs, setPrefs } from './prefs'
@@ -35,8 +42,9 @@ const windows = new Set<ProjectWindow>()
 let lastFocused: ProjectWindow | null = null
 
 /**
- * How long the shortcuts sheet takes to fade out (lib/dialog.tsx closes in --motion-pop, with
- * or without reduced motion, in styles.css). The tab's views wait it out.
+ * How long a sheet over the window (the shortcuts, a change's before and after) takes to fade
+ * out (lib/dialog.tsx closes in --motion-pop, with or without reduced motion, in styles.css).
+ * The tab's views wait it out.
  */
 const SHEET_EXIT_MS = 160
 
@@ -106,7 +114,10 @@ export class ProjectWindow implements TabHost {
   private focus = false
   /** The Keyboard Shortcuts sheet is open (WindowState.shortcutsOpen). */
   private sheet = false
-  /** The sheet has closed and is still fading out, with the tab's views kept hidden till then. */
+  /** A change's before and after are open over the window (WindowState.comparison). */
+  private comparison: ComparisonView | null = null
+  private comparisons = 0
+  /** A sheet has closed and is still fading out, with the tab's views kept hidden till then. */
   private sheetLeaving: NodeJS.Timeout | null = null
   /** Tabs closed in this window, for File → Reopen Closed Tab */
   private closed = new ClosedTabs()
@@ -208,7 +219,7 @@ export class ProjectWindow implements TabHost {
   }
 
   get sheetShown() {
-    return this.sheet || this.sheetLeaving !== null
+    return this.sheet || this.comparison !== null || this.sheetLeaving !== null
   }
 
   isActive(tab: ProjectTab) {
@@ -223,6 +234,7 @@ export class ProjectWindow implements TabHost {
       activeTab: this.active.id,
       focusMode: this.focus,
       shortcutsOpen: this.sheet,
+      comparison: this.comparison,
       trafficLights: IS_MAC && !this.win.isFullScreen(),
       drawerHeight: getPrefs().drawerHeight,
     }
@@ -271,8 +283,38 @@ export class ProjectWindow implements TabHost {
    */
   setShortcutsOpen(open: boolean) {
     if (open === this.sheet) return
-    hideWindowTooltip(this.win)
     this.sheet = open
+    // One sheet at a time: this one takes the other's place.
+    if (open) this.comparison = null
+    this.sheetChanged(open)
+  }
+
+  /**
+   * A change's before and after, from a turn in the chat, over the window: larger than the
+   * chat can show them, one at a time to flip between. Like the shortcuts sheet, it hides the
+   * tab's views and has the keyboard while it's open.
+   */
+  openComparison(view: Omit<ComparisonView, 'id'>) {
+    this.comparison = { ...view, id: ++this.comparisons }
+    this.sheet = false
+    // A chat popped out into its own window opened it: this window shows it.
+    if (!this.win.isFocused()) focusWindow(this.win)
+    this.sheetChanged(true)
+  }
+
+  /** Closes the before and after; the keyboard goes back to the chat, unless `refocus` is false. */
+  closeComparison(refocus = true) {
+    if (!this.comparison) return
+    this.comparison = null
+    this.sheetChanged(false, refocus ? () => this.active.returnToChat() : undefined)
+  }
+
+  /**
+   * A sheet opened or closed over the window. While one shows, the tab's views are hidden;
+   * they come back once it has faded out, rather than over it as it goes (then `closed`).
+   */
+  private sheetChanged(open: boolean, closed?: () => void) {
+    hideWindowTooltip(this.win)
     this.sendState()
     if (open) {
       // Opened again while it fades out: the views are still hidden.
@@ -282,10 +324,12 @@ export class ProjectWindow implements TabHost {
       this.win.webContents.focus()
       return
     }
-    // The views come back once the sheet has faded out, rather than over it as it goes.
+    if (this.sheetLeaving) clearTimeout(this.sheetLeaving)
     this.sheetLeaving = setTimeout(() => {
       this.sheetLeaving = null
-      if (!this.disposed) this.active.layout()
+      if (this.disposed) return
+      this.active.layout()
+      closed?.()
     }, SHEET_EXIT_MS)
   }
 
@@ -403,6 +447,8 @@ export class ProjectWindow implements TabHost {
     if (!this.list.includes(tab)) return
     if (tab !== this.active) {
       hideWindowTooltip(this.win)
+      // The before and after are the leaving tab's chat's.
+      this.closeComparison(false)
       const previous = this.active
       this.active = tab
       previous.deactivate()

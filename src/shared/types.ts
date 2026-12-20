@@ -741,6 +741,8 @@ export interface WindowState {
   focusMode: boolean
   /** Help → Keyboard Shortcuts is open over the window */
   shortcutsOpen: boolean
+  /** A change's before and after images, open over the window to compare; null otherwise */
+  comparison: ComparisonView | null
   /** The window's traffic lights show: macOS, and not in full screen */
   trafficLights: boolean
   /** The drawer's terminal area as tall as the user left it (prefs); the window clamps it to fit */
@@ -1480,6 +1482,25 @@ export interface PreviewFrame {
   width: number
   height: number
   before: Rect
+}
+
+/** Which of a change's two images (`Turn.preview`) */
+export type ComparisonSide = 'before' | 'after'
+
+/**
+ * A turn's before and after images (`Turn.preview`), open over the window, larger than the
+ * chat shows them, to flip between (WindowState.comparison).
+ */
+export interface ComparisonView {
+  /** New with each opening, so the viewer starts over from `show` */
+  id: number
+  /** The image shown first: the one that was clicked */
+  show: ComparisonSide
+  before: string | null
+  after: string
+  size: { width: number; height: number } | null
+  frame: PreviewFrame | null
+  fill: string | null
 }
 
 export interface Turn {

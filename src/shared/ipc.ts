@@ -18,6 +18,7 @@ import type {
   ChatSnapshot,
   ChatSummary,
   CliActionResult,
+  ComparisonSide,
   CustomAgentEntry,
   DrawerTab,
   GuideStrips,
@@ -184,6 +185,8 @@ export const Send = {
   displayFrame: 'motion:frame',
   setFocusMode: 'layout:focus-mode',
   setShortcutsOpen: 'layout:shortcuts',
+  openComparison: 'chat:open-comparison',
+  closeComparison: 'layout:close-comparison',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
   setDrawerHeight: 'drawer:height',
@@ -703,6 +706,13 @@ export interface GuiApi {
   setFocusMode(on: boolean): void
   /** Shows or closes the Keyboard Shortcuts sheet (`WindowState.shortcutsOpen`) */
   setShortcutsOpen(open: boolean): void
+  /**
+   * From the chat: a turn's before and after images, over the window, larger, starting with
+   * the one clicked (`WindowState.comparison`)
+   */
+  openComparison(turnId: string, show: ComparisonSide): void
+  /** From the chrome: closes the before and after (`WindowState.comparison`) */
+  closeComparison(): void
   /** Shows or hides the chat panel, as the toolbar's button does */
   toggleChat(): void
 

@@ -100,13 +100,17 @@ export function Canvas({ state }: { state: WindowState }) {
   if (state.board)
     return (
       <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
-        {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-          <ViewportEdge
-            frame={preview.frame}
-            agentActive={preview.agent !== null}
-            agentViewport={preview.agentViewport}
-          />
-        )}
+        {preview.frame &&
+          preview.visible &&
+          !state.shortcutsOpen &&
+          !state.comparison &&
+          !morphing && (
+            <ViewportEdge
+              frame={preview.frame}
+              agentActive={preview.agent !== null}
+              agentViewport={preview.agentViewport}
+            />
+          )}
         {state.board.open ? (
           preview.error && (
             <div className="absolute inset-0 flex items-center justify-center p-8">
@@ -129,13 +133,17 @@ export function Canvas({ state }: { state: WindowState }) {
   return (
     <main ref={ref} className="relative min-h-0 flex-1 bg-canvas">
       {/* Main hides the preview under the shortcuts sheet, and so its frame goes too. */}
-      {preview.frame && preview.visible && !state.shortcutsOpen && !morphing && (
-        <ViewportEdge
-          frame={preview.frame}
-          agentActive={preview.agent !== null}
-          agentViewport={preview.agentViewport}
-        />
-      )}
+      {preview.frame &&
+        preview.visible &&
+        !state.shortcutsOpen &&
+        !state.comparison &&
+        !morphing && (
+          <ViewportEdge
+            frame={preview.frame}
+            agentActive={preview.agent !== null}
+            agentViewport={preview.agentViewport}
+          />
+        )}
       {preview.still && !preview.visible && <Still src={preview.still} frame={preview.frame} />}
       {/* The column sits in the middle while it fits (its text still starts at the left);
           scrolls from the top in a short window. */}

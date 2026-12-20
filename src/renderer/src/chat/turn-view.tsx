@@ -12,7 +12,6 @@ import {
   isRegion,
   type PermissionChoice,
   type Picked,
-  type PreviewFrame,
   type TextEdit,
   type Turn,
   type TurnItem,
@@ -52,6 +51,7 @@ import {
   X,
 } from '../lib/icons'
 import { PathText } from '../lib/path-text'
+import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
 import { Card, GroupLabel, Thumbnail } from '../lib/surface'
 import { duration } from '../lib/time'
@@ -1534,17 +1534,17 @@ function Working({ since }: { since: number }) {
  * The picked element before the turn and after hot reload, in frames of the same size.
  * Both images frame the same area, so they line up as they are; when the element changed
  * size, the before image sits where it was inside the after image's larger area (`frame`).
+ * Either opens both over the window, larger, to flip between (the chrome's ComparisonSheet).
  */
 function Comparison({ turn }: { turn: Turn }) {
-  const [large, setLarge] = useTurnPresentation('comparison:large', false)
   /** The after image's width over its height, when there's no frame to say it. */
   const [loadedRatio, setLoadedRatio] = useTurnPresentation<number | null>('comparison:ratio', null)
   const preview = turn.preview
   // Without an after image there's nothing to compare yet (or the change wasn't on screen).
   if (!preview?.after) return null
   const shots = [
-    { label: 'Before', src: preview.before },
-    { label: 'After', src: preview.after },
+    { side: 'before', label: 'Before', src: preview.before },
+    { side: 'after', label: 'After', src: preview.after },
   ] as const
   // Frames take the shot's shape, up to a cap, so a tall element isn't shrunk into a strip.
   const shape = preview.frame ?? preview.size
@@ -1553,19 +1553,18 @@ function Comparison({ turn }: { turn: Turn }) {
   // height (or width) instead, from its start, so its first words read.
   const strip = !ratio ? null : ratio > 4 ? 'wide' : ratio < 1 / 4 ? 'tall' : null
   return (
-    <div
-      className={cn('grid gap-2', large ? 'grid-cols-1' : 'grid-cols-2', turn.reverted && UNDONE)}
-    >
+    <div className={cn('grid grid-cols-2 gap-2', turn.reverted && UNDONE)}>
       {shots.map(
         (shot) =>
           shot.src && (
-            <figure key={shot.label} className="flex min-w-0 flex-col gap-1">
+            <figure key={shot.side} className="flex min-w-0 flex-col gap-1">
               <GroupLabel as="figcaption">{shot.label}</GroupLabel>
               <button
                 type="button"
-                aria-expanded={large}
-                title={large ? 'Show smaller' : 'Show larger'}
-                onClick={() => setLarge(!large)}
+                aria-haspopup="dialog"
+                aria-label={`View ${shot.label} larger`}
+                title="View larger"
+                onClick={() => gui.openComparison(turn.id, shot.side)}
                 // The page's own color (from the image), so a frame reads as a window onto it.
                 style={{
                   backgroundColor: preview.fill ?? undefined,
@@ -1573,85 +1572,24 @@ function Comparison({ turn }: { turn: Turn }) {
                 }}
                 // A window onto the page, so no hover fill over it: the border strengthens.
                 className={cn(
-                  'flex min-h-12 w-full items-center justify-center overflow-hidden rounded-md border border-line bg-canvas transition-[border-color,opacity] hover:border-line-strong',
+                  'flex max-h-64 min-h-12 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-md border border-line bg-canvas transition-[border-color,opacity] hover:border-line-strong',
                   PRESS,
-                  !ratio && (large ? 'h-48' : 'h-24'),
-                  large ? 'max-h-128' : 'max-h-64',
+                  !ratio && 'h-24',
                 )}
               >
-                <Shot
+                <PreviewShot
                   src={shot.src}
                   label={shot.label}
                   frame={preview.frame ?? null}
-                  before={shot.label === 'Before'}
+                  before={shot.side === 'before'}
                   strip={strip}
-                  onRatio={shot.label === 'After' ? setLoadedRatio : undefined}
+                  onRatio={shot.side === 'after' ? setLoadedRatio : undefined}
                 />
               </button>
             </figure>
           ),
       )}
     </div>
-  )
-}
-
-function Shot({
-  src,
-  label,
-  frame,
-  before,
-  strip,
-  onRatio,
-}: {
-  src: string
-  label: string
-  frame: PreviewFrame | null
-  before: boolean
-  /** A long strip, cropped to fill rather than shrunk to fit (see Comparison) */
-  strip: 'wide' | 'tall' | null
-  /** Reports the image's width over its height once it loads */
-  onRatio?: (ratio: number) => void
-}) {
-  if (!frame) {
-    return (
-      <img
-        src={src}
-        alt={label}
-        onLoad={(event) => {
-          const { naturalWidth, naturalHeight } = event.currentTarget
-          if (naturalHeight > 0) onRatio?.(naturalWidth / naturalHeight)
-        }}
-        className={cn(
-          'size-full',
-          strip === 'wide'
-            ? 'object-cover object-left'
-            : strip === 'tall'
-              ? 'object-cover object-top'
-              : 'object-contain',
-        )}
-      />
-    )
-  }
-  const area = before ? frame.before : { x: 0, y: 0, width: frame.width, height: frame.height }
-  return (
-    <svg
-      viewBox={`0 0 ${frame.width} ${frame.height}`}
-      role="img"
-      aria-label={label}
-      className="size-full"
-      preserveAspectRatio={
-        strip === 'wide' ? 'xMinYMid slice' : strip === 'tall' ? 'xMidYMin slice' : undefined
-      }
-    >
-      <image
-        href={src}
-        x={area.x}
-        y={area.y}
-        width={area.width}
-        height={area.height}
-        preserveAspectRatio="none"
-      />
-    </svg>
   )
 }
 

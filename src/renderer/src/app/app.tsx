@@ -8,6 +8,7 @@ import { useWindowTooltips } from '../lib/tooltips'
 import { Button } from '../lib/ui'
 import { useWindowState } from '../lib/use-window-state'
 import { Canvas, DeveloperToolsBanner, EnvBanner } from './canvas'
+import { ComparisonSheet } from './comparison-sheet'
 import { Drawer } from './drawer'
 import { PreviewFind } from './find-bar'
 import { useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
@@ -129,6 +130,7 @@ export function App() {
             <Drawer state={state} />
           </Fragment>
           <ShortcutsSheet open={sheet} />
+          <ComparisonSheet view={state.comparison} />
           {/* The bars run under the chat sidebar to slide with it, and they drag the window.
               macOS takes this page's drag areas as the window's, over the sidebar's own view,
               so its buttons would drag instead of click. This keeps that strip out of them.

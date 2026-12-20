@@ -167,6 +167,8 @@ const api: GuiApi = {
   onSidebarSlide: (cb) => subscribe(Events.sidebarSlide, cb),
   setFocusMode: send(Send.setFocusMode),
   setShortcutsOpen: send(Send.setShortcutsOpen),
+  openComparison: send(Send.openComparison),
+  closeComparison: send(Send.closeComparison),
   toggleChat: send(Send.toggleChat),
   setDrawerOpen: send(Send.setDrawerOpen),
   setDrawerHeight: send(Send.setDrawerHeight),

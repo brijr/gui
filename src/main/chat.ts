@@ -1576,6 +1576,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return record?.turn.id ?? null
   }
 
+  /** A turn's before and after images, if it has them. */
+  previewOf(turnId: string) {
+    return this.records.find((r) => r.turn.id === turnId)?.turn.preview ?? null
+  }
+
   /** Adds the after-hot-reload image of the picked element to a finished turn. */
   setPreviewAfter(turnId: string, after: string | null, frame: PreviewFrame | null = null) {
     const record = this.records.find((r) => r.turn.id === turnId)
