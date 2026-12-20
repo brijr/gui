@@ -504,18 +504,24 @@ test('a Linux download is the stable copy once there is one', async () => {
   expect(await counted()).toEqual([{ file: 'Gui-arm64.deb' }])
 })
 
-test('/download/ serves only the Linux and Windows downloads; anything else there is the site', async () => {
+test('/download/ serves only the listed downloads; anything else there is the site', async () => {
   files['Gui-0.1.0-alpha.15-x86_64.AppImage'] = 'versioned'
   files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-  for (const path of [
-    '/download/linux',
-    '/download/Gui-0.1.0-alpha.15-x86_64.AppImage',
-    '/download/Gui-arm64.dmg',
-  ]) {
+  files['Gui-alpha-x64.dmg'] = 'alpha x64 dmg'
+  for (const path of ['/download/linux', '/download/Gui-0.1.0-alpha.15-x86_64.AppImage']) {
     expect(await (await get(path)).text()).toBe('site')
   }
+  // The Mac DMGs are served directly, like the Linux and Windows builds.
+  const arm = await get('/download/Gui-arm64.dmg')
+  expect(arm.status).toBe(200)
+  expect(arm.headers.get('content-disposition')).toBe('attachment; filename="Gui-arm64.dmg"')
+  expect(await arm.text()).toBe('alpha dmg')
+  const x64 = await get('/download/Gui-x64.dmg')
+  expect(x64.status).toBe(200)
+  expect(x64.headers.get('content-disposition')).toBe('attachment; filename="Gui-x64.dmg"')
+  expect(await x64.text()).toBe('alpha x64 dmg')
   expect((await get('/download/Gui-amd64.deb')).status).toBe(404)
-  expect(await counted()).toEqual([])
+  expect(await counted()).toEqual([{ file: 'Gui-alpha-arm64.dmg' }, { file: 'Gui-alpha-x64.dmg' }])
 })
 
 test('/install.sh is the script as plain text, never kept long, and not a download', async () => {

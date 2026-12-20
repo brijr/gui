@@ -18,16 +18,22 @@
 
 /**
  * What /download serves: the newest stable release's DMG. Until a stable release has uploaded
- * it, the newest alpha's, Gui-alpha-arm64.dmg (`newest`).
+ * it, the newest alpha's, Gui-alpha-arm64.dmg (`newest`). The arm64 DMG is the default: browsers
+ * report "Intel Mac OS X" even on Apple silicon, so the worker can't tell a Mac's processor from
+ * the user agent. An Intel Mac downloads Gui-x64.dmg at /download/Gui-x64.dmg (`newest` serves
+ * the alpha copy, Gui-alpha-x64.dmg, until there is a stable release); the site's download page
+ * links it.
  */
 const DOWNLOAD = 'Gui-arm64.dmg'
 const WINDOWS_DOWNLOAD = 'Gui-x64-setup.exe'
-/** The Linux and Windows builds served directly at /download/<name>, chosen the same way. */
+/** The Linux, Windows and Mac builds served directly at /download/<name>, chosen the same way. */
 const DIRECT_DOWNLOADS = new Set([
   'Gui-x86_64.AppImage',
   'Gui-arm64.AppImage',
   'Gui-amd64.deb',
   'Gui-arm64.deb',
+  'Gui-arm64.dmg',
+  'Gui-x64.dmg',
   WINDOWS_DOWNLOAD,
 ])
 
