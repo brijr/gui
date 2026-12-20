@@ -3,6 +3,7 @@ import { createWriteStream } from 'node:fs'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { ReadableStream } from 'node:stream/web'
+import { isLocalName, isPrivateIp } from './public-address'
 
 const DOWNLOAD_STALL_MS = 60_000
 
@@ -17,6 +18,22 @@ export class NoConnection extends Error {}
 
 /** Whether an address may be asked: the one given (`from` is null), or one `from` redirects to */
 export type MayFetch = (url: URL, from: URL | null) => boolean
+
+/**
+ * Where a download may be redirected to. The address given is the caller's choice — a pinned
+ * vendor URL, or a local test registry on a dev build — but a redirect is the server's choice,
+ * so it must be public https: never a downgrade, credentials, an odd port, or this machine or
+ * the local network. A public name that resolves to a private address still passes; the
+ * caller's hash pin is what refuses that body.
+ */
+export const mayFetchPublicHttps: MayFetch = (url, from) =>
+  from === null ||
+  (url.protocol === 'https:' &&
+    !url.port &&
+    !url.username &&
+    !url.password &&
+    !isLocalName(url.hostname) &&
+    !isPrivateIp(url.hostname))
 
 /** Downloads under way */
 let downloads = 0
@@ -50,7 +67,7 @@ async function downloadFile(
     onProgress,
     signal,
     maxBytes = Number.POSITIVE_INFINITY,
-    mayFetch = () => true,
+    mayFetch = mayFetchPublicHttps,
   }: {
     what: string
     algorithm: 'sha256' | 'sha512'
