@@ -266,6 +266,40 @@ const CONTAINER = `function (x, y, width, height) {
 const ORIGINATING_ELEMENT = 'function () { return this.element ?? this.parentElement ?? null }'
 
 /**
+ * What the element paints where the pointer is, for `paintsNothing`: the computed styles
+ * `names` (PAINT_STYLES), whether it or an element around it has opacity: 0, what it is, and
+ * whether (x, y) in the viewport is over its own text. Text in a frame inside the page counts
+ * as under the pointer, as its rects aren't the page's. Untrusted: it only chooses between the
+ * two nodes the protocol's hit tests found.
+ */
+const PAINT_FACTS = `function (x, y, names) {
+  if (!(this instanceof Element)) return null
+  const computed = getComputedStyle(this)
+  const style = {}
+  for (const name of names) style[name] = computed.getPropertyValue(name)
+  let overText = false
+  let seen = 0
+  for (const child of this.childNodes) {
+    if (overText) break
+    if (++seen > 500) { overText = true; break }
+    if (child.nodeType !== Node.TEXT_NODE || !child.data.trim()) continue
+    if (window !== window.top) { overText = true; break }
+    const range = document.createRange()
+    range.selectNodeContents(child)
+    for (const rect of range.getClientRects()) {
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) overText = true
+    }
+  }
+  return {
+    style,
+    invisible: !this.checkVisibility({ opacityProperty: true }),
+    tag: this.localName,
+    svg: this instanceof SVGElement,
+    overText,
+  }
+}`
+
+/**
  * The words a person can see in the element, each text's run of them, for Voice mode's
  * hints: never a form field's value (nor anything in a password field, which is one), nor
  * what's hidden. Untrusted: main keeps short runs of plain text (shared/voice.ts `hintWords`).
@@ -364,6 +398,89 @@ export function transitionTime(durations = '', delays = '') {
 
 /** Splits a computed list on its commas, not those inside a function (cubic-bezier(…)). */
 const listItems = (value = '') => value.split(/,(?![^(]*\))/).map((item) => item.trim())
+
+const SIDES = ['top', 'right', 'bottom', 'left']
+/** The computed styles that say whether an element paints anything (`paintsNothing`). */
+const PAINT_STYLES = [
+  'pointer-events',
+  'background-color',
+  'background-image',
+  ...SIDES.flatMap((side) => ['style', 'width', 'color'].map((part) => `border-${side}-${part}`)),
+  'outline-style',
+  'outline-width',
+  'outline-color',
+  'box-shadow',
+  'backdrop-filter',
+]
+/** Elements that draw their own content over all of their box: an image, a field, a canvas. */
+const REPLACED = new Set([
+  'img',
+  'video',
+  'audio',
+  'canvas',
+  'iframe',
+  'embed',
+  'object',
+  'input',
+  'textarea',
+  'select',
+  'progress',
+  'meter',
+])
+
+/**
+ * Whether an element a hit test found with `pointer-events: none` paints nothing where the
+ * pointer is (`facts` from PAINT_FACTS): an empty layer, such as a toast library's
+ * full-viewport container, or one nobody can see, at opacity: 0 or inside something that is.
+ * A pick passes through such a layer to what a click there reaches. Anything it draws there
+ * keeps the pick on it, as on a disabled button: its own text, an image, icon or field, a
+ * background, border, outline, shadow or backdrop filter. Page data: anything unexpected
+ * counts as drawn.
+ */
+export function paintsNothing(facts: unknown): boolean {
+  if (!facts || typeof facts !== 'object') return false
+  const { style, invisible, tag, svg, overText } = facts as Record<string, unknown>
+  if (!style || typeof style !== 'object') return false
+  const styles = style as Record<string, unknown>
+  if (!PAINT_STYLES.every((name) => typeof styles[name] === 'string')) return false
+  if (typeof invisible !== 'boolean' || typeof svg !== 'boolean' || typeof overText !== 'boolean')
+    return false
+  if (typeof tag !== 'string') return false
+  const value = (name: string) => (styles[name] as string).trim().toLowerCase()
+  if (value('pointer-events') !== 'none') return false
+  if (invisible) return true
+  if (svg || overText || REPLACED.has(tag)) return false
+  if (!clear(value('background-color')) || value('background-image') !== 'none') return false
+  const drawn = (prefix: string) =>
+    !['none', 'hidden'].includes(value(`${prefix}-style`)) &&
+    Number.parseFloat(value(`${prefix}-width`)) > 0 &&
+    !clear(value(`${prefix}-color`))
+  if (SIDES.some((side) => drawn(`border-${side}`)) || drawn('outline')) return false
+  const shadow = value('box-shadow')
+  if (shadow !== 'none' && listItems(shadow).some(shadowShows)) return false
+  return value('backdrop-filter') === 'none'
+}
+
+/** Whether a computed color is fully transparent: `rgba(0, 0, 0, 0)`, `oklch(… / 0)`. */
+function clear(color: string) {
+  if (color === 'transparent') return true
+  const args = /^[a-z-]+\((.*)\)$/.exec(color)?.[1]
+  if (args === undefined) return false
+  // The alpha follows a slash, or is the fourth of rgba(r, g, b, a)'s commas.
+  const slash = args.lastIndexOf('/')
+  const commas = args.split(',')
+  const alpha = slash >= 0 ? args.slice(slash + 1) : commas.length === 4 ? commas[3] : null
+  return alpha !== null && Number.parseFloat(alpha) === 0
+}
+
+/** Whether one shadow of a computed `box-shadow` ("rgba(0, 0, 0, 0.1) 0px 1px 3px 0px") shows. */
+function shadowShows(shadow: string) {
+  const color = /[a-z-]+\([^)]*\)|transparent/.exec(shadow)?.[0] ?? ''
+  if (clear(color)) return false
+  // With no offset, blur or spread there's none of it to see, inset or not.
+  const lengths = shadow.replace(color, ' ').match(/-?\d*\.?\d+/g) ?? []
+  return lengths.length === 0 || lengths.some((length) => Number(length) !== 0)
+}
 
 /**
  * The shorthands STYLE_KEYS reads that the protocol only gives as longhands: `outline` (when
@@ -667,8 +784,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   /**
-   * backendNodeId of the element at `point` (CSS pixels in the viewport), as a click there
-   * would reach it; null over nothing. Holds no node ids, so it runs unlocked.
+   * backendNodeId of the element at `point` (CSS pixels in the viewport); null over nothing.
+   * It's what's drawn on top there, even with pointer-events: none (a disabled button, the
+   * icon in a button), unless that paints nothing there (`paintsNothing`: a toast library's
+   * empty full-viewport layer, a menu faded out); then it's what a click there reaches. Holds
+   * no node ids, so it runs unlocked.
    */
   async nodeAt(point: Point): Promise<number | null> {
     await this.ready()
@@ -682,21 +802,43 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         viewportPointFrom(point),
         pagePoint(scroll.pageX, scroll.pageY),
       )
-      const { backendNodeId } = await this.cmd<{ backendNodeId?: number }>(
-        'DOM.getNodeForLocation',
-        {
+      const hit = (ignorePointerEventsNone: boolean) =>
+        this.cmd<{ backendNodeId?: number }>('DOM.getNodeForLocation', {
           x: Math.round(onPage.x),
           y: Math.round(onPage.y),
           includeUserAgentShadowDOM: false,
-          // As a click reaches it: a pointer-events: none layer (a toast library's
-          // full-viewport container) is passed through, not picked.
-          ignorePointerEventsNone: false,
-        },
-      )
-      return backendNodeId === undefined ? null : await this.originatingElement(backendNodeId)
+          ignorePointerEventsNone,
+        }).then(
+          ({ backendNodeId }) => backendNodeId ?? null,
+          () => null,
+        )
+      // Sent together, the two take one round trip. They differ only when what's on top has
+      // pointer-events: none (or is inert), and only then is the page asked what it paints.
+      const [shown, clicked] = await Promise.all([hit(true), hit(false)])
+      if (shown === null) return null
+      if (clicked === null || clicked === shown) return await this.originatingElement(shown)
+      const [kept, empty] = await Promise.all([
+        this.originatingElement(shown),
+        this.paintsNothingAt(shown, point),
+      ])
+      // Generated content (`::after`) is still picked as its element, whatever it paints.
+      return kept === shown && empty ? await this.originatingElement(clicked) : kept
     } catch {
       return null
     }
+  }
+
+  /**
+   * Whether the element paints nothing at `point`, CSS pixels in the viewport
+   * (`paintsNothing`); false when the page won't say, which keeps the pick on it.
+   */
+  private async paintsNothingAt(backendNodeId: number, point: Point): Promise<boolean> {
+    const facts = await this.callOn(backendNodeId, PAINT_FACTS, [
+      point.x,
+      point.y,
+      PAINT_STYLES,
+    ]).catch(() => null)
+    return paintsNothing(facts)
   }
 
   /** The element's border box in the viewport; null when it has none (or is gone). */
@@ -986,8 +1128,15 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
   }
 
-  /** Calls page JavaScript on the element, by value; bounded like REACT_INFO, untrusted. */
-  private async callOn(backendNodeId: number, functionDeclaration: string): Promise<unknown> {
+  /**
+   * Calls page JavaScript on the element with `args`, by value; bounded like REACT_INFO,
+   * untrusted.
+   */
+  private async callOn(
+    backendNodeId: number,
+    functionDeclaration: string,
+    args: unknown[] = [],
+  ): Promise<unknown> {
     const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
       backendNodeId,
     })
@@ -998,6 +1147,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       }>('Runtime.callFunctionOn', {
         objectId: object.objectId,
         functionDeclaration,
+        arguments: args.map((value) => ({ value })),
         returnByValue: true,
       })
       return exceptionDetails ? null : result.value
