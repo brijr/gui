@@ -78,6 +78,13 @@ export type Outlined =
   | { id: string; kind: 'region'; area: Rect; fixed?: boolean; note?: string }
 
 /**
+ * An outlined pick with its badge's number: its place in the whole selection, as the message
+ * box numbers its marker, even when a pick before it has nothing to outline here (its element
+ * gone after a reload, an area picked on the phone).
+ */
+export type NumberedOutline = Outlined & { number: number }
+
+/**
  * Picking in the preview. A transparent view of Gui's own lies over the page while the user
  * picks and draws there (src/renderer/src/pick): the element under the pointer, what's been
  * picked, and a dragged-out area. Its pointer and wheel come here; the elements come from the
@@ -88,7 +95,7 @@ export class Picker {
   readonly view: WebContentsView
   private active = false
   private pointer: Point | null = null
-  private outlined: Outlined[] = []
+  private outlined: NumberedOutline[] = []
   /** Last measured view rects for active picks, so resolved picks can flash in place after removal. */
   private lastMeasuredPicked: PickOverlayState['picked'] = []
   /** Recently measured picks kept briefly so post-wait `gui_resolve_picks` can still flash in place. */
@@ -595,7 +602,7 @@ export class Picker {
   }
 
   /** What's picked so far, outlined while picking. */
-  setOutlined(outlined: Outlined[]) {
+  setOutlined(outlined: NumberedOutline[]) {
     this.outlined = outlined
     if (this.notePrompt && !outlined.some((each) => each.id === this.notePrompt?.id)) {
       this.notePrompt = null
@@ -886,6 +893,7 @@ export class Picker {
         {
           id: picked.id,
           kind: picked.kind,
+          number: picked.number,
           rect: this.toView(box),
           ...(picked.note ? { note: picked.note } : {}),
         },

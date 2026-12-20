@@ -1075,7 +1075,8 @@ export interface PickOverlayState {
     component: string | null
     size: string
   } | null
-  picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
+  /** `number`: its badge, its place in the whole selection (as the message box numbers it) */
+  picked: { id: string; rect: Rect; kind: 'element' | 'region'; number: number; note?: string }[]
   /** Picks just resolved or delivered by an agent: shown briefly with a green check before fading */
   resolved?: { id: string; rect: Rect; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */

@@ -168,7 +168,7 @@ import type { RemoteOpenSpec } from './outside-open'
 import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
-import { type Outlined, Picker } from './picker'
+import { type NumberedOutline, type Outlined, Picker } from './picker'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
@@ -4916,19 +4916,31 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What the overlay outlines while the user picks: the selection, and a pick being read. */
   private syncOutlined() {
-    const outlined = this.currentSelection().flatMap((picked): Outlined[] => {
+    const selection = this.currentSelection()
+    // Each keeps its number in the whole selection, so one with nothing to outline (its node
+    // gone after a reload) doesn't shift the badges after it off their markers.
+    const outlined = selection.flatMap((picked, i): NumberedOutline[] => {
       const note = normalizePickNote(picked.note)
+      const number = i + 1
       if (isRegion(picked)) {
         return picked.crop && !picked.phone
-          ? [{ id: picked.id, kind: 'region', area: picked.crop.area, ...(note ? { note } : {}) }]
+          ? [
+              {
+                id: picked.id,
+                kind: 'region',
+                number,
+                area: picked.crop.area,
+                ...(note ? { note } : {}),
+              },
+            ]
           : []
       }
       const node = this.pickedNodes.get(picked.id)
       return node === undefined
         ? []
-        : [{ id: picked.id, kind: 'element', node, ...(note ? { note } : {}) }]
+        : [{ id: picked.id, kind: 'element', number, node, ...(note ? { note } : {}) }]
     })
-    if (this.pendingPick) outlined.push(this.pendingPick)
+    if (this.pendingPick) outlined.push({ ...this.pendingPick, number: selection.length + 1 })
     this.picker.setAutoNote(this.state.remote !== null)
     this.picker.setComments(this.state.remote === null && this.resources.chat !== null)
     this.picker.setOutlined(outlined)

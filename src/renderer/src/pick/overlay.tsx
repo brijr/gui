@@ -427,11 +427,11 @@ export function PickOverlay() {
         <ResolvedOutline key={item.id} id={item.id} rect={item.rect} note={item.note} />
       ))}
       {hovered && <Outline rect={hovered.rect} kind="hover" />}
-      {state.picked.map((picked, i) => (
+      {state.picked.map((picked) => (
         <PickedOutline
           key={picked.id}
           rect={picked.rect}
-          number={i + 1}
+          number={picked.number}
           note={picked.note}
           editing={picked.id === editingId}
           onEditNote={picked.id === 'pending' ? undefined : () => openNote(picked.id)}
@@ -453,7 +453,7 @@ export function PickOverlay() {
       {editingPick && (
         <PickNoteField
           key={editingPick.id}
-          number={editingIndex + 1}
+          number={editingPick.number}
           rect={editingPick.rect}
           room={view}
           value={draft}
