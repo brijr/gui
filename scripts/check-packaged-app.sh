@@ -5,7 +5,8 @@
 # nothing from the repo beyond out/, node_modules/ and package.json. scripts/release.sh runs it on the
 # built app before it uploads anything, and .github/workflows/release-linux.yml on each Linux build.
 #
-#   sh scripts/check-packaged-app.sh release/mac-arm64/Gui.app
+#   sh scripts/check-packaged-app.sh release/mac/Gui.app           (the Mac it was built on)
+#   sh scripts/check-packaged-app.sh release/mac-arm64/Gui.app     (the other arch)
 #   sh scripts/check-packaged-app.sh release/linux-unpacked      (linux-arm64-unpacked on arm64)
 #
 # Each module is imported with the system's node, never the app's own binary, from a copy of

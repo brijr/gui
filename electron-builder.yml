@@ -35,16 +35,17 @@ files:
   - "!**/node_modules/**/*.{d.ts,d.mts,d.cts,md,markdown}"
   # TypeScript sources some packages ship next to their JS (zod's src/ alone is ~4 MB).
   - "!**/node_modules/**/*.{ts,mts,cts,tsx}"
-  # node-pty: only its JS and one native build are used at runtime: the darwin-arm64 prebuild
-  # on macOS, on Linux the build/Release that `bun install` compiles (it has no prebuild), and
-  # the win32-x64 prebuild on Windows. mac and linux drop that one below, win the darwin ones;
+  # node-pty: only its JS and the native build for this Mac are used at runtime: the
+  # darwin-arm64 and darwin-x64 prebuilds on macOS (Gui builds both), on Linux the
+  # build/Release that `bun install` compiles (it has no prebuild), and the win32-x64
+  # prebuild on Windows. mac and linux drop the Windows ones below, win the darwin ones;
   # exclusions there can only take files away from node_modules, never add them back.
   #
   # Each platform's `files` starts with package.json, already packaged, because electron-builder
   # adds "**/*" (the whole repo, src/ e2e/ www/…) to a platform `files` list of exclusions alone
   # (getMainFileMatchers in app-builder-lib/out/fileMatcher.js). windows.yml checks app.asar.
   - "!**/node_modules/node-pty/{src,deps,third_party,scripts,typings,binding.gyp}"
-  - "!**/node_modules/node-pty/prebuilds/{win32-arm64,darwin-x64}"
+  - "!**/node_modules/node-pty/prebuilds/win32-arm64{,/**}"
   # The Claude Code and Codex CLIs (~530 MB) aren't shipped: Gui uses the user's own
   # install, or downloads the exact version its adapters need (src/main/agent-binaries.ts).
   - "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**"
@@ -114,10 +115,16 @@ mac:
   icon: build/icon.icon
   artifactName: ${productName}-${version}-${arch}.${ext}
   target:
+    # Apple silicon and Intel, each with its own artifacts (Gui-<version>-arm64.* and
+    # Gui-<version>-x64.*) and its own unpacked app (release/mac-arm64 and release/mac-x64).
     - target: dmg
-      arch: arm64
+      arch:
+        - arm64
+        - x64
     - target: zip
-      arch: arm64
+      arch:
+        - arm64
+        - x64
   # Electron's own minimum, made explicit: macOS does not open Gui on an older version.
   minimumSystemVersion: "13.0"
   hardenedRuntime: true

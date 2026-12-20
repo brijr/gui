@@ -101,51 +101,73 @@ GUI_OFFICIAL_BUILD=1 bun run build
 # electron-builder signs and notarizes the app; it doesn't publish (that's below).
 bunx --bun electron-builder --mac --publish never
 
-app=release/mac-arm64/Gui.app
-dmg="release/Gui-$version-arm64.dmg"
-zip="release/Gui-$version-arm64.zip"
-for file in "$app" "$dmg" "$zip" "$zip.blockmap" "release/$channel-mac.yml"; do
-  [ -e "$file" ] || fail "The build didn't produce $file"
+# Each Mac Gui ships for, with its own app, DMG, zip and signed checks. The update feed
+# (release/$channel-mac.yml below) is one file with an entry per architecture, and an
+# installed copy picks its own by name (electron-updater matches the arch in the url).
+# The Mac this runs on gets no suffix on its app dir (release/mac/); the other arch gets
+# release/mac-<arch>/ (electron-builder's getArchSuffix), whichever machine the release
+# is built on.
+native_arch=$(uname -m)
+[ "$native_arch" = "x86_64" ] && native_arch=x64
+for arch in arm64 x64; do
+  if [ "$arch" = "$native_arch" ]; then
+    app="release/mac/Gui.app"
+  else
+    app="release/mac-$arch/Gui.app"
+  fi
+  dmg="release/Gui-$version-$arch.dmg"
+  zip="release/Gui-$version-$arch.zip"
+  for file in "$app" "$dmg" "$zip" "$zip.blockmap"; do
+    [ -e "$file" ] || fail "The build didn't produce $file"
+  done
+  # A dependency that didn't reach the package breaks an agent, or the updater, on every Mac.
+  sh scripts/check-packaged-app.sh "$app" ||
+    fail "The packaged Gui.app can't load the modules above. Nothing is uploaded."
+
+  codesign --verify --deep --strict "$app" || fail "Gui.app's signature doesn't verify."
+  xcrun stapler validate "$app" >/dev/null || fail "Gui.app isn't notarized. Check the notarization credentials."
+  spctl --assess --type execute "$app" || fail "Gatekeeper rejects Gui.app."
+  # The iPhone preview's native code is built by someone else and signed again as ours. Under the
+  # hardened runtime the app loads it only if that signature took, and only this signed build
+  # can show it (src/main/device/iphone-process.ts). No window opens: the app runs as Node.
+  addon="$app/Contents/Resources/app.asar.unpacked/node_modules/@expo/serve-sim/dist/native/serve-sim-native.node"
+  [ -f "$addon" ] || fail "Gui.app has no $addon. Nothing is uploaded."
+  ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Gui" -e 'require(require("node:path").resolve(process.argv[1]))' "$addon" </dev/null \
+    || fail "The signed Gui.app can't load the iPhone preview's native code. Nothing is uploaded."
+
+  # The DMG is what people download, so Gatekeeper checks it too. The feed's DMG checksum goes
+  # stale once the ticket is stapled; updates only use the zip.
+  echo "Notarizing the $arch DMG…"
+  # shellcheck disable=SC2086
+  xcrun notarytool submit "$dmg" $notary --wait
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature "$dmg" || fail "Gatekeeper rejects the DMG."
 done
-# A dependency that didn't reach the package breaks an agent, or the updater, on every Mac.
-sh scripts/check-packaged-app.sh "$app" || fail "The packaged Gui.app can't load the modules above. Nothing is uploaded."
-
-codesign --verify --deep --strict "$app" || fail "Gui.app's signature doesn't verify."
-xcrun stapler validate "$app" >/dev/null || fail "Gui.app isn't notarized. Check the notarization credentials."
-spctl --assess --type execute "$app" || fail "Gatekeeper rejects Gui.app."
-# The iPhone preview's native code is built by someone else and signed again as ours. Under the
-# hardened runtime the app loads it only if that signature took, and only this signed build
-# can show it (src/main/device/iphone-process.ts). No window opens: the app runs as Node.
-addon="$app/Contents/Resources/app.asar.unpacked/node_modules/@expo/serve-sim/dist/native/serve-sim-native.node"
-[ -f "$addon" ] || fail "Gui.app has no $addon. Nothing is uploaded."
-ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Gui" -e 'require(require("node:path").resolve(process.argv[1]))' "$addon" </dev/null \
-  || fail "The signed Gui.app can't load the iPhone preview's native code. Nothing is uploaded."
-
-# The DMG is what people download, so Gatekeeper checks it too. The feed's DMG checksum goes
-# stale once the ticket is stapled; updates only use the zip.
-echo "Notarizing the DMG…"
-# shellcheck disable=SC2086
-xcrun notarytool submit "$dmg" $notary --wait
-xcrun stapler staple "$dmg"
-spctl --assess --type open --context context:primary-signature "$dmg" || fail "Gatekeeper rejects the DMG."
+# The update feed, one file with an entry per architecture (electron-builder writes it).
+[ -e "release/$channel-mac.yml" ] || fail "The build didn't produce release/$channel-mac.yml"
 
 put() {
   (cd www && bunx wrangler r2 object put "$bucket/$1" --file "../$2" --content-type "$3" --remote)
 }
-put "$(basename "$zip")" "$zip" application/zip
-# Installed copies fetch an update one byte range at a time (useMultipleRangeRequest in
-# electron-builder.yml) and take whatever comes back. Nothing points at the zip yet.
-ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$(basename "$zip")" || true)
-[ "$ranged" = 206 ] ||
-  fail "usegui.com/releases answers a Range request with $ranged, not 206, so an update would download the whole zip many times. Only the zip is uploaded. Fix and deploy www/worker.js, then run this again."
-put "$(basename "$zip").blockmap" "$zip.blockmap" application/octet-stream
-put "$(basename "$dmg")" "$dmg" application/x-apple-diskimage
-# usegui.com/download serves Gui-arm64.dmg, the newest stable release, and the alpha's copy
-# until there is one. A prerelease replaces only its own channel's copy.
-put "Gui-$channel-arm64.dmg" "$dmg" application/x-apple-diskimage
-if [ "$channel" = latest ]; then
-  put "Gui-arm64.dmg" "$dmg" application/x-apple-diskimage
-fi
+for arch in arm64 x64; do
+  zip="release/Gui-$version-$arch.zip"
+  dmg="release/Gui-$version-$arch.dmg"
+  put "$(basename "$zip")" "$zip" application/zip
+  # Installed copies fetch an update one byte range at a time (useMultipleRangeRequest in
+  # electron-builder.yml) and take whatever comes back. Nothing points at the zip yet.
+  ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$(basename "$zip")" || true)
+  [ "$ranged" = 206 ] ||
+    fail "usegui.com/releases answers a Range request with $ranged, not 206, so an update would download the whole zip many times. Only the zip is uploaded. Fix and deploy www/worker.js, then run this again."
+  put "$(basename "$zip").blockmap" "$zip.blockmap" application/octet-stream
+  put "$(basename "$dmg")" "$dmg" application/x-apple-diskimage
+  # usegui.com/download serves Gui-arm64.dmg and Gui-x64.dmg, each the newest stable release
+  # for its Mac, and the alpha's copy until there is one. A prerelease replaces only its own
+  # channel's copy.
+  put "Gui-$channel-$arch.dmg" "$dmg" application/x-apple-diskimage
+  if [ "$channel" = latest ]; then
+    put "Gui-$arch.dmg" "$dmg" application/x-apple-diskimage
+  fi
+done
 # Last, so installed copies only see the version once its files are there. An alpha build
 # writes one feed; a stable one also writes alpha-mac.yml and beta-mac.yml, which is how
 # copies installed from a prerelease reach it (generateUpdatesFilesForAllChannels).
@@ -168,9 +190,12 @@ gh release create "$tag" --verify-tag --title "Gui $version" --notes "$notes" $p
 # Homebrew (brew install --cask brijr/gui/gui) reads Casks/gui.rb in github.com/brijr/homebrew-gui.
 # The release is out by now, so a failure here only says how to finish by hand. The checksum is
 # the stapled DMG's, the file uploaded above; the feed's went stale when the ticket was stapled.
+# The cask is Apple-silicon only (depends_on arch: :arm64) and downloads Gui-<version>-arm64.dmg,
+# so its checksum is the arm64 DMG's, whichever Mac built the release ($dmg above ended on the x64
+# one, the loop's last arch).
 tap=brijr/homebrew-gui
 cask=Casks/gui.rb
-dmg_sha=$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)
+dmg_sha=$(shasum -a 256 "release/Gui-$version-arm64.dmg" | cut -d ' ' -f 1)
 by_hand="Set version \"$version\" and sha256 \"$dmg_sha\" in $cask at github.com/$tap by hand."
 update_cask() {
   gh api -H 'Accept: application/vnd.github.raw' "repos/$tap/contents/$cask" >release/gui.rb.old || return 1

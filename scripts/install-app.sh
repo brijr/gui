@@ -21,9 +21,16 @@ export CSC_IDENTITY_AUTO_DISCOVERY="${CSC_IDENTITY_AUTO_DISCOVERY:-false}"
 bun run build
 # Ignore electron-builder's Node shebang: its ESM dependencies must not use an older
 # Node from the user's shell (for example, a Conda environment).
-bunx --bun electron-builder --mac --dir
+# Build the Mac Gui runs on: x64 on Intel, arm64 on Apple silicon.
+case "$(uname -m)" in
+  x86_64) arch=x64 ;;
+  arm64) arch=arm64 ;;
+  *) echo "Unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
+bunx --bun electron-builder --mac --"$arch" --dir
 
-app=release/mac-arm64/Gui.app
+# The Mac's own arch goes to release/mac/ (no suffix; the other arch would be mac-<arch>).
+app=release/mac/Gui.app
 target=/Applications/Gui.app
 if [ ! -d "$app" ]; then
   echo "The build didn't produce $app" >&2
