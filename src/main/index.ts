@@ -1302,6 +1302,7 @@ function registerIpc() {
     open: openBoardIn,
     recentMenu: showRecentBoardMenu,
     promote: promoteFrame,
+    addPreset: addViewportPreset,
   })
   onWindow(Send.newTab, (win) => win.newTab())
   onWindow(Send.selectTab, (win, id) => isString(id) && win.selectTab(id))

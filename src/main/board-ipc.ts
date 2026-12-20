@@ -1,7 +1,6 @@
 import { type BoardCamera, isFramePreset, isSharpRequest, type SharpRequest } from '../shared/board'
 import { type FrameArrangement, Send } from '../shared/ipc'
-import { type Point, viewportPreset } from '../shared/types'
-import { addViewportPreset } from './settings'
+import { type Point, type ViewportPreset, viewportPreset } from '../shared/types'
 import type { ProjectTab } from './tab'
 import type { ProjectWindow } from './window'
 
@@ -72,6 +71,11 @@ export function registerBoardIpc(
     open: (win: ProjectWindow, id: string) => Promise<void>
     recentMenu: (win: ProjectWindow, id: string) => void
     promote: (win: ProjectWindow, tab: ProjectTab, id: string) => Promise<void>
+    /**
+     * Keeps a size the user added in every window's menus (settings.ts). Passed in, as
+     * importing settings here would load most of main with this module.
+     */
+    addPreset: (preset: ViewportPreset) => void
   },
 ) {
   onWindow(Send.newBoard, (win) => void actions.create(win))
@@ -102,7 +106,7 @@ export function registerBoardIpc(
   onBoard(Send.boardAddCustomFrame, (tab, name, width, height) => {
     const preset = viewportPreset(name, width, height)
     if (!preset) return
-    addViewportPreset(preset)
+    actions.addPreset(preset)
     void tab.boardAddPresetFrame(preset)
   })
   onBoard(Send.boardDuplicate, (tab, value) => ids(value) && void tab.boardDuplicate(value))
