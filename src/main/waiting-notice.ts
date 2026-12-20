@@ -312,7 +312,10 @@ const systemNotices: NoticeSink = {
       onGone()
     }
     notification.on('click', onClick)
-    notification.on('close', forget)
+    // On Windows a banner that times out says 'close' but stays in the notification center,
+    // where the taskbar icon counts it and a click on it still comes here. It stays held, so
+    // the user coming back to its chat (`seen`, the wait ending) takes it out of there too.
+    if (process.platform !== 'win32') notification.on('close', forget)
     notification.on('failed', (_event, error) => {
       console.error('[gui] a notification could not show', error)
       forget()
