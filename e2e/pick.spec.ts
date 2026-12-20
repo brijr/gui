@@ -478,6 +478,58 @@ test('a pointer-events: none overlay lets a pick through to the element a click 
   await expect(markers(session)).toHaveText(['1Heading'])
 })
 
+test('a pointer-events: none layer faded out to opacity: 0 lets a pick through, color and all', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await (await session.previewPage()).evaluate(() => {
+    // A closed modal's backdrop, kept in the page to fade in.
+    const backdrop = document.createElement('div')
+    backdrop.style.cssText =
+      'position:fixed;inset:0;z-index:50;background:rgba(0,0,0,0.5);opacity:0;pointer-events:none;'
+    document.body.append(backdrop)
+  })
+
+  const picked = await session.pickElement('h1')
+  expect(picked.tag).toBe('h1')
+})
+
+test('a disabled button and an icon drawn with pointer-events: none are picked themselves', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await (await session.previewPage()).evaluate(() => {
+    // As shadcn/ui's Button has it: disabled:pointer-events-none on the button, and
+    // [&_svg]:pointer-events-none on its icon. A click on either reaches what's under it.
+    const counter = document.querySelector<HTMLButtonElement>('button.counter')
+    if (!counter) throw new Error('No counter button')
+    counter.disabled = true
+    counter.style.pointerEvents = 'none'
+    const iconButton = document.createElement('button')
+    iconButton.id = 'icon-button'
+    iconButton.style.cssText = 'margin-left:16px;padding:16px;'
+    // A ring: the middle of the icon is in its box but on none of its strokes.
+    iconButton.innerHTML =
+      '<svg width="32" height="32" viewBox="0 0 16 16" style="pointer-events:none"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/></svg>'
+    counter.after(iconButton)
+  })
+  const overlayPage = await session.pickPage()
+
+  // Over the disabled button's padding, where only its background is drawn.
+  const counter = await session.viewBox('button.counter')
+  await session.startPicking()
+  await session.overlayPointer({ x: counter.x + 4, y: counter.y + counter.height / 2 })
+  await expect(overlayPage.locator('[data-label]')).toHaveText(/^buttonApp\d/)
+  const disabled = await session.pickElement('button.counter')
+  expect(disabled.tag).toBe('button')
+  expect(disabled.attributes.class).toBe('counter')
+
+  const icon = await session.pickElement('#icon-button svg')
+  expect(icon.tag).toBe('svg')
+})
+
 // Picking is what Design mode is for: a click picks at once, with no wait to see whether a
 // second click makes it a double-click (text-edit.spec), and its marker comes with it.
 test('a click picks at once, and its marker comes without a wait', async ({ launch }) => {
