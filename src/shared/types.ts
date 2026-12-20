@@ -404,7 +404,8 @@ export const MAX_PRESET_NAME = 40
 /**
  * More presets than anyone adds. It keeps the toolbar's "…" menu within its 32 items
  * (shared/toolbar-menu.ts) at its longest, a canvas frame's: Reload, the sizes (the frame's
- * own, the devices, these, the phones, Custom Size…), Screenshot, Design Mode and Voice.
+ * own, the one showing, the devices, these, the phones, Custom Size…), Screenshot, Design Mode
+ * and Voice.
  */
 export const MAX_VIEWPORT_PRESETS = 15
 

@@ -456,7 +456,13 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   await expect.poll(() => !!opened()).toBe(false)
   expect((await session.state()).preview.viewport).toBe('1024x700')
   await expect(viewport).toHaveAccessibleName('Viewport: 1024 × 700')
-  expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).not.toContain('Small laptop')
+  // Still the menu's, first, so Electron doesn't check Desktop in its place.
+  expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).toEqual([
+    '1024 × 700',
+    ...VIEWPORTS.map(({ name }) => name),
+    ...(process.platform === 'darwin' ? ['iPhone'] : []),
+    'Custom Size…',
+  ])
   await expectFrame(session, 'mobile')
 })
 

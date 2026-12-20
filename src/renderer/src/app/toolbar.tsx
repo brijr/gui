@@ -452,9 +452,9 @@ const isPreset = (presets: readonly ViewportPreset[], viewport: string) =>
   presets.some((preset) => preset.viewport === viewport)
 
 /**
- * The size menu: an open canvas frame's own size (`own`) first when it has one, then the
- * viewports, the sizes the user added (`presets`) and the phones this machine can show (a
- * canvas has none), and last Custom Size….
+ * The size menu: an open canvas frame's own size (`own`) first when it has one, and the size
+ * showing when it's no other item's; then the viewports, the sizes the user added (`presets`)
+ * and the phones this machine can show (a canvas has none), and last Custom Size….
  */
 function viewportItems(
   preview: PreviewState,
@@ -463,8 +463,17 @@ function viewportItems(
 ) {
   const { viewport, target, devices } = preview
   // One radio group, with no separator in it: Electron checks a group's first item when none
-  // is, and Windows draws every item of a group with a circle.
+  // is, and Windows draws every item of a group with a circle. So the size showing always has
+  // an item, even when it's none of the others: one deleted in Settings as it showed, or the
+  // agent's width the user kept.
   const items: ToolbarMenuItem[] = [...VIEWPORT_ITEMS]
+  if (
+    target === 'web' &&
+    isCustomViewport(viewport) &&
+    viewport !== own &&
+    !isPreset(presets, viewport)
+  )
+    items.unshift({ type: 'radio', id: `viewport:${viewport}`, label: viewportSpec(viewport).name })
   if (own) items.unshift({ type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name })
   for (const preset of presets)
     if (preset.viewport !== own)
