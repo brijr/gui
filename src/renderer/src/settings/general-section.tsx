@@ -162,20 +162,18 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
         </List>
       </SettingsGroup>
 
-      <SettingsGroup heading="Preview sizes">
-        <p className="text-pretty text-small text-muted">
-          Sizes you add with Custom Size… in the viewport menu, listed there after the devices.
-        </p>
-        {settings.viewportPresets.length > 0 ? (
+      {settings.viewportPresets.length > 0 && (
+        <SettingsGroup heading="Preview sizes">
+          <p className="text-pretty text-small text-muted">
+            Sizes you add with Custom Size… in the viewport menu, listed there after the devices.
+          </p>
           <List>
             {settings.viewportPresets.map((preset) => (
               <ViewportPresetRow key={preset.viewport} preset={preset} />
             ))}
           </List>
-        ) : (
-          <p className="text-pretty text-small text-muted">Sizes you add show here.</p>
-        )}
-      </SettingsGroup>
+        </SettingsGroup>
+      )}
 
       <SettingsGroup heading="Power">
         <List>

@@ -439,8 +439,10 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   await expect.poll(() => !!opened()).toBe(true)
   const settings = opened()
   if (!settings) throw new Error('Missing settings window')
-  await settings.getByRole('button', { name: 'Delete Small laptop' }).click()
-  await expect(settings.getByText('Sizes you add show here.')).toBeVisible()
+  // With none left, Settings has no Preview sizes group.
+  const sizes = settings.getByRole('region', { name: 'Preview sizes' })
+  await sizes.getByRole('button', { name: 'Delete Small laptop' }).click()
+  await expect(sizes).toHaveCount(0)
   await waitFor(
     async () => (await session.state()).viewportPresets.length === 0,
     'the size deleted',
