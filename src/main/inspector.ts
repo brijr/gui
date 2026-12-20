@@ -688,7 +688,9 @@ export class Inspector extends EventEmitter<InspectorEvents> {
           x: Math.round(onPage.x),
           y: Math.round(onPage.y),
           includeUserAgentShadowDOM: false,
-          ignorePointerEventsNone: true,
+          // As a click reaches it: a pointer-events: none layer (a toast library's
+          // full-viewport container) is passed through, not picked.
+          ignorePointerEventsNone: false,
         },
       )
       return backendNodeId === undefined ? null : await this.originatingElement(backendNodeId)

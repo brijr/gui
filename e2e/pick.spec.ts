@@ -454,6 +454,30 @@ test('picks below the first screen once the page is scrolled', async ({ launch }
   expect(picked.attributes.id).toBe('below')
 })
 
+test('a pointer-events: none overlay lets a pick through to the element a click reaches', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await (await session.previewPage()).evaluate(() => {
+    // A toast library's viewport: over everything, always in the DOM, never clicked.
+    const overlay = document.createElement('div')
+    overlay.id = 'click-through-overlay'
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
+    document.body.append(overlay)
+  })
+  const overlayPage = await session.pickPage()
+
+  await session.startPicking()
+  await session.overlayPointer(centerOf(await session.viewBox('h1')))
+  await expect(overlayPage.locator('[data-outline="hover"]')).toHaveCount(1)
+  await expect(overlayPage.locator('[data-label]')).toContainText('h1')
+
+  const picked = await session.pickElement('h1')
+  expect(picked.tag).toBe('h1')
+  await expect(markers(session)).toHaveText(['1Heading'])
+})
+
 // Picking is what Design mode is for: a click picks at once, with no wait to see whether a
 // second click makes it a double-click (text-edit.spec), and its marker comes with it.
 test('a click picks at once, and its marker comes without a wait', async ({ launch }) => {
