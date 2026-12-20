@@ -720,7 +720,8 @@ describe('when it can’t hear', () => {
 const dir = await mkdtemp(join(tmpdir(), 'gui-voice-'))
 afterAll(() => rm(dir, { recursive: true, force: true }))
 
-describe('the transcriber', () => {
+// These integration tests launch executable POSIX shell stubs directly.
+describe.skipIf(process.platform === 'win32')('the transcriber', () => {
   async function helper(name: string, script: string) {
     const file = join(dir, name)
     await writeFile(file, `#!/bin/sh\n${script}\n`)

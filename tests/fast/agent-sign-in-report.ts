@@ -13,7 +13,7 @@ import { join } from 'node:path'
 // first message rather than by its failure.
 
 const dir = mkdtempSync(join(tmpdir(), 'gui-sign-in-report-'))
-afterAll(() => rmSync(dir, { recursive: true, force: true }))
+afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
 
 mock.module('electron', () => ({
   app: { isPackaged: false, getPath: () => dir, on: () => undefined },
