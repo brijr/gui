@@ -495,14 +495,13 @@ test('a pointer-events: none layer faded out to opacity: 0 lets a pick through, 
   expect(picked.tag).toBe('h1')
 })
 
-test('a disabled button and an icon drawn with pointer-events: none are picked themselves', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  await session.waitForPreview()
+/**
+ * Disables the fixture's counter and adds a button with an icon after it, as shadcn/ui's
+ * Button has them: disabled:pointer-events-none on the button, and [&_svg]:pointer-events-none
+ * on its icon. A click on either reaches what's under it.
+ */
+async function addDisabledAndIconButtons(session: GuiSession) {
   await (await session.previewPage()).evaluate(() => {
-    // As shadcn/ui's Button has it: disabled:pointer-events-none on the button, and
-    // [&_svg]:pointer-events-none on its icon. A click on either reaches what's under it.
     const counter = document.querySelector<HTMLButtonElement>('button.counter')
     if (!counter) throw new Error('No counter button')
     counter.disabled = true
@@ -515,8 +514,11 @@ test('a disabled button and an icon drawn with pointer-events: none are picked t
       '<svg width="32" height="32" viewBox="0 0 16 16" style="pointer-events:none"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="2"/></svg>'
     counter.after(iconButton)
   })
-  const overlayPage = await session.pickPage()
+}
 
+/** Picks the disabled counter, hovering its padding first, then the icon in the button. */
+async function pickDisabledAndIcon(session: GuiSession) {
+  const overlayPage = await session.pickPage()
   // Over the disabled button's padding, where only its background is drawn.
   const counter = await session.viewBox('button.counter')
   await session.startPicking()
@@ -528,6 +530,33 @@ test('a disabled button and an icon drawn with pointer-events: none are picked t
 
   const icon = await session.pickElement('#icon-button svg')
   expect(icon.tag).toBe('svg')
+}
+
+test('a disabled button and an icon drawn with pointer-events: none are picked themselves', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await addDisabledAndIconButtons(session)
+  await pickDisabledAndIcon(session)
+})
+
+test('under a pointer-events: none overlay, a disabled button and an icon are picked themselves', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await addDisabledAndIconButtons(session)
+  await (await session.previewPage()).evaluate(() => {
+    // Issue #43's toast viewport, mounted over everything all the time.
+    const overlay = document.createElement('div')
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;'
+    document.body.append(overlay)
+  })
+  await pickDisabledAndIcon(session)
+
+  const heading = await session.pickElement('h1')
+  expect(heading.tag).toBe('h1')
 })
 
 // Picking is what Design mode is for: a click picks at once, with no wait to see whether a

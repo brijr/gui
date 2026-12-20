@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { paintsNothing } from '../src/main/inspector'
+import { paintsNothing, topmostDrawn } from '../src/main/inspector'
 
 const CLEAR = 'rgba(0, 0, 0, 0)'
 const SIDES = ['top', 'right', 'bottom', 'left']
@@ -129,5 +129,44 @@ describe('paintsNothing', () => {
     expect(paintsNothing({ ...layer(), overText: 'no' })).toBe(false)
     expect(paintsNothing({ ...layer(), tag: 7 })).toBe(false)
     expect(paintsNothing(layer({ 'background-color': 'currentcolor' }))).toBe(false)
+  })
+})
+
+describe('topmostDrawn', () => {
+  // What DRAWN_INSIDE finds under the pointer inside what a click reaches, topmost first.
+  const button = layer({ 'background-color': 'rgb(226, 232, 240)' }, { tag: 'button' })
+  const label = layer({}, { tag: 'span', overText: true })
+  const empty = layer()
+
+  test('a disabled button is picked over its background, its label over the text', () => {
+    expect(topmostDrawn([button])).toBe(0)
+    expect(topmostDrawn([label, button])).toBe(0)
+  })
+
+  test('the icon in a button is picked', () => {
+    expect(topmostDrawn([layer({}, { tag: 'svg', svg: true })])).toBe(0)
+  })
+
+  test('an element that paints nothing there is passed over for what it covers', () => {
+    // An empty wrapper inside the button, or an empty later sibling over an earlier one.
+    expect(topmostDrawn([empty, button])).toBe(1)
+    expect(topmostDrawn([empty, label, button])).toBe(1)
+    const hidden = layer({ 'background-color': 'red' }, { invisible: true })
+    expect(topmostDrawn([hidden, button])).toBe(1)
+  })
+
+  test('with nothing drawn there, what the click reaches is picked', () => {
+    expect(topmostDrawn([])).toBe(-1)
+    // A transparent disabled button, over its padding.
+    expect(topmostDrawn([empty, layer({}, { tag: 'button' })])).toBe(-1)
+  })
+
+  test("page data that isn't facts draws nothing, and a long or odd answer picks nothing", () => {
+    expect(topmostDrawn(null)).toBe(-1)
+    expect(topmostDrawn({ 0: button, length: 1 })).toBe(-1)
+    expect(topmostDrawn([null, 'button', { ...button, style: null }, button])).toBe(3)
+    const clickable = layer({ 'pointer-events': 'auto', 'background-color': 'red' })
+    expect(topmostDrawn([clickable, button])).toBe(1)
+    expect(topmostDrawn(Array.from({ length: 501 }, () => button))).toBe(-1)
   })
 })
