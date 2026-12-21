@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, type MessageBoxOptions, type WebContents } from 'electron'
 import { Events } from '../shared/ipc'
+import { IS_LINUX } from '../shared/platform'
 import {
   type AgentId,
   CUSTOM_AGENT_PREFIX,
@@ -95,6 +96,8 @@ export function openSettings(section?: SettingsSection) {
   win = window
   guardAppContents(window.webContents)
   window.once('ready-to-show', () => showWindow(window))
+  window.on('maximize', () => void refreshSettings())
+  window.on('unmaximize', () => void refreshSettings())
   window.on('closed', () => {
     if (win === window) win = null
   })
@@ -138,6 +141,8 @@ async function buildState(): Promise<SettingsState> {
     recentProjects,
     storage,
     openProjects: openRoots(),
+    windowControls: IS_LINUX,
+    maximized: live(win) ? win.isMaximized() : false,
     home: app.getPath('home'),
     crashReports: prefs.crashReports,
     shareUsage: prefs.shareUsage,

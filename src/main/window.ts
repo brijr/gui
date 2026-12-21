@@ -11,7 +11,7 @@ import {
   TOOLBAR_HEIGHT,
   TRAFFIC_LIGHTS,
 } from '../shared/layout'
-import { IS_MAC } from '../shared/platform'
+import { IS_LINUX, IS_MAC } from '../shared/platform'
 import { type Place, placeIndex } from '../shared/shortcuts'
 import type { RecentBoard, RecentProject, Rect, TabInfo, WindowState } from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
@@ -150,6 +150,14 @@ export class ProjectWindow implements TabHost {
       this.sendState()
       this.active.layout()
     })
+    this.win.on('maximize', () => {
+      this.sendState()
+      this.active.layout()
+    })
+    this.win.on('unmaximize', () => {
+      this.sendState()
+      this.active.layout()
+    })
     // The title is the active tab's project, not the chrome page's own.
     this.win.on('page-title-updated', (event) => event.preventDefault())
     this.win.on('focus', () => {
@@ -232,6 +240,8 @@ export class ProjectWindow implements TabHost {
       focusMode: this.focus,
       shortcutsOpen: this.sheet === 'shortcuts',
       trafficLights: IS_MAC && !this.win.isFullScreen(),
+      windowControls: IS_LINUX && !this.win.isFullScreen(),
+      maximized: this.win.isMaximized(),
       drawerHeight: getPrefs().drawerHeight,
       viewportPresets: getPrefs().viewportPresets,
       viewportSheetOpen: this.sheet === 'viewport',

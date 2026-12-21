@@ -183,6 +183,10 @@ export const Send = {
   setFocusMode: 'layout:focus-mode',
   setShortcutsOpen: 'layout:shortcuts',
   setViewportSheetOpen: 'layout:viewport-sheet',
+  windowMinimize: 'window:minimize',
+  windowToggleMaximize: 'window:toggle-maximize',
+  windowClose: 'window:close',
+  showAppMenu: 'window:app-menu',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
   setDrawerHeight: 'drawer:height',
@@ -1039,4 +1043,12 @@ export interface GuiApi {
   clearRecent(): Promise<void>
   /** Asks to confirm, then clears; false when the user cancelled */
   clearStorage(kind: StorageKind): Promise<boolean>
+  /** Minimizes the window hosting the caller (Linux custom title bar) */
+  windowMinimize(): void
+  /** Toggles maximize / restore on the window hosting the caller (Linux custom title bar) */
+  windowToggleMaximize(): void
+  /** Closes the window hosting the caller (Linux custom title bar) */
+  windowClose(): void
+  /** Opens the application menu at `at` (Linux custom title bar) */
+  showAppMenu(at?: Point): void
 }

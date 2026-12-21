@@ -46,6 +46,7 @@ import { Badge, StatusDot } from '../lib/status'
 import { PanelHeader } from '../lib/surface'
 import { useWindowTooltips } from '../lib/tooltips'
 import { IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
+import { WindowControls } from '../lib/window-controls'
 import { ArchivePopover } from './archive'
 import { Composer, ImageDropOverlay, useImageDrop } from './composer'
 import { Morph } from './morph'
@@ -739,42 +740,47 @@ function Header({ meta, shaping = false }: { meta: ChatMeta; shaping?: boolean }
       }
       className={meta.popped ? 'drag' : 'cursor-grab active:cursor-grabbing'}
       actions={
-        // Only while the pointer is over the panel or something in it has the keyboard: the
-        // panel at rest is its name and the conversation.
-        <span className={HOVER_ONLY}>
-          <IconButton
-            className={TIGHT_HIT_AREA}
-            size="sm"
-            label="New chat"
-            title={withShortcut('New chat (archives this one)', 'newChat')}
-            shortcut="newChat"
-            icon={SquarePen}
-            onClick={() => gui.newSession()}
-          />
-          {!meta.popped && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* Only while the pointer is over the panel or something in it has the keyboard: the
+              panel at rest is its name and the conversation. */}
+          <span className={HOVER_ONLY}>
             <IconButton
               className={TIGHT_HIT_AREA}
               size="sm"
-              label={meta.docked ? 'Show as floating panel' : 'Show as sidebar'}
-              shortcut="dockChat"
-              // What it turns the chat into: a floating panel, or the sidebar.
-              icon={meta.docked ? PictureInPicture2 : PanelLeft}
-              onClick={() => gui.toggleDock()}
+              label="New chat"
+              title={withShortcut('New chat (archives this one)', 'newChat')}
+              shortcut="newChat"
+              icon={SquarePen}
+              onClick={() => gui.newSession()}
             />
+            {!meta.popped && (
+              <IconButton
+                className={TIGHT_HIT_AREA}
+                size="sm"
+                label={meta.docked ? 'Show as floating panel' : 'Show as sidebar'}
+                shortcut="dockChat"
+                // What it turns the chat into: a floating panel, or the sidebar.
+                icon={meta.docked ? PictureInPicture2 : PanelLeft}
+                onClick={() => gui.toggleDock()}
+              />
+            )}
+            {/* Back to the window, from its own: the one action a popped-out chat needs at hand. */}
+            {meta.popped && (
+              <IconButton
+                className={TIGHT_HIT_AREA}
+                size="sm"
+                label="Back to window"
+                shortcut="popOutChat"
+                icon={SquareArrowOutDownLeft}
+                onClick={() => gui.togglePopOut()}
+              />
+            )}
+            <MoreButton />
+          </span>
+          {titleBar && meta.windowControls && (
+            <WindowControls maximized={meta.maximized} size={meta.tabRow ? 'sm' : 'md'} divider />
           )}
-          {/* Back to the window, from its own: the one action a popped-out chat needs at hand. */}
-          {meta.popped && (
-            <IconButton
-              className={TIGHT_HIT_AREA}
-              size="sm"
-              label="Back to window"
-              shortcut="popOutChat"
-              icon={SquareArrowOutDownLeft}
-              onClick={() => gui.togglePopOut()}
-            />
-          )}
-          <MoreButton />
-        </span>
+        </div>
       }
     >
       <div className="flex min-w-0 flex-1 items-center gap-1.5">

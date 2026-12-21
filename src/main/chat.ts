@@ -437,6 +437,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
       docked: options.docked,
       sidebarSide: getPrefs().chatSidebarSide,
       trafficLights: false,
+      windowControls: false,
+      maximized: false,
       tabRow: false,
       popped: false,
       redoTurnIds: saved?.redo?.turnIds ?? [],
@@ -770,6 +772,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   setTrafficLights(trafficLights: boolean) {
     if (trafficLights !== this.meta.trafficLights) this.patchMeta({ trafficLights })
+  }
+
+  setWindowControls(windowControls: boolean, maximized: boolean) {
+    if (windowControls !== this.meta.windowControls || maximized !== this.meta.maximized)
+      this.patchMeta({ windowControls, maximized })
   }
 
   setTabRow(tabRow: boolean) {

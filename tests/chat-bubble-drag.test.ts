@@ -123,6 +123,7 @@ function createPanelHarness({
     isMinimized: () => false,
     isFocused: () => true,
     isFullScreen: () => false,
+    isMaximized: () => false,
     getContentSize: () => [width, height] as [number, number],
     getContentBounds: () => ({ x: 100, y: 50, width, height }),
     contentView: {
@@ -174,6 +175,7 @@ function createPanelHarness({
     awaitingPermission: false,
     setSidebarSide: () => {},
     setTrafficLights: () => {},
+    setWindowControls: () => {},
     setTabRow: () => {},
     setPopped: () => {},
   }

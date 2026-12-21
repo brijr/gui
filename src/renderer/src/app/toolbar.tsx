@@ -59,6 +59,7 @@ import {
 } from '../lib/icons'
 import { StatusDot } from '../lib/status'
 import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl, Spinner } from '../lib/ui'
+import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus } from './server-status'
@@ -233,6 +234,8 @@ export function Toolbar({ state }: { state: WindowState }) {
   if (tools.length) section(...tools)
 
   const agentEdge = preview.agent !== null && !preview.frame && preview.target === 'web'
+  const showControls = !tabbed && state.windowControls
+  const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
 
   return (
     <header
@@ -244,6 +247,7 @@ export function Toolbar({ state }: { state: WindowState }) {
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
+      {showControls && <AppMenuButton />}
       <ProjectMenuButton
         state={state}
         named={!tabbed && fit('project') !== 'compact'}
@@ -303,11 +307,15 @@ export function Toolbar({ state }: { state: WindowState }) {
           )}
 
           {!state.remote && <ChatButton visible={state.chatVisible} />}
+          {showControls && !rightSidebar && <WindowControls maximized={state.maximized} divider />}
         </>
       ) : (
-        state.update && (
-          <div className="ml-auto flex">
-            <UpdateButton offer={state.update} words />
+        (state.update || (showControls && !rightSidebar)) && (
+          <div className="ml-auto flex items-center gap-1">
+            {state.update && <UpdateButton offer={state.update} words />}
+            {showControls && !rightSidebar && (
+              <WindowControls maximized={state.maximized} divider={Boolean(state.update)} />
+            )}
           </div>
         )
       )}
@@ -784,6 +792,8 @@ function BoardToolbar({
   const chat = <ChatButton visible={state.chatVisible} />
   const nameShown = named && fit('canvas') !== 'compact'
   const agentEdge = Boolean(open) && preview.agent !== null && !preview.frame
+  const showControls = named && state.windowControls
+  const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
 
   return (
     <header
@@ -795,6 +805,7 @@ function BoardToolbar({
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
+      {showControls && <AppMenuButton />}
       {renaming ? (
         <input
           // biome-ignore lint/a11y/noAutofocus: renaming starts by typing the new name.
@@ -993,6 +1004,7 @@ function BoardToolbar({
           {chat}
         </>
       )}
+      {showControls && !rightSidebar && <WindowControls maximized={state.maximized} divider />}
     </header>
   )
 }

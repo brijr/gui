@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
+import { IS_LINUX } from '../../../shared/platform'
 import type { SettingsSection, SettingsState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { Bot, CircleUser, FolderOpen, Globe, HardDrive, Settings } from '../lib/icons'
 import { PRESS } from '../lib/ui'
+import { WindowControls } from '../lib/window-controls'
 import { AccountSection } from './account-section'
 import { AgentsSection } from './agents-section'
 import { ConnectSection } from './connect-section'
@@ -84,12 +86,18 @@ export function SettingsApp() {
         {/* On the content's own color with no rule under it, lined up with the column below;
             the content fades out under it as it scrolls. */}
         <header
-          className="drag flex shrink-0 items-center pr-[10px]"
+          className="drag relative flex shrink-0 items-center pr-[10px]"
           style={{ height: TOOLBAR_HEIGHT }}
         >
           <div className="mx-auto w-full max-w-xl px-6">
             <h1 className="text-title font-semibold">{title}</h1>
           </div>
+          {(settings?.windowControls ?? IS_LINUX) && (
+            <WindowControls
+              maximized={settings?.maximized ?? false}
+              className="absolute top-1/2 right-2 -translate-y-1/2"
+            />
+          )}
         </header>
         {/* Keyed by section so each one opens scrolled to the top. */}
         <div key={section} className="min-h-0 flex-1 overflow-y-auto scroll-stable scroll-fade">

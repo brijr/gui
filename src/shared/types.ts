@@ -806,6 +806,10 @@ export interface WindowState {
   shortcutsOpen: boolean
   /** The window's traffic lights show: macOS, and not in full screen */
   trafficLights: boolean
+  /** Custom window controls and app menu show: Linux frameless title bar, outside full screen */
+  windowControls: boolean
+  /** The window is maximized (for the Maximize / Restore button in custom title bars) */
+  maximized: boolean
   /** The drawer's terminal area as tall as the user left it (prefs); the window clamps it to fit */
   drawerHeight: number
   /** Preview sizes the user added (Custom Size…), in the order added (prefs) */
@@ -1370,6 +1374,10 @@ export interface ChatMeta {
   sidebarSide: 'left' | 'right'
   /** The window's traffic lights sit in the chat's header (the sidebar, outside full screen) */
   trafficLights: boolean
+  /** Custom Linux window controls sit in the chat's header (popped out, or docked on the right) */
+  windowControls: boolean
+  /** The window hosting this chat is maximized */
+  maximized: boolean
   /**
    * Docked beside the window's tab row: the header is as tall as the tab row and the bar
    * under it as tall as the toolbar, so their edges line up across the window
@@ -1723,6 +1731,10 @@ export function isKeepAwakeMode(value: unknown): value is KeepAwakeMode {
 export interface SettingsState {
   /** Section requested when this Settings window opened. */
   initialSection?: SettingsSection
+  /** Custom Linux window controls show in the Settings header */
+  windowControls: boolean
+  /** The Settings window is maximized */
+  maximized: boolean
 
   /** Every known agent, enabled or not */
   agents: AgentHealth[]

@@ -1643,6 +1643,37 @@ function registerIpc() {
   onWindow(Send.setViewportSheetOpen, (win, open) => {
     if (typeof open === 'boolean') win.setViewportSheetOpen(open)
   })
+  const windowControlTarget = (event: IpcMainEvent): BrowserWindow | null => {
+    if (fromSettings(event)) return BrowserWindow.fromWebContents(event.sender)
+    const win = windowFor(event)
+    if (win?.win.webContents === event.sender) return win.win
+    const tab = tabFor(event)
+    if (!tab) return null
+    if (tab.popoutWindow && !tab.popoutWindow.isDestroyed()) return tab.popoutWindow
+    if (tab.host.isActive(tab) && tab.state.sidebarWidth > 0 && tab.state.sidebarSide === 'right')
+      return tab.host.win
+    return null
+  }
+  ipcMain.on(Send.windowMinimize, (event) => {
+    const target = windowControlTarget(event)
+    if (target && !target.isDestroyed()) target.minimize()
+  })
+  ipcMain.on(Send.windowToggleMaximize, (event) => {
+    const target = windowControlTarget(event)
+    if (!target || target.isDestroyed()) return
+    if (target.isMaximized()) target.unmaximize()
+    else target.maximize()
+  })
+  ipcMain.on(Send.windowClose, (event) => {
+    const target = windowControlTarget(event)
+    if (target && !target.isDestroyed()) target.close()
+  })
+  onWindow(Send.showAppMenu, (win, at) => {
+    const menu = Menu.getApplicationMenu()
+    if (!menu) return
+    const point = isPoint(at) ? { x: Math.round(at.x), y: Math.round(at.y) } : {}
+    menu.popup({ window: win.win, ...point })
+  })
   on(Send.toggleChat, (tab) => tab.toggleChat())
   on(Send.resizeLogs, (tab, cols, rows) => {
     if (isNumber(cols) && isNumber(rows)) tab.resizeLogs(Math.floor(cols), Math.floor(rows))

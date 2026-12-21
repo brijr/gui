@@ -18,6 +18,7 @@ import {
   useScrollingTabs,
 } from '../lib/tabs'
 import { HIT_AREA, IconButton, PRESS, Spinner } from '../lib/ui'
+import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { sidebarRoom, useSidebarBar } from './layout-morph'
 
 /** How far a pressed tab moves before it's dragged rather than clicked. */
@@ -292,6 +293,8 @@ export function TabStrip({ state }: { state: WindowState }) {
     gui.moveTab(current.id, index)
   }
 
+  const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
+
   return (
     <nav
       ref={nav}
@@ -299,6 +302,7 @@ export function TabStrip({ state }: { state: WindowState }) {
       className="drag flex shrink-0 items-center gap-1 border-b-hairline border-line bg-surface"
       style={{ height: TAB_ROW_HEIGHT }}
     >
+      {state.windowControls && <AppMenuButton size="sm" />}
       <div
         ref={list}
         role="tablist"
@@ -417,6 +421,9 @@ export function TabStrip({ state }: { state: WindowState }) {
         icon={Plus}
         onClick={() => gui.newTab()}
       />
+      {state.windowControls && !rightSidebar && (
+        <WindowControls maximized={state.maximized} size="sm" className="ml-auto" />
+      )}
     </nav>
   )
 }

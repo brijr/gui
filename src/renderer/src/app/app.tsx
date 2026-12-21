@@ -7,6 +7,7 @@ import { playGuiSound } from '../lib/sounds'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button } from '../lib/ui'
 import { useWindowState } from '../lib/use-window-state'
+import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { Canvas, DeveloperToolsBanner, EnvBanner } from './canvas'
 import { Drawer } from './drawer'
 import { PreviewFind } from './find-bar'
@@ -121,10 +122,20 @@ export function App() {
           </div>
           {!state.project && state.tabs.length === 1 && (
             <div
-              aria-hidden="true"
-              className="drag absolute inset-x-0 top-0 z-chrome"
+              aria-hidden={!state.windowControls || undefined}
+              className={cn(
+                'drag absolute inset-x-0 top-0 z-chrome',
+                state.windowControls && 'flex items-center justify-between px-2',
+              )}
               style={{ height: TOOLBAR_HEIGHT }}
-            />
+            >
+              {state.windowControls && (
+                <>
+                  <AppMenuButton />
+                  <WindowControls maximized={state.maximized} />
+                </>
+              )}
+            </div>
           )}
           <Fragment key={state.activeTab}>
             <Canvas state={state} />
@@ -169,10 +180,11 @@ function FocusBar({ state }: { state: WindowState }) {
       className={cn(
         'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-2 transition-colors duration-(--motion-pop)',
         agentEdge && 'preview-agent-bar',
-        state.trafficLights ? 'pl-20' : 'pl-3',
+        state.trafficLights ? 'pl-20' : state.windowControls ? 'pl-1.5' : 'pl-3',
       )}
       style={{ height: FOCUS_BAR_HEIGHT }}
     >
+      {state.windowControls && <AppMenuButton size="xs" />}
       {/* After the traffic lights, left-aligned like every other title in Gui */}
       <p className="pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle">
         {state.project?.name}
@@ -187,6 +199,7 @@ function FocusBar({ state }: { state: WindowState }) {
       >
         Exit focus mode
       </Button>
+      {state.windowControls && <WindowControls maximized={state.maximized} size="xs" divider />}
     </header>
   )
 }

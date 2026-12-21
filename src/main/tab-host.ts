@@ -8,6 +8,8 @@ export type TabState = Omit<
   | 'focusMode'
   | 'shortcutsOpen'
   | 'trafficLights'
+  | 'windowControls'
+  | 'maximized'
   | 'drawerHeight'
   | 'viewportPresets'
   | 'viewportSheetOpen'

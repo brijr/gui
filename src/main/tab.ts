@@ -1262,6 +1262,8 @@ export class ProjectTab implements ChatPanelOwner {
         docked: getPrefs().chatSidebar,
         sidebarSide: getPrefs().chatSidebarSide,
         trafficLights: false,
+        windowControls: false,
+        maximized: false,
         tabRow: false,
         popped: false,
         redoTurnIds: [],

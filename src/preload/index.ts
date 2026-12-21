@@ -294,6 +294,10 @@ const api: GuiApi = {
   copyOutsideTailscaleCommand: (kind) => legacyInvoke(Invoke.copyOutsideTailscaleCommand, kind),
   installCli: () => legacyInvoke(Invoke.installCli),
   removeAgentSkill: () => legacyInvoke(Invoke.removeAgentSkill),
+  windowMinimize: send(Send.windowMinimize),
+  windowToggleMaximize: send(Send.windowToggleMaximize),
+  windowClose: send(Send.windowClose),
+  showAppMenu: send(Send.showAppMenu),
 }
 
 contextBridge.exposeInMainWorld('gui', api)

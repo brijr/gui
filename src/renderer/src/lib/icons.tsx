@@ -126,6 +126,7 @@ export const Info = icon(SYMBOLS.Info, Lucide.Info)
 export const KeyRound = icon(SYMBOLS.KeyRound, Lucide.KeyRound)
 export const Laptop = icon(SYMBOLS.Laptop, Lucide.Laptop)
 export const Maximize2 = icon(SYMBOLS.Maximize2, Lucide.Maximize2)
+export const Menu: IconComponent = Lucide.Menu
 export const MessageSquare = icon(SYMBOLS.MessageSquare, Lucide.MessageSquare)
 export const Mic = icon(SYMBOLS.Mic, Lucide.Mic)
 export const MicOff = icon(SYMBOLS.MicOff, Lucide.MicOff)

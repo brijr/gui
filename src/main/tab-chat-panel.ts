@@ -3,7 +3,7 @@ import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
-import { IS_MAC } from '../shared/platform'
+import { IS_LINUX, IS_MAC } from '../shared/platform'
 import type {
   ChatFloat,
   ChatForm,
@@ -349,6 +349,8 @@ export class ChatPanel {
     this.tab.chatView.setVisible(true)
     this.layoutPopout()
     win.on('resize', () => this.layoutPopout())
+    win.on('maximize', () => this.layoutPopout())
+    win.on('unmaximize', () => this.layoutPopout())
     // Its own window, with its own coming and going (it hides with its tab).
     const shownChanged = () => this.syncSeen()
     win.on('show', shownChanged)
@@ -410,7 +412,8 @@ export class ChatPanel {
     if (!win || win.isDestroyed()) return
     const [width, height] = win.getContentSize()
     this.tab.chatView.setBounds({ x: 0, y: 0, width, height })
-    this.tab.resources.chat?.setTrafficLights(true)
+    this.tab.resources.chat?.setTrafficLights(IS_MAC)
+    this.tab.resources.chat?.setWindowControls(IS_LINUX, win.isMaximized())
   }
 
   private popoutBounds() {
@@ -1071,7 +1074,17 @@ export class ChatPanel {
     // Docked on the other side from another tab (or Settings): this one's border follows.
     this.tab.resources.chat?.setSidebarSide(getPrefs().chatSidebarSide)
     this.tab.resources.chat?.setTrafficLights(
-      docked && getPrefs().chatSidebarSide === 'left' && !this.tab.host.win.isFullScreen(),
+      IS_MAC &&
+        docked &&
+        getPrefs().chatSidebarSide === 'left' &&
+        !this.tab.host.win.isFullScreen(),
+    )
+    this.tab.resources.chat?.setWindowControls(
+      IS_LINUX &&
+        docked &&
+        getPrefs().chatSidebarSide === 'right' &&
+        !this.tab.host.win.isFullScreen(),
+      this.tab.host.win.isMaximized(),
     )
     // Taller chrome than the toolbar alone: the tab row is showing beside the sidebar.
     this.tab.resources.chat?.setTabRow(docked && this.tab.host.chromeHeight > TOOLBAR_HEIGHT)
