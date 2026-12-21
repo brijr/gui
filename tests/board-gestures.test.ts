@@ -347,6 +347,9 @@ describe('a right-click', () => {
     expect(contextMenu({ frame: 'a' }, undefined, sections)).toEqual({
       intent: { type: 'frameMenu', id: 'a' },
     })
+    expect(contextMenu({ frame: 'a' }, undefined, sections, { x: 120, y: 240 })).toEqual({
+      intent: { type: 'frameMenu', id: 'a', at: { x: 120, y: 240 } },
+    })
     expect(contextMenu({}, 'b', sections)).toEqual({ intent: { type: 'frameMenu', id: 'b' } })
     expect(contextMenu({}, undefined, sections)).toBeNull()
   })

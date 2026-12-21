@@ -395,7 +395,10 @@ export function Board({ board, working = false }: { board: BoardState; working?:
           section: idOf(event.target, 'section'),
           frame: idOf(event.target, 'frame'),
         }
-        const menu = contextMenu(target, idOf(event.target, 'frameLabel'), board.sections)
+        const menu = contextMenu(target, idOf(event.target, 'frameLabel'), board.sections, {
+          x: event.clientX,
+          y: event.clientY,
+        })
         if (!menu) return
         event.preventDefault()
         if (menu.select) select(menu.select.ids, menu.select.section)

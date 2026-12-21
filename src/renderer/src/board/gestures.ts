@@ -1,6 +1,6 @@
 import { type BoardCamera, type BoardSection, FRAME_MAX, FRAME_MIN } from '../../../shared/board'
 import { type BoardViewPoint, boardRectFrom } from '../../../shared/coords'
-import type { BoardFrame } from '../../../shared/types'
+import type { BoardFrame, Point } from '../../../shared/types'
 import { dragFrom, dragOffset, inMarquee, marqueeRect, zoomAbout, zoomToBox } from './camera'
 import type { BoardIntent } from './intents'
 import { ZOOM_STEP } from './keys'
@@ -154,15 +154,16 @@ export function contextMenu(
   target: PressTarget,
   label: string | undefined,
   sections: readonly BoardSection[],
+  at?: Point,
 ): { select?: Selecting; intent: BoardIntent } | null {
   const section = sections.find((s) => s.id === target.section)
   if (section)
     return {
       select: { ids: section.frames, section: section.id },
-      intent: { type: 'sectionMenu', id: section.id },
+      intent: { type: 'sectionMenu', id: section.id, ...(at ? { at } : {}) },
     }
   const id = target.frame ?? label
-  return id ? { intent: { type: 'frameMenu', id } } : null
+  return id ? { intent: { type: 'frameMenu', id, ...(at ? { at } : {}) } } : null
 }
 
 /** What a move of the pointer to `at` changes: the gesture, the camera, frames as drawn. */
