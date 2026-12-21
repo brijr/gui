@@ -8,7 +8,7 @@ import type {
   RequestPermissionRequest,
   SessionNotification,
 } from '@agentclientprotocol/sdk'
-import { app, BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, type MessageBoxOptions } from 'electron'
 import { autoAnswersFor } from '../shared/auto-answer'
 import {
   boundedLocations,
@@ -22,6 +22,7 @@ import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
 import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
 import { pickRef } from '../shared/image-refs'
+import { replyText } from '../shared/reply-text'
 import {
   type AgentCommand,
   type AgentId,
@@ -1494,6 +1495,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * Undoes this turn and every later one by restoring the files those turns changed
    * to how they were before this turn began. Files only the user touched are left alone.
    */
+  /** Puts what the agent wrote in a turn on the clipboard; nothing when it wrote nothing. */
+  copyReply(turnId: string) {
+    const record = this.records.find((r) => r.turn.id === turnId)
+    const text = record ? replyText(record.turn.items) : ''
+    if (text) clipboard.writeText(text)
+  }
+
   async restoreTurn(turnId: string) {
     if (this.lock) throw new Error('Wait for the agent to finish first.')
     const record = this.records.find((r) => r.turn.id === turnId)

@@ -79,6 +79,7 @@ export const Invoke = {
   send: 'chat:send',
   sendPageComment: 'pick:send-comment',
   restoreTurn: 'chat:restore',
+  copyReply: 'chat:copy-reply',
   arrangeSelection: 'chat:arrange-selection',
   redo: 'chat:redo',
   fixProblems: 'chat:fix-problems',
@@ -865,6 +866,8 @@ export interface GuiApi {
   /** Stops one subagent of the running turn (its item's id); the agent goes on. */
   stopSubagent(turnId: string, subagent: string): void
   restoreTurn(turnId: string): Promise<void>
+  /** Puts what the agent wrote in this turn on the clipboard (`replyText`), as Markdown */
+  copyReply(turnId: string): Promise<void>
   redo(): Promise<void>
   /**
    * Archives this chat and starts an empty one (`ChatMeta.archived` offers it back), on

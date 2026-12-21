@@ -205,6 +205,7 @@ const api: GuiApi = {
   respondPermission: send(Send.respondPermission),
   stopSubagent: send(Send.stopSubagent),
   restoreTurn: (turnId) => legacyInvoke(Invoke.restoreTurn, turnId),
+  copyReply: (turnId) => legacyInvoke(Invoke.copyReply, turnId),
   arrangeSelection: (order, dropped) => legacyInvoke(Invoke.arrangeSelection, order, dropped),
   redo: () => legacyInvoke(Invoke.redo),
   newSession: send(Send.newSession),

@@ -1197,6 +1197,10 @@ function registerIpc() {
     if (!isString(turnId)) throw new IpcRequestError('invalid_request', 'Invalid turn.')
     return requireTab(event).restoreTurn(turnId)
   })
+  handleLegacy(Invoke.copyReply, (event, turnId: unknown) => {
+    if (!isString(turnId)) throw new IpcRequestError('invalid_request', 'Invalid turn.')
+    requireTab(event).copyReply(turnId)
+  })
   handleLegacy(Invoke.redo, (event) => requireTab(event).redo())
   handleLegacy(Invoke.arrangeSelection, (event, order: unknown, dropped: unknown) => {
     const ids = (value: unknown) =>

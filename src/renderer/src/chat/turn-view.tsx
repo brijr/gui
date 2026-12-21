@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useState } from 'react'
 import { offersAuto } from '../../../shared/auto-answer'
 import { imageRef, messageRefParts, pickRef } from '../../../shared/image-refs'
+import { replyText } from '../../../shared/reply-text'
 import {
   ariaShortcut,
   type ShortcutId,
@@ -30,6 +31,7 @@ import {
   Circle,
   CircleDot,
   CircleSlash,
+  Copy,
   Crop,
   Eye,
   FilePen,
@@ -228,6 +230,11 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
             </Row>
           )}
         </div>
+        {!running && replyText(turn.items) && (
+          <Row rowKey={`${turn.id}:copy`}>
+            <CopyReply turnId={turn.id} />
+          </Row>
+        )}
         {!running && (
           <Row rowKey={end}>
             <Result turn={turn} showRedo={showRedo} />
@@ -235,6 +242,31 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
         )}
       </article>
     </TurnPresentationScope>
+  )
+}
+
+/**
+ * Copy under a finished reply: what the agent wrote, as Markdown, without its steps. Main puts it
+ * on the clipboard (`copyReply`); the icon reads Copied for a moment.
+ */
+function CopyReply({ turnId }: { turnId: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  return (
+    <IconButton
+      size="xs"
+      icon={copied ? Check : Copy}
+      label="Copy reply"
+      title={copied ? 'Copied' : undefined}
+      className="-my-1 self-start"
+      onClick={() => {
+        void gui.copyReply(turnId).then(() => setCopied(true))
+      }}
+    />
   )
 }
 

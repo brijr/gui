@@ -31,6 +31,7 @@ export interface AllIpcRequests {
   [Invoke.send]: Contract<'send'>
   [Invoke.sendPageComment]: Contract<'sendPageComment'>
   [Invoke.restoreTurn]: Contract<'restoreTurn'>
+  [Invoke.copyReply]: Contract<'copyReply'>
   [Invoke.arrangeSelection]: Contract<'arrangeSelection'>
   [Invoke.redo]: Contract<'redo'>
   [Invoke.fixProblems]: Contract<'fixProblems'>
