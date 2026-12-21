@@ -115,12 +115,19 @@ describe('isAllowedPreviewFrameUrl', () => {
     expect(isAllowedPreviewFrameUrl('about:preferences', null)).toBe(false)
   })
 
-  test('blocks loopback subframes in remote preview tabs', () => {
+  test('blocks loopback subframes in remote preview tabs unless matching a loopback remoteOrigin', () => {
     const remote = 'https://app.tail123.ts.net'
     expect(isAllowedPreviewFrameUrl('https://cdn.example.com/frame', remote)).toBe(true)
     expect(isAllowedPreviewFrameUrl('about:blank', remote)).toBe(true)
     expect(isAllowedPreviewFrameUrl('http://127.0.0.1:3000/', remote)).toBe(false)
     expect(isAllowedPreviewFrameUrl('http://localhost:8080/', remote)).toBe(false)
     expect(isAllowedPreviewFrameUrl('http://canvas.localhost:9000/', remote)).toBe(false)
+
+    // Loopback gui_open_url tabs allow same-origin iframes, but block other loopback origins/ports.
+    const loopbackRemote = 'http://localhost:3000'
+    expect(isAllowedPreviewFrameUrl('http://localhost:3000/embed', loopbackRemote)).toBe(true)
+    expect(isAllowedPreviewFrameUrl('http://localhost:8080/other', loopbackRemote)).toBe(false)
+    expect(isAllowedPreviewFrameUrl('http://127.0.0.1:29417/mcp', loopbackRemote)).toBe(false)
+    expect(isAllowedPreviewFrameUrl('http://127.0.0.1:3000/embed', loopbackRemote)).toBe(false)
   })
 })

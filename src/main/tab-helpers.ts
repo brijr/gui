@@ -93,12 +93,16 @@ export async function resolveBoardFrameFile(
 
 /**
  * Whether a preview subframe (or subframe redirect) may navigate to `url`: only web or inline
- * blank/srcdoc URLs, and remote preview tabs never allow subframes to reach loopback on this machine.
+ * blank/srcdoc URLs. Remote preview tabs block loopback subframes unless they match the tab's own
+ * approved `remoteOrigin` (so loopback `gui_open_url` tabs keep same-origin iframes working while
+ * never reaching other local ports/services).
  */
 export function isAllowedPreviewFrameUrl(url: string, remoteOrigin: string | null): boolean {
   const allowedScheme = /^https?:/i.test(url) || /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url)
   if (!allowedScheme) return false
-  if (remoteOrigin && isLoopback(url)) return false
+  if (remoteOrigin && isLoopback(url)) {
+    return originOf(url) === remoteOrigin
+  }
   return true
 }
 

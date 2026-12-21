@@ -3644,6 +3644,8 @@ export class ProjectTab implements ChatPanelOwner {
       }
     })
     wc.on('will-frame-navigate', (event) => {
+      // Main-frame navigations are governed by `will-navigate` above.
+      if (event.isMainFrame) return
       if (!isAllowedPreviewFrameUrl(event.url, this.remoteOrigin)) {
         event.preventDefault()
       }
@@ -4370,6 +4372,7 @@ export class ProjectTab implements ChatPanelOwner {
         : element?.source
           ? await resolveEditableSource(project.root, element.source.file)
           : null
+      if (chat !== this.resources.chat) return
       const line = board?.openId ? null : (element?.source?.line ?? null)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
