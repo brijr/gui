@@ -1420,6 +1420,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const record = this.active
     if (!record) return
     record.cancelRequested = true
+    record.turn.stoppedByUser = true
     // A stopping reply takes no more messages: one sent now is queued (`steerable`).
     this.endPrompting(record)
     this.resolvePendingPermissions(record)

@@ -691,6 +691,24 @@ function onMeta(meta: ChatMeta) {
 }
 
 function onTurn(turn: Turn) {
+  const before = useChat.getState().turnsById[turn.id]
+  applyTurn(turn)
+  if (before?.status === 'running' && turn.status === 'cancelled') restoreStopped(turn)
+}
+
+/**
+ * A reply the user stopped: its message goes back in the box to edit and send again, unless
+ * they've started another. A text edit's message is Gui's own words, so it stays put.
+ */
+function restoreStopped(turn: Turn) {
+  if (!turn.stoppedByUser || turn.textEdit || turn.editedFile) return
+  const { draft, attachments, recordings } = useChat.getState()
+  if (draftHasWords(draft) || attachments.length > 0 || recordings.length > 0) return
+  setDraft(turn.prompt)
+  focusComposer()
+}
+
+function applyTurn(turn: Turn) {
   const existing = useChat.getState().turnsById[turn.id]
   if (!existing) {
     const held = starting?.item.prompt === turn.prompt ? releaseStarting() : null

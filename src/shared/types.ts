@@ -1580,6 +1580,8 @@ export interface Turn {
   changesUnknown?: boolean
   /** Gui closed while the agent worked on it, so its reply stopped partway (`ChatMeta.resumeTurnId`) */
   interrupted?: boolean
+  /** The user stopped it (Stop), not Gui on its way to a new chat: its message goes back in the box */
+  stoppedByUser?: boolean
   /** Reference images the user attached; thumbnails only (the full images went to the agent) */
   attachments?: { name: string; thumbnail: string }[]
   recordings?: RecordingAttachment[]
