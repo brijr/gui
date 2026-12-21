@@ -45,7 +45,7 @@ export function SFSymbol({
   name: SymbolName
   fallback: IconComponent
 }) {
-  const { images, settled } = useSyncExternalStore(subscribe, snapshot)
+  const { images, settled } = useSyncExternalStore(subscribe, snapshot, snapshot)
   const symbol = images[name]
   // While main answers, an empty box of the icon's size: drawing the fallback first would
   // show one icon on the first frame and swap it for another.

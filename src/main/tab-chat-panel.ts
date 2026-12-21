@@ -3,7 +3,6 @@ import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
-import { IS_LINUX, IS_MAC } from '../shared/platform'
 import type {
   ChatFloat,
   ChatForm,
@@ -28,7 +27,7 @@ import {
 } from './chat-presentation'
 import { DockMorph } from './dock-morph'
 import { dockTarget, existingDockTarget } from './dock-target'
-import { windowChrome } from './os'
+import { chatTitleBarChrome, windowChrome } from './os'
 import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
 import type { PreviewMorph } from './preview-morph'
@@ -412,8 +411,14 @@ export class ChatPanel {
     if (!win || win.isDestroyed()) return
     const [width, height] = win.getContentSize()
     this.tab.chatView.setBounds({ x: 0, y: 0, width, height })
-    this.tab.resources.chat?.setTrafficLights(IS_MAC)
-    this.tab.resources.chat?.setWindowControls(IS_LINUX, win.isMaximized())
+    const chrome = chatTitleBarChrome({
+      docked: false,
+      side: getPrefs().chatSidebarSide,
+      popped: true,
+      fullScreen: false,
+    })
+    this.tab.resources.chat?.setTrafficLights(chrome.trafficLights)
+    this.tab.resources.chat?.setWindowControls(chrome.windowControls, win.isMaximized())
   }
 
   private popoutBounds() {
@@ -1072,18 +1077,17 @@ export class ChatPanel {
     }
     this.tab.chatView.setVisible((showChat || leaving) && !covered)
     // Docked on the other side from another tab (or Settings): this one's border follows.
-    this.tab.resources.chat?.setSidebarSide(getPrefs().chatSidebarSide)
-    this.tab.resources.chat?.setTrafficLights(
-      IS_MAC &&
-        docked &&
-        getPrefs().chatSidebarSide === 'left' &&
-        !this.tab.host.win.isFullScreen(),
-    )
+    const side = getPrefs().chatSidebarSide
+    const chrome = chatTitleBarChrome({
+      docked,
+      side,
+      popped: false,
+      fullScreen: this.tab.host.win.isFullScreen(),
+    })
+    this.tab.resources.chat?.setSidebarSide(side)
+    this.tab.resources.chat?.setTrafficLights(chrome.trafficLights)
     this.tab.resources.chat?.setWindowControls(
-      IS_LINUX &&
-        docked &&
-        getPrefs().chatSidebarSide === 'right' &&
-        !this.tab.host.win.isFullScreen(),
+      chrome.windowControls,
       this.tab.host.win.isMaximized(),
     )
     // Taller chrome than the toolbar alone: the tab row is showing beside the sidebar.
@@ -1482,7 +1486,12 @@ export class ChatPanel {
       card: Math.round(card * 1000) / 1000,
       radius: Math.round(shape.radius * card * 100) / 100,
       side: shape.side,
-      trafficLights: IS_MAC && shape.side === 'left' && !this.tab.host.win.isFullScreen(),
+      trafficLights: chatTitleBarChrome({
+        docked: true,
+        side: shape.side,
+        popped: false,
+        fullScreen: this.tab.host.win.isFullScreen(),
+      }).trafficLights,
       tabRow: this.tab.host.chromeHeight > TOOLBAR_HEIGHT,
       reveal: shape.reveal,
     })

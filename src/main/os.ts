@@ -116,3 +116,27 @@ export function windowChrome(
   if (platform.linux) return { titleBarStyle: 'hidden' }
   return { autoHideMenuBar: true }
 }
+
+/**
+ * Which platform title-bar controls sit in the chat header: macOS traffic lights when popped out
+ * or docked on the left, or Linux window controls when popped out or docked on the right (outside
+ * full screen). Windows keeps the system title bar.
+ */
+export function chatTitleBarChrome({
+  docked,
+  side,
+  popped,
+  fullScreen,
+  platform = { mac: IS_MAC, linux: IS_LINUX },
+}: {
+  docked: boolean
+  side: 'left' | 'right'
+  popped: boolean
+  fullScreen: boolean
+  platform?: { mac: boolean; linux: boolean }
+}): { trafficLights: boolean; windowControls: boolean } {
+  return {
+    trafficLights: platform.mac && (popped || (docked && side === 'left' && !fullScreen)),
+    windowControls: platform.linux && (popped || (docked && side === 'right' && !fullScreen)),
+  }
+}
