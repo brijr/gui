@@ -79,7 +79,46 @@ export function previewToolNames(project: boolean, websites = true): PreviewTool
 
 /** What Gui does and doesn't stop on a website, for the input tools' descriptions. */
 const NOT_SENT_ON_WEBSITES =
-  "On a website, Gui refuses what sends a form (clicking its submit button, Enter in its fields); a page's own scripts can still send data in ways Gui doesn't block, so never look for another way to send."
+  'On websites, form submissions (submit clicks, Enter in fields) are blocked; never work around this.'
+
+/** Max total characters of console warnings returned by preview_console. */
+const MAX_CONSOLE_WARNING_CHARS = 4000
+
+/** Deduplicates repeated warnings (preserving last-seen order) and caps total output length. */
+export function formatConsoleWarnings(
+  warnings: readonly { message: string }[],
+  maxChars = MAX_CONSOLE_WARNING_CHARS,
+): { lines: string[]; total: number; omitted: number } {
+  const counts = new Map<string, number>()
+  const order: string[] = []
+  for (const { message } of warnings) {
+    const prev = counts.get(message) ?? 0
+    if (prev === 0) order.push(message)
+    else {
+      const idx = order.indexOf(message)
+      if (idx !== -1) order.splice(idx, 1)
+      order.push(message)
+    }
+    counts.set(message, prev + 1)
+  }
+  const recent = order.slice(-15)
+  const kept: string[] = []
+  let chars = 0
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const msg = recent[i]
+    const n = counts.get(msg) ?? 1
+    const line = n > 1 ? `- ${msg} (×${n})` : `- ${msg}`
+    if (kept.length > 0 && chars + line.length + 1 > maxChars) break
+    kept.push(line)
+    chars += line.length + 1
+  }
+  kept.reverse()
+  return {
+    lines: kept,
+    total: warnings.length,
+    omitted: order.length - kept.length,
+  }
+}
 
 /** The host of a website's address, which is safe to name outside a fence: no spaces or markup. */
 function host(url: string) {
@@ -199,22 +238,48 @@ export function registerPreviewTools(
     }
   }
 
+  const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+
   server.registerTool(
     'preview_snapshot',
     {
       title: T.preview_snapshot,
-      description: `Read visible page text and up to 100 rendered headings and controls with CSS selectors, labels, values and state, on ${shownPage}. Includes offscreen controls. Use before interacting and again after hot reload if a selector becomes stale. Main document only; iframe and shadow-root contents are omitted. Pair with preview_screenshot to judge appearance.${onPhone(NOT_ON_PHONE)}`,
-      inputSchema: {},
-      annotations: { readOnlyHint: true },
+      description: `Read URL, visible text, and up to 100 rendered headings/controls with CSS selectors, labels, values and state on ${shownPage}. Main document only (no iframes/shadow roots). Pass \`selector\` to scope to a subtree, \`viewportOnly: true\` for on-screen controls only, or \`includeText: false\` to refresh selectors cheaply. Pair with preview_screenshot for visuals.${onPhone(NOT_ON_PHONE)}`,
+      inputSchema: {
+        selector: z
+          .string()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe('Optional CSS selector to scope snapshot to a subtree'),
+        viewportOnly: z
+          .boolean()
+          .optional()
+          .describe('Only list controls intersecting the current viewport (default false)'),
+        includeText: z
+          .boolean()
+          .optional()
+          .describe('Include visible text (default true; false skips text dump)'),
+      },
+      annotations: readOnly,
     },
-    async () => {
+    async ({ selector: scope, viewportOnly, includeText }) => {
       try {
         const page = tools.shown()
         return await withActivity({ label: 'Reading preview', silent: true }, async () => {
+          const opts =
+            scope !== undefined || viewportOnly !== undefined || includeText !== undefined
+              ? { selector: scope, viewportOnly, includeText }
+              : undefined
           const { snapshot, hint } =
             typeof page.snapshot === 'function'
-              ? await page.snapshot()
-              : { snapshot: await page.interactions.snapshot(), hint: null }
+              ? await (opts ? page.snapshot(opts) : page.snapshot())
+              : {
+                  snapshot: await (opts
+                    ? page.interactions.snapshot(opts)
+                    : page.interactions.snapshot()),
+                  hint: null,
+                }
           if (page.kind === 'website')
             return fromWebsite(
               'website_page',
@@ -239,12 +304,12 @@ export function registerPreviewTools(
     .min(0)
     .max(10_000)
     .optional()
-    .describe('On an iPhone preview only: pixels in the last preview_screenshot')
+    .describe('iPhone preview only: pixel coordinate in last preview_screenshot')
   server.registerTool(
     'preview_click',
     {
       title: T.preview_click,
-      description: `Click a unique visible element using real browser input, on ${shownPage}. Scrolls it into view. Rejects ambiguous or covered targets. Changes the shared preview; snapshot or screenshot afterwards to see the result.${onPhone(' On an iPhone preview: taps at `x`, `y`, without a selector.')}${project ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
+      description: `Click a unique visible element on ${shownPage} using real browser input (scrolls into view; rejects ambiguous/covered targets).${onPhone(' On iPhone: pass `x`, `y` (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
       inputSchema: { selector: selector.optional(), x: place, y: place },
       annotations: actionAnnotations,
     },
@@ -276,7 +341,7 @@ export function registerPreviewTools(
     'preview_hover',
     {
       title: T.preview_hover,
-      description: `Move the pointer over a unique visible element using real browser input, on ${shownPage}. Scrolls it into view. Rejects ambiguous or covered targets. Changes the shared preview; snapshot or screenshot afterwards to see the result.${onPhone(NOT_ON_PHONE)}`,
+      description: `Hover a unique visible element on ${shownPage} (scrolls into view; rejects ambiguous/covered targets).${onPhone(NOT_ON_PHONE)}`,
       inputSchema: { selector },
       annotations: actionAnnotations,
     },
@@ -297,32 +362,37 @@ export function registerPreviewTools(
     'preview_type',
     {
       title: T.preview_type,
-      description: `Type text into a unique editable input, textarea or contenteditable using real browser input (including React handlers). Replaces the existing text by default; replace=false inserts at the cursor after clicking the field. Does not submit; use preview_press with Enter when needed. Changes the shared preview.${onPhone(' On an iPhone preview: types into the field that has the keyboard (preview_click it first), without a selector, adding to its text.')}${project ? " On a website, it refuses password, one-time code and payment fields (and snapshots never show what's in them); type only obvious test data there, and only where nothing is sent." : ''}`,
+      description: `Type into a unique editable input/textarea/contenteditable on ${shownPage}. Replaces existing text by default (\`replace: false\` appends). Pass \`submit: true\` to press Enter after typing.${onPhone(' On iPhone: omit selector to type into the focused field.')}${websites ? ' On websites: refuses password/OTP/payment fields; use test data only where nothing is sent.' : ''}`,
       inputSchema: {
         selector: selector.optional(),
-        text: z
-          .string()
-          .max(10_000)
-          .describe('Text to insert; empty text clears the field when replacing'),
+        text: z.string().max(10_000).describe('Text to insert; empty string clears when replacing'),
         replace: z.boolean().optional().describe('Replace existing text (default true)'),
+        submit: z.boolean().optional().describe('Press Enter after typing (default false)'),
       },
       annotations: actionAnnotations,
     },
-    async ({ selector, text: value, replace }) => {
+    async ({ selector, text: value, replace, submit }) => {
       try {
         const phone = tools.phone()
         if (phone) {
           if (selector !== undefined) phone.refuse()
           return await withActivity({ label: 'Typing', silent: false }, async () => {
             await phone.type(value)
-            return text(`Typed on the ${phone.name}.`)
+            if (submit) await phone.press('Enter')
+            return text(
+              submit
+                ? `Typed and pressed Enter on the ${phone.name}.`
+                : `Typed on the ${phone.name}.`,
+            )
           })
         }
         const page = tools.shown()
         if (selector === undefined) throw new Error(NEEDS_SELECTOR)
         return await withActivity({ label: 'Typing', silent: false }, async () => {
-          await page.input((interactions) => interactions.type(selector, value, replace))
-          return text(`Typed${where(page)}.${noticed(page)}`)
+          await page.input((interactions) => interactions.type(selector, value, replace, submit))
+          return text(
+            `${submit ? 'Typed and pressed Enter' : 'Typed'}${where(page)}.${noticed(page)}`,
+          )
         })
       } catch (error) {
         return failure(error)
@@ -334,11 +404,11 @@ export function registerPreviewTools(
     'preview_press',
     {
       title: T.preview_press,
-      description: `Press a browser key in the currently focused element, or focus a unique selector first. Supports Enter, Escape, Tab, Space, editing and navigation keys; shift=true supports reverse Tab. Use for dialogs, form submission, keyboard navigation and native select controls. Changes the shared preview.${onPhone(" On an iPhone preview: Enter, Space and Backspace type, and Home is the phone's Home button; no other keys.")}${project ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
+      description: `Press a key in the focused element (or focus \`selector\` first) on ${shownPage}. Use \`shift: true\` for Shift+Tab.${onPhone(' On iPhone: only Enter, Space, Backspace, Home (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
       inputSchema: {
-        key: z.enum(PREVIEW_KEYS),
-        selector: selector.optional(),
-        shift: z.boolean().optional(),
+        key: z.enum(PREVIEW_KEYS).describe('Browser key to press'),
+        selector: selector.optional().describe('Optional unique CSS selector to focus first'),
+        shift: z.boolean().optional().describe('Hold Shift (e.g. Shift+Tab)'),
       },
       annotations: actionAnnotations,
     },
@@ -367,11 +437,20 @@ export function registerPreviewTools(
     'preview_scroll',
     {
       title: T.preview_scroll,
-      description: `Send a wheel event in CSS pixels: positive deltaY scrolls down, negative up. Optionally target a unique element to scroll a nested container; otherwise uses the viewport center. Changes the shared preview; take a fresh snapshot or screenshot afterwards.${onPhone(" On an iPhone preview: drags a finger from `x`, `y` (default the screen's center) by -deltaX, -deltaY, in the screenshot's pixels, as far as the screen's edge; so it also drags, swipes and pulls.")}`,
+      description: `Wheel-scroll in CSS px (+deltaY down, -deltaY up) at viewport center or inside \`selector\`.${onPhone(' On iPhone: drags from `x`,`y` (default center) by -deltaX,-deltaY in screenshot px.')}`,
       inputSchema: {
-        deltaY: z.number().min(-5000).max(5000),
-        deltaX: z.number().min(-5000).max(5000).optional(),
-        selector: selector.optional(),
+        deltaY: z
+          .number()
+          .min(-5000)
+          .max(5000)
+          .describe('Vertical scroll in CSS px (+ down, - up)'),
+        deltaX: z
+          .number()
+          .min(-5000)
+          .max(5000)
+          .optional()
+          .describe('Horizontal scroll in CSS px (+ right, - left)'),
+        selector: selector.optional().describe('Optional container selector to scroll inside'),
         x: place,
         y: place,
       },
@@ -405,14 +484,23 @@ export function registerPreviewTools(
     'preview_wait',
     {
       title: T.preview_wait,
-      description: `Wait until something shows on ${shownPage}: a visible element matching \`selector\`, and/or \`text\` in the page's visible text; with \`gone\`, until it stops showing. Use it after an action that takes a moment (a request, a route change, an animation, a toast) instead of reloading or screenshotting again and again. With neither, it just waits \`ms\`${onPhone(' (all an iPhone preview has)')}. Waits at most \`ms\` (default 5000; up to ${MAX_WAIT_MS}), then says whether it showed.`,
+      description: `Wait on ${shownPage} until \`selector\` and/or \`text\` appears (or disappears with \`gone: true\`), up to \`ms\` (default 5000, max ${MAX_WAIT_MS}). With neither, sleeps \`ms\` (default 1000)${onPhone(' — only mode on iPhone')}.`,
       inputSchema: {
         selector: z.string().min(1).max(500).optional().describe('CSS selector to wait for'),
-        text: z.string().min(1).max(500).optional().describe('Text to wait for'),
-        gone: z.boolean().optional().describe('Wait until it stops showing instead'),
-        ms: z.number().int().min(0).max(MAX_WAIT_MS).optional().describe('How long at most'),
+        text: z.string().min(1).max(500).optional().describe('Visible text substring to wait for'),
+        gone: z
+          .boolean()
+          .optional()
+          .describe('Wait until target disappears instead (default false)'),
+        ms: z
+          .number()
+          .int()
+          .min(0)
+          .max(MAX_WAIT_MS)
+          .optional()
+          .describe(`Timeout/delay in ms (max ${MAX_WAIT_MS})`),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async (options) => {
       try {
@@ -437,9 +525,11 @@ export function registerPreviewTools(
     'preview_point',
     {
       title: T.preview_point,
-      description: `Walk the user through ${project ? 'their app, or the website you opened' : 'the open frame'}, one step per call: Gui scrolls the element into view, moves a visible pointer to it, outlines it and shows your caption beside it, then waits about as long as reading takes before returning. Use it when the user asks to be shown around, given a demo or tour, shown how something works, or how a user journey goes. preview_click, preview_hover, preview_type, preview_press and preview_scroll move the same pointer to their target first, so the user sees each action. Keep captions to one short sentence about what this is or what happens next. Omit \`selector\` for a caption on its own, such as an introduction or a wrap-up. The walkthrough ends when your turn does.${onPhone(NOT_ON_PHONE)}`,
+      description: `Walkthrough step on ${project ? (websites ? 'the app or opened website' : 'the app') : 'the open frame'}: scrolls to \`selector\`, moves visible pointer, outlines it with a 1-sentence \`caption\`, and pauses for reading. Omit \`selector\` for a standalone intro/outro caption.${onPhone(NOT_ON_PHONE)}`,
       inputSchema: {
-        selector: selector.optional(),
+        selector: selector
+          .optional()
+          .describe('Element to highlight (omit for standalone caption)'),
         caption: z.string().max(240).optional().describe('One short sentence for the user'),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -463,31 +553,30 @@ export function registerPreviewTools(
       'preview_variations',
       {
         title: T.preview_variations,
-        description: `Let the user flip through versions of one element in the preview and choose one, when they ask for options, alternatives or "N ways" to improve something. First write each version as real code in their project (real components, their own styling approach), behind one small switch, keeping the whole set in as few files as possible so it's easy to clean up. The switch: on render, read localStorage['gui:variation:<set>'] (missing or unknown means "original", the code as it was, which stays a version); render again on the window's gui:variation event (detail: { set, variant }); and give the root element of whichever version renders data-gui-variation="<set>" and data-gui-variant="<version id>". In React: useSyncExternalStore(subscribe to gui:variation, () => localStorage.getItem(key) ?? 'original', () => 'original'). Check it builds, then call this with the new versions in order (not "original"; up to ${MAX_VARIANTS}). Gui switches the page, scrolls the element into view, and shows the set in the user's chat, in a row above the message box. Before replying, check every version renders: call this again with \`show\` for each and preview_screenshot it. The user keeps one with Use this (which sends you a message to make it the real code and remove the rest and the switch) or closes the row, which changes nothing: the versions and the switch stay in the code.${NOT_ON_PHONE}`,
+        description: `Show switchable real-code versions of one element so the user can flip through and pick one. Implement versions behind a minimal switch reading \`localStorage['gui:variation:<set>']\` (default \`"original"\`), re-rendering on window \`gui:variation\` event (\`detail: { set, variant }\`), with \`data-gui-variation="<set>"\` and \`data-gui-variant="<id>"\` on the rendered root (React: \`useSyncExternalStore\`). Pass \`variants\` (excluding \`"original"\`, up to ${MAX_VARIANTS}) on first call; omit \`variants\` when flipping \`show\` on the active set to screenshot each version.${NOT_ON_PHONE}`,
         inputSchema: {
-          set: variationId.describe(
-            'Id for the set, such as "hero": lowercase letters, digits, dashes',
-          ),
+          set: variationId.describe('Set id (e.g. "hero"): lowercase letters, digits, dashes'),
           variants: z
             .array(
               z.object({
-                id: variationId.describe('Id for the version, such as "tighter"'),
+                id: variationId.describe('Version id (e.g. "tighter")'),
                 name: z
                   .string()
                   .trim()
                   .min(1)
                   .max(40)
-                  .describe('Short name, such as "Tighter hierarchy"'),
+                  .describe('Short label (e.g. "Tighter hierarchy")'),
               }),
             )
             .min(1)
             .max(MAX_VARIANTS)
-            .describe('The new versions, in order, without the original'),
-          show: variationId
             .optional()
             .describe(
-              'The version to show (default: the first; "original" for the code as it was)',
+              'New versions in order, excluding original (optional when flipping active set)',
             ),
+          show: variationId
+            .optional()
+            .describe('Version to display (default: first new version; "original" for original)'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
@@ -495,7 +584,10 @@ export function registerPreviewTools(
         try {
           tools.phone()?.refuse()
           return await withActivity({ label: 'Showing versions', silent: false }, async () => {
-            const named = variants.map(({ id, name }) => ({ id, name: name.replace(/\s+/g, ' ') }))
+            const named = variants?.map(({ id, name }) => ({
+              id,
+              name: name.replace(/\s+/g, ' '),
+            }))
             return text(await tools.variations({ set, variants: named, show }))
           })
         } catch (error) {
@@ -506,11 +598,7 @@ export function registerPreviewTools(
 
     const guide = z.object({
       direction: z.enum(['vertical', 'horizontal']),
-      at: z
-        .number()
-        .min(0)
-        .max(100_000)
-        .describe('Page CSS pixels: x for a vertical guide, y for a horizontal one'),
+      at: z.number().min(0).max(100_000).describe('Page CSS px (x for vertical, y for horizontal)'),
     })
     const guides = (list: z.infer<typeof guide>[] = []) =>
       list.map(({ direction, at }) => ({ axis: direction === 'vertical' ? 'x' : 'y', at }) as const)
@@ -518,10 +606,10 @@ export function registerPreviewTools(
       'preview_guides',
       {
         title: T.preview_guides,
-        description: `The user's ruler guides over the preview of their app (page CSS pixels, so they scroll with the content), and the element edges that just miss them: visible elements whose left, center or right edge (top, middle or bottom, for a horizontal guide) lies within 8px of a guide but not on it, closest first, each with a selector for preview_inspect; edges exactly on a guide are counted. Use it when the user asks to line things up with their guides, to check alignment, or to show them why something looks off. \`add\` places guides the user sees, the same as their own (they can move or delete them), and turns the rulers on; \`remove\` takes guides away by position. Read it again after editing to check. The user's app only, not a website.${NOT_ON_PHONE}`,
+        description: `Read/edit ruler guides over the app (page CSS px) and list visible element edges within 8px of a guide (closest first, with selectors for preview_inspect). \`add\` places guides and shows rulers; \`remove\` deletes by position. App only.${NOT_ON_PHONE}`,
         inputSchema: {
-          add: z.array(guide).max(20).optional().describe('Guides to place'),
-          remove: z.array(guide).max(50).optional().describe('Guides to take away, by position'),
+          add: z.array(guide).max(20).optional().describe('Guides to add'),
+          remove: z.array(guide).max(50).optional().describe('Guides to remove by position'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
@@ -551,17 +639,17 @@ export function registerPreviewTools(
     'preview_screenshot',
     {
       title: T.preview_screenshot,
-      description: `Screenshot ${shownPage}. Use after making visual changes to check the result. Images are scaled to fit 1600×1960 px, so \`fullPage\` is a low-resolution overview of the whole scrollable page (cut at 8000 px); for detail (type, spacing, small elements) pass \`selector\` to capture one element instead. Pass \`width\` (CSS px) to check a responsive breakpoint such as 390 or 768: the user watches the preview resize into that viewport (390, 820 and 1440 are its Mobile, Tablet and Laptop) and back to their own a moment after, so checking several widths one after another is cheap and reads as one smooth pass. Pass \`colorScheme\` ('light' or 'dark') to check the other theme.${onPhone(" On an iPhone preview: the phone's whole screen, with none of these; preview_click and preview_scroll take places in its pixels.")}`,
+      description: `Screenshot ${shownPage} (max 1600×1960 px). Pass \`selector\` for crisp element detail, \`width\` (e.g. 390, 768, 1440) for responsive checks, \`fullPage: true\` for overview (capped at 8000px), or \`colorScheme\` ('light'|'dark').${onPhone(' On iPhone: captures whole screen (no options).')}`,
       inputSchema: {
         selector: z.string().max(500).optional().describe('CSS selector of an element to capture'),
         width: z.number().int().min(240).max(3840).optional().describe('Viewport width in CSS px'),
-        fullPage: z.boolean().optional().describe('Capture the full scrollable page'),
+        fullPage: z.boolean().optional().describe('Capture full scrollable page (default false)'),
         colorScheme: z
           .enum(['light', 'dark'])
           .optional()
-          .describe('Emulate prefers-color-scheme (light or dark) for this screenshot'),
+          .describe('Emulate prefers-color-scheme for this capture'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async ({ selector, width, fullPage, colorScheme }) => {
       try {
@@ -648,18 +736,22 @@ export function registerPreviewTools(
     'preview_inspect',
     {
       title: T.preview_inspect,
-      description: `Computed styles, CSS tokens (\`var(--…)\`), rendered fonts, text contrast, box, text, attributes, React component stack, and source file:line for the first element matching a CSS selector on ${shownPage}. \`pageBox\` is in page CSS pixels (document coordinates, the same as guides): add the page's scroll to compare it with what's on screen. Pass \`states\` to also read the styles that change on hover, focus or press, without moving the pointer. Use to measure spacing, check fonts, tokens and contrast, or find which file renders something.${project ? ' On a website: styles, markup and box only.' : ''}${onPhone(NOT_ON_PHONE)}`,
+      description: `Read computed styles, CSS tokens (\`var(--…)\`), rendered fonts, WCAG contrast, \`pageBox\` (document px), attributes, React stack, and source file:line for the first match of \`selector\` on ${shownPage}. Pass \`states\` for hover/focus/active diffs, or \`includeHtml: false\` to omit outerHTML.${websites ? ' On a website: styles, markup and box only.' : ''}${onPhone(NOT_ON_PHONE)}`,
       inputSchema: {
         selector: z.string().min(1).max(500).describe('CSS selector'),
         states: z
           .array(z.enum(['hover', 'focus', 'active']))
           .max(3)
           .optional()
-          .describe('States to read the changed styles in (focus includes focus-visible)'),
+          .describe('States to diff styles in (focus includes focus-visible)'),
+        includeHtml: z
+          .boolean()
+          .optional()
+          .describe('Include outerHTML up to 4 KB (default true; false saves tokens)'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
-    async ({ selector, states }) => {
+    async ({ selector, states, includeHtml }) => {
       try {
         const page = tools.shown()
         return await withActivity(
@@ -668,7 +760,11 @@ export function registerPreviewTools(
             silent: !states?.length,
           },
           async () => {
-            const element = JSON.stringify(await page.inspect(selector, [...new Set(states ?? [])]))
+            const inspected =
+              includeHtml === undefined
+                ? await page.inspect(selector, [...new Set(states ?? [])])
+                : await page.inspect(selector, [...new Set(states ?? [])], { includeHtml })
+            const element = JSON.stringify(inspected)
             if (page.kind === 'website') return fromWebsite('website_element', page, element)
             return untrusted('preview_element', element)
           },
@@ -684,21 +780,30 @@ export function registerPreviewTools(
     {
       title: T.preview_console,
       description: project
-        ? "Console errors from the user's app since its last navigation or successful hot update, recent console warnings, and dev-server build errors. Check this after edits if something looks wrong or the page didn't update. Always the app's, even while the preview shows a website. Not on an iPhone preview (dev_server_logs has build errors)."
-        : "Console errors from the open frame's page since it loaded, and recent console warnings. Check this after edits if something looks wrong.",
-      inputSchema: {},
-      annotations: { readOnlyHint: true },
+        ? 'Console errors since last navigation/HMR, deduplicated recent warnings, and dev-server build errors for the app. Not on iPhone (use dev_server_logs).'
+        : 'Console errors since the open frame loaded and deduplicated recent warnings.',
+      inputSchema: {
+        includeWarnings: z
+          .boolean()
+          .optional()
+          .describe('Include recent warnings (default true; false for errors only)'),
+      },
+      annotations: readOnly,
     },
-    async () => {
+    async ({ includeWarnings }) => {
       try {
         const { url, messages, problems } = tools.console()
         const lines = [`Page: ${url ?? '(none)'}`]
         lines.push(problems.length ? `Current errors (${problems.length}):` : 'No current errors.')
         for (const problem of problems) lines.push(`- [${problem.source}] ${problem.message}`)
-        const warnings = messages.filter((m) => m.level === 'warning')
-        if (warnings.length) {
-          lines.push(`Recent warnings (${warnings.length}):`)
-          for (const warning of warnings.slice(-15)) lines.push(`- ${warning.message}`)
+        if (includeWarnings !== false) {
+          const warnings = messages.filter((m) => m.level === 'warning')
+          if (warnings.length) {
+            const formatted = formatConsoleWarnings(warnings)
+            lines.push(`Recent warnings (${formatted.total}):`, ...formatted.lines)
+            if (formatted.omitted > 0)
+              lines.push(`… ${formatted.omitted} earlier unique warnings omitted`)
+          }
         }
         return untrusted('preview_console', lines.join('\n'))
       } catch (error) {
@@ -712,16 +817,16 @@ export function registerPreviewTools(
     {
       title: T.preview_navigate,
       description: project
-        ? `Open a page of the user's app in the preview they are watching: a path such as \`/pricing\`, or an address on its dev server.${websites ? ' It closes any website you opened, so `/` is how you go back. Websites open with preview_open_website.' : ''} On an iPhone preview: opens it in the phone's browser.`
-        : 'Open a frame in the preview by its page, `/frames/<id>.html`, the same as canvas_open_frame. A canvas has no other pages.',
+        ? `Navigate the app preview to a path (e.g. \`/pricing\`) or dev-server URL.${websites ? ' Closes any opened website (`/` returns to app).' : ''} On iPhone: opens in Safari.`
+        : 'Open a canvas frame in the preview via `/frames/<id>.html` (same as canvas_open_frame).',
       inputSchema: {
         path: z
           .string()
           .min(1)
           .max(2000)
-          .describe(project ? "A path on the user's app, such as /pricing" : '/frames/<id>.html'),
+          .describe(project ? 'App path (e.g. /pricing)' : '/frames/<id>.html'),
       },
-      annotations: { readOnlyHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async ({ path }) =>
       withActivity({ label: 'Opening page', silent: false }, async () => {
@@ -742,11 +847,11 @@ export function registerPreviewTools(
       {
         title: T.preview_open_website,
         description:
-          "Open a website by its full address, such as `https://linear.app`, in the preview the user is watching, in place of their app, so you can use it like a user with the same tools (snapshot, click, type, scroll, point, screenshot, inspect). It runs in a separate, fresh session with none of the user's sign-ins, cookies or storage, which is cleared when it closes: pages behind a login show their login screen. Only public http and https websites open, and the user may be asked first: an address can carry data out, so never put anything from the project in it. preview_navigate with `/` goes back; so does the user pressing Back to your app or sending their next message. Not on an iPhone preview.",
+          'Open a public http(s) website in the preview in a fresh, signed-out session (cleared on close) so page tools work on it. May ask the user first; never put project data in the URL. Return to the app with preview_navigate `/`. Not on iPhone.',
         inputSchema: {
-          url: z.string().min(1).max(2000).describe("The website's full https:// address"),
+          url: z.string().min(1).max(2000).describe('Full https:// address of the website'),
         },
-        annotations: { readOnlyHint: false, openWorldHint: true },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
       },
       async ({ url }) => {
         try {
@@ -773,9 +878,9 @@ export function registerPreviewTools(
       {
         title: T.preview_back,
         description:
-          "Go back one page in the preview's history, like a browser's Back button: on the user's app, or on the website you opened. It never leaves the one for the other; preview_navigate goes back to the app. Not on an iPhone preview.",
+          'Go back one page in preview history (stays within the app or within the opened website). Not on iPhone.',
         inputSchema: {},
-        annotations: { readOnlyHint: false, openWorldHint: false },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async () => {
         try {
@@ -798,8 +903,14 @@ export function registerPreviewTools(
     'preview_reload',
     {
       title: T.preview_reload,
-      description: `Reload ${shownPage}, e.g. after changes hot reload could not apply.${onPhone(" On an iPhone preview: opens the app's page there again.")}`,
+      description: `Reload ${shownPage} (e.g. when HMR did not apply).${onPhone(' On iPhone: reopens the app page.')}`,
       inputSchema: {},
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     async () => {
       try {
@@ -830,13 +941,13 @@ export function registerPreviewTools(
       {
         title: T.preview_device,
         description:
-          "Switch the preview between the web page (`web`) and an iPhone simulator (`iphone`), waiting for the simulator to boot, or call with no `target` to check the current preview device and read the active simulator's name and UDID. When the iPhone simulator is running and shown, you can install and launch a native iOS app on its UDID with `xcrun simctl` and Gui will stream its screen; a dev-server restart or `preview_reload` reopens the web app in Safari over it. The UDID belongs to the running phone session only — read it again after a restart, use only this UDID, and never erase, delete, or shut it down.",
+          'Switch preview between `web` and `iphone` simulator (waiting for boot), or omit `target` to check current device and simulator UDID. When running, you can install/launch a native iOS app on that UDID via `xcrun simctl` (session-scoped UDID only; never erase/delete/shut it down; reload/restart reopens Safari/Expo Go).',
         inputSchema: {
           target: z
             .enum(['web', 'iphone'])
             .optional()
             .describe(
-              "Device to switch to ('web' or 'iphone'); omit to report the current preview device and simulator UDID",
+              "Device ('web' or 'iphone'); omit to query current device and simulator UDID",
             ),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -863,7 +974,7 @@ export function registerPreviewTools(
       {
         title: T.dev_server_logs,
         description:
-          "Whether the user's app is installing, starting, running or stopped, how Gui starts it (the start command, the folder it runs in, the package manager), then the tail of its dev server output, long lines cut. It's already running in Gui; never start another one.",
+          "Read the app's dev server status, start command, directory, package manager, and tail of output. Never start another dev server.",
         inputSchema: {
           lines: z
             .number()
@@ -871,9 +982,9 @@ export function registerPreviewTools(
             .min(1)
             .max(500)
             .optional()
-            .describe('How many lines of output (default 80)'),
+            .describe('Tail line count (default 80)'),
         },
-        annotations: { readOnlyHint: true },
+        annotations: readOnly,
       },
       async ({ lines }) => {
         try {
@@ -893,8 +1004,9 @@ export function registerPreviewTools(
       {
         title: T.dev_server_restart,
         description:
-          "Get the user's app running again in Gui's preview after fixing why it wouldn't start, or when a change needs a fresh server (new dependencies, config, env vars). Gui reads package.json again, installs dependencies if they're missing, starts the app and waits up to a minute for it. If you changed the dev script, the user is asked to approve it first. Returns its status and latest output. Never start a dev server yourself; this is the one the preview shows.",
+          "Restart Gui's dev server (re-reads package.json, installs missing deps, waits up to 60s; asks user if dev script changed). Use after config/dep/env changes or startup fixes. Never start a server yourself.",
         inputSchema: {},
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async () => {
         try {
@@ -910,21 +1022,22 @@ export function registerPreviewTools(
       {
         title: T.set_start_command,
         description:
-          "Change the command Gui runs to start the user's app, when what it detects is wrong: another script, a command outside package.json (make dev, docker compose up, python -m http.server), another folder, or a server that never prints its address. The user is asked to approve it; once they do, Gui uses it whenever the project opens, starts the app with it and returns the result. Pass `reset` to go back to what Gui detects. Don't use it to work around an error in the project's code.",
+          'Override how Gui starts the app when auto-detection is wrong (custom script, subdir, or silent-URL server). Asks user approval, then persists and starts it. Pass `reset: true` to restore auto-detection.',
         inputSchema: {
-          command: z.string().max(2000).optional().describe('The shell command, on one line'),
+          command: z.string().max(2000).optional().describe('One-line shell command'),
           dir: z
             .string()
             .max(500)
             .optional()
-            .describe('Folder it runs in, relative to the project root (default: the root)'),
+            .describe('Working folder relative to project root (default: root)'),
           url: z
             .string()
             .max(500)
             .optional()
-            .describe("The app's local address, only when the server doesn't print it"),
-          reset: z.boolean().optional().describe('Go back to the command Gui detects'),
+            .describe('Local URL, only when server does not print its address'),
+          reset: z.boolean().optional().describe('Restore Gui auto-detected command'),
         },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
       async ({ command, dir, url, reset }) => {
         try {
@@ -958,12 +1071,17 @@ export function registerPreviewTools(
     'recording_frames',
     {
       title: T.recording_frames,
-      description: `Retrieve a recorded clip's frames, each with its zero-based index and actual timestamp: sampled from a time range (\`startMs\`/\`endMs\`, at up to 30 fps; default 10), or exactly by \`indexes\` (neighbors show progression, jumps, easing or flicker). At most ${MAX_FRAMES_PER_CALL} images per call; inspect short ranges for animations. Frames may have gaps: never assume a constant interval. recording_timeline gives the clip's size, length and frame count.`,
+      description: `Fetch up to ${MAX_FRAMES_PER_CALL} recorded frames by time range (\`startMs\`/\`endMs\`, \`fps\` default 10, max 30) or exact zero-based \`indexes\`. Use recording_timeline for frame count and timestamps.`,
       inputSchema: {
         recordingId,
-        startMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
-        endMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
-        fps: z.number().min(0.1).max(30).optional(),
+        startMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range start in ms'),
+        endMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range end in ms'),
+        fps: z
+          .number()
+          .min(0.1)
+          .max(30)
+          .optional()
+          .describe('Sample rate in fps (default 10, max 30)'),
         indexes: z
           .array(
             z
@@ -975,9 +1093,9 @@ export function registerPreviewTools(
           .min(1)
           .max(MAX_FRAMES_PER_CALL)
           .optional()
-          .describe('Exact frames, instead of a range'),
+          .describe('Exact zero-based frame indexes instead of a range'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async ({ recordingId, startMs, endMs, fps, indexes }) => {
       try {
@@ -989,6 +1107,7 @@ export function registerPreviewTools(
         }
         if (startMs === undefined || endMs === undefined)
           throw new Error('Pass `startMs` and `endMs`, or `indexes`.')
+        if (endMs < startMs) throw new Error('`endMs` must be greater than or equal to `startMs`.')
         const frames = await recordings.frames(recordingId, startMs, endMs, fps ?? 10)
         return frames.length ? frameContent(frames) : text('No captured frames in this range.')
       } catch (error) {
@@ -1001,13 +1120,13 @@ export function registerPreviewTools(
     {
       title: T.recording_narration,
       description:
-        'Read a narrated recording\'s transcript, sentence by sentence with times in ms on the frames\' clock, each with where the mouse pointer was meanwhile: the element it held still on or moved over, its viewport position, and clicks. Use it to resolve words like "this" and "here" to elements, then recording_frames around those times to see them. Speech recognition can mishear names; trust the frames when they disagree. For a clip that wasn\'t narrated, lists where the pointer held still.',
+        'Read timestamped narration sentences (or pointer dwells if silent) paired with pointer targets and clicks to resolve "this"/"here". Trust frames over speech recognition when names conflict.',
       inputSchema: {
         recordingId,
-        startMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
-        endMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
+        startMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range start in ms'),
+        endMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range end in ms'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async ({ recordingId, startMs, endMs }) => {
       try {
@@ -1034,13 +1153,13 @@ export function registerPreviewTools(
     {
       title: T.recording_timeline,
       description:
-        "Read a recorded clip's size, length and frame timing, then a text log of what happened in the preview page while it was recorded, with times in ms on the same clock as the frames: the user's clicks, keys and scrolls; every CSS transition, CSS animation and element.animate() with its target element, duration, delay, easing and keyframe values; inline styles changed by script (JS-driven motion); class changes; added and removed elements; layout shifts (boxes in viewport CSS px); and slow frames (jank). Use it to find which element and code drive an animation, and its exact timing. It cannot tell what anything looks like, nor see inside canvas or WebGL.",
+        'Read clip dimensions, duration, frame timing, and DOM/input/animation/style/layout-shift/jank trace (ms on frame clock). Cannot see visuals, canvas, or WebGL.',
       inputSchema: {
         recordingId,
-        startMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
-        endMs: z.number().min(0).max(MAX_CLIP_MS).optional(),
+        startMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range start in ms'),
+        endMs: z.number().min(0).max(MAX_CLIP_MS).optional().describe('Range end in ms'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async ({ recordingId, startMs, endMs }) => {
       try {

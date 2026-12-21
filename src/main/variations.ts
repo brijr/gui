@@ -29,10 +29,10 @@ const REVEAL_WAIT_MS = 1000
 const SCROLL_END_MS = 1000
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** What preview_variations asks: the set's id, its new versions in order, and one to show. */
+/** What preview_variations asks: the set's id, its new versions in order (optional when switching the active set), and one to show. */
 export interface VariationsInput {
   set: string
-  variants: Variant[]
+  variants?: Variant[]
   show?: string
 }
 
@@ -76,18 +76,25 @@ export class Variations {
       throw new Error(
         "The preview shows a website: go back to the user's app first (preview_navigate with /).",
       )
-    const ids = variants.map((variant) => variant.id)
+    const same = this.shown?.set === set && this.shown.chat === chat ? this.shown : null
+    const list = variants?.length ? variants : same?.variants.slice(1)
+    if (!list?.length) {
+      throw new Error('Pass `variants` when showing a variation set for the first time.')
+    }
+    const ids = list.map((variant) => variant.id)
     if (ids.includes(ORIGINAL))
       throw new Error(
         `"${ORIGINAL}" is Gui's own version, the code as it was; leave it out of \`variants\`.`,
       )
     if (new Set(ids).size !== ids.length) throw new Error('Give every version its own id.')
-    const all = [{ id: ORIGINAL, name: 'Original' }, ...variants]
+    const all = [{ id: ORIGINAL, name: 'Original' }, ...list]
     const index = show === undefined ? 1 : all.findIndex((variant) => variant.id === show)
-    if (index < 0) throw new Error(`\`show\` is none of the versions: ${show}`)
+    if (index < 0)
+      throw new Error(
+        `\`show\` is none of the versions: ${show} (valid: ${all.map((v) => v.id).join(', ')})`,
+      )
 
     const generation = this.deps.generation()
-    const same = this.shown?.set === set && this.shown.chat === chat ? this.shown : null
     const shown: Shown = {
       set,
       variants: all,

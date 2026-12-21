@@ -26,7 +26,12 @@ import type { ForcedState, Inspector, InspectorSession } from './inspector'
 import { isLoopback } from './loopback'
 import { copyShown, drawnAgain, onScreen } from './page-capture'
 import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
-import { type AgentPointer, type InputPace, PreviewInteractions } from './preview-interactions'
+import {
+  type AgentPointer,
+  type InputPace,
+  PreviewInteractions,
+  type SnapshotOptions,
+} from './preview-interactions'
 import { type MotionRequest, planMotion } from './preview-motion-format'
 import type { Problems } from './problems'
 import { navigationTarget } from './public-address'
@@ -182,9 +187,9 @@ export interface InspectedElement {
   tag: string
   /** A selector React gave it, when it says more than the tag */
   selector?: string
-  text: string
-  attributes: Record<string, string>
-  outerHTML: string
+  text?: string
+  attributes?: Record<string, string>
+  outerHTML?: string
   /** Page (document) CSS pixels, the space guides and fullPage screenshots use */
   pageBox: PageRect
   styles: Record<string, string>
@@ -196,8 +201,8 @@ export interface InspectedElement {
   contrast?: ContrastInfo
   /** For each state asked for, the styles that differ in it ("initial": back to the default) */
   states?: Partial<Record<ForcedState, Record<string, string>>>
-  componentStack: string[]
-  source: ElementContext['source']
+  componentStack?: string[]
+  source?: ElementContext['source']
 }
 
 /** The website the agent can open in the preview in place of the app (website.ts). */
@@ -440,8 +445,10 @@ export class PageTools {
    * Reads the preview page snapshot and returns any Gui-level hint (such as Vite's 403
    * `allowedHosts` block when previewing a remote dev server over `*.ts.net`).
    */
-  async snapshot(): Promise<{ snapshot: unknown; hint: string | null }> {
-    const snapshot = await this.interactions.snapshot()
+  async snapshot(
+    options: SnapshotOptions = {},
+  ): Promise<{ snapshot: unknown; hint: string | null }> {
+    const snapshot = await this.interactions.snapshot(options)
     const hint = viteAllowedHostsHint(snapshot, this.page.remoteOrigin?.() ?? null)
     return { snapshot, hint }
   }
@@ -504,7 +511,11 @@ export class PageTools {
    * Computed styles, box, and source location for the first element matching `selector`, as
    * the agent reads it: its box in page CSS pixels, nothing it can't use.
    */
-  async inspect(selector: string, forced: ForcedState[] = []): Promise<InspectedElement> {
+  async inspect(
+    selector: string,
+    forced: ForcedState[] = [],
+    options: { includeHtml?: boolean } = {},
+  ): Promise<InspectedElement> {
     this.assertLoaded()
     const backendNodeId = await this.page.inspector.querySelector(selector)
     this.assertLoaded()
@@ -530,14 +541,14 @@ export class PageTools {
       viewport: element.viewport,
       tag: element.tag,
       ...(element.selector !== element.tag ? { selector: element.selector } : {}),
-      text: element.text,
-      attributes: element.attributes,
-      outerHTML: element.outerHTML,
+      ...(element.text ? { text: element.text } : {}),
+      ...(Object.keys(element.attributes).length ? { attributes: element.attributes } : {}),
+      ...(options.includeHtml !== false ? { outerHTML: element.outerHTML } : {}),
       pageBox,
       styles: element.styles,
       ...details,
-      componentStack: element.componentStack,
-      source: element.source,
+      ...(element.componentStack.length ? { componentStack: element.componentStack } : {}),
+      ...(element.source ? { source: element.source } : {}),
       ...(forced.length ? { states } : {}),
     }
   }

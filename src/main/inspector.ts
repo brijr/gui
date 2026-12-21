@@ -1072,7 +1072,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       }
       throw error
     })
-    if (!nodeId) throw new Error(`No element matches ${selector}`)
+    if (!nodeId)
+      throw new Error(
+        `No element matches ${selector}; call preview_snapshot to see current selectors`,
+      )
     const { node } = await this.cmd<{ node: { backendNodeId: number } }>('DOM.describeNode', {
       nodeId,
     })

@@ -88,6 +88,12 @@ const sectionIdSchema = z
   .max(64)
   .describe('Section id, as canvas_list_frames gives it')
 
+const FRAME_PRESETS = {
+  desktop: { width: 1440, height: 900 },
+  tablet: { width: 820, height: 1180 },
+  mobile: { width: 390, height: 844 },
+} as const
+
 export function registerBoardTools(server: ToolServer, board: BoardTools) {
   const run =
     <A>(task: (args: A) => Promise<string> | string) =>
@@ -98,15 +104,17 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
         return failure(error)
       }
     }
+  const readOnly = { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+  const mutating = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
 
   server.registerTool(
     'canvas_list_frames',
     {
       title: BOARD_TOOL_TITLES.canvas_list_frames,
       description:
-        "The canvas's frames: each one's id, name, page file (relative to the canvas folder), position and size on the board in pixels, and which the user has selected or open; then its sections and their frames, and any page in frames/ that isn't on the canvas and why. Read it before placing or editing frames.",
+        'List all canvas frames (id, name, file, position, size, selected/open), sections, and any unmounted files in frames/. Call before placing or editing frames.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     run(() => board.list()),
   )
@@ -116,35 +124,47 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_create_frame,
       description:
-        'Adds a frame to the canvas and writes its page. Placed to the right of the frames in `after` (or of everything) without overlapping any frame. Pass the complete single-file HTML page in `html` (inline <style> and <script>; shared images go in assets/, referenced as ../assets/name), or omit it and write the returned file yourself (always, for a page over 1 MB). Name the frame for its idea ("Pricing — three tiers"). Desktop pages are usually 1440×900, tablet 820×1180, mobile 390×844.',
+        'Create a canvas frame placed beside `after` (or to the right of all frames) without overlap. Pass standalone HTML in `html` (inline style/script; shared assets as `../assets/<file>`), or omit to write the returned file yourself (required over 1 MB). Defaults to 1440×900 (or `preset`: desktop 1440×900, tablet 820×1180, mobile 390×844).',
       inputSchema: {
-        name: nameSchema.describe('Short name shown above the frame'),
-        width: edge.describe('Page width in CSS pixels'),
-        height: edge.describe('Frame height in CSS pixels (the page can scroll past it)'),
+        name: nameSchema.describe('Short label shown above the frame'),
+        width: edge.optional().describe('Width in CSS px (default: preset or 1440)'),
+        height: edge.optional().describe('Height in CSS px (default: preset or 900)'),
+        preset: z
+          .enum(['desktop', 'tablet', 'mobile'])
+          .optional()
+          .describe('Size preset: desktop (1440×900), tablet (820×1180), mobile (390×844)'),
         html: z
           .string()
           .refine((html) => Buffer.byteLength(html, 'utf8') <= MAX_FRAME_HTML_BYTES, {
             message: `\`html\` is over ${MAX_FRAME_HTML_BYTES / 1_000_000} MB. Omit it, then write the page to the frame's file yourself.`,
           })
           .optional()
-          .describe('The whole HTML page, up to 1 MB'),
+          .describe('Complete single-file HTML page (max 1 MB)'),
         after: z
           .array(frameIdSchema)
           .max(20)
           .optional()
-          .describe('Frames to place it beside, such as the one it varies'),
+          .describe('Frame ids to place this beside (e.g. the frame it varies)'),
       },
+      annotations: mutating,
     },
-    run((spec) => board.create(spec)),
+    run(({ preset, width, height, ...rest }) => {
+      const size = FRAME_PRESETS[preset ?? 'desktop']
+      return board.create({
+        ...rest,
+        width: width ?? size.width,
+        height: height ?? size.height,
+      })
+    }),
   )
 
   server.registerTool(
     'canvas_duplicate_frames',
     {
       title: BOARD_TOOL_TITLES.canvas_duplicate_frames,
-      description:
-        'Copies frames, pages included, placed beside the originals. Use it to start a variation from an existing frame, then edit the copy’s file.',
-      inputSchema: { ids: z.array(frameIdSchema).min(1).max(20) },
+      description: 'Duplicate frames (including HTML pages) beside the originals for variations.',
+      inputSchema: { ids: z.array(frameIdSchema).min(1).max(20).describe('Frame ids to copy') },
+      annotations: mutating,
     },
     run(({ ids }) => board.duplicate(ids)),
   )
@@ -154,22 +174,23 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_arrange_frames,
       description:
-        'Moves frames on the board, changes their size and/or renames them (the name shown above a frame; its id and file stay the same). Give only what changes for each frame. Keep at least 80px between frames.',
+        'Move, resize, and/or rename frames (id and file stay the same). Pass only changed fields; keep >= 80px gap between frames.',
       inputSchema: {
         frames: z
           .array(
             z.object({
               id: frameIdSchema,
-              x: boardCoordinate.optional(),
-              y: boardCoordinate.optional(),
-              width: edge.optional(),
-              height: edge.optional(),
-              name: nameSchema.optional().describe('New name shown above the frame'),
+              x: boardCoordinate.optional().describe('Board X in px'),
+              y: boardCoordinate.optional().describe('Board Y in px'),
+              width: edge.optional().describe('Width in CSS px'),
+              height: edge.optional().describe('Height in CSS px'),
+              name: nameSchema.optional().describe('New label shown above the frame'),
             }),
           )
           .min(1)
           .max(60),
       },
+      annotations: { ...mutating, idempotentHint: true },
     },
     run(async ({ frames }) => {
       const moves = frames
@@ -188,10 +209,9 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     'canvas_delete_frames',
     {
       title: BOARD_TOOL_TITLES.canvas_delete_frames,
-      description:
-        'Removes frames from the canvas and deletes their pages. Only when the user asks for it.',
-      inputSchema: { ids: z.array(frameIdSchema).min(1).max(60) },
-      annotations: { destructiveHint: true },
+      description: 'Delete frames and their HTML files. Only use when the user asks.',
+      inputSchema: { ids: z.array(frameIdSchema).min(1).max(60).describe('Frame ids to delete') },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     },
     run(({ ids }) => board.remove(ids)),
   )
@@ -201,9 +221,9 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_screenshot,
       description:
-        "A frame's page rendered at the frame's size, as the board shows it. Check every frame you create or change with it before replying. A page that stops responding while it renders (a script that never ends) is stopped, and this says so.",
+        'Render and screenshot a canvas frame at its size. Check every created or edited frame before replying.',
       inputSchema: { id: frameIdSchema },
-      annotations: { readOnlyHint: true },
+      annotations: readOnly,
     },
     async ({ id }) => {
       try {
@@ -225,26 +245,32 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_screenshot_url,
       description:
-        'Loads any website (http or https) in a hidden browser and screenshots it, to see a reference the user names ("like linear.app", a competitor, their live site) or check a public page. Pass `width`/`height` for the viewport (default 1440×900; 390×844 for mobile) and `fullPage` for the whole scrollable page (long pages are cut at 12000px, and the image is scaled down to fit 1600×1960, so capture the viewport for detail). Pass `saveAs` to keep the full-resolution image (a JPEG) in the canvas\'s assets/ folder, e.g. to put it in a frame as <img src="../assets/<file>"> or a mood board. It runs in a fresh session with no sign-ins, so pages behind a login show their login screen.',
+        'Load a public http(s) website in a fresh signed-out hidden browser and screenshot it (scaled to 1600×1960; `fullPage` caps at 12000px). Pass `saveAs` to save full-res JPEG to `assets/` for `<img src="../assets/<file>">`.',
       inputSchema: {
-        url: z.string().min(1).max(2000).describe('Address of the page, e.g. https://stripe.com'),
-        width: z.number().int().min(240).max(3840).optional().describe('Viewport width in CSS px'),
+        url: z.string().min(1).max(2000).describe('Full http(s) URL (e.g. https://stripe.com)'),
+        width: z
+          .number()
+          .int()
+          .min(240)
+          .max(3840)
+          .optional()
+          .describe('Viewport width in CSS px (default 1440)'),
         height: z
           .number()
           .int()
           .min(240)
           .max(4000)
           .optional()
-          .describe('Viewport height in CSS px'),
-        fullPage: z.boolean().optional().describe('Capture the full scrollable page'),
+          .describe('Viewport height in CSS px (default 900)'),
+        fullPage: z.boolean().optional().describe('Capture full scrollable page (default false)'),
         saveAs: z
           .string()
           .min(1)
           .max(80)
           .optional()
-          .describe('File name to save it under in assets/, e.g. stripe-home'),
+          .describe('Asset filename in assets/ (e.g. stripe-home)'),
       },
-      annotations: { readOnlyHint: false, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
     async ({ url, width, height, fullPage, saveAs }) => {
       try {
@@ -281,8 +307,9 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_open_frame,
       description:
-        "Shows a frame's live page in the preview, where the preview_* tools (snapshot, click, type, inspect, console) work on it. Pass null to go back to the board.",
-      inputSchema: { id: frameIdSchema.nullable() },
+        'Open a frame live in the preview so `preview_*` tools work on it. Pass `null` to return to the board.',
+      inputSchema: { id: frameIdSchema.nullable().describe('Frame id to open, or null for board') },
+      annotations: { ...mutating, idempotentHint: true },
     },
     run(({ id }) => board.open(id)),
   )
@@ -292,14 +319,19 @@ export function registerBoardTools(server: ToolServer, board: BoardTools) {
     {
       title: BOARD_TOOL_TITLES.canvas_section,
       description:
-        'Sections are named areas of the board drawn around related frames that size themselves to fit (like sections in Figma): the sizes of one ad, the screens of a flow, the options for one idea. `create` groups `frames` under `name`; `update` renames section `id` and/or sets its frames (`frames` replaces the list); `delete` removes section `id`, leaving its frames where they are. A frame is in one section at most, so frames joining one leave any other, and a new frame made beside one in a section joins it by itself. Arrange the frames first; the section follows them.',
+        'Manage auto-sized named sections grouping related frames: `create` (`name` + `frames`), `update` (`id` + `name` and/or replacement `frames`), or `delete` (`id`; frames stay). Each frame belongs to at most one section.',
       inputSchema: {
-        action: z.enum(['create', 'update', 'delete']),
-        id: sectionIdSchema.optional().describe('The section, for update and delete'),
-        name: nameSchema.optional().describe('Short name shown on the section'),
-        frames: z.array(frameIdSchema).min(1).max(60).optional(),
+        action: z.enum(['create', 'update', 'delete']).describe('Operation to perform'),
+        id: sectionIdSchema.optional().describe('Section id (required for update/delete)'),
+        name: nameSchema.optional().describe('Section label'),
+        frames: z
+          .array(frameIdSchema)
+          .min(1)
+          .max(60)
+          .optional()
+          .describe('Frame ids in the section (replaces list on update)'),
       },
-      annotations: { destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     },
     run(({ action, id, name, frames }) => {
       if (action === 'create') {

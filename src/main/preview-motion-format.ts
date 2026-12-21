@@ -62,38 +62,41 @@ const selector = z.string().min(1).max(500)
 /** The tool as agents see it (registered in mcp-preview-tools.ts). */
 export const motionTool = {
   title: 'Watch motion in the preview',
-  description: `Play motion in the user's app and watch it. Returns one contact-sheet image of \`frames\` stills spread over \`durationMs\`, each labelled with its number and time, and a text timeline of the CSS transitions, CSS animations and Web Animations that ran (element, properties and values, duration, delay, easing, iterations, when each started and ended), with the input, class changes, layout shifts and slow frames (jank) around them. Use it to check that an animation runs, how it eases, whether it stutters and that it ends in the right state; a screenshot catches one frame. \`play\`: \`watch\` (default) films what happens next, such as an autoplaying carousel; \`click\`, \`hover\`, \`press\` or \`scroll\` sends that input as the input tools do and films what follows; \`replay\` restarts the page's CSS animations and Web Animations (transitions need the change that starts them, so use an input for those); \`reload\` reloads the page and films it loading. \`slowMotion: 4\` runs CSS and Web Animations at quarter speed so fast motion gets more frames; times stay in the animations' own time. \`reducedMotion\` films with prefers-reduced-motion: reduce emulated, to check the reduced path. Both are undone afterwards. \`crop\` films one element (with a margin, where it is before playing) instead of the viewport, for detail. Motion driven by JavaScript (requestAnimationFrame, springs from Motion/framer-motion, GSAP) isn't a CSS or Web Animation: the timeline only shows it as inline styles set by script, with no duration or easing, and slowMotion doesn't slow it, so judge it from the frames. Caps: durationMs up to ${MAX_MOTION_MS}, ${MAX_MOTION_FRAMES} frames, and durationMs × slowMotion up to ${MAX_FILMING_MS / 1000} s of filming. The user's app only, not on an iPhone preview.`,
+  description: `Film motion in the app and return a labelled contact sheet of \`frames\` stills plus a timeline of CSS/Web Animations, inline-style script motion, class changes, layout shifts, and jank. \`play\`: \`watch\` (default), \`click\`/\`hover\`/\`press\`/\`scroll\` (trigger input), \`replay\` (restart CSS/Web Animations), or \`reload\`. \`slowMotion\` slows CSS/Web Animations (not rAF/JS springs); \`reducedMotion\` emulates \`prefers-reduced-motion: reduce\` (both restored after). Cap: \`durationMs × slowMotion <= ${MAX_FILMING_MS / 1000}s\`. App only, not iPhone.`,
   inputSchema: {
-    play: z.enum(MOTION_PLAYS).optional().describe('What starts the motion (default watch)'),
+    play: z.enum(MOTION_PLAYS).optional().describe('Trigger (default watch)'),
     selector: selector
       .optional()
-      .describe('Unique CSS selector to click, hover, focus before press, or scroll inside'),
-    key: z.enum(PREVIEW_KEYS).optional().describe('The key, for press'),
+      .describe('Target for click/hover/press/scroll (use `crop` to frame an element)'),
+    key: z.enum(PREVIEW_KEYS).optional().describe('Key for play: "press"'),
     deltaY: z
       .number()
       .min(-5000)
       .max(5000)
       .optional()
-      .describe(`CSS px to scroll, for scroll; positive is down (default ${DEFAULT_SCROLL})`),
+      .describe(`Scroll CSS px for play: "scroll" (+ down, default ${DEFAULT_SCROLL})`),
     durationMs: z
       .number()
       .int()
-      .positive()
+      .min(1)
+      .max(MAX_MOTION_MS)
       .optional()
-      .describe(`How much motion to film, ms (default ${DEFAULT_MS}, up to ${MAX_MOTION_MS})`),
+      .describe(`Animation ms to film (default ${DEFAULT_MS}, max ${MAX_MOTION_MS})`),
     frames: z
       .number()
       .int()
+      .min(2)
+      .max(MAX_MOTION_FRAMES)
       .optional()
-      .describe(
-        `Stills on the sheet, the first at 0 and the last at durationMs (default ${DEFAULT_FRAMES}, 2–${MAX_MOTION_FRAMES})`,
-      ),
+      .describe(`Stills on contact sheet (default ${DEFAULT_FRAMES}, 2–${MAX_MOTION_FRAMES})`),
     slowMotion: z
       .number()
+      .min(1)
+      .max(MAX_SLOW_MOTION)
       .optional()
-      .describe(`Slow CSS and Web Animations by this factor, 1–${MAX_SLOW_MOTION} (default 1)`),
+      .describe(`Slow-motion factor for CSS/Web Animations, 1–${MAX_SLOW_MOTION} (default 1)`),
     reducedMotion: z.boolean().optional().describe('Emulate prefers-reduced-motion: reduce'),
-    crop: selector.optional().describe('CSS selector of one element to film instead'),
+    crop: selector.optional().describe('Element CSS selector to crop filming to'),
   },
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 }

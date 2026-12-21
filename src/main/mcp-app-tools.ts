@@ -18,7 +18,7 @@ export function registerAppTools(server: ToolServer, app: AppTools) {
     {
       title: APP_TOOL_TITLES.chat_turns,
       description:
-        "This chat's earlier requests, oldest first: what the user asked, how each message ended, whether they undid it, and the files it changed with lines added and removed. Covers messages from other agents and earlier chats too. Use it to summarize the work, e.g. for a pull request description.",
+        "Read this chat's earlier requests oldest-first (prompt, status, undone flag, changed files +/- lines). Useful for PR summaries.",
       inputSchema: {
         limit: z
           .number()
@@ -28,7 +28,7 @@ export function registerAppTools(server: ToolServer, app: AppTools) {
           .optional()
           .describe('Most recent messages (default 30)'),
       },
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ limit }) => {
       const turns = app.turns(limit ?? 30)

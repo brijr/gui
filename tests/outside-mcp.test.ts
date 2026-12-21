@@ -1067,6 +1067,7 @@ test('gui_open_url opens a remote preview tab, rejects invalid/public URLs, and 
   const harness = await start({
     target: localTab.target,
     tabs: [localTab.target, remoteTab.target],
+    tailscaleHost: 'mac-studio.tail1234.ts.net',
     opener: {
       list: async () => [],
       open: async (request) => {
