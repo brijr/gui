@@ -40,7 +40,15 @@ export class DrawPlan<T> {
    * Where the camera, the view and the frames were last drawn, and when that last changed: a
    * frame dragged or a window resized moves what's in view as a pan does.
    */
-  private placed = ''
+  private hasPlaced = false
+  private placedCameraX = 0
+  private placedCameraY = 0
+  private placedCameraZoom = 0
+  private placedViewWidth = 0
+  private placedViewHeight = 0
+  private placedScale = 0
+  private placedIds: string[] = []
+  private placedCoords = new Float64Array(0)
   private movedAt = 0
   /** How long until the camera has held still for sharp tiles, as of the last draw begun */
   private resting = 0
@@ -75,12 +83,54 @@ export class DrawPlan<T> {
     scale: number,
     now: number,
   ): PlannedDraw<T> {
-    let placed = `${camera.x},${camera.y},${camera.zoom},${view.width},${view.height},${scale}`
-    for (const frame of input.frames)
-      placed += `|${frame.id},${frame.x},${frame.y},${frame.width},${frame.height}`
-    const moved = placed !== this.placed
+    const frames = input.frames
+    let moved =
+      !this.hasPlaced ||
+      camera.x !== this.placedCameraX ||
+      camera.y !== this.placedCameraY ||
+      camera.zoom !== this.placedCameraZoom ||
+      view.width !== this.placedViewWidth ||
+      view.height !== this.placedViewHeight ||
+      scale !== this.placedScale ||
+      frames.length !== this.placedIds.length
+    if (!moved) {
+      const ids = this.placedIds
+      const coords = this.placedCoords
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i]
+        const at = i * 4
+        if (
+          frame.id !== ids[i] ||
+          frame.x !== coords[at] ||
+          frame.y !== coords[at + 1] ||
+          frame.width !== coords[at + 2] ||
+          frame.height !== coords[at + 3]
+        ) {
+          moved = true
+          break
+        }
+      }
+    }
     if (moved) {
-      this.placed = placed
+      this.hasPlaced = true
+      this.placedCameraX = camera.x
+      this.placedCameraY = camera.y
+      this.placedCameraZoom = camera.zoom
+      this.placedViewWidth = view.width
+      this.placedViewHeight = view.height
+      this.placedScale = scale
+      const needed = frames.length * 4
+      if (this.placedCoords.length < needed) this.placedCoords = new Float64Array(needed)
+      this.placedIds.length = frames.length
+      for (let i = 0; i < frames.length; i++) {
+        const frame = frames[i]
+        const at = i * 4
+        this.placedIds[i] = frame.id
+        this.placedCoords[at] = frame.x
+        this.placedCoords[at + 1] = frame.y
+        this.placedCoords[at + 2] = frame.width
+        this.placedCoords[at + 3] = frame.height
+      }
       this.movedAt = now
     }
     this.resting = SHARP_REST_MS - (now - this.movedAt)

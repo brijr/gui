@@ -99,6 +99,37 @@ export interface Area {
   height: number
 }
 
+export interface FrameLayoutBox extends Area {
+  id: string
+}
+
+/** True when two frame lists have the same ids, order, and geometry (no JSON stringify). */
+export function sameFrameLayout(
+  a: readonly FrameLayoutBox[],
+  b: readonly FrameLayoutBox[],
+): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i]
+    const right = b[i]
+    if (
+      left.id !== right.id ||
+      left.x !== right.x ||
+      left.y !== right.y ||
+      left.width !== right.width ||
+      left.height !== right.height
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function snapshotFrameLayout(frames: readonly FrameLayoutBox[]): FrameLayoutBox[] {
+  return frames.map(({ id, x, y, width, height }) => ({ id, x, y, width, height }))
+}
+
 export interface SceneFrame extends Area {
   id: string
   version: number
@@ -363,11 +394,42 @@ export function overlayScene(
   const { zoom } = camera
   const nameBand = LABEL_HEIGHT / zoom
   const sectionName = (SECTION_INSET + SECTION_LABEL_HEIGHT) / zoom
+  // Pre-filter frames that can overlap any shown frame's label band, avoiding O(shown * total)
+  // scans across large boards while staying exact for any frame outside the envelope.
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minTop = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const frame of shown) {
+    if (frame.x < minX) minX = frame.x
+    if (frame.x + frame.width > maxX) maxX = frame.x + frame.width
+    const top = frame.y - nameBand
+    if (top < minTop) minTop = top
+    if (frame.y > maxY) maxY = frame.y
+  }
+  const nameCandidates =
+    shown.length === 0
+      ? []
+      : frames.filter(
+          (other) =>
+            other.x < maxX &&
+            other.x + other.width > minX &&
+            other.y < maxY &&
+            other.y + other.height > minTop,
+        )
   const named = (frame: BoardFrame) => {
     const top = frame.y - nameBand
     const section = sectionOf.get(frame.id)
     if (section && top < section.y + sectionName) return false
-    return !frames.some(
+    const pool =
+      shown.length > 0 &&
+      frame.x >= minX &&
+      frame.x + frame.width <= maxX &&
+      top >= minTop &&
+      frame.y <= maxY
+        ? nameCandidates
+        : frames
+    return !pool.some(
       (other) =>
         other.id !== frame.id &&
         other.x < frame.x + frame.width &&

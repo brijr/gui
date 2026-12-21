@@ -3,7 +3,7 @@ import { type FSWatcher, watch } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProjectInfo } from '../shared/types'
-import { appRoot, dependencyNames, LOCKFILES, readPackageJson } from './project'
+import { appRoot, dependencyNames, LOCKFILES, type PackageJson, readPackageJson } from './project'
 import { ENV_EXAMPLES, fileStamp } from './setup'
 
 /** Changes come in bursts (an install, a save that writes twice): one restart after them. */
@@ -43,11 +43,14 @@ export function startDirs(project: ProjectInfo): string[] {
   return app === project.root ? [project.root] : [project.root, app]
 }
 
-/** Whether the app's dev server picks up its own config and env changes. */
-export async function reloadsItself(project: ProjectInfo): Promise<boolean> {
-  const pkg = await readPackageJson(appRoot(project))
+function isSelfReloading(pkg: PackageJson | null): boolean {
   const deps = [pkg?.dependencies, pkg?.devDependencies].flatMap(dependencyNames)
   return deps.some((name) => SELF_RELOADING.has(name))
+}
+
+/** Whether the app's dev server picks up its own config and env changes. */
+export async function reloadsItself(project: ProjectInfo): Promise<boolean> {
+  return isSelfReloading(await readPackageJson(appRoot(project)))
 }
 
 /** Whether a change to the file `name` can need the app restarted. */
@@ -65,15 +68,32 @@ export function isStartFile(name: string, selfReloading: boolean): boolean {
  * rewrote the lockfile as it was) doesn't restart anything.
  */
 export async function startSignature(project: ProjectInfo): Promise<string> {
-  const selfReloading = await reloadsItself(project)
+  const dirs = startDirs(project)
+  const dirData = await Promise.all(
+    dirs.map(async (dir) => {
+      const [pkg, names] = await Promise.all([
+        readPackageJson(dir),
+        readdir(dir).catch((): string[] => []),
+      ])
+      return { dir, pkg, names: names.sort() }
+    }),
+  )
+  // `startDirs` always puts `appRoot(project)` last.
+  const selfReloading = isSelfReloading(dirData.at(-1)?.pkg ?? null)
+  const stamped = await Promise.all(
+    dirData.map(async ({ dir, pkg, names }) => {
+      const files = names.filter(
+        (name) => name !== 'package.json' && isStartFile(name, selfReloading),
+      )
+      const stamps = await Promise.all(files.map((name) => fileStamp(join(dir, name))))
+      return { dir, pkg, files, stamps }
+    }),
+  )
   const hash = createHash('sha256')
-  for (const dir of startDirs(project)) {
-    const pkg = await readPackageJson(dir)
+  for (const { dir, pkg, files, stamps } of stamped) {
     hash.update(JSON.stringify(START_FIELDS.map((field) => pkg?.[field as keyof typeof pkg])))
-    const names = await readdir(dir).catch((): string[] => [])
-    for (const name of names.sort()) {
-      if (name === 'package.json' || !isStartFile(name, selfReloading)) continue
-      hash.update(`\0${dir}/${name}\0${await fileStamp(join(dir, name))}`)
+    for (let i = 0; i < files.length; i++) {
+      hash.update(`\0${dir}/${files[i]}\0${stamps[i]}`)
     }
   }
   return hash.digest('hex')

@@ -105,6 +105,13 @@ export function Drawer({ state }: { state: WindowState }) {
   // down; while it goes it's still drawn open, over the canvas that already has its room.
   const leaving = useLayoutSlide(open, section, { edge: 'bottom' })
   const drawn = open || leaving
+  // Keep Ghostty out of the initial load until the drawer is opened (or a shell exists); once
+  // mounted, stay mounted so scrollback and selection survive closing and reopening.
+  const [everOpened, setEverOpened] = useState(() => drawn || state.drawer.terminals.length > 0)
+  const mountLogs = everOpened || drawn || state.drawer.terminals.length > 0
+  useEffect(() => {
+    if (mountLogs && !everOpened) setEverOpened(true)
+  }, [mountLogs, everOpened])
   const body = useRef<HTMLDivElement>(null)
   const size = useDrawerSize(state.drawerHeight, section, body, open)
   const tabList = useRef<HTMLDivElement>(null)
@@ -352,14 +359,16 @@ export function Drawer({ state }: { state: WindowState }) {
         >
           {/* First, so it's the drawer's first terminal on the page. Keyed by project, so each
               project gets a fresh one with its own log history. */}
-          <Panel tab="server" shown={shown === 'server'}>
-            <LogsView
-              key={project.root}
-              active={open && shown === 'server'}
-              focus={open && shown === 'server' && focusRequest === 'server'}
-              onFocused={() => setFocusRequest(null)}
-            />
-          </Panel>
+          {mountLogs && !state.board && (
+            <Panel tab="server" shown={shown === 'server'}>
+              <LogsView
+                key={project.root}
+                active={open && shown === 'server'}
+                focus={open && shown === 'server' && focusRequest === 'server'}
+                onFocused={() => setFocusRequest(null)}
+              />
+            </Panel>
+          )}
           {terminals.map((terminal) => (
             <Panel key={terminal.id} tab={terminal.id} shown={shown === terminal.id}>
               <ShellView

@@ -27,7 +27,13 @@ import {
 import { sendIntent } from './intents'
 import { boardKey, type KeyAction, type Nudge, nudged, nudgeLanding } from './keys'
 import { BoardOverlay, tileId, useNaming } from './overlay'
-import { activeFrame, sectionAreas, selectionSaid } from './scene'
+import {
+  activeFrame,
+  sameFrameLayout,
+  sectionAreas,
+  selectionSaid,
+  snapshotFrameLayout,
+} from './scene'
 import { BoardSurface, type BoardSurfaceHandle, BoardUnavailable } from './surface'
 import { useBoardCamera } from './use-camera'
 import { setBoardTool, usePointerTool } from './view'
@@ -65,6 +71,8 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     camera,
     live,
     size,
+    origin,
+    refreshOrigin,
     setCamera,
     moveCamera,
     stopFlight,
@@ -128,16 +136,16 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   )
   /** The last click on a frame, to tell a double-click (the pointer is captured, so no dblclick) */
   const lastClick = useRef<Click | null>(null)
-  // Every state from main is a new object; this changes only when the layout does.
-  const layout = JSON.stringify(board.frames.map((f) => [f.id, f.x, f.y, f.width, f.height]))
+  const prevLayout = useRef<ReturnType<typeof snapshotFrameLayout> | null>(null)
   const selection = board.selection.join('\n')
 
   // What main has now replaces what was drawn ahead of it, unless a drag or a nudge is still
   // going: dropping its frames back mid-gesture (the agent moved something) would lose it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new layout from main is the trigger.
   useEffect(() => {
+    if (prevLayout.current && sameFrameLayout(prevLayout.current, board.frames)) return
+    prevLayout.current = snapshotFrameLayout(board.frames)
     if (!gestureRef.current && !nudge.current) setOverrides({})
-  }, [layout])
+  }, [board.frames])
 
   // A section stays picked only while its frames are exactly what's selected; selecting them
   // again some other way later (a marquee, ⌘A) selects frames, not the section.
@@ -187,10 +195,8 @@ export function Board({ board, working = false }: { board: BoardState; working?:
 
   // The camera as drawn this moment, which `camera` follows a little behind during a pan or pinch.
   const drawnCamera = () => live.current ?? camera
-  const local = (event: { clientX: number; clientY: number }) => {
-    const box = ref.current?.getBoundingClientRect()
-    return boardViewPoint(event.clientX - (box?.left ?? 0), event.clientY - (box?.top ?? 0))
-  }
+  const local = (event: { clientX: number; clientY: number }) =>
+    boardViewPoint(event.clientX - origin.current.left, event.clientY - origin.current.top)
   /** A menu opened from the keyboard: at the area's corner, in the window. */
   const menuAt = (area: Area | null | undefined) => {
     const box = ref.current?.getBoundingClientRect()
@@ -225,6 +231,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       sendIntent({ type: 'pressed' })
     commitNudge()
     ref.current?.focus({ preventScroll: true })
+    refreshOrigin()
     const at = local(event)
     event.currentTarget.setPointerCapture(event.pointerId)
     const press = {

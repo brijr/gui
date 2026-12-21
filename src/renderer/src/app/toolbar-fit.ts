@@ -66,13 +66,17 @@ export function useToolbarFit(
   const count = taken.key === key ? taken.count : 0
   /** What each step gave back when it was taken, in px */
   const gains = useRef<{ key: string; widths: number[] }>({ key, widths: [] })
-  if (gains.current.key !== key) gains.current = { key, widths: [] }
   /** The natural width before the step being taken, measured once it's on screen */
   const pending = useRef<{ step: number; natural: number } | null>(null)
-  const [, remeasure] = useReducer((n: number) => n + 1, 0)
+  const [tick, remeasure] = useReducer((n: number) => n + 1, 0)
 
-  // After every render, before it's painted: one step further, or one back, if it's due.
+  // Measure before paint only when fit inputs, taken steps, or observed children/sizes change.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `tick` is the signal from ResizeObserver/MutationObserver.
   useLayoutEffect(() => {
+    if (gains.current.key !== key) {
+      gains.current = { key, widths: [] }
+      pending.current = null
+    }
     const bar = ref.current
     if (!bar) return
     const natural = naturalWidth(bar)
@@ -89,38 +93,62 @@ export function useToolbarFit(
     if (!sliding && count > 0 && gain !== undefined && room - gain >= min + HYSTERESIS) {
       setTaken({ key, count: count - 1 })
     }
-  })
+  }, [ref, key, count, steps.length, min, padding.left, padding.right, sliding, tick])
 
   // The window resizing, or a tool that keeps its place changing size (Record while it
   // records), fits it again at once. Not the stretching part: it changes with every frame of
   // the sidebar's slide, and fitting goes by where the sidebar is going.
-  const observed = useRef<{ observer: ResizeObserver; elements: Set<Element> } | null>(null)
+  const observed = useRef<{
+    bar: HTMLElement | null
+    resize: ResizeObserver
+    mutation: MutationObserver
+    elements: Set<Element>
+  } | null>(null)
+  const mounted = useRef(false)
   useLayoutEffect(() => {
     const bar = ref.current
+    const prevBar = observed.current?.bar ?? null
+    const wasMounted = mounted.current
+    mounted.current = true
+    if (bar === prevBar) return
+    if (observed.current) {
+      observed.current.resize.disconnect()
+      observed.current.mutation.disconnect()
+      observed.current = null
+    }
     if (!bar) return
-    observed.current ??= {
-      observer: new ResizeObserver(() => flushSync(remeasure)),
-      elements: new Set(),
+    const elements = new Set<Element>()
+    const resize = new ResizeObserver(() => flushSync(remeasure))
+    const syncChildren = () => {
+      const wanted = new Set<Element>([bar])
+      for (const child of bar.children) {
+        if (!(child instanceof HTMLElement) || child.dataset.fitFlex === undefined)
+          wanted.add(child)
+      }
+      for (const element of elements) {
+        if (wanted.has(element)) continue
+        resize.unobserve(element)
+        elements.delete(element)
+      }
+      for (const element of wanted) {
+        if (elements.has(element)) continue
+        resize.observe(element, { box: 'border-box' })
+        elements.add(element)
+      }
     }
-    const { observer, elements } = observed.current
-    const wanted = new Set<Element>([bar])
-    for (const child of bar.children) {
-      if (!(child instanceof HTMLElement) || child.dataset.fitFlex === undefined) wanted.add(child)
-    }
-    for (const element of elements) {
-      if (wanted.has(element)) continue
-      observer.unobserve(element)
-      elements.delete(element)
-    }
-    for (const element of wanted) {
-      if (elements.has(element)) continue
-      observer.observe(element, { box: 'border-box' })
-      elements.add(element)
-    }
+    const mutation = new MutationObserver(() => {
+      syncChildren()
+      remeasure()
+    })
+    syncChildren()
+    mutation.observe(bar, { childList: true })
+    observed.current = { bar, resize, mutation, elements }
+    if (wasMounted) remeasure()
   })
   useLayoutEffect(
     () => () => {
-      observed.current?.observer.disconnect()
+      observed.current?.resize.disconnect()
+      observed.current?.mutation.disconnect()
       observed.current = null
     },
     [],

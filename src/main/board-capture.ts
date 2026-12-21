@@ -93,6 +93,10 @@ interface CaptureHost {
 
 /** Older captures could have been saved before images were decoded. */
 const CAPTURE_VERSION = 2
+/** Coalesce burst thumbnail metadata writes to one atomic flush per burst (and on dispose). */
+const CACHE_WRITE_DEBOUNCE_MS = 250
+
+const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 interface CachedThumbnail {
   captureVersion?: number
@@ -138,6 +142,9 @@ export class BoardCaptures {
   private visible = new Set<string>()
   private disposed = false
   private completion: Promise<void> | null = null
+  private cacheDirty = false
+  private cacheTimer: ReturnType<typeof setTimeout> | null = null
+  private cacheFlush: Promise<void> = Promise.resolve()
 
   constructor(
     private readonly host: CaptureHost,
@@ -426,8 +433,8 @@ export class BoardCaptures {
       void this.thumbnail(id)
       return
     }
-    const narrow = (width: number) =>
-      image.getSize().width > width ? image.resize({ width, quality: 'good' }) : image
+    const narrow = (source: NativeImage, width: number) =>
+      source.getSize().width > width ? source.resize({ width, quality: 'good' }) : source
     await this.removing.get(id)
     if (!current()) return
     await mkdir(this.host.thumbs, { recursive: true })
@@ -437,10 +444,24 @@ export class BoardCaptures {
     const midTemp = `${this.midPath(id)}.${suffix}`
     const wide = image.getSize().width > MID_THUMB_WIDTH
     try {
+      // Cascade downscales (full -> mid -> small) and yield between synchronous JPEG encodes
+      // so a burst of captures doesn't stall main-process IPC.
+      const thumbImg = narrow(image, THUMB_WIDTH)
+      const thumbJpeg = thumbImg.toJPEG(THUMB_QUALITY)
+      await yieldLoop()
+      if (!current()) return
+      const midImg = wide ? narrow(thumbImg, MID_THUMB_WIDTH) : null
+      const midJpeg = midImg ? midImg.toJPEG(THUMB_QUALITY) : null
+      if (midImg) {
+        await yieldLoop()
+        if (!current()) return
+      }
+      const smallImg = narrow(midImg ?? thumbImg, SMALL_THUMB_WIDTH)
+      const smallJpeg = smallImg.toJPEG(THUMB_QUALITY)
       await Promise.all([
-        writeFile(temp, narrow(THUMB_WIDTH).toJPEG(THUMB_QUALITY)),
-        writeFile(smallTemp, narrow(SMALL_THUMB_WIDTH).toJPEG(THUMB_QUALITY)),
-        wide ? writeFile(midTemp, narrow(MID_THUMB_WIDTH).toJPEG(THUMB_QUALITY)) : null,
+        writeFile(temp, thumbJpeg),
+        writeFile(smallTemp, smallJpeg),
+        midJpeg ? writeFile(midTemp, midJpeg) : null,
       ])
       if (!current()) return
       await replaceFile(smallTemp, this.smallPath(id))
@@ -460,8 +481,7 @@ export class BoardCaptures {
         midWidth: MID_THUMB_WIDTH,
         density: THUMB_DENSITY,
       }
-      await writeFileAtomic(this.cachePath, JSON.stringify(this.cache))
-      if (!current()) return
+      this.scheduleCacheWrite()
       this.captured.add(id)
       this.refreshing.delete(id)
       this.versions.set(id, (this.versions.get(id) ?? this.firstVersion) + 1)
@@ -473,14 +493,41 @@ export class BoardCaptures {
     }
   }
 
+  private scheduleCacheWrite() {
+    this.cacheDirty = true
+    if (this.cacheTimer) return
+    this.cacheTimer = setTimeout(() => {
+      this.cacheTimer = null
+      void this.flushCache()
+    }, CACHE_WRITE_DEBOUNCE_MS)
+  }
+
+  private flushCache(): Promise<void> {
+    if (this.cacheTimer) {
+      clearTimeout(this.cacheTimer)
+      this.cacheTimer = null
+    }
+    const run = this.cacheFlush.then(async () => {
+      while (this.cacheDirty) {
+        this.cacheDirty = false
+        await mkdir(this.host.thumbs, { recursive: true })
+        await writeFileAtomic(this.cachePath, JSON.stringify(this.cache))
+      }
+    })
+    this.cacheFlush = run.catch(() => undefined)
+    return run.catch((error: unknown) => {
+      console.error('[gui] could not save thumbnail cache', error)
+    })
+  }
+
   dispose(): Promise<void> {
     if (this.completion) return this.completion
     this.disposed = true
     for (const job of this.jobs) job.cancel()
     this.renderer.dispose()
-    this.completion = Promise.allSettled([...this.jobs].map((job) => job.done)).then(
-      () => undefined,
-    )
+    this.completion = Promise.allSettled([...this.jobs].map((job) => job.done))
+      .then(() => this.flushCache())
+      .then(() => undefined)
     return this.completion
   }
 }

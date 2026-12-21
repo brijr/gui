@@ -86,28 +86,32 @@ export class SharpTextures<T> {
     moved: boolean,
     still: boolean,
   ) {
-    const byId = new Map(frames.map((frame) => [frame.id, frame]))
-    const current = (tile: SharpTile) => {
-      const frame = byId.get(tile.id)
-      if (!frame || !tileOfFrame(tile, frame)) return false
-      const seen = visiblePart(frame, camera, size)
-      return !!seen && overlaps(seen, tile.rect)
+    const before = this.changes
+    if (this.held.size > 0 || this.ready.size > 0) {
+      const byId = new Map<string, SharpFrame>()
+      for (const frame of frames) byId.set(frame.id, frame)
+      const current = (tile: SharpTile) => {
+        const frame = byId.get(tile.id)
+        if (!frame || !tileOfFrame(tile, frame)) return false
+        const seen = visiblePart(frame, camera, size)
+        return !!seen && overlaps(seen, tile.rect)
+      }
+      for (const [id, held] of this.held) if (!current(held.tile)) this.free(id)
+      for (const [id, { tile, bitmap }] of this.ready) {
+        this.ready.delete(id)
+        if (current(tile)) this.upload(tile, bitmap)
+        else bitmap.close()
+      }
     }
-    for (const [id, held] of this.held) if (!current(held.tile)) this.free(id)
-    for (const [id, { tile, bitmap }] of this.ready) {
-      this.ready.delete(id)
-      if (current(tile)) this.upload(tile, bitmap)
-      else bitmap.close()
-    }
-    if (moved) {
+    if (moved && this.loading.size > 0) {
       for (const { abort } of this.loading.values()) abort.abort()
       this.loading.clear()
     }
+    if (this.changes !== before) this.syncShown()
     if (still) {
-      const held = new Map([...this.held].map(([id, { tile }]) => [id, tile]))
-      const wanted = new Map(
-        planSharp(frames, camera, size, dpr, held).map((tile) => [tile.id, tile]),
-      )
+      const beforeStill = this.changes
+      const wanted = new Map<string, SharpTile>()
+      for (const tile of planSharp(frames, camera, size, dpr, this.shown)) wanted.set(tile.id, tile)
       for (const [id, { tile, abort }] of this.loading) {
         const want = wanted.get(id)
         if (want && sameTile(want, tile)) continue
@@ -126,8 +130,14 @@ export class SharpTextures<T> {
           continue
         void this.load(tile)
       }
+      if (this.changes !== beforeStill) this.syncShown()
     }
-    this.shown = new Map([...this.held].map(([id, { tile }]) => [id, tile]))
+  }
+
+  private syncShown() {
+    const next = new Map<string, SharpTile>()
+    for (const [id, { tile }] of this.held) next.set(id, tile)
+    this.shown = next
   }
 
   private async load(tile: SharpTile) {

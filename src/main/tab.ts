@@ -1329,17 +1329,16 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const [{ project, apps, choosing }, saved] = await Promise.all([
+      const [{ project, apps, choosing }, saved, branch] = await Promise.all([
         resolveProject(root, getPrefs().apps[root] ?? null),
         loadHistory(file),
+        branchStatus(root),
       ])
       // Several apps and none picked yet: nothing runs until the user chooses one.
       const setup = await detectSetup(project, choosing ? apps : null)
       if (!current()) return
 
       if (!(await this.attachChat(root, file, saved, resources, current, null, holdChat))) return
-      const branch = await branchStatus(root)
-      if (!current()) return
 
       // The agent, checkpoints and history stay at the root; only the dev server moves into the app.
       const devServer = new DevServer(appRoot(project))
@@ -1362,10 +1361,10 @@ export class ProjectTab implements ChatPanelOwner {
 
       if (!project.devCommand && !choosing) this.watchForApp(project.root)
 
+      void this.setUpAndStart()
       const recent = await withChats(await addRecent({ root, name: project.name }))
       if (!current()) return
       this.host.shareRecent(recent)
-      void this.setUpAndStart()
     } catch (error) {
       // A failed setup must not leave a hidden chat or server running. A superseded
       // opening disposes only its own lifetime, never the replacement project's UI.

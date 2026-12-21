@@ -299,21 +299,47 @@ function clearDraft() {
   useChat.setState({ draft: newDraft() })
 }
 
-/**
- * Main has everything this page shows except the message being written, so each part of that
- * goes to main as it changes: a chat that froze or crashed loads again with it.
- */
-function keepUnsent(state: ChatStore, previous: ChatStore) {
-  for (const part of UNSENT_PARTS) {
+const UNSENT_DEBOUNCE_MS = 250
+const pendingUnsent = new Set<(typeof UNSENT_PARTS)[number]>()
+let unsentTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Sends any queued unsent draft/attachment parts to main immediately. */
+export function flushUnsent() {
+  if (unsentTimer) {
+    clearTimeout(unsentTimer)
+    unsentTimer = null
+  }
+  if (pendingUnsent.size === 0) return
+  const state = useChat.getState()
+  const parts = [...pendingUnsent]
+  pendingUnsent.clear()
+  for (const part of parts) {
     const now = part === 'draft' ? state.draft.doc : state[part]
-    const before = part === 'draft' ? previous.draft.doc : previous[part]
-    if (now === before) continue
     // Without a canvas image's full-quality copy, a Blob, which JSON can't hold.
     gui.keepUnsent(
       part,
       JSON.stringify(now, (key, value) => (key === 'asset' ? undefined : value)),
     )
   }
+}
+
+/**
+ * Main has everything this page shows except the message being written, so each part of that
+ * goes to main as it changes: a chat that froze or crashed loads again with it. Coalesced over
+ * a short debounce window while typing, and flushed immediately on send or page unload.
+ */
+function keepUnsent(state: ChatStore, previous: ChatStore) {
+  let changed = false
+  for (const part of UNSENT_PARTS) {
+    const now = part === 'draft' ? state.draft.doc : state[part]
+    const before = part === 'draft' ? previous.draft.doc : previous[part]
+    if (now === before) continue
+    pendingUnsent.add(part)
+    changed = true
+  }
+  if (!changed) return
+  if (unsentTimer) clearTimeout(unsentTimer)
+  unsentTimer = setTimeout(flushUnsent, UNSENT_DEBOUNCE_MS)
 }
 
 function restoreUnsent({ draft, ...rest }: NonNullable<ChatSnapshot['unsent']>) {
@@ -566,6 +592,7 @@ function clearSent(
   removeAttachments(images)
   removeRecordings(recordings)
   sentDone()
+  flushUnsent()
 }
 
 /** Queued messages the user removed: they leave, rather than wait for a turn to move into. */
@@ -981,8 +1008,19 @@ export function connectChat() {
         useChat.setState({ askNewChat: true })
     }),
   ]
+  const hasWindowEvents =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+  if (hasWindowEvents) {
+    window.addEventListener('pagehide', flushUnsent)
+    window.addEventListener('beforeunload', flushUnsent)
+  }
   refreshTransport()
   return () => {
+    flushUnsent()
+    if (hasWindowEvents) {
+      window.removeEventListener('pagehide', flushUnsent)
+      window.removeEventListener('beforeunload', flushUnsent)
+    }
     recoveryGeneration++
     cancelRecoveryRetry()
     recovering = false

@@ -6,6 +6,7 @@ const listeners = new Map<string, (value: never) => void>()
 const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Error) => void }[] = []
 /** The message being written, as main holds it. */
 const unsent: NonNullable<ChatSnapshot['unsent']> = {}
+let keepUnsentCalls = 0
 const gui = new Proxy(
   {},
   {
@@ -15,6 +16,7 @@ const gui = new Proxy(
           new Promise<ChatSnapshot>((resolve, reject) => requests.push({ resolve, reject }))
       if (name === 'keepUnsent')
         return (part: UnsentPart, json: string) => {
+          keepUnsentCalls++
           unsent[part] = json
         }
       if (name.startsWith('on'))
@@ -351,6 +353,22 @@ assert.equal(message().text, '')
 disconnectAgain()
 await new Promise((resolve) => setTimeout(resolve, 280))
 assert.equal(requests.length, 0)
+// Rapid typing coalesces keepUnsent IPC calls instead of sending on every keystroke, and flushes on disconnect.
+const disconnectDebounce = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 10))
+keepUnsentCalls = 0
+for (const ch of 'hello world') {
+  applyDraft(useChat.getState().draft.tr.insertText(ch))
+}
+assert.equal(keepUnsentCalls, 0)
+await new Promise((resolve) => setTimeout(resolve, 280))
+assert.equal(keepUnsentCalls, 1)
+keepUnsentCalls = 0
+applyDraft(useChat.getState().draft.tr.insertText('!'))
+assert.equal(keepUnsentCalls, 0)
+disconnectDebounce()
+assert.equal(keepUnsentCalls, 1)
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, an unsent message kept across a reload, and stopped-reply prompt restoration.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, and stopped-reply prompt restoration.',
 )

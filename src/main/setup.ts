@@ -105,6 +105,12 @@ const DEPENDENCY_FIELDS = [
 ] as const
 /** Lockfiles past this are hashed by their size and time, not read. */
 const MAX_HASHED_FILE = 64 * 1024 * 1024
+/** Bounded cache of lockfile/config content hashes, validated by stat metadata on each call. */
+const FILE_STAMP_CACHE_MAX = 256
+const fileStampCache = new Map<
+  string,
+  { size: bigint; mtimeNs: bigint; ctimeNs: bigint; ino: bigint; stamp: string }
+>()
 
 /**
  * Where the project installs: its root when that declares dependencies, and the folder its
@@ -117,21 +123,21 @@ export async function installTargets(project: ProjectInfo): Promise<InstallTarge
   const targets: InstallTarget[] = []
   const workspaces = await expandPatterns(root, await workspacePatterns(root, rootPkg))
   if (rootPkg && declaresDependencies(rootPkg)) {
-    targets.push({
-      dir: '',
-      packageManager: await detectPackageManager(root, rootPkg),
-      stamp: await dependencyStamp(root, rootPkg, workspaces),
-    })
+    const [packageManager, stamp] = await Promise.all([
+      detectPackageManager(root, rootPkg),
+      dependencyStamp(root, rootPkg, workspaces),
+    ])
+    targets.push({ dir: '', packageManager, stamp })
   }
   if (appDir && !workspaces.includes(appDir) && (await realRelative(root, join(root, appDir)))) {
     const appPkg = await readPackageJson(join(root, appDir))
     if (appPkg && declaresDependencies(appPkg)) {
       const dir = join(root, appDir)
-      targets.push({
-        dir: appDir,
-        packageManager: await detectPackageManager(dir, appPkg),
-        stamp: await dependencyStamp(dir, appPkg, []),
-      })
+      const [packageManager, stamp] = await Promise.all([
+        detectPackageManager(dir, appPkg),
+        dependencyStamp(dir, appPkg, []),
+      ])
+      targets.push({ dir: appDir, packageManager, stamp })
     }
   }
   return targets
@@ -181,11 +187,16 @@ export async function dependencyStamp(
   const fields = (p: PackageJson | null) =>
     JSON.stringify(DEPENDENCY_FIELDS.map((field) => [field, p?.[field as keyof PackageJson]]))
   hash.update(fields(pkg))
-  for (const workspace of workspaces) {
-    hash.update(`\0${workspace}\0${fields(await readPackageJson(join(dir, workspace)))}`)
+  const files = [...LOCKFILES.map(([name]) => name), ...INSTALL_CONFIG]
+  const [workspacePkgs, fileStamps] = await Promise.all([
+    Promise.all(workspaces.map((workspace) => readPackageJson(join(dir, workspace)))),
+    Promise.all(files.map((name) => fileStamp(join(dir, name)))),
+  ])
+  for (let i = 0; i < workspaces.length; i++) {
+    hash.update(`\0${workspaces[i]}\0${fields(workspacePkgs[i])}`)
   }
-  for (const name of [...LOCKFILES.map(([name]) => name), ...INSTALL_CONFIG]) {
-    hash.update(`\0${name}\0${await fileStamp(join(dir, name))}`)
+  for (let i = 0; i < files.length; i++) {
+    hash.update(`\0${files[i]}\0${fileStamps[i]}`)
   }
   return hash.digest('hex')
 }
@@ -193,13 +204,45 @@ export async function dependencyStamp(
 /** A regular file's contents (its size and time when huge); '' when there's none. */
 export async function fileStamp(path: string): Promise<string> {
   try {
-    const info = await stat(path)
-    if (!info.isFile()) return ''
-    if (info.size > MAX_HASHED_FILE) return `${info.size}:${info.mtimeMs}`
-    return createHash('sha256')
+    const info = await stat(path, { bigint: true })
+    if (!info.isFile()) {
+      fileStampCache.delete(path)
+      return ''
+    }
+    if (info.size > BigInt(MAX_HASHED_FILE)) {
+      fileStampCache.delete(path)
+      return `${info.size}:${info.mtimeMs}`
+    }
+    const cached = fileStampCache.get(path)
+    if (
+      cached &&
+      cached.size === info.size &&
+      cached.mtimeNs === info.mtimeNs &&
+      cached.ctimeNs === info.ctimeNs &&
+      cached.ino === info.ino
+    ) {
+      fileStampCache.delete(path)
+      fileStampCache.set(path, cached)
+      return cached.stamp
+    }
+    const stamp = createHash('sha256')
       .update(await readFile(path))
       .digest('hex')
+    fileStampCache.delete(path)
+    fileStampCache.set(path, {
+      size: info.size,
+      mtimeNs: info.mtimeNs,
+      ctimeNs: info.ctimeNs,
+      ino: info.ino,
+      stamp,
+    })
+    if (fileStampCache.size > FILE_STAMP_CACHE_MAX) {
+      const oldest = fileStampCache.keys().next().value
+      if (oldest !== undefined) fileStampCache.delete(oldest)
+    }
+    return stamp
   } catch {
+    fileStampCache.delete(path)
     return ''
   }
 }

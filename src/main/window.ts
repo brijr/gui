@@ -556,8 +556,11 @@ export class ProjectWindow implements TabHost {
       this.syncTrafficLights()
       windowEvents.emit('changed')
     }
-    const strip = JSON.stringify(this.tabInfos())
-    if ((stateChanged && tab === this.active) || strip !== this.sentTabs) this.sendState()
+    if (stateChanged && tab === this.active) {
+      this.sendState()
+      return
+    }
+    if (JSON.stringify(this.tabInfos()) !== this.sentTabs) this.sendState()
   }
 
   sendChrome(tab: ProjectTab, channel: string, payload: unknown) {

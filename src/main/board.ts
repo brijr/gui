@@ -36,14 +36,20 @@ export const boardRoot = (id: string) => join(boardsDir(), id)
 /** The canvases in folders of the user's that Gui has opened (canvas-folders.ts) */
 const foldersFile = () => join(app.getPath('userData'), 'canvas-folders.json')
 
+let cachedDataDirs: { dir: string; dirs: string[] } | null = null
+
 /** Gui's data as given and as its real path: a test's temporary data is behind a link. */
 function dataDirs() {
   const dir = resolve(boardsDir())
-  let real = dir
+  if (cachedDataDirs?.dir === dir) return cachedDataDirs.dirs
   try {
-    real = realpathSync(dir)
-  } catch {}
-  return real === dir ? [dir] : [dir, real]
+    const real = realpathSync(dir)
+    const dirs = real === dir ? [dir] : [dir, real]
+    cachedDataDirs = { dir, dirs }
+    return dirs
+  } catch {
+    return [dir]
+  }
 }
 
 /** The canvas a folder is, when it's one in Gui's data; null for any other folder. */
@@ -187,12 +193,15 @@ export async function createCanvasFolder(path: string, name: string): Promise<st
 }
 
 /** A canvas as Recent canvases lists it; null when its manifest can't be read. */
-async function recentBoard(id: string, root: string, folder: string | null) {
+async function recentBoard(id: string, root: string, folder: string | null, requireValid = false) {
   try {
-    const [manifest, info] = await Promise.all([
-      readManifest(root),
-      stat(join(root, BOARD_MANIFEST)),
+    const manifestPath = join(root, BOARD_MANIFEST)
+    const [text, info] = await Promise.all([
+      readFile(manifestPath, 'utf8').catch(() => null),
+      stat(manifestPath),
     ])
+    if (requireValid && !isCanvasManifest(text)) return null
+    const manifest = parseManifest(text, 'Untitled canvas')
     const frames = await readdir(join(root, FRAMES_DIR)).catch(() => [] as string[])
     const newest = await Promise.all(
       frames.map((file) =>
@@ -227,7 +236,7 @@ export async function listBoards(): Promise<RecentBoard[]> {
     ...ids.map((id) => recentBoard(id, boardRoot(id), null)),
     ...folders.map(
       async ({ id, root, openedAt }): Promise<RecentBoard> =>
-        ((await isCanvasFolder(root)) && (await recentBoard(id, root, root))) || {
+        (await recentBoard(id, root, root, true)) || {
           id,
           name: basename(root),
           frames: 0,

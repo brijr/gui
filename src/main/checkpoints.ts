@@ -1,6 +1,16 @@
 import { createHash } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { lstat, mkdir, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  rmdir,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
@@ -154,8 +164,10 @@ export class Checkpoints {
   snapshot(message: string): Promise<string> {
     return this.enqueue(async () => {
       const repo = await this.ready()
-      const { secrets, large, noCommit, linkedDirs } = await this.leftOut(repo)
-      const links = await this.links(repo)
+      const [{ secrets, large, noCommit, linkedDirs }, links] = await Promise.all([
+        this.leftOut(repo),
+        this.links(repo),
+      ])
       const excluded = [...secrets, ...large, ...noCommit, ...linkedDirs, ...links].map(
         (path) => `:(exclude,literal)${path}`,
       )
@@ -586,7 +598,22 @@ export class Checkpoints {
     // setup is from a git process that was killed mid-commit; it would block every later
     // snapshot.
     await rm(join(repo.gitDir, 'index.lock'), { force: true })
-    await this.git(repo, ['init', '--quiet'], { workTree: false })
+    const expectedExclude = `${EXCLUDES.join('\n')}\n`
+    const [headOk, objectsOk, configText, excludeText] = await Promise.all([
+      stat(join(repo.gitDir, 'HEAD')).then(
+        (info) => info.isFile(),
+        () => false,
+      ),
+      stat(join(repo.gitDir, 'objects')).then(
+        (info) => info.isDirectory(),
+        () => false,
+      ),
+      readFile(join(repo.gitDir, 'config'), 'utf8').catch(() => null),
+      readFile(join(repo.gitDir, 'info', 'exclude'), 'utf8').catch(() => null),
+    ])
+    const initialized = headOk && objectsOk
+    if (!initialized) await this.git(repo, ['init', '--quiet'], { workTree: false })
+    const parsedConfig = initialized && configText !== null ? parseGitConfig(configText) : null
     const config: Array<[string, string]> = [
       ['core.quotepath', 'false'],
       ['core.untrackedCache', 'true'],
@@ -597,10 +624,13 @@ export class Checkpoints {
       ['gc.auto', '0'],
     ]
     for (const [key, value] of config) {
+      if (parsedConfig?.get(key.toLowerCase()) === value) continue
       await this.git(repo, ['config', key, value], { workTree: false })
     }
-    await mkdir(join(repo.gitDir, 'info'), { recursive: true })
-    await writeFile(join(repo.gitDir, 'info', 'exclude'), `${EXCLUDES.join('\n')}\n`)
+    if (excludeText !== expectedExclude) {
+      await mkdir(join(repo.gitDir, 'info'), { recursive: true })
+      await writeFile(join(repo.gitDir, 'info', 'exclude'), expectedExclude)
+    }
 
     this.repo = repo
     // Queued behind whatever asked for the repo, so the turn that did isn't held up.
@@ -664,6 +694,37 @@ function realpathOr(path: string) {
   } catch {
     return path
   }
+}
+
+/**
+ * Reads simple `[section]` / `key = value` entries from a shadow repo's `config` file so repeat
+ * `setup()` skips spawning `git init` and `git config` when already configured. Any missing or
+ * non-matching entry falls back to running `git config`.
+ */
+function parseGitConfig(text: string): Map<string, string> {
+  const entries = new Map<string, string>()
+  let section: string | null = null
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue
+    if (line.startsWith('[')) {
+      const match = /^\[([a-z0-9-]+)\]$/i.exec(line)
+      section = match ? match[1].toLowerCase() : null
+      continue
+    }
+    if (!section) continue
+    const eq = line.indexOf('=')
+    if (eq < 0) continue
+    const key = line.slice(0, eq).trim().toLowerCase()
+    if (!key) continue
+    let value = line.slice(eq + 1).trim()
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1)
+    }
+    value = value.replace(/\\(["\\])/g, '$1')
+    entries.set(`${section}.${key}`, value)
+  }
+  return entries
 }
 
 function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
