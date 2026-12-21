@@ -1014,7 +1014,8 @@ function registerIpc() {
       return false
     return capture.store.video(capture.id, chunk)
   })
-  handleLegacy(Invoke.prepareNarration, () => {
+  handleLegacy(Invoke.prepareNarration, (event) => {
+    if (windowFor(event)?.win.webContents !== event.sender) return
     prepareTranscription()
   })
   handleLegacy(
@@ -1095,7 +1096,11 @@ function registerIpc() {
     return win.activeTab.terminalOutput(id)
   })
   handleLegacy(Invoke.getChat, (event) => requireTab(event).getChat())
-  handleLegacy(Invoke.openProject, (event) => pickProject(windowFor(event)))
+  handleLegacy(Invoke.openProject, (event) => {
+    const win = windowFor(event)
+    if (win?.win.webContents !== event.sender) return
+    return pickProject(win)
+  })
   const handleRequest = createRequestRegistrar<IpcMainInvokeEvent>((channel, listener) =>
     ipcMain.handle(channel, listener),
   )
@@ -1109,21 +1114,27 @@ function registerIpc() {
   })
   handleLegacy(Invoke.cloneProject, (event, repo: unknown) =>
     reportError(async () => {
+      const win = windowFor(event)
+      if (win?.win.webContents !== event.sender) throw new Error('Forbidden.')
       if (!isString(repo) || repo.length > 500) throw new Error('Enter a GitHub repository.')
-      await cloneProject(windowFor(event), repo)
+      await cloneProject(win, repo)
     }),
   )
   handleLegacy(Invoke.newProject, (event, name: unknown, template: unknown) =>
     reportError(async () => {
+      const win = windowFor(event)
+      if (win?.win.webContents !== event.sender) throw new Error('Forbidden.')
       if (!isString(name)) throw new Error('Enter a name for the project.')
-      await newProject(windowFor(event), name, isProjectTemplate(template) ? template : 'blank')
+      await newProject(win, name, isProjectTemplate(template) ? template : 'blank')
     }),
   )
   handleLegacy(Invoke.openRecent, async (event, root: unknown) => {
+    const win = windowFor(event)
+    if (win?.win.webContents !== event.sender) return
     if (!isString(root)) return
     // Only paths the user opened before; anything else goes through the folder picker.
     if (!(await loadRecent()).some((project) => project.root === root)) return
-    openSafely(windowFor(event), root)
+    openSafely(win, root)
   })
   handleLegacy(
     Invoke.send,
@@ -1480,27 +1491,27 @@ function registerIpc() {
     if (!isString(message)) return
     sendCrashReport({ kind: 'window', message, stack: isString(stack) ? stack : undefined })
   })
-  on(Send.navigate, (tab, url) => isString(url) && tab.navigate(url))
-  on(Send.backToApp, (tab) => tab.backToApp())
-  on(Send.back, (tab) => tab.back())
-  on(Send.forward, (tab) => tab.forward())
-  on(Send.reload, (tab) => tab.reload())
+  onWindow(Send.navigate, (win, url) => isString(url) && win.activeTab.navigate(url))
+  onWindow(Send.backToApp, (win) => win.activeTab.backToApp())
+  onWindow(Send.back, (win) => win.activeTab.back())
+  onWindow(Send.forward, (win) => win.activeTab.forward())
+  onWindow(Send.reload, (win) => win.activeTab.reload())
   on(Send.setViewport, (tab, viewport) => {
     // A custom size only when it's the open canvas frame's own or one the user typed (the tab
     // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
   })
-  on(Send.addViewportPreset, (tab, name, width, height) => {
+  onWindow(Send.addViewportPreset, (win, name, width, height) => {
     const preset = viewportPreset(name, width, height)
     if (!preset) return
     addViewportPreset(preset)
-    tab.setViewport(preset.viewport)
+    win.activeTab.setViewport(preset.viewport)
   })
   on(Send.zoomPreview, (tab, step) => {
     if (step === 1 || step === -1 || step === 0) tab.zoom(step)
   })
-  on(Send.setPreviewTarget, (tab, target) => {
-    if (isPreviewTarget(target)) tab.setPreviewTarget(target)
+  onWindow(Send.setPreviewTarget, (win, target) => {
+    if (isPreviewTarget(target)) win.activeTab.setPreviewTarget(target)
   })
   // A phone's screen and its input: the window's chrome only, for the tab it shows.
   onWindow(Send.watchDevice, (win, session) => {
@@ -1745,7 +1756,7 @@ function registerIpc() {
   // What agrees to run the project's scripts: the window's own card, never the chat or preview.
   onWindow(Send.agreeToStart, (win, id) => isString(id) && win.activeTab.agreeToStart(id))
   onWindow(Send.createEnvFile, (win) => win.activeTab.createEnvFile())
-  on(Send.openEnvFile, (tab) => tab.openEnvFile())
+  onWindow(Send.openEnvFile, (win) => win.activeTab.openEnvFile())
 }
 
 /** Permissions the previewed app may use, and only from a local origin. */
@@ -1869,6 +1880,23 @@ function lockDownSessions() {
     }
     capture.armed = false
     callback({ video: capture.source })
+  })
+  session.defaultSession.setDevicePermissionHandler(() => false)
+  session.defaultSession.on('select-hid-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback()
+  })
+  session.defaultSession.on('select-serial-port', (event, _ports, _wc, callback) => {
+    event.preventDefault()
+    callback('')
+  })
+  session.defaultSession.on('select-usb-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback()
+  })
+  // Gui never uses <webview> tags; block attachment globally across all renderers.
+  app.on('web-contents-created', (_event, wc) => {
+    wc.on('will-attach-webview', (event) => event.preventDefault())
   })
 }
 

@@ -72,6 +72,7 @@ describe('the shared files a page uses', () => {
     const html = `<img src="../assets/logo.png"><link href='../assets/brand/a%20b.css'>
       <div style="background:url(../assets/logo.png)"></div>
       <img src="../assets/../canvas.json"><img src="../assets/x/./y.png"><img src="../assets/%ZZ">
+      <img src="../assets/.env"><img src="../assets/.git/config">
       <img src="assets/plain.png"><img src="../assets/q.png?v=2#top">`
     expect(assetRefs(html)).toEqual(['logo.png', 'brand/a b.css', 'q.png'])
   })

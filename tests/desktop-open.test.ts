@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { opener, xdgOpen } from '../src/main/desktop-open'
+import { openExternal, opener, validateExternalUrl, xdgOpen } from '../src/main/desktop-open'
 import type { ChildProcess, SpawnProcessOptions } from '../src/main/process'
 
 function fakeSpawn() {
@@ -78,6 +78,16 @@ describe('xdg-open on Linux', () => {
     await expect(opened).rejects.toThrow("Couldn't run xdg-open")
   })
 
+  test('rejects leading-dash targets and control characters in xdgOpen', async () => {
+    const { calls, spawn } = fakeSpawn()
+    await expect(xdgOpen('--help', { wait: false, cwd: '/' }, spawn)).rejects.toThrow(/unsafe/)
+    await expect(xdgOpen('-o', { wait: false, cwd: '/' }, spawn)).rejects.toThrow(/unsafe/)
+    await expect(
+      xdgOpen('https://usegui.com\nfoo', { wait: false, cwd: '/' }, spawn),
+    ).rejects.toThrow(/unsafe/)
+    expect(calls).toHaveLength(0)
+  })
+
   // Runs a POSIX shell stand-in for xdg-open (Linux AppImage only).
   test.skipIf(process.platform === 'win32')(
     'what xdg-open starts never sees the AppImage',
@@ -111,4 +121,30 @@ describe('xdg-open on Linux', () => {
       expect(process.env.APPIMAGE).toBe('/home/me/Gui.AppImage')
     },
   )
+})
+
+describe('external URL validation', () => {
+  test('allows http, https, and mailto URLs', () => {
+    expect(validateExternalUrl('https://usegui.com/docs?q=1')).toBe('https://usegui.com/docs?q=1')
+    expect(validateExternalUrl('http://127.0.0.1:3000/')).toBe('http://127.0.0.1:3000/')
+    expect(validateExternalUrl('mailto:support@usegui.com?subject=Help')).toBe(
+      'mailto:support@usegui.com?subject=Help',
+    )
+  })
+
+  test('rejects non-web OS protocol schemes and control characters', async () => {
+    for (const bad of [
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'vscode://file/tmp/a',
+      'smb://host/share',
+      'https://usegui.com/\r\nfoo',
+      'https://usegui.com/\0foo',
+      'not a url',
+      '',
+    ]) {
+      expect(() => validateExternalUrl(bad)).toThrow()
+      await expect(openExternal(bad)).rejects.toThrow()
+    }
+  })
 })

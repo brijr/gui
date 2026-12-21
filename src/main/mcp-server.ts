@@ -61,18 +61,29 @@ let sdk: Promise<Sdk> | null = null
 let observer: ((message: unknown) => void) | null = null
 
 /** Reports each message agents send Gui's MCP servers to `observe`, from now on. */
-export function observeMcpRequests(observe: (message: unknown) => void) {
+export function observeMcpRequests(observe: ((message: unknown) => void) | null) {
   observer = observe
 }
 
-/** The request's JSON body, or undefined when it isn't JSON. */
-async function readJson(req: IncomingMessage): Promise<unknown> {
+/** Matches the MCP SDK's 4 MiB JSON request body cap when the dev observer buffers bodies. */
+const MAX_OBSERVED_BODY_BYTES = 4 * 1024 * 1024
+
+/** The request's JSON body, or a rejection status when malformed or over the size cap. */
+async function readJson(
+  req: IncomingMessage,
+): Promise<{ ok: true; body: unknown } | { ok: false; status: 400 | 413 }> {
   const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(chunk as Buffer)
+  let bytes = 0
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+    bytes += buf.length
+    if (bytes > MAX_OBSERVED_BODY_BYTES) return { ok: false, status: 413 }
+    chunks.push(buf)
+  }
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return { ok: true, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
   } catch {
-    return undefined
+    return { ok: false, status: 400 }
   }
 }
 
@@ -179,6 +190,12 @@ export function answerMcp(
     res.writeHead(405, { Allow: 'POST' }).end()
     return
   }
+  // Native MCP clients never send an Origin header; rejecting browser origins closes cross-origin
+  // CSRF/DNS-rebinding defense-in-depth on both the per-tab and outside-agents MCP servers.
+  if (req.headers.origin !== undefined) {
+    res.writeHead(403).end()
+    return
+  }
   loadSdk()
     .then((loaded) => {
       // Hung up while the SDK loaded: nothing to answer, and no `close` left to wait for.
@@ -200,11 +217,12 @@ export function answerMcp(
       // A POST carries the messages: its body is read here to see them, so the transport is
       // handed it parsed.
       const observe = observer
-      return readJson(req).then(async (body) => {
-        if (body === undefined) {
-          res.writeHead(400).end()
+      return readJson(req).then(async (parsed) => {
+        if (!parsed.ok) {
+          res.writeHead(parsed.status).end()
           return
         }
+        const { body } = parsed
         for (const message of Array.isArray(body) ? body : [body]) observe(message)
         await server.connect(transport)
         await transport.handleRequest(req, res, body)

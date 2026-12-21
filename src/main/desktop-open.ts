@@ -1,8 +1,32 @@
 import { homedir } from 'node:os'
-import { dirname } from 'node:path'
+import { dirname, resolve as resolvePath } from 'node:path'
 import { shell } from 'electron'
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { spawnProcess } from './process'
+
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:'])
+
+/**
+ * Validates a URL before passing it to the OS opener (`shell.openExternal` / `xdg-open`).
+ * Only `http:`, `https:`, and `mailto:` are permitted; control characters and empty hosts are
+ * rejected so untrusted links cannot invoke arbitrary OS protocol handlers.
+ */
+export function validateExternalUrl(url: string): string {
+  if (!url || /[\r\n\0]/.test(url)) throw new Error('Invalid external URL.')
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    throw new Error('Invalid external URL.')
+  }
+  if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) {
+    throw new Error(`Unsupported URL protocol: ${parsed.protocol}`)
+  }
+  if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.hostname) {
+    throw new Error('Invalid external URL.')
+  }
+  return url
+}
 
 /**
  * Opening a web page or file in the user's own app. On Linux, Electron's `shell.openExternal`
@@ -21,17 +45,19 @@ export function opener(
 }
 
 /** Opens a URL in the user's browser (or the app it belongs to); rejects if nothing could start. */
-export function openExternal(url: string): Promise<void> {
+export async function openExternal(url: string): Promise<void> {
+  const safeUrl = validateExternalUrl(url)
   return opener() === 'shell'
-    ? shell.openExternal(url)
-    : xdgOpen(url, { wait: false, cwd: homedir() })
+    ? shell.openExternal(safeUrl)
+    : xdgOpen(safeUrl, { wait: false, cwd: homedir() })
 }
 
 /** Opens a file in its default app. Like `shell.openPath`: '' once it opened, else why not. */
 export async function openPath(path: string): Promise<string> {
   if (opener() === 'shell') return shell.openPath(path)
   try {
-    await xdgOpen(path, { wait: true, cwd: dirname(path) })
+    const resolved = resolvePath(path)
+    await xdgOpen(resolved, { wait: true, cwd: dirname(resolved) })
     return ''
   } catch (error) {
     return error instanceof Error ? error.message : String(error)
@@ -48,6 +74,9 @@ export function xdgOpen(
   { wait, cwd }: { wait: boolean; cwd: string },
   spawn: typeof spawnProcess = spawnProcess,
 ): Promise<void> {
+  if (!target || target.startsWith('-') || /[\r\n\0]/.test(target)) {
+    return Promise.reject(new Error('Refused unsafe xdg-open target.'))
+  }
   return new Promise((resolve, reject) => {
     const child = spawn('xdg-open', [target], {
       cwd,

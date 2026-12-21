@@ -45,6 +45,10 @@ class Contents extends EventEmitter {
     return this.url
   }
   setAudioMuted() {}
+  webrtcPolicy = ''
+  setWebRTCIPHandlingPolicy(policy: string) {
+    this.webrtcPolicy = policy
+  }
   setWindowOpenHandler() {}
   forcefullyCrashRenderer() {
     this.crashed = true
@@ -117,6 +121,10 @@ assert.ok(!sessions[0].partition.startsWith('persist:'))
 assert.equal(sessions[0].denied, 2)
 assert.equal(Window.all[0].webContents.url, 'about:blank')
 assert.equal(Window.all[0].webContents.painting, false)
+assert.equal(Window.all[0].webContents.webrtcPolicy, 'disable_non_proxied_udp')
+assert.ok(Window.all[0].webContents.listenerCount('will-frame-navigate') >= 1)
+assert.ok(Window.all[0].webContents.listenerCount('will-redirect') >= 1)
+assert.ok(Window.all[0].webContents.listenerCount('select-bluetooth-device') >= 1)
 assert.ok(events.indexOf(`load:${url}`) < events.indexOf('capture'))
 assert.ok(events.indexOf('capture') < events.indexOf('load:about:blank'))
 await renderer.render(frame, url, 1, control.signal, 3000)

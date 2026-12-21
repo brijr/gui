@@ -66,10 +66,15 @@ export function parseFeedbackCallbackUrl(
       'Remote Tailscale callers cannot register Gui’s own Tailscale address as feedbackUrl.',
     )
   }
-  if (selfTailscale && targetHostname.endsWith('.ts.net')) {
-    const dot = selfTailscale.indexOf('.')
-    const tailnetSuffix = dot > 0 ? selfTailscale.slice(dot) : null
-    if (tailnetSuffix && !targetHostname.endsWith(tailnetSuffix)) {
+  if (targetHostname.endsWith('.ts.net')) {
+    const dot = selfTailscale ? selfTailscale.indexOf('.') : -1
+    const tailnetSuffix = selfTailscale && dot > 0 ? selfTailscale.slice(dot) : null
+    if (!tailnetSuffix) {
+      throw new Error(
+        'feedbackUrl on *.ts.net requires Tailscale access to be enabled in Gui so your tailnet can be verified.',
+      )
+    }
+    if (!targetHostname.endsWith(tailnetSuffix)) {
       throw new Error(`feedbackUrl on *.ts.net must belong to your tailnet (${tailnetSuffix}).`)
     }
   }
@@ -159,7 +164,12 @@ export async function deliverFeedbackCallback(
     'content-type': 'application/json',
     'x-gui-event': 'design-feedback',
   }
-  if (callback.token) headers.authorization = `Bearer ${callback.token}`
+  if (callback.token) {
+    if (/[\r\n\0]/.test(callback.token)) {
+      return { ok: false, error: 'Invalid feedback callback token.' }
+    }
+    headers.authorization = `Bearer ${callback.token}`
+  }
   try {
     const response = await fetch(callback.url, {
       method: 'POST',

@@ -1,10 +1,17 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { dialog, type NativeImage, nativeImage } from 'electron'
+import { lstat, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { app, dialog, type NativeImage, nativeImage } from 'electron'
+import { FRAMES_DIR } from '../shared/board'
 import { MAX_PNG_BYTES } from '../shared/bounded'
 import { type DeviceRect, shotRectFromDevice } from '../shared/coords'
 import type { ImageAttachment, PreviewFrame, ProjectInfo, Rect } from '../shared/types'
 import { encodeWithin, fitWithin } from './agent-image'
+import { SENSITIVE_PATH } from './auto-approve'
+import { isOutside, projectEditPath } from './chat-paths'
 import type { DeveloperToolsStatus } from './developer-tools'
+import { isLoopback } from './loopback'
+import { mayHoldSecrets } from './secret-files'
 import { firstCommandWord, type InstallTarget } from './setup'
 import type { TabState } from './tab-host'
 
@@ -17,6 +24,82 @@ export function sourceInProject(root: string, file: string) {
   const inside = relative(root, path)
   if (!inside || inside.startsWith('..') || isAbsolute(inside)) return null
   return inside.split(sep).includes('node_modules') ? null : path
+}
+
+/**
+ * Resolves an inspector-reported source path before Gui writes a Design-mode inline text edit.
+ * Rejects symlinks, hardlinks (`nlink > 1`), escapes outside the real project root, sensitive
+ * configs/dotfiles, and secret files. Returns the canonical path of an existing regular file.
+ */
+export async function resolveEditableSource(
+  root: string,
+  file: string,
+  options?: { home?: string; protectedDirs?: string[] },
+): Promise<string | null> {
+  if (!sourceInProject(root, file)) return null
+  const realRoot = await realpath(root).catch(() => null)
+  if (!realRoot) return null
+  const home = options?.home ?? (await realpath(homedir()).catch(() => homedir()))
+  let protectedDirs = options?.protectedDirs
+  if (!protectedDirs) {
+    protectedDirs = []
+    try {
+      const userData = app.getPath('userData')
+      if (userData) protectedDirs.push(await realpath(userData).catch(() => userData))
+    } catch {
+      // Outside Electron (unit tests) there is no app userData path.
+    }
+  }
+  const rel = await projectEditPath(file, { root, realRoot, home, protectedDirs })
+  if (!rel || SENSITIVE_PATH.test(rel) || mayHoldSecrets(rel)) return null
+  const candidate = join(realRoot, ...rel.split('/'))
+  const info = await lstat(candidate).catch(() => null)
+  if (!info?.isFile() || info.nlink > 1) return null
+  return candidate
+}
+
+/**
+ * Resolves an open canvas frame file before inline text editing: must be a regular non-symlink,
+ * non-hardlinked file inside `<boardRoot>/frames/` with no symlink ancestors below `boardRoot`.
+ */
+export async function resolveBoardFrameFile(
+  boardRoot: string,
+  framePath: string,
+): Promise<string | null> {
+  const realRoot = await realpath(boardRoot).catch(() => null)
+  if (!realRoot) return null
+  const framesDir = join(realRoot, FRAMES_DIR)
+  const framesInfo = await lstat(framesDir).catch(() => null)
+  if (!framesInfo?.isDirectory() || framesInfo.isSymbolicLink()) return null
+  const target = resolve(boardRoot, framePath)
+  const rel = [boardRoot, realRoot]
+    .map((base) => relative(join(base, FRAMES_DIR), target))
+    .find((candidate) => candidate !== '' && !isOutside(candidate))
+  if (!rel || rel.includes('\0') || rel.split(/[\\/]/).some((part) => part.startsWith('.')))
+    return null
+  const parts = rel.split(sep)
+  let current = framesDir
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part)
+    const info = await lstat(current).catch(() => null)
+    if (!info || info.isSymbolicLink()) return null
+    const last = index === parts.length - 1
+    if (last ? !info.isFile() || info.nlink > 1 : !info.isDirectory()) return null
+  }
+  const realTarget = await realpath(current).catch(() => null)
+  if (!realTarget?.startsWith(framesDir + sep)) return null
+  return realTarget
+}
+
+/**
+ * Whether a preview subframe (or subframe redirect) may navigate to `url`: only web or inline
+ * blank/srcdoc URLs, and remote preview tabs never allow subframes to reach loopback on this machine.
+ */
+export function isAllowedPreviewFrameUrl(url: string, remoteOrigin: string | null): boolean {
+  const allowedScheme = /^https?:/i.test(url) || /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url)
+  if (!allowedScheme) return false
+  if (remoteOrigin && isLoopback(url)) return false
+  return true
 }
 
 export { appRoot } from './project'

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   ASK_FIRST_TOOLS,
   GUI_TOOL_TITLES,
+  observeMcpRequests,
   type RunningMcpServer,
   sessionToolNames,
   startMcpServer,
@@ -23,6 +24,7 @@ async function start() {
   return server.session().config()
 }
 afterEach(() => {
+  observeMcpRequests(null)
   for (const server of servers.splice(0)) server.close()
 })
 
@@ -170,4 +172,33 @@ test('each session has its own token, and tells only of its own first request', 
   two.close()
   expect((await call(two.config(), 'tools/list')).status).toBe(401)
   expect(reached).toEqual(['one'])
+})
+
+test('rejects browser Origin headers on MCP POST even with a valid bearer token', async () => {
+  const config = await start()
+  const { headers } = endpoint(config)
+  const crossOrigin = await call(config, 'tools/list', {
+    ...headers,
+    Origin: 'https://evil.example',
+  })
+  expect(crossOrigin.status).toBe(403)
+})
+
+test('caps observed MCP request body size at 4 MiB', async () => {
+  const seen: unknown[] = []
+  observeMcpRequests((message) => seen.push(message))
+  const config = await start()
+  const { url, headers } = endpoint(config)
+  const huge = 'a'.repeat(4 * 1024 * 1024 + 64)
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { pad: huge } }),
+  })
+  expect(response.status).toBe(413)
+  expect(seen).toHaveLength(0)
 })

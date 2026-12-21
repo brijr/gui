@@ -82,6 +82,9 @@ function readRequest(buffer: Buffer): { at: Destination; length: number } | numb
   }
 }
 
+/** Cap refused hostnames tracked per proxy session so a hostile page cannot grow memory unboundedly. */
+const MAX_REFUSED_HOSTS = 200
+
 export async function startPublicProxy(options: PublicProxyOptions = {}): Promise<PublicProxy> {
   const resolve = options.resolve ?? defaultResolve
   const allowed = options.allowed ?? ((ip: string, _port: number) => !isPrivateIp(ip))
@@ -140,14 +143,23 @@ export async function startPublicProxy(options: PublicProxyOptions = {}): Promis
       client.pause()
       const early = buffer.subarray(request.length)
       void addressFor(request.at).then((address) => {
+        if (client.destroyed) return
         if (typeof address === 'number') {
-          if (address === REPLY.notAllowed) refused.add(request.at.host)
+          if (address === REPLY.notAllowed && refused.size < MAX_REFUSED_HOSTS) {
+            refused.add(request.at.host)
+          }
           reply(client, address)
           return
         }
         const upstream = connect({ host: address, port: request.at.port })
+        open.add(upstream)
+        upstream.once('close', () => open.delete(upstream))
         upstream.setTimeout(HANDSHAKE_MS, () => upstream.destroy())
         upstream.once('connect', () => {
+          if (client.destroyed) {
+            upstream.destroy()
+            return
+          }
           upstream.setTimeout(0)
           client.setTimeout(0)
           reply(client, REPLY.ok)

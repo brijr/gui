@@ -495,6 +495,11 @@ try {
   if (CAN_SYMLINK_FILES) {
     await nativeFs.symlink(join(userRepo, 'secret.txt'), join(repoCanvas, 'assets', 'out.svg'))
     await nativeFs.symlink(join(repoCanvas, 'canvas.json'), join(repoCanvas, 'assets', 'm.json'))
+    await nativeFs.symlink(join(repoCanvas, '.env'), join(repoCanvas, 'assets', 'env-link.txt'))
+    await nativeFs.symlink(
+      join(repoCanvas, '.git', 'config'),
+      join(repoCanvas, 'assets', 'git-link.txt'),
+    )
   }
   await nativeFs.writeFile(
     join(repoCanvas, 'canvas.json'),
@@ -520,11 +525,14 @@ try {
   const token = at.pathname.split('/')[1]
   assert.equal(await status(at.pathname), 200)
   assert.equal(await status(`/${token}/assets/logo.svg`), 200)
+  assert.equal(await status(`/${token}/%ZZ`), 400, 'malformed percent-encoding must return 400')
   for (const path of [
     'canvas.json',
     'CANVAS.JSON',
     'assets/escape/secret.txt',
-    ...(CAN_SYMLINK_FILES ? ['assets/m.json', 'assets/out.svg'] : []),
+    ...(CAN_SYMLINK_FILES
+      ? ['assets/m.json', 'assets/out.svg', 'assets/env-link.txt', 'assets/git-link.txt']
+      : []),
     '.git/config',
     '%2egit/config',
     '.env',

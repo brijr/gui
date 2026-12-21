@@ -225,12 +225,14 @@ import {
   cropScreen,
   frameError,
   inCanvas,
+  isAllowedPreviewFrameUrl,
   needsNode,
   originOf,
   previewFrame,
+  resolveBoardFrameFile,
+  resolveEditableSource,
   screenshotName,
   shownTools,
-  sourceInProject,
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
@@ -3629,12 +3631,20 @@ export class ProjectTab implements ChatPanelOwner {
       }
     })
     wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-      if (!isMainFrame) return
+      if (!isMainFrame) {
+        if (!isAllowedPreviewFrameUrl(url, this.remoteOrigin)) event.preventDefault()
+        return
+      }
       if (!/^(https?|about):/i.test(url)) {
         event.preventDefault()
         return
       }
       if (this.remoteOrigin && url !== 'about:blank' && !this.isAllowedPreviewUrl(url)) {
+        event.preventDefault()
+      }
+    })
+    wc.on('will-frame-navigate', (event) => {
+      if (!isAllowedPreviewFrameUrl(event.url, this.remoteOrigin)) {
         event.preventDefault()
       }
     })
@@ -4356,8 +4366,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const file = board?.openId
-        ? board.framePath(board.openId)
-        : element?.source && sourceInProject(project.root, element.source.file)
+        ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
+        : element?.source
+          ? await resolveEditableSource(project.root, element.source.file)
+          : null
       const line = board?.openId ? null : (element?.source?.line ?? null)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.

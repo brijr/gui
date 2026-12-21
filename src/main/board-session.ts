@@ -1,10 +1,20 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { constants, type FSWatcher, watch } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
   BOARD_MANIFEST,
@@ -536,14 +546,36 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   /** The files under `from` (another canvas's assets/) that pages use, where this canvas has none. */
   private async bringAssets(frames: readonly CopiedFrame[], from: string) {
     const source = await realpath(from).catch(() => null)
-    if (!source) return
+    const rootReal = await realpath(this.root).catch(() => null)
+    if (!source || !rootReal) return
+    const assetsDir = join(rootReal, 'assets')
+    const assetsInfo = await lstat(assetsDir).catch(() => null)
+    if (assetsInfo && (!assetsInfo.isDirectory() || assetsInfo.isSymbolicLink())) return
     const refs = new Set(frames.flatMap((frame) => assetRefs(frame.html)))
     for (const ref of refs) {
+      const parts = ref.split('/')
+      if (parts.some((part) => !part || part.startsWith('.') || part.includes('\\'))) continue
       const file = await realpath(join(source, ref)).catch(() => null)
       if (!file?.startsWith(source + sep) || !(await stat(file).catch(() => null))?.isFile())
         continue
-      const to = join(this.root, 'assets', ref)
+      const sourceRel = relative(source, file)
+      if (sourceRel.split(sep).some((part) => part.startsWith('.'))) continue
+      // Verify no existing ancestor directory under assets/ is a symlink before writing.
+      let dir = assetsDir
+      let safe = true
+      for (const segment of parts.slice(0, -1)) {
+        dir = join(dir, segment)
+        const info = await lstat(dir).catch(() => null)
+        if (info && (!info.isDirectory() || info.isSymbolicLink())) {
+          safe = false
+          break
+        }
+      }
+      if (!safe) continue
+      const to = join(assetsDir, ...parts)
       await mkdir(dirname(to), { recursive: true })
+      const realDir = await realpath(dirname(to)).catch(() => null)
+      if (!realDir || (realDir !== assetsDir && !realDir.startsWith(assetsDir + sep))) continue
       // Never over one of this canvas's own.
       await copyFile(file, to, constants.COPYFILE_EXCL).catch(() => undefined)
     }
@@ -1097,9 +1129,16 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     if (method !== 'GET' && method !== 'HEAD') return { ...notFound, status: 405 }
     // Only on the canvas's own host: never as 127.0.0.1, which the user's apps' cookies are for.
     if (host !== new URL(this.origin).host) return notFound
-    const path = decodeURIComponent(url.split(/[?#]/)[0])
+    let path: string
+    try {
+      path = decodeURIComponent(url.split(/[?#]/)[0])
+    } catch {
+      return { status: 400, type: 'text/plain; charset=utf-8', body: 'Bad request' }
+    }
     const prefix = `/${this.token}/`
-    if (!path.startsWith(prefix)) return notFound
+    const given = Buffer.from(path.slice(0, prefix.length))
+    const expected = Buffer.from(prefix)
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return notFound
     const rest = path.slice(prefix.length)
     // Nothing hidden: a canvas in a repo of its own has `.git` beside its frames, and a folder
     // of the user's may hold `.env` and the like. Frames never need them.
@@ -1111,6 +1150,15 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     const real = await realpath(file).catch(() => null)
     const root = await realpath(this.root).catch(() => this.root)
     if (!real?.startsWith(root + sep) || real === join(root, BOARD_MANIFEST)) return notFound
+    // Re-check hidden segments after resolving symlinks so `assets/x -> ../.env` cannot bypass it.
+    const realRel = relative(root, real)
+    if (
+      !realRel ||
+      realRel.startsWith('..') ||
+      isAbsolute(realRel) ||
+      realRel.split(sep).some((part) => part.startsWith('.'))
+    )
+      return notFound
     const info = await stat(real).catch(() => null)
     if (!info?.isFile()) return notFound
     const type = CONTENT_TYPES[extname(real).toLowerCase()] ?? 'application/octet-stream'
