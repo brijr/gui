@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { BrowserWindow, Menu, shell, type WebContents } from 'electron'
+import { BrowserWindow, shell, type WebContents } from 'electron'
 import { type FindAction, type FindCommand, type FindContext, findArea } from '../shared/find'
 import { Events, type StartForm } from '../shared/ipc'
 import {
@@ -16,6 +16,7 @@ import { type Place, placeIndex } from '../shared/shortcuts'
 import type { RecentBoard, RecentProject, Rect, TabInfo, WindowState } from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
 import { windowChrome } from './os'
+import { popupMenu } from './popup-menu'
 import { getPrefs, setPrefs } from './prefs'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
 import { ProjectTab, type TabHost } from './tab'
@@ -527,16 +528,18 @@ export class ProjectWindow implements TabHost {
     return new ProjectWindow(tab)
   }
 
-  showTabMenu(id: string) {
+  showTabMenu(id: string, at?: { x: number; y: number }) {
     if (!this.byId(id)) return
-    hideWindowTooltip(this.win)
     const others = this.list.length > 1
-    Menu.buildFromTemplate([
-      { label: 'Close Tab', click: () => this.closeTab(id) },
-      { label: 'Close Other Tabs', enabled: others, click: () => this.closeOtherTabs(id) },
-      { type: 'separator' },
-      { label: 'Move Tab to New Window', enabled: others, click: () => this.moveToNewWindow(id) },
-    ]).popup({ window: this.win })
+    popupMenu(
+      [
+        { label: 'Close Tab', click: () => this.closeTab(id) },
+        { label: 'Close Other Tabs', enabled: others, click: () => this.closeOtherTabs(id) },
+        { type: 'separator' },
+        { label: 'Move Tab to New Window', enabled: others, click: () => this.moveToNewWindow(id) },
+      ],
+      { window: this.win, ...(at && { x: Math.round(at.x), y: Math.round(at.y) }) },
+    )
   }
 
   /** Takes a tab out of the strip, showing its neighbor instead if it's the active one. */

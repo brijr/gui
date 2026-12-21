@@ -838,7 +838,10 @@ function BoardToolbar({
           aria-label={nameShown ? undefined : 'Canvas menu'}
           title="Canvas menu"
           className={cn(HIT_AREA, 'max-w-64')}
-          onClick={() => gui.showBoardMenu()}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect()
+            gui.showBoardMenu({ x: box.left, y: box.bottom + MENU_GAP })
+          }}
         >
           {nameShown && (
             <span title={board.name} className="min-w-0 truncate text-fg">
@@ -1042,7 +1045,10 @@ function ProjectMenuButton({
       aria-label={shown.name || shown.branch ? undefined : 'Project menu'}
       title={project ? full : 'Project menu'}
       className={cn(HIT_AREA, 'max-w-120')}
-      onClick={() => gui.showProjectMenu()}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect()
+        gui.showProjectMenu({ x: box.left, y: box.bottom + MENU_GAP })
+      }}
     >
       {(shown.name || shown.branch) && (
         // One line that ends in "…" once, where it runs out: the branch gives way before the

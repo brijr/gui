@@ -69,7 +69,7 @@ export function registerBoardIpc(
   actions: {
     create: (win: ProjectWindow) => Promise<void>
     open: (win: ProjectWindow, id: string) => Promise<void>
-    recentMenu: (win: ProjectWindow, id: string) => void
+    recentMenu: (win: ProjectWindow, id: string, at?: Point) => void
     promote: (win: ProjectWindow, tab: ProjectTab, id: string) => Promise<void>
     /**
      * Keeps a size the user added in every window's menus (settings.ts). Passed in, as
@@ -80,8 +80,13 @@ export function registerBoardIpc(
 ) {
   onWindow(Send.newBoard, (win) => void actions.create(win))
   onWindow(Send.openBoard, (win, id) => string(id) && void actions.open(win, id))
-  onWindow(Send.showRecentBoardMenu, (win, id) => string(id) && actions.recentMenu(win, id))
-  onWindow(Send.showBoardMenu, (win) => win.activeTab.showBoardMenu(() => void actions.create(win)))
+  onWindow(
+    Send.showRecentBoardMenu,
+    (win, id, at) => string(id) && actions.recentMenu(win, id, place(at)),
+  )
+  onWindow(Send.showBoardMenu, (win, at) =>
+    win.activeTab.showBoardMenu(() => void actions.create(win), place(at)),
+  )
   onWindow(Send.showFrameMenu, (win, id, at) => {
     const tab = win.activeTab
     if (string(id))

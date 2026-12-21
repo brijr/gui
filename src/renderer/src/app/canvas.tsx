@@ -1446,7 +1446,10 @@ function StartScreen({ state }: { state: WindowState }) {
                     icon={Ellipsis}
                     size="sm"
                     aria-haspopup="menu"
-                    onClick={() => gui.showRecentBoardMenu(board.id)}
+                    onClick={(event) => {
+                      const box = event.currentTarget.getBoundingClientRect()
+                      gui.showRecentBoardMenu(board.id, { x: box.left, y: box.bottom + 4 })
+                    }}
                     className="absolute top-1/2 right-1.5 -translate-y-1/2 opacity-0 before:absolute before:-inset-2 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade) group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                   />
                 </div>

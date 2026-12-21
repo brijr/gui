@@ -475,16 +475,16 @@ export interface GuiApi {
    * Pop Out itself; Archived Chats comes back as `onChatMenuChoice`.
    */
   showChatMenu(at: { x: number; y: number }): void
-  showProjectMenu(): void
+  showProjectMenu(at?: Point): void
 
   /** A new canvas, opened in this tab if it's a start screen, otherwise in a new one */
   newBoard(): void
   /** One of the start screen's canvases */
   openBoard(id: string): void
   /** The start screen's menu for one of its canvases: open, reveal, delete */
-  showRecentBoardMenu(id: string): void
+  showRecentBoardMenu(id: string, at?: Point): void
   /** The canvas's menu under its name in the toolbar */
-  showBoardMenu(): void
+  showBoardMenu(at?: Point): void
   /** A frame's context menu on the board, at `at` in the window, or at the pointer */
   showFrameMenu(id: string, at?: Point): void
   /** The sizes a new frame can be, under the toolbar's Frame button at `at` */
@@ -581,7 +581,7 @@ export interface GuiApi {
   /** Moves the tab to `index` in the strip (drag to reorder) */
   moveTab(id: string, index: number): void
   /** The tab's context menu: close it, close the others, move it to a new window */
-  showTabMenu(id: string): void
+  showTabMenu(id: string, at?: Point): void
 
   /** Project setup (`WindowState.setup`): pick the monorepo app to preview */
   chooseApp(dir: string): void

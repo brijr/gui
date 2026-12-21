@@ -153,6 +153,7 @@ import {
 } from './outside-agents'
 import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
+import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
   getPrefs,
@@ -203,7 +204,6 @@ import { getSymbols } from './symbols'
 import { systemName } from './system-name'
 import type { OpeningOptions, ProjectTab } from './tab'
 import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
-import { hideWindowTooltip } from './tooltip'
 import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
 import {
@@ -657,56 +657,62 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
  * The start screen's menu for a canvas: open it, show it in the Finder, or delete it. One in a
  * folder of the user's is only taken off the list: the folder is theirs (and maybe in git).
  */
-async function showRecentBoardMenu(win: ProjectWindow, id: string) {
+async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: number; y: number }) {
   const root = await canvasRoot(id)
   if (!root) return
-  hideWindowTooltip(win.win)
+  const pos = at ? { x: Math.round(at.x), y: Math.round(at.y) } : {}
   const reveal = { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(root) }
   if (!boardIdOf(root)) {
-    Menu.buildFromTemplate([
+    popupMenu(
+      [
+        { label: 'Open', click: () => void openBoardIn(win, id) },
+        reveal,
+        { type: 'separator' },
+        {
+          label: 'Remove from Recents',
+          click: async () => {
+            await forgetCanvas(id)
+            shareBoards(await listBoards())
+          },
+        },
+      ],
+      { window: win.win, ...pos },
+    )
+    return
+  }
+  popupMenu(
+    [
       { label: 'Open', click: () => void openBoardIn(win, id) },
-      reveal,
+      { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(join(root, 'canvas.json')) },
       { type: 'separator' },
       {
-        label: 'Remove from Recents',
+        label: 'Delete Canvas…',
         click: async () => {
-          await forgetCanvas(id)
+          if (allTabs().some((tab) => tab.projectRoot === root)) {
+            await dialog.showMessageBox(win.win, {
+              message: 'Close the canvas first',
+              detail: 'It’s open in a tab. Close that tab, then delete it.',
+            })
+            return
+          }
+          const boards = await listBoards()
+          const name = boards.find((board) => board.id === id)?.name ?? 'this canvas'
+          const { response } = await dialog.showMessageBox(win.win, {
+            type: 'warning',
+            message: `Delete ${name}?`,
+            detail: 'Its frames and their pages are deleted for good.',
+            buttons: ['Delete', 'Cancel'],
+            defaultId: 1,
+            cancelId: 1,
+          })
+          if (response !== 0) return
+          await deleteBoard(id)
           shareBoards(await listBoards())
         },
       },
-    ]).popup({ window: win.win })
-    return
-  }
-  Menu.buildFromTemplate([
-    { label: 'Open', click: () => void openBoardIn(win, id) },
-    { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(join(root, 'canvas.json')) },
-    { type: 'separator' },
-    {
-      label: 'Delete Canvas…',
-      click: async () => {
-        if (allTabs().some((tab) => tab.projectRoot === root)) {
-          await dialog.showMessageBox(win.win, {
-            message: 'Close the canvas first',
-            detail: 'It’s open in a tab. Close that tab, then delete it.',
-          })
-          return
-        }
-        const boards = await listBoards()
-        const name = boards.find((board) => board.id === id)?.name ?? 'this canvas'
-        const { response } = await dialog.showMessageBox(win.win, {
-          type: 'warning',
-          message: `Delete ${name}?`,
-          detail: 'Its frames and their pages are deleted for good.',
-          buttons: ['Delete', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-        })
-        if (response !== 0) return
-        await deleteBoard(id)
-        shareBoards(await listBoards())
-      },
-    },
-  ]).popup({ window: win.win })
+    ],
+    { window: win.win, ...pos },
+  )
 }
 
 /**
@@ -1302,13 +1308,14 @@ function registerIpc() {
   ipcMain.on(Send.showChatMenu, (event, at: unknown) => {
     if (isPoint(at)) tabFor(event)?.showChatMenu(at)
   })
-  onWindow(Send.showProjectMenu, (win) =>
+  onWindow(Send.showProjectMenu, (win, at) =>
     win.activeTab.showProjectMenu(
       () => void pickProject(win),
       () => win.showStartForm('newProject'),
       () => void newBoard(win),
       () => win.showStartForm('cloneRepo'),
       (root) => openSafely(win, root),
+      isPoint(at) ? at : undefined,
     ),
   )
   on(Send.setAgent, (tab, agentId) => isAgentId(agentId) && tab.setAgent(agentId))
@@ -1329,7 +1336,10 @@ function registerIpc() {
   onWindow(Send.moveTab, (win, id, index) => {
     if (isString(id) && isNumber(index)) win.moveTab(id, index)
   })
-  onWindow(Send.showTabMenu, (win, id) => isString(id) && win.showTabMenu(id))
+  onWindow(
+    Send.showTabMenu,
+    (win, id, at) => isString(id) && win.showTabMenu(id, isPoint(at) ? at : undefined),
+  )
   /**
    * The drawer of the window's active tab, from the window's chrome only: the chat panel
    * renders what agents write, and must not type into the user's shell. A terminal id that
@@ -1683,7 +1693,7 @@ function registerIpc() {
     const menu = Menu.getApplicationMenu()
     if (!menu) return
     const point = isPoint(at) ? { x: Math.round(at.x), y: Math.round(at.y) } : {}
-    menu.popup({ window: win.win, ...point })
+    popupBuiltMenu(menu, { window: win.win, ...point })
   })
   on(Send.toggleChat, (tab) => tab.toggleChat())
   on(Send.resizeLogs, (tab, cols, rows) => {

@@ -1,7 +1,7 @@
-import { type BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
+import type { BrowserWindow, MenuItemConstructorOptions } from 'electron'
 import { SHORTCUTS } from '../shared/shortcuts'
 import type { ToolbarMenuItem } from '../shared/types'
-import { hideWindowTooltip } from './tooltip'
+import { popupMenu } from './popup-menu'
 
 export { toolbarMenuItems } from '../shared/toolbar-menu'
 
@@ -17,7 +17,6 @@ export function showToolbarMenu(
   items: ToolbarMenuItem[],
   at: { x: number; y: number },
 ): Promise<string | null> {
-  hideWindowTooltip(win)
   return new Promise((resolve) => {
     const template = items.map((item): MenuItemConstructorOptions => {
       if (item.type === 'separator') return { type: 'separator' }
@@ -34,7 +33,7 @@ export function showToolbarMenu(
         click: () => resolve(item.id),
       }
     })
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: win,
       x: Math.round(at.x),
       y: Math.round(at.y),

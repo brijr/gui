@@ -371,7 +371,7 @@ export function TabStrip({ state }: { state: WindowState }) {
                 }}
                 onContextMenu={(event) => {
                   event.preventDefault()
-                  gui.showTabMenu(tab.id)
+                  gui.showTabMenu(tab.id, { x: event.clientX, y: event.clientY })
                 }}
                 onKeyDown={(event) =>
                   rovingTabKeyDown(event, {

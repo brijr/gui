@@ -10,7 +10,6 @@ import {
   dialog,
   type Event,
   type Input,
-  Menu,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
   nativeImage,
@@ -169,6 +168,7 @@ import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
+import { popupMenu } from './popup-menu'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
@@ -1896,8 +1896,7 @@ export class ProjectTab implements ChatPanelOwner {
       { label: 'Hide', click: () => this.resources.chat === chat && chat.setCanvasCommit(null) },
     ]
     const targetWin = this.panel.popoutWindow ?? this.host.win
-    hideWindowTooltip(targetWin)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: targetWin,
       ...this.inWindow(this.chatView.webContents, at),
     })
@@ -6189,26 +6188,28 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Resolves with the chosen item, or null when the menu closes without a choice. */
   private chooseScreenshot(at: { x: number; y: number } | null) {
-    hideWindowTooltip(this.host.win)
     return new Promise<ScreenshotAction | null>((resolve) => {
       const item = (
         label: string,
         action: ScreenshotAction,
         enabled = true,
       ): MenuItemConstructorOptions => ({ label, enabled, click: () => resolve(action) })
-      Menu.buildFromTemplate([
-        item('Copy Screenshot', 'copy'),
-        // A phone's screen is all there is.
-        ...(this.showsPhone ? [] : [item('Copy Full Page', 'copy-full-page')]),
-        item('Save Screenshot…', 'save'),
-        { type: 'separator' },
-        item('Attach to Chat', 'attach', this.resources.chat !== null),
-      ]).popup({
-        window: this.host.win,
-        ...at,
-        // Electron runs a chosen item's click before this, so this only settles a dismissal.
-        callback: () => resolve(null),
-      })
+      popupMenu(
+        [
+          item('Copy Screenshot', 'copy'),
+          // A phone's screen is all there is.
+          ...(this.showsPhone ? [] : [item('Copy Full Page', 'copy-full-page')]),
+          item('Save Screenshot…', 'save'),
+          { type: 'separator' },
+          item('Attach to Chat', 'attach', this.resources.chat !== null),
+        ],
+        {
+          window: this.host.win,
+          ...at,
+          // Electron runs a chosen item's click before this, so this only settles a dismissal.
+          callback: () => resolve(null),
+        },
+      )
     })
   }
 
@@ -6443,7 +6444,7 @@ export class ProjectTab implements ChatPanelOwner {
           },
         },
       ]
-      Menu.buildFromTemplate(template).popup({ window: this.host.win, ...pos })
+      popupMenu(template, { window: this.host.win, ...pos })
       return
     }
     const { status, url } = this.state.devServer
@@ -6471,7 +6472,7 @@ export class ProjectTab implements ChatPanelOwner {
         },
       },
     ]
-    Menu.buildFromTemplate(template).popup({ window: this.host.win, ...pos })
+    popupMenu(template, { window: this.host.win, ...pos })
   }
 
   /**
@@ -6492,8 +6493,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
     ]
     const window = this.panel.popoutWindow ?? this.host.win
-    hideWindowTooltip(window)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window,
       ...this.inWindow(this.chatView.webContents, at),
     })
@@ -6576,8 +6576,7 @@ export class ProjectTab implements ChatPanelOwner {
       one('Turn into Project…', () => promote(id)),
       one(REVEAL_IN_FILES, () => shell.showItemInFolder(board.framePath(id))),
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       ...(at && this.inWindow(null, at)),
     })
@@ -6614,8 +6613,7 @@ export class ProjectTab implements ChatPanelOwner {
         click: () => void board.remove(section.frames),
       },
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       ...(at && this.inWindow(null, at)),
     })
@@ -6737,8 +6735,7 @@ export class ProjectTab implements ChatPanelOwner {
       { type: 'separator' },
       { label: 'Custom Size…', click: () => this.host.setViewportSheetOpen(true) },
     )
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       x: Math.round(at.x),
       y: Math.round(at.y),
@@ -6746,7 +6743,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The canvas's menu, under its name in the toolbar. */
-  showBoardMenu(newBoard: () => void) {
+  showBoardMenu(newBoard: () => void, at?: Point) {
     const board = this.resources.board
     if (!board) return
     const template: MenuItemConstructorOptions[] = [
@@ -6773,8 +6770,10 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({ window: this.host.win })
+    popupMenu(template, {
+      window: this.host.win,
+      ...(at && { x: Math.round(at.x), y: Math.round(at.y) }),
+    })
   }
 
   showProjectMenu(
@@ -6783,6 +6782,7 @@ export class ProjectTab implements ChatPanelOwner {
     openCanvas: () => void,
     openClone: () => void,
     openRecent: (root: string) => void,
+    at?: Point,
   ) {
     const recent = (this.state.recent ?? []).filter((p) => p.root !== this.state.project?.root)
     const template: MenuItemConstructorOptions[] = [
@@ -6822,8 +6822,10 @@ export class ProjectTab implements ChatPanelOwner {
           shell.showItemInFolder(this.state.project.root),
       },
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({ window: this.host.win })
+    popupMenu(template, {
+      window: this.host.win,
+      ...(at && { x: Math.round(at.x), y: Math.round(at.y) }),
+    })
   }
 
   // Plumbing

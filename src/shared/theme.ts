@@ -38,3 +38,25 @@ export const TOOLTIP = {
     shadow: '0 6px 16px rgb(0 0 0 / 0.45), 0 1px 3px rgb(0 0 0 / 0.25)',
   },
 } as const
+
+/** Floating popup menu colors on Linux, matching --overlay/--fg/--line/--hover in styles.css. */
+export const POPUP_MENU = {
+  light: {
+    bg: '#ffffff',
+    fg: '#18181a',
+    subtle: '#626267',
+    hover: 'rgb(0 0 0 / 0.06)',
+    line: 'rgb(0 0 0 / 0.11)',
+    border: 'rgb(0 0 0 / 0.14)',
+    shadow: '0 10px 28px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06)',
+  },
+  dark: {
+    bg: '#2f2f34',
+    fg: '#f0f0f2',
+    subtle: '#b4b4bc',
+    hover: 'rgb(255 255 255 / 0.09)',
+    line: 'rgb(255 255 255 / 0.12)',
+    border: 'rgb(255 255 255 / 0.15)',
+    shadow: '0 10px 28px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3)',
+  },
+} as const
