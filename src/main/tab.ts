@@ -5942,13 +5942,18 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
     // An area of the phone's screen is nowhere on the page.
     if (!this.state.preview.visible || shown.phone) return
+    const board = this.resources.board
+    const openFrame = board?.openId
+    if (board && (!openFrame || board.frameAt(this.committedUrl) !== openFrame)) return
+    const otherFrame = board && board.frameAt(shown.url) !== openFrame
     const crop = shown.crop ?? null
     const options = isRegion(shown)
-      ? { area: crop?.area }
+      ? { area: crop?.area, fallbackToVisible: !!otherFrame }
       : { selector: shown.selector, matching: crop ?? undefined }
     const shot = await tools.screenshot(options).catch(() => null)
-    if (chat !== this.resources.chat) return
-    const frame = shot && crop ? previewFrame(crop.area, shot.area) : null
+    if (chat !== this.resources.chat || board?.openId !== openFrame) return
+    const frame =
+      shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
     chat.setPreviewAfter(turnId, thumbnail(shot), frame)
   }
 

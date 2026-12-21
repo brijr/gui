@@ -12,7 +12,6 @@ const never = new Promise<never>(() => undefined)
 class Contents extends EventEmitter {
   url = ''
   painting = false
-  readyCalls = 0
   startPainting() {
     this.painting = true
     events.push('start')
@@ -32,10 +31,10 @@ class Contents extends EventEmitter {
   executeJavaScript(script: string) {
     if (script === '0') return stuck ? never : Promise.resolve(0)
     if (stuck === 'loaded') return never
-    this.readyCalls++
-    assert.ok(script.includes('document.fonts.ready'))
-    assert.ok(script.includes('document.images'))
+    assert.ok(script.includes('doc.fonts.ready'))
+    assert.ok(script.includes('doc.images'))
     assert.ok(script.includes('requestAnimationFrame'))
+    assert.ok(script.includes('frame.contentDocument'))
     return readiness ?? Promise.resolve()
   }
   async capturePage() {

@@ -92,7 +92,7 @@ interface CaptureHost {
 }
 
 /** Older captures could have been saved before images were decoded. */
-const CAPTURE_VERSION = 1
+const CAPTURE_VERSION = 2
 
 interface CachedThumbnail {
   captureVersion?: number

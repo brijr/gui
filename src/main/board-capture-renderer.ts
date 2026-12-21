@@ -55,12 +55,28 @@ function canvasSession() {
  * The caller bounds this whole wait, including stalled images and fonts. */
 const READY_SCRIPT = `(async () => {
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  await paint();
-  const images = [...document.images].map(image => {
-    if (image.loading === 'lazy') image.loading = 'eager';
-    return image.decode();
-  });
-  await Promise.allSettled([document.fonts.ready, ...images]);
+  const waitForAssets = async (doc) => {
+    await paint();
+    const images = [...doc.images].map(async image => {
+      if (image.loading === 'lazy') image.loading = 'eager';
+      if (!image.complete) {
+        await new Promise(resolve => {
+          image.addEventListener('load', resolve, { once: true });
+          image.addEventListener('error', resolve, { once: true });
+        });
+      }
+      await image.decode();
+    });
+    const frames = [...doc.querySelectorAll('iframe')].map(async frame => {
+      const hasSource = frame.hasAttribute('srcdoc') || (frame.src && frame.src !== 'about:blank');
+      if (hasSource && frame.contentDocument?.URL === 'about:blank') {
+        await new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+      }
+      if (frame.contentDocument) await waitForAssets(frame.contentDocument);
+    });
+    await Promise.allSettled([doc.fonts.ready, ...images, ...frames]);
+  };
+  await waitForAssets(document);
   await paint();
 })()`
 

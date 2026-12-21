@@ -115,6 +115,7 @@ export interface ScreenshotOptions {
   matching?: { area: Rect; element: Rect }
   /** Instead of a selector: this part of the page (page coordinates, CSS pixels), for Gui */
   area?: Rect
+  fallbackToVisible?: boolean
 }
 
 /** A screenshot of part of the page, and which part (page coordinates, CSS pixels). */
@@ -737,7 +738,8 @@ export class PageTools {
         if (!element) throw new Error(`${options.selector} isn't rendered (it has no layout box)`)
         clip = options.matching ? matchingArea(options.matching, element) : around(element, 16)
       } else if (options.area) {
-        clip = options.area
+        const page = { x: 0, y: 0, ...metrics.cssContentSize }
+        clip = options.fallbackToVisible && !contains(page, options.area) ? visible : options.area
       } else if (options.fullPage) {
         clip = { x: 0, y: 0, ...metrics.cssContentSize }
       } else {
