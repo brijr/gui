@@ -37,6 +37,7 @@ import {
   type PermissionPolicy,
   resolveAgent,
 } from './agents'
+import { type ChannelEvent, channelEvent, claudeChannels } from './channels'
 import { AgentError, DetailedError, TimeoutError } from './errors'
 import { type CommandFallback, findAgentCommand } from './executables'
 import {
@@ -157,6 +158,8 @@ export interface AgentHandlers {
   onUpdate(update: acp.SessionNotification['update'], from: string | null): void
   onPermission(request: PermissionRequest, resolve: PermissionResolver, from: string | null): void
   onExit(error: DetailedError): void
+  /** A channel message started or ended a turn nobody here prompted (channels.ts) */
+  onChannel?(event: ChannelEvent): void
 }
 
 export interface AgentInfo {
@@ -388,7 +391,8 @@ export class AgentSession {
       ownPermissions: definition.ownPermissions,
     }
     this.startedWith = permissions
-    const meta = sessionMeta(definition, permissions)
+    // Health checks leave `permissions` out: they must not start a channel's bot.
+    const meta = sessionMeta(definition, permissions, permissions ? claudeChannels() : [])
     const spec = await spawnSpec(definition, shellEnv)
     if (this.disposed) throw new Error('Agent was stopped')
     // The user sees the app in Gui's preview, so dev servers and tools the agent starts
@@ -464,6 +468,9 @@ export class AgentSession {
             this.subagents.owner(ctx.params.sessionId) ?? null,
           )
         })
+      })
+      .onNotification('_claude/sdkMessage', channelEvent, ({ params: event }) => {
+        if (event) this.handlers.onChannel?.(event)
       })
       .onRequest(acp.methods.client.elicitation.create, (ctx) => this.answerForm(ctx.params))
       .onNotification(AUTH_STATUS_METHOD, signedInFrom, ({ params: signedIn }) => {

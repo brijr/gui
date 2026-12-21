@@ -1,0 +1,41 @@
+diff --git a/dist/acp-agent.js b/dist/acp-agent.js
+index a92039bb8e54d3ceb3fc2db36434568e4c0332e1..14c34820cf731b0a33d7351e31a957fce1aeb382 100644
+--- a/dist/acp-agent.js
++++ b/dist/acp-agent.js
+@@ -9717,6 +9717,8 @@ export class ClaudeAcpAgent {
+                 fileChangeReporter,
+             };
+             const registered = this.sessions[sessionId];
++            // Gui: `--channels` alone doesn't register a channel in an SDK session.
++            void enableChannels(q, userProvidedOptions?.channels ?? [], this.logger);
+             registered.idleCompaction = new IdleCompaction({
+                 // `openUserInputs` also covers permission requests: `requestPermission`
+                 // is wrapped in `withPendingUserInput`.
+@@ -9950,6 +9952,27 @@ export class ClaudeAcpAgent {
+         });
+     }
+ }
++/** Gui: registers each `plugin:<name>@<marketplace>` once its MCP server has connected. */
++async function enableChannels(q, channels, logger) {
++    for (const channel of channels) {
++        const name = /^plugin:([^@]+)@/.exec(channel)?.[1];
++        if (!name)
++            continue;
++        for (let attempt = 1;; attempt++) {
++            try {
++                await q.enableChannel(`plugin:${name}:${name}`);
++                break;
++            }
++            catch (error) {
++                if (attempt === 30) {
++                    logger.error(`Couldn't enable channel ${channel}:`, error);
++                    break;
++                }
++                await new Promise((resolve) => setTimeout(resolve, 1000));
++            }
++        }
++    }
++}
+ function shouldEmitRawMessage(config, message) {
+     if (config === true)
+         return true;

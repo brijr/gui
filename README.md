@@ -100,6 +100,16 @@ Optional access for outside agents (**Settings → Outside Agents**, off by defa
 
 **Auto** (on by default, per project) answers every permission request from the agent with a one-time approval (never "always allow", so Gui makes no lasting grants in the agent's own settings): commands, fetches, reads and edits anywhere, sensitive files, opening websites, and anything the agent flags. It still leaves to you the agent's own questions, Claude Code's plan approvals (`switch_mode`), requests with no one-time approval option, and Gui's own prompts before changing how your app starts (`set_start_command`) or running changed start scripts. Commands aren't sandboxed. In **Ask** (⇧⌘A), Gui approves edits to ordinary source files inside the project and asks you in the chat about everything else: commands, files outside the project, sensitive files (build, tool and deploy config, dotfiles, dependency manifests and lockfiles, scripts, Dockerfiles, git hooks), opening websites, and anything the agent itself flags.
 
+## Claude Code channels (experimental)
+
+[Channels](https://code.claude.com/docs/en/channels) push messages from Telegram, Discord or iMessage into a running session. Install a channel plugin in Claude Code, then start Gui with it named:
+
+```bash
+GUI_CLAUDE_CHANNELS=plugin:fakechat@claude-plugins-official bun run dev
+```
+
+Messages arrive only while a Claude chat's agent is running, so send one message in the chat first. While this is set, Claude runs in Ask mode, and Gui approves nothing by itself in a turn a channel message is part of. Rules you have allowed in Claude Code's own settings still apply. Channels need Claude Code's feature flags, so they don't work with `DO_NOT_TRACK` set. Several chats open at once each start the channel, which a bot that allows one listener won't accept.
+
 ## Not yet
 
 Android emulator, drawing on a picked area, quick direct-manipulation tweaks, Vue/Svelte source mapping, exact Next.js webpack mapping, and parallel variations.

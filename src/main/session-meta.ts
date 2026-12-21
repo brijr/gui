@@ -1,4 +1,5 @@
 import type { AgentDefinition, PermissionPolicy } from './agents'
+import { CHANNEL_SDK_MESSAGES } from './channels'
 import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES, MCP_SERVER_NAME } from './mcp-server'
 
 /**
@@ -10,7 +11,11 @@ import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES, MCP_SERVER_NAME } from './mcp-server'
  * `autoAnswer`); Codex reviews MCP calls itself. Agents that take Ask or Auto only
  * as a session starts (Grok) get it here.
  */
-export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | undefined) {
+export function sessionMeta(
+  agent: AgentDefinition,
+  policy: PermissionPolicy | undefined,
+  channels: string[] = [],
+) {
   const permissions = policy ? agent.permissions?.sessionMeta?.[policy] : undefined
   if (agent.id !== 'claude') return permissions
   const named = (tool: string) => `mcp__${MCP_SERVER_NAME}__${tool}`
@@ -18,6 +23,13 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
   const ask = [...ASK_FIRST_TOOLS].map(named)
   return {
     ...permissions,
-    claudeCode: { options: { allowedTools, settings: { permissions: { ask } } } },
+    claudeCode: {
+      options: {
+        allowedTools,
+        settings: { permissions: { ask } },
+        ...(channels.length ? { channels } : {}),
+      },
+      ...(channels.length ? { emitRawSDKMessages: CHANNEL_SDK_MESSAGES } : {}),
+    },
   }
 }

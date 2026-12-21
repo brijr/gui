@@ -65,6 +65,7 @@ import {
   requestPaths,
   SENSITIVE_PATH,
 } from './auto-approve'
+import { type ChannelEvent, claudeChannels } from './channels'
 import {
   availableModels,
   chosenValue,
@@ -197,6 +198,8 @@ export interface BoardLayout {
 type Fix = 'problems' | 'startup'
 
 interface TurnRecord {
+  /** A channel message is part of it: Gui answers none of its permission requests itself */
+  channel?: boolean
   turn: Turn
   /**
    * The message is one of the agent's slash commands: one that works on the session goes
@@ -322,6 +325,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private replacing: Promise<unknown> = Promise.resolve()
   /** Bumped by reset; work started in an older epoch must not touch current state. */
   private epoch = 0
+  /** Ends the running turn that a channel message started; null outside one. */
+  private endChannelTurn: ((status: TurnStatus) => void) | null = null
   /** False after dispose or a reset that bumped `epoch`; late async work must not apply. */
   private live(epoch = this.epoch) {
     return !this.disposed && this.epoch === epoch
@@ -1430,6 +1435,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     } else {
       const agent = this.agent
       await agent?.cancel().catch(() => undefined)
+      this.endChannelTurn?.('cancelled')
       // The agent stops the subagents it waits on; ones it left working in the background
       // would go on unseen once the turn ends.
       for (const item of this.subagentsOf(record)) {
@@ -2107,19 +2113,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         }
       }
     } finally {
-      this.resolvePendingPermissions(record)
-      // After dispose the final save already holds this turn as interrupted.
-      if (record.before && !this.disposed) {
-        record.after = await this.trySnapshot(record, `after message ${record.turn.index + 1}`)
-        if (record.after && !this.disposed) {
-          record.turn.changes = await this.turnChanges(record.before, record.after)
-        }
-      }
-      slot?.release()
-      this.settleSubagents(record, status)
-      // Only now is the turn over; reporting it earlier would let a send race the snapshot.
-      record.turn.status = status
-      record.turn.endedAt = Date.now()
+      await this.finishTurn(record, status, pause, slot, epoch)
       trackTurn(this.meta.agentId, status, {
         provider: this.meta.models?.provider?.value,
         error: failure,
@@ -2132,26 +2126,50 @@ export class ChatController extends EventEmitter<ChatEvents> {
         autoApprove: this.meta.autoApprove,
         ownPermissions: this.meta.ownPermissions,
       })
-      if (this.active === record) this.setActive(null)
-      if (this.lock === record) this.lock = null
-      const retryable = status === 'error' && this.lastSent?.turnId === record.turn.id
-      if (!retryable && this.lastSent?.turnId === record.turn.id) this.lastSent = null
-      this.flushTurn(record)
-      if (retryable && live()) this.patchMeta({ retryTurnId: record.turn.id })
-      if (live()) {
-        if (this.meta.status === 'working') this.patchMeta({ status: 'ready' })
-        this.emit('turnEnd', record.turn)
-        if (record.fix === 'startup') this.emit('startupFixEnd', record.turn)
-        // Settled (lock released, after snapshot taken), so the next message can start. Stop,
-        // an error, a declined trust prompt, or a turn the agent refused or cut short holds
-        // the rest back until the user resumes it: they were written expecting this one to work.
-        pause ??= status === 'error' ? 'error' : status === 'cancelled' ? 'stopped' : null
-        if (pause === null) this.drainQueue()
-        else if (this.meta.queue.length > 0) {
-          this.patchMeta({ queuePaused: true, queuePauseReason: pause })
-        }
-        if (!this.active && !this.steering.size) this.emit('threadIdle', record.turn)
+    }
+  }
+
+  /** Records how `record` ended and, when nothing holds the queue, starts the next message. */
+  private async finishTurn(
+    record: TurnRecord,
+    status: TurnStatus,
+    pause: QueuePauseReason | null,
+    slot: { release: () => void } | null,
+    epoch: number,
+  ) {
+    const live = () => this.epoch === epoch
+    this.resolvePendingPermissions(record)
+    // After dispose the final save already holds this turn as interrupted.
+    if (record.before && !this.disposed) {
+      record.after = await this.trySnapshot(record, `after message ${record.turn.index + 1}`)
+      if (record.after && !this.disposed) {
+        record.turn.changes = await this.turnChanges(record.before, record.after)
       }
+    }
+    slot?.release()
+    this.settleSubagents(record, status)
+    // Only now is the turn over; reporting it earlier would let a send race the snapshot.
+    record.turn.status = status
+    record.turn.endedAt = Date.now()
+    if (this.active === record) this.setActive(null)
+    if (this.lock === record) this.lock = null
+    const retryable = status === 'error' && this.lastSent?.turnId === record.turn.id
+    if (!retryable && this.lastSent?.turnId === record.turn.id) this.lastSent = null
+    this.flushTurn(record)
+    if (retryable && live()) this.patchMeta({ retryTurnId: record.turn.id })
+    if (live()) {
+      if (this.meta.status === 'working') this.patchMeta({ status: 'ready' })
+      this.emit('turnEnd', record.turn)
+      if (record.fix === 'startup') this.emit('startupFixEnd', record.turn)
+      // Settled (lock released, after snapshot taken), so the next message can start. Stop,
+      // an error, a declined trust prompt, or a turn the agent refused or cut short holds
+      // the rest back until the user resumes it: they were written expecting this one to work.
+      pause ??= status === 'error' ? 'error' : status === 'cancelled' ? 'stopped' : null
+      if (pause === null) this.drainQueue()
+      else if (this.meta.queue.length > 0) {
+        this.patchMeta({ queuePaused: true, queuePauseReason: pause })
+      }
+      if (!this.active && !this.steering.size) this.emit('threadIdle', record.turn)
     }
   }
 
@@ -2307,6 +2325,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
         else resolve(null)
       },
       onExit: (error) => this.onAgentExit(agent, error),
+      onChannel: (event) => {
+        if (this.agent === agent && this.live(epoch)) this.onChannel(event)
+      },
     })
     this.agent = agent
     this.toolReach.starting()
@@ -2394,6 +2415,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   private stopAgent() {
+    this.endChannelTurn?.('cancelled')
     this.agent?.dispose()
     this.agent = null
     this.toolAccess?.close()
@@ -2454,8 +2476,85 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return settled
   }
 
+  /**
+   * A channel message reached the agent (channels.ts). Idle, it gets a turn of its own; during
+   * a turn, the agent reads it as part of that one, which then asks about everything.
+   */
+  private onChannel(event: ChannelEvent) {
+    if (event.type === 'done') {
+      this.endChannelTurn?.(event.failed ? 'error' : 'done')
+      return
+    }
+    const said = `From ${event.from}: ${event.text}`
+    if (this.active) {
+      this.active.channel = true
+      this.pushItem(this.active, {
+        kind: 'notice',
+        id: randomUUID(),
+        tone: 'info',
+        text: said,
+      })
+      return
+    }
+    // A restore or reset holds the chat: with no turn, whatever the agent asks is refused.
+    if (this.lock || this.disposed) return
+    const record: TurnRecord = {
+      channel: true,
+      turn: {
+        id: randomUUID(),
+        index: this.records.length,
+        prompt: said,
+        context: [],
+        preview: null,
+        items: [],
+        status: 'running',
+        error: null,
+        startedAt: Date.now(),
+        endedAt: null,
+        changes: null,
+        recordings: [],
+        reverted: false,
+      },
+      command: null,
+      fix: null,
+      before: null,
+      after: null,
+      cancelRequested: false,
+      settled: Promise.resolve(),
+      steered: [],
+    }
+    this.records.push(record)
+    this.setActive(record)
+    this.lock = record
+    this.transcriptAgent ??= this.meta.agentId
+    this.patchMeta({
+      status: 'working',
+      retryTurnId: null,
+      resumeTurnId: null,
+      archived: null,
+    })
+    this.flushTurn(record)
+    record.settled = this.runChannelTurn(record, this.epoch)
+  }
+
+  /** The turn is already running in the agent: Gui only waits for its end. */
+  private async runChannelTurn(record: TurnRecord, epoch: number) {
+    const ended = new Promise<TurnStatus>((resolve) => {
+      this.endChannelTurn = (status) => {
+        this.endChannelTurn = null
+        resolve(status)
+      }
+    })
+    const slot = this.checkpoints.turnSlot()
+    record.before = await this.trySnapshot(record, `before message ${record.turn.index + 1}`)
+    this.redoPoint = null
+    this.patchMeta({ redoTurnIds: [] })
+    await this.finishTurn(record, await ended, null, slot, epoch)
+  }
+
   /** The project's Ask or Auto, as the agent's own permission controls take it. */
   private policy(): PermissionPolicy {
+    if (this.meta.agentId === 'claude' && claudeChannels().length) return 'ask'
     return this.meta.autoApprove ? 'auto' : 'ask'
   }
 
@@ -2554,7 +2653,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /** Auto was just switched on: the waiting cards it would have answered, it answers now. */
   private answerWaitingAsAuto() {
     const record = this.active
-    if (!record) return
+    if (!record || record.channel) return
     const turnId = record.turn.id
     const waiting = (item: { id: string }) => this.permissions.has(`${turnId}:${item.id}`)
     for (const { itemId, optionId } of autoAnswersFor(record.turn.items, waiting)) {
@@ -2564,6 +2663,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private onAgentExit(agent: AgentSession, error: DetailedError) {
     if (this.agent !== agent) return
+    this.endChannelTurn?.('error')
     this.stopAgent()
     // The next message restarts the agent; it should pick the conversation back up.
     this.resumeSessionId = this.sessionId
@@ -2770,7 +2870,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       resolve(null)
       return
     }
-    void this.autoAnswer(request)
+    void (record.channel ? Promise.resolve(null) : this.autoAnswer(request))
       .catch(() => null)
       .then((auto) => this.askPermission(record, request, resolve, auto, from))
   }
@@ -2800,7 +2900,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       return
     }
     // Auto may have come on while Ask's checks ran.
-    const answer = auto ?? (this.meta.autoApprove ? autoApproval(request) : null)
+    const answer = record.channel
+      ? null
+      : (auto ?? (this.meta.autoApprove ? autoApproval(request) : null))
     if (answer !== null) {
       resolve(answer)
       return
