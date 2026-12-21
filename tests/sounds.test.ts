@@ -10,6 +10,7 @@ describe('Gui sounds', () => {
 
   test('renders warm, click-free, peak-normalized PCM for every chime', () => {
     const rendered = new Map<string, Float32Array>()
+    const peaks = new Map<string, number>()
     for (const kind of GUI_SOUNDS) {
       const pcm = renderSoundPcm(kind, 48_000)
       rendered.set(kind, pcm)
@@ -21,10 +22,14 @@ describe('Gui sounds', () => {
         const abs = Math.abs(sample)
         if (abs > peak) peak = abs
       }
-      expect(peak).toBeCloseTo(SOUND_PEAK, 2)
+      expect(peak).toBeLessThanOrEqual(SOUND_PEAK)
+      expect(peak).toBeGreaterThan(SOUND_PEAK / 2)
+      peaks.set(kind, peak)
       expect(Math.abs(pcm[0] ?? 1)).toBeLessThan(0.001)
       expect(Math.abs(pcm[pcm.length - 1] ?? 1)).toBeLessThan(0.001)
     }
+    // An error is never quieter than a chat that only waits.
+    expect(peaks.get('error') ?? 0).toBeGreaterThan(peaks.get('waiting') ?? 1)
     // Done, waiting, and error have distinct musical motifs.
     expect(rendered.get('done')?.length).not.toBe(rendered.get('waiting')?.length)
     let diff = 0
