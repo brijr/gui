@@ -39,6 +39,7 @@ export interface AllIpcRequests {
   [Invoke.setStartCommand]: Contract<'setStartCommand'>
   [Invoke.chatSetUpAgent]: Contract<'setUpChatAgent'>
   [Invoke.loadCommands]: Contract<'loadCommands'>
+  [Invoke.pickComposerFolders]: Contract<'pickComposerFolders'>
   [Invoke.setProvider]: Contract<'setProvider'>
   [Invoke.listChats]: Contract<'listChats'>
   [Invoke.openChat]: Contract<'openChat'>

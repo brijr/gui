@@ -6,6 +6,7 @@ export const SYMBOLS = {
   ArrowRight: 'arrow.right',
   ArrowUp: 'arrow.up',
   ArrowDownCircle: 'arrow.down.circle',
+  AtSign: 'at',
   Bot: 'cpu',
   Brain: 'brain',
   Camera: 'camera',
@@ -51,6 +52,7 @@ export const SYMBOLS = {
   Monitor: 'display',
   Package: 'shippingbox',
   Paperclip: 'paperclip',
+  Pause: 'pause.fill',
   Pencil: 'pencil',
   PictureInPicture2: 'pip',
   PanelLeft: 'sidebar.left',
@@ -71,6 +73,7 @@ export const SYMBOLS = {
   Trash2: 'trash',
   TriangleAlert: 'exclamationmark.triangle',
   Undo2: 'arrow.uturn.backward',
+  Volume2: 'waveform',
   Wrench: 'wrench',
   X: 'xmark',
 } as const

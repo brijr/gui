@@ -709,7 +709,7 @@ interface ThumbnailProps {
   src?: string
   alt?: string
   title?: string
-  /** sm: 36px (the picked element). md: 56px (attached images). */
+  /** sm: 32px (compact composer strip). md: 56px (transcript images). */
   size?: 'sm' | 'md'
   /** cover crops to fill; contain shows all of it (a picked element, whatever its shape). */
   fit?: 'cover' | 'contain'
@@ -736,8 +736,8 @@ export function Thumbnail({
       <div
         title={title}
         className={cn(
-          'flex items-center justify-center overflow-hidden border border-line bg-canvas text-subtle',
-          size === 'sm' ? 'size-9 rounded-md' : 'size-14 rounded-lg',
+          'flex items-center justify-center overflow-hidden rounded-lg border border-line bg-canvas text-subtle',
+          size === 'sm' ? 'size-8' : 'size-14',
         )}
       >
         {src ? (

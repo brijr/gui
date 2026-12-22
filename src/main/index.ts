@@ -21,6 +21,7 @@ import {
   MAX_IMAGE_BASE64,
   MAX_IMAGES,
   MAX_NARRATED_RECORDING_MS,
+  MAX_PATH_ATTACHMENTS,
   MAX_RECORDING_MS,
   MAX_THUMBNAIL,
   MAX_VOICE_CHUNK_BYTES,
@@ -75,6 +76,7 @@ import {
   isTerminalId,
   isUnsentPart,
   isViewport,
+  type PickedPath,
   type ProjectTemplate,
   type Rect,
   type SentImage,
@@ -1239,6 +1241,24 @@ function registerIpc() {
   )
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
+  handleLegacy(Invoke.pickComposerFolders, async (event): Promise<PickedPath[]> => {
+    const win = windowFor(event)
+    if (!win) return []
+    const parent = BrowserWindow.fromWebContents(event.sender) ?? win.win
+    const tab = tabFor(event)
+    const result = await dialog.showOpenDialog(parent, {
+      title: 'Attach folders',
+      buttonLabel: 'Attach',
+      defaultPath: tab?.projectRoot ?? undefined,
+      properties: ['openDirectory', 'multiSelections'],
+    })
+    if (result.canceled || result.filePaths.length === 0) return []
+    return result.filePaths.slice(0, MAX_PATH_ATTACHMENTS).map((filePath) => ({
+      path: filePath,
+      name: basename(filePath) || filePath,
+      kind: 'folder',
+    }))
+  })
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
     // Only a provider the composer offers right now (see Send.setAgentSetting).
     const tab = tabFor(event)

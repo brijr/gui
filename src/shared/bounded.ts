@@ -66,6 +66,8 @@ export const MAX_VOICE_PENDING_BYTES = 4 * 1024 * 1024
 
 /** Images attached to one chat message: the composer stops there, and main accepts no more. */
 export const MAX_IMAGES = 6
+/** Local file, folder, or audio paths attached to one chat message in the composer. */
+export const MAX_PATH_ATTACHMENTS = 10
 /** The composer keeps images to about 5 MB, under 7 MB as base64; bigger didn't come from it. */
 export const MAX_IMAGE_BASE64 = 7 * 1024 * 1024
 /** An attachment's thumbnail, as the length of its data URL. */

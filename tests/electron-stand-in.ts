@@ -35,6 +35,7 @@ export const ELECTRON_EXPORTS = {
   systemPreferences: {},
   WebContentsView: class {},
   webContents: {},
+  webUtils: { getPathForFile: () => '' },
 }
 
 mock.module('electron', () => ELECTRON_EXPORTS)

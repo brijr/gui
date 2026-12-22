@@ -29,6 +29,7 @@ import type {
   OutsideClient,
   PageCommentOptions,
   PanelEdge,
+  PickedPath,
   PickOverlayState,
   Point,
   ProjectTemplate,
@@ -88,6 +89,7 @@ export const Invoke = {
   setStartCommand: 'project:set-start-command',
   chatSetUpAgent: 'chat:set-up-agent',
   loadCommands: 'chat:load-commands',
+  pickComposerFolders: 'chat:pick-folders',
   setProvider: 'chat:set-provider',
   listChats: 'chat:list',
   openChat: 'chat:open',
@@ -812,6 +814,10 @@ export interface GuiApi {
    * to a chat page that loads again after it crashed or froze (`ChatSnapshot.unsent`).
    */
   keepUnsent(part: UnsentPart, json: string): void
+  /** Opens the system folder picker to attach local folder paths to the composer. */
+  pickComposerFolders(): Promise<PickedPath[]>
+  /** Local filesystem path for a File picked or dropped in the composer, or empty string. */
+  filePathOf(file: File): string
   /**
    * Starts a turn, or queues the message while the agent is busy (`meta.queue`). Resolves
    * false only when it wasn't accepted (e.g. empty, or no project). `followUp` is the id of

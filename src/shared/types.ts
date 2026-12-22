@@ -1746,6 +1746,17 @@ export interface SentImage extends ImageAttachment {
   asset?: ImageAsset
 }
 
+/** A local file, folder, or audio path attached to the composer; sent to the agent as its path. */
+export type PathAttachmentKind = 'file' | 'folder' | 'audio'
+
+export interface PickedPath {
+  path: string
+  name: string
+  kind: PathAttachmentKind
+  size?: number
+  mimeType?: string
+}
+
 /**
  * A state of the project's files saved in the Versions sheet Gui used to have: one the user
  * named, or the one saved just before restoring a version. Nothing offers them now; chats

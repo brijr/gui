@@ -35,6 +35,35 @@ export const IMAGE_PIECE = 'rounded-md bg-fill pl-0.5 text-muted'
 export const PICK_NUMBER =
   'flex h-3.5 min-w-3.5 shrink-0 items-center justify-center self-center rounded-full bg-accent px-0.5 text-caption leading-none font-medium text-accent-fg tabular-nums'
 
+const SVG_NS = 'http://www.w3.org/2000/svg'
+
+/** Crisp 12px inline Lucide-style glyph for a file, folder, or audio piece in the message box. */
+function pathGlyph(kind: 'file' | 'folder' | 'audio') {
+  const svg = document.createElementNS(SVG_NS, 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '2')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('class', 'size-3 shrink-0 self-center text-subtle')
+  const paths =
+    kind === 'folder'
+      ? [
+          'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z',
+        ]
+      : kind === 'audio'
+        ? ['M2 10v3', 'M6 6v11', 'M10 3v18', 'M14 8v7', 'M18 5v13', 'M22 10v3']
+        : ['M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z', 'M14 2v4a2 2 0 0 0 2 2h4']
+  for (const d of paths) {
+    const path = document.createElementNS(SVG_NS, 'path')
+    path.setAttribute('d', d)
+    svg.append(path)
+  }
+  return svg
+}
+
 /** Each kind of piece as the message box draws it, redrawn when what it stands for changes. */
 const PIECE_VIEWS: Record<
   PieceKind,
@@ -93,6 +122,24 @@ const PIECE_VIEWS: Record<
       const picked = pickById(id)
       return picked ? pickName(picked) : ''
     },
+  },
+  // A local file, folder, or audio attachment: its icon and name; sends as its path in place.
+  path: {
+    draw(dom, id) {
+      const item = useChat.getState().pathAttachments.find((attached) => attached.id === id)
+      dom.replaceChildren()
+      if (!item) {
+        dom.removeAttribute('title')
+        return
+      }
+      dom.title = item.path
+      const name = document.createElement('span')
+      name.className = 'truncate'
+      name.textContent = shortName(item.name)
+      dom.append(pathGlyph(item.kind), name)
+    },
+    text: (id) =>
+      useChat.getState().pathAttachments.find((attached) => attached.id === id)?.name ?? '',
   },
 }
 
@@ -340,6 +387,7 @@ export function PromptEditor({
       // A pick's marker shows its number, which changes as markers come, go and move.
       const picks =
         state.attachments !== previous.attachments ||
+        state.pathAttachments !== previous.pathAttachments ||
         state.meta?.selection !== previous.meta?.selection ||
         (state.draft.doc !== previous.draft.doc &&
           pieceIds(state.draft.doc, 'pick').join() !== pieceIds(previous.draft.doc, 'pick').join())

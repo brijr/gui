@@ -1,4 +1,4 @@
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'electron'
 import { DEVICE_PORT } from '../shared/device'
 import { Events, type GuiApi, Invoke, Send, SHEET_STILLS_PORT } from '../shared/ipc'
 import {
@@ -241,6 +241,14 @@ const api: GuiApi = {
   setAgentSetting: send(Send.setAgentSetting),
   pickModel: send(Send.pickModel),
   loadCommands: () => legacyInvoke(Invoke.loadCommands),
+  pickComposerFolders: () => legacyInvoke(Invoke.pickComposerFolders),
+  filePathOf: (file) => {
+    try {
+      return webUtils.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  },
   setProvider: (value) => legacyInvoke(Invoke.setProvider, value),
   startRecording: (narrate) => legacyInvoke(Invoke.startRecording, narrate === true),
   saveRecordingFrame: (id, at, jpeg) => legacyInvoke(Invoke.recordingFrame, id, at, jpeg),

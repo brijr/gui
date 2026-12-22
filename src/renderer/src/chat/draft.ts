@@ -4,6 +4,7 @@ import { keymap } from 'prosemirror-keymap'
 import { Fragment, type Node, Schema, Slice } from 'prosemirror-model'
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
 import { imageRef, pickRef } from '../../../shared/image-refs'
+import { formatPathForPrompt } from '../../../shared/path-attachments'
 
 /**
  * The message being written: a ProseMirror document of paragraphs holding text and pieces.
@@ -16,6 +17,7 @@ import { imageRef, pickRef } from '../../../shared/image-refs'
 export const PIECES = {
   image: { label: imageRef },
   pick: { label: pickRef },
+  path: { label: (n: number) => `[File ${n}]` },
 } satisfies Record<string, { label: (n: number) => string }>
 
 export type PieceKind = keyof typeof PIECES
@@ -167,11 +169,12 @@ export function caretOffset(state: EditorState) {
  * pieces first appear in the text, and those ids in that order. Nothing written but pieces
  * sends no text, as a message of images alone always has.
  */
-export function serializeDraft(doc: Node) {
+export function serializeDraft(doc: Node, resolvePath?: (id: string) => string | null) {
   const order = Object.fromEntries(
     Object.keys(PIECES).map((kind) => [kind, [] as string[]]),
   ) as Record<PieceKind, string[]>
   const lines: string[] = []
+  let hasResolvedPath = false
   doc.forEach((paragraph) => {
     let line = ''
     paragraph.forEach((child) => {
@@ -182,11 +185,19 @@ export function serializeDraft(doc: Node) {
       const kind = child.attrs.kind as PieceKind
       const ids = order[kind]
       if (!ids.includes(child.attrs.id)) ids.push(child.attrs.id)
+      if (kind === 'path' && resolvePath) {
+        const resolved = resolvePath(child.attrs.id)
+        if (resolved) {
+          hasResolvedPath = true
+          line += formatPathForPrompt(resolved)
+          return
+        }
+      }
       line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1)
     })
     lines.push(line)
   })
-  return { text: hasWords(doc) ? lines.join('\n').trim() : '', order }
+  return { text: hasWords(doc) || hasResolvedPath ? lines.join('\n').trim() : '', order }
 }
 
 /** `ids` put in the order the message names them, then those it doesn't name, as they were. */
@@ -220,6 +231,31 @@ export function insertPieces(state: EditorState, kind: PieceKind, ids: string[])
   if (!/^\s/.test(after)) nodes.push(schema.text(' '))
   const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
   tr.replaceWith(from, to, nodes)
+  tr.setSelection(TextSelection.create(tr.doc, from + size)).scrollIntoView()
+  return closed(tr)
+}
+
+/**
+ * Replaces the text range `[startOffset, endOffset]` (e.g. an `@query` mention trigger) with
+ * an inline piece, adding a trailing space if text immediately follows, and leaves the caret
+ * right after it. One step in the undo history.
+ */
+export function replaceRangeWithPiece(
+  state: EditorState,
+  startOffset: number,
+  endOffset: number,
+  kind: PieceKind,
+  id: string,
+): Transaction {
+  const { doc } = state
+  const from = positionAt(doc, startOffset)
+  const to = positionAt(doc, endOffset)
+  const $to = doc.resolve(to)
+  const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, OBJECT)
+  const nodes: Node[] = [pieceNode(kind, id)]
+  if (!/^\s/.test(after)) nodes.push(schema.text(' '))
+  const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
+  const tr = state.tr.replaceWith(from, to, nodes)
   tr.setSelection(TextSelection.create(tr.doc, from + size)).scrollIntoView()
   return closed(tr)
 }
@@ -291,6 +327,28 @@ export function appendText(state: EditorState, text: string): Transaction {
   const gap = written !== '' && !/\s$/.test(written) ? ' ' : ''
   return closed(state.tr.insertText(`${gap}${text}`, end))
 }
+
+/**
+ * Inserts a prefix trigger (`/` or `@`) at the caret (with surrounding space when needed)
+ * so its composer menu opens right where the user is typing. Idempotent when already there.
+ */
+function insertTrigger(state: EditorState, trigger: '/' | '@'): Transaction {
+  const { $from, $to, from, to, empty } = state.selection
+  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, OBJECT)
+  const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, OBJECT)
+  const escaped = trigger === '/' ? '\\/' : '@'
+  if (empty && new RegExp(`(?:^|\\s)${escaped}$`).test(before) && (!after || /^\s/.test(after)))
+    return state.tr
+  const lead = before && !/\s$/.test(before) ? ' ' : ''
+  const trail = after && !/^\s/.test(after) ? ' ' : ''
+  const tr = state.tr.insertText(`${lead}${trigger}${trail}`, from, to)
+  const caret = from + lead.length + 1
+  tr.setSelection(TextSelection.create(tr.doc, caret)).scrollIntoView()
+  return closed(tr)
+}
+
+export const insertSlash = (state: EditorState) => insertTrigger(state, '/')
+export const insertAt = (state: EditorState) => insertTrigger(state, '@')
 
 /** The whole draft replaced by `text`, caret at its end: one step to undo. */
 export function setText(state: EditorState, text: string): Transaction {

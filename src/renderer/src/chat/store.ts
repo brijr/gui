@@ -1,14 +1,20 @@
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { create } from 'zustand'
-import { MAX_IMAGES } from '../../../shared/bounded'
+import { MAX_IMAGES, MAX_PATH_ATTACHMENTS } from '../../../shared/bounded'
 import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-transport'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
+import {
+  appendPathsToPrompt,
+  audioMimeType,
+  sampleWaveform,
+} from '../../../shared/path-attachments'
 import {
   type ChatFloat,
   type ChatMeta,
   type ChatSnapshot,
   type ImageAttachment,
   type Picked,
+  type PickedPath,
   type QueuedMessage,
   type RecordingAttachment,
   type Turn,
@@ -19,7 +25,9 @@ import {
   appendText,
   createDraft,
   hasWords,
+  insertAt,
   insertPieces,
+  insertSlash,
   type PieceKind,
   pieceIds,
   removePieces,
@@ -29,6 +37,7 @@ import {
   setText,
 } from './draft'
 import { type DraftImage, ImageError, imageFiles, prepareImage } from './images'
+import type { DraftPathAttachment } from './path-attachment'
 import { applyInOrder, forgetSeen, type Move, markSeen, rowKeys, transition } from './transitions'
 
 interface ChatStore {
@@ -44,6 +53,8 @@ interface ChatStore {
   /** Images attached to the draft, already downscaled; kept here for the same reason */
   attachments: DraftImage[]
   pendingImages: number
+  /** Local files, folders, and audio files rendered in the composer and sent as paths */
+  pathAttachments: DraftPathAttachment[]
   recordings: RecordingAttachment[]
   /** The earlier turn the draft follows up on (its Follow up button), by id */
   followUp: string | null
@@ -73,6 +84,7 @@ export const useChat = create<ChatStore>(() => ({
   draft: newDraft(),
   attachments: [],
   pendingImages: 0,
+  pathAttachments: [],
   recordings: [],
   followUp: null,
   notice: null,
@@ -169,6 +181,8 @@ export function pieceAttached(kind: PieceKind, id: string): boolean {
       return useChat.getState().attachments.some((image) => image.id === id)
     case 'pick':
       return pickById(id) !== null
+    case 'path':
+      return useChat.getState().pathAttachments.some((item) => item.id === id)
   }
 }
 
@@ -379,12 +393,178 @@ function attachImages(images: DraftImage[]) {
   focusComposer()
 }
 
-export async function attachFiles(files: Iterable<File>, canvas: boolean) {
-  const { images, rejected } = imageFiles(files)
+export function openCommandSlash() {
+  editDraft(insertSlash)
+  focusComposer()
+}
+
+export function openMentionAt() {
+  editDraft(insertAt)
+  focusComposer()
+}
+
+function revokeAudioUrl(item: DraftPathAttachment) {
+  if (item.audioUrl) URL.revokeObjectURL(item.audioUrl)
+}
+
+/** Decodes real waveform peaks for an attached audio clip in the background, updating it in place. */
+async function populateWaveform(id: string, bytes: ArrayBuffer) {
+  if (typeof AudioContext === 'undefined') return
+  const ctx = new AudioContext()
+  try {
+    const decoded = await ctx.decodeAudioData(bytes.slice(0))
+    const peaks = sampleWaveform(decoded.getChannelData(0), 28)
+    useChat.setState(({ pathAttachments }) => ({
+      pathAttachments: pathAttachments.map((item) => (item.id === id ? { ...item, peaks } : item)),
+    }))
+  } catch {
+    // Fallback bars remain if the codec isn't decodable by Web Audio.
+  } finally {
+    void ctx.close().catch(() => {})
+  }
+}
+
+/** Serializes the draft with inline file/folder/audio pieces expanded to paths in place, plus any unreferenced paths. */
+export function serializeComposerPrompt(
+  doc: EditorState['doc'],
+  pathAttachments: readonly DraftPathAttachment[],
+) {
+  const byId = new Map(pathAttachments.map((item) => [item.id, item.path]))
+  const { text: inlineText, order } = serializeDraft(doc, (id) => byId.get(id) ?? null)
+  const referenced = new Set(order.path)
+  const trailing = pathAttachments
+    .filter((item) => !referenced.has(item.id))
+    .map((item) => item.path)
+  return { text: appendPathsToPrompt(inlineText, trailing), order }
+}
+
+/** Adds picked folders (or other paths from main) to the composer and inserts inline pieces. */
+export function attachPickedPaths(picked: readonly PickedPath[]) {
+  if (picked.length === 0) return
+  const existing = useChat.getState().pathAttachments
+  const seen = new Set(existing.map((item) => item.path))
+  const unique = picked.filter((item) => item.path && !seen.has(item.path))
+  if (unique.length === 0) {
+    focusComposer()
+    return
+  }
+  const room = Math.max(0, MAX_PATH_ATTACHMENTS - existing.length)
+  const accepted = unique.slice(0, room)
+  if (unique.length > room) setNotice(`Up to ${MAX_PATH_ATTACHMENTS} files or folders per message.`)
+  const added: DraftPathAttachment[] = accepted.map((item) => ({
+    id: crypto.randomUUID(),
+    path: item.path,
+    name: item.name,
+    kind: item.kind,
+    size: item.size,
+    mimeType: item.mimeType,
+  }))
+  if (added.length > 0) {
+    useChat.setState(({ pathAttachments }) => ({
+      pathAttachments: [...pathAttachments, ...added],
+    }))
+    editDraft((draft) =>
+      insertPieces(
+        draft,
+        'path',
+        added.map((item) => item.id),
+      ),
+    )
+  }
+  focusComposer()
+}
+
+export function removePathAttachments(ids: string[]) {
+  const { pathAttachments } = useChat.getState()
+  const removed = pathAttachments.filter((item) => ids.includes(item.id))
+  if (removed.length === 0) return
+  for (const item of removed) revokeAudioUrl(item)
+  useChat.setState({ pathAttachments: pathAttachments.filter((item) => !ids.includes(item.id)) })
+  editDraft((draft) => removePieces(draft, 'path', ids))
+}
+
+export async function attachFiles(
+  files: Iterable<File>,
+  canvas: boolean,
+  directories?: ReadonlySet<File>,
+) {
+  const all = [...files]
+  const images: File[] = []
+  const others: File[] = []
+  for (const file of all) {
+    if (!directories?.has(file) && file.type.startsWith('image/')) images.push(file)
+    else others.push(file)
+  }
+
+  let fallbackNotice: string | null = null
+  if (others.length > 0) {
+    const existing = useChat.getState().pathAttachments
+    const seen = new Set(existing.map((item) => item.path))
+    const pendingPaths: { item: DraftPathAttachment; file: File }[] = []
+    let skippedNoPath = 0
+    for (const file of others) {
+      const filePath = gui.filePathOf(file)
+      if (!filePath) {
+        skippedNoPath++
+        continue
+      }
+      if (seen.has(filePath)) continue
+      seen.add(filePath)
+      const isFolder = directories?.has(file) === true
+      const audioMime = isFolder ? null : audioMimeType(file.name, file.type)
+      const kind = isFolder ? 'folder' : audioMime ? 'audio' : 'file'
+      pendingPaths.push({
+        file,
+        item: {
+          id: crypto.randomUUID(),
+          path: filePath,
+          name: file.name || filePath,
+          kind,
+          size: isFolder ? undefined : file.size,
+          mimeType: audioMime ?? (file.type || undefined),
+          ...(audioMime ? { audioUrl: URL.createObjectURL(file) } : {}),
+        },
+      })
+    }
+    const room = Math.max(0, MAX_PATH_ATTACHMENTS - existing.length)
+    const accepted = pendingPaths.slice(0, room)
+    for (const dropped of pendingPaths.slice(room)) revokeAudioUrl(dropped.item)
+    if (accepted.length > 0) {
+      const added = accepted.map((entry) => entry.item)
+      useChat.setState(({ pathAttachments }) => ({
+        pathAttachments: [...pathAttachments, ...added],
+      }))
+      editDraft((draft) =>
+        insertPieces(
+          draft,
+          'path',
+          added.map((item) => item.id),
+        ),
+      )
+      for (const entry of accepted) {
+        if (entry.item.kind === 'audio') {
+          void entry.file
+            .arrayBuffer()
+            .then((bytes) => populateWaveform(entry.item.id, bytes))
+            .catch(() => {})
+        }
+      }
+      focusComposer()
+    }
+    if (pendingPaths.length > room)
+      fallbackNotice = `Up to ${MAX_PATH_ATTACHMENTS} files or folders per message.`
+    else if (skippedNoPath > 0) fallbackNotice = imageFiles(others).rejected
+  }
+
+  if (images.length === 0) {
+    if (fallbackNotice) setNotice(fallbackNotice)
+    return
+  }
+
   const { attachments, pendingImages } = useChat.getState()
   const room = Math.max(0, MAX_IMAGES - attachments.length - pendingImages)
   const accepted = images.slice(0, room)
-  setNotice(images.length > room ? `Up to ${MAX_IMAGES} images per message.` : (rejected ?? null))
+  setNotice(images.length > room ? `Up to ${MAX_IMAGES} images per message.` : fallbackNotice)
   const settle = (change: number) =>
     useChat.setState(({ pendingImages }) => ({ pendingImages: pendingImages + change }))
   settle(accepted.length)
@@ -505,6 +685,7 @@ interface Sent {
   images: string[]
   picks: string[]
   recordings: string[]
+  paths: string[]
   followUp: string | null
   at: number
   /** Main took it, but its turn (or queued message) hasn't arrived: clears the composer soon */
@@ -529,8 +710,9 @@ export function noteSend(
   picks: string[] = [],
   recordings: string[] = [],
   followUp: string | null = null,
+  paths: string[] = [],
 ) {
-  sent = { prompt: text, images, picks, recordings, followUp, at: performance.now() }
+  sent = { prompt: text, images, picks, recordings, paths, followUp, at: performance.now() }
   sendingWith(picks)
 }
 
@@ -545,6 +727,7 @@ export function settleSend(
   images: string[],
   recordings: string[] = [],
   followUp: string | null = null,
+  paths: string[] = [],
 ) {
   const pending = sent
   if (!accepted) {
@@ -558,13 +741,19 @@ export function settleSend(
       if (sent !== pending) return
       sent = null
       applyInOrder(() =>
-        clearSent(pending.prompt, pending.images, pending.recordings, pending.followUp),
+        clearSent(
+          pending.prompt,
+          pending.images,
+          pending.recordings,
+          pending.followUp,
+          pending.paths,
+        ),
       )
     }, SENT_CLEAR_MS)
     return
   }
   // Already risen (or rising, its update about to apply): this only finds it done.
-  applyInOrder(() => clearSent(text, images, recordings, followUp))
+  applyInOrder(() => clearSent(text, images, recordings, followUp, paths))
 }
 
 /** Takes the sent message if `prompt` is it, still fresh. */
@@ -585,12 +774,15 @@ function clearSent(
   images: string[],
   recordings: string[],
   followUp: string | null,
+  paths: string[] = [],
 ) {
-  const { draft } = useChat.getState()
-  if (serializeDraft(draft.doc).text === prompt) clearDraft()
+  const { draft, pathAttachments } = useChat.getState()
+  const sentPaths = pathAttachments.filter((item) => paths.includes(item.id))
+  if (serializeComposerPrompt(draft.doc, sentPaths).text === prompt) clearDraft()
   if (followUp && useChat.getState().followUp === followUp) setFollowUp(null)
   removeAttachments(images)
   removeRecordings(recordings)
+  removePathAttachments(paths)
   sentDone()
   flushUnsent()
 }
@@ -704,7 +896,13 @@ function onMeta(meta: ChatMeta) {
     transition(
       () => {
         apply()
-        clearSent(message.prompt, message.images, message.recordings, message.followUp)
+        clearSent(
+          message.prompt,
+          message.images,
+          message.recordings,
+          message.followUp,
+          message.paths,
+        )
       },
       moves,
       [`queue:${newest.id}`],
@@ -742,8 +940,15 @@ function onTurn(turn: Turn) {
  */
 function restoreStopped(turn: Turn) {
   if (!turn.stoppedByUser || turn.textEdit || turn.editedFile) return
-  const { draft, attachments, recordings, followUp } = useChat.getState()
-  if (draftHasWords(draft) || attachments.length > 0 || recordings.length > 0 || followUp) return
+  const { draft, attachments, recordings, pathAttachments, followUp } = useChat.getState()
+  if (
+    draftHasWords(draft) ||
+    attachments.length > 0 ||
+    recordings.length > 0 ||
+    pathAttachments.length > 0 ||
+    followUp
+  )
+    return
   const images = turn.attachments?.length ?? 0
   if (turn.prompt === wordlessPrompt(images, turn.recordings?.length ?? 0)) return
   const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length })
@@ -783,7 +988,13 @@ function applyTurn(turn: Turn) {
       transition(
         () => {
           upsertTurn(turn)
-          clearSent(message.prompt, message.images, message.recordings, message.followUp)
+          clearSent(
+            message.prompt,
+            message.images,
+            message.recordings,
+            message.followUp,
+            message.paths,
+          )
         },
         [{ name: 'chat-message', from: composerInput, to: userMessage(turn.id), reflow: true }],
         [`${turn.id}:user`],
@@ -833,7 +1044,13 @@ function applyTurn(turn: Turn) {
     transition(
       () => {
         upsertTurn(turn)
-        clearSent(message.prompt, message.images, message.recordings, message.followUp)
+        clearSent(
+          message.prompt,
+          message.images,
+          message.recordings,
+          message.followUp,
+          message.paths,
+        )
       },
       [{ name: 'chat-message', from: composerInput, to: steerMessage(fresh.id), reflow: true }],
       [fresh.id],
