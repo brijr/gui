@@ -333,10 +333,15 @@ test('drag overlay highlights composer while dimming transcript, remove clears i
   await chat.locator('input[type="file"]').setInputFiles([pdf, wav1, wav2])
   await expect(box.locator('[data-piece="path"]')).toHaveCount(3)
 
+  // Typing immediately after attaching while focused lands AFTER the pieces, never before/inside them.
+  await box.pressSequentially('now')
+  await expect(box).toHaveText(/^Check\s+notes\.pdf\s+first\.wav\s+second\.wav\s+now$/)
+
   await chat.getByRole('button', { name: 'Remove notes.pdf' }).click()
   await expect(box.locator('[data-piece="path"]')).toHaveCount(2)
   await expect(chat.getByText('notes.pdf')).toHaveCount(0)
   await expect(box).toContainText('Check')
+  await expect(box).toContainText('now')
 
   // Playing the second audio pauses the first audio automatically.
   await chat.getByRole('button', { name: 'Play first.wav' }).click()

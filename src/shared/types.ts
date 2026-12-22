@@ -1667,7 +1667,13 @@ export interface Turn {
 }
 
 /** The message being written in the chat, by part: its text, and what goes out with it. */
-export const UNSENT_PARTS = ['draft', 'attachments', 'recordings', 'followUp'] as const
+export const UNSENT_PARTS = [
+  'draft',
+  'attachments',
+  'pathAttachments',
+  'recordings',
+  'followUp',
+] as const
 export type UnsentPart = (typeof UNSENT_PARTS)[number]
 
 export function isUnsentPart(value: unknown): value is UnsentPart {

@@ -4,6 +4,7 @@ import { settleHistory } from '../src/main/history-record'
 import { buildPrompt } from '../src/main/prompt'
 import {
   caretOffset,
+  countPieces,
   createDraft,
   draftText,
   insertPieces,
@@ -28,7 +29,7 @@ import {
   formatPathForPrompt,
   sampleWaveform,
 } from '../src/shared/path-attachments'
-import type { PickedPath } from '../src/shared/types'
+import { type PickedPath, UNSENT_PARTS } from '../src/shared/types'
 
 describe('audioMimeType', () => {
   test('recognizes audio extensions case-insensitively and audio MIME types', () => {
@@ -50,12 +51,20 @@ describe('audioMimeType', () => {
 })
 
 describe('formatPathForPrompt & appendPathsToPrompt', () => {
-  test('leaves plain paths bare and quotes paths containing spaces or quotes', () => {
+  test('leaves plain paths bare and quotes paths containing spaces or quotes without mangling Windows backslashes', () => {
     expect(formatPathForPrompt('/home/user/docs/report.pdf')).toBe('/home/user/docs/report.pdf')
     expect(formatPathForPrompt('/home/user/My Docs/report final.pdf')).toBe(
       '"/home/user/My Docs/report final.pdf"',
     )
     expect(formatPathForPrompt('/tmp/say "hi".txt')).toBe('"/tmp/say \\"hi\\".txt"')
+    // Windows paths keep single backslashes whether or not they have spaces.
+    expect(formatPathForPrompt('C:\\Users\\Alex\\report.pdf')).toBe('C:\\Users\\Alex\\report.pdf')
+    expect(formatPathForPrompt('C:\\Users\\My Name\\report final.pdf')).toBe(
+      '"C:\\Users\\My Name\\report final.pdf"',
+    )
+    expect(formatPathForPrompt('\\\\server\\share\\My Docs\\a.pdf')).toBe(
+      '"\\\\server\\share\\My Docs\\a.pdf"',
+    )
   })
 
   test('appends paths cleanly to written text or sends paths alone when text is empty', () => {
@@ -174,6 +183,16 @@ describe('inline path pieces & expandFileRefs', () => {
     expect(expandFileRefs('Compare [File 1] with [File 1]', [files[0]])).toBe(
       'Compare /tmp/old-spec.pdf with /tmp/old-spec.pdf',
     )
+
+    // countPieces counts path pieces (including duplicates) so caretToDOM stays aligned, and
+    // UNSENT_PARTS includes pathAttachments so crash/reload recovery preserves them.
+    let counted = createDraft('See')
+    expect(countPieces(counted.doc)).toBe(0)
+    counted = counted.apply(insertPieces(counted, 'path', ['p1']))
+    expect(countPieces(counted.doc)).toBe(1)
+    counted = counted.apply(insertPieces(counted, 'path', ['p1']))
+    expect(countPieces(counted.doc)).toBe(2)
+    expect(UNSENT_PARTS).toContain('pathAttachments')
   })
 })
 

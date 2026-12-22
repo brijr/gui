@@ -4,7 +4,7 @@ import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirro
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
+import { countPieces, draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
 import { applyDraft, pickById, pieceAttached, useChat } from './store'
@@ -273,7 +273,7 @@ function plainSlice(text: string) {
   )
 }
 
-const pieceCount = (doc: Node) => pieceIds(doc, 'pick').length + pieceIds(doc, 'image').length
+const pieceCount = countPieces
 
 /**
  * Puts the browser's caret in the text where the draft's caret is. ProseMirror takes the end

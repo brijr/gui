@@ -109,6 +109,15 @@ export const hasWords = (doc: Node) => draftText(doc).replaceAll(OBJECT, '').tri
 
 const idsByDoc = new WeakMap<Node, Record<PieceKind, string[]>>()
 
+/** Total number of inline piece nodes (picks, images, paths) currently in `doc`. */
+export function countPieces(doc: Node): number {
+  let count = 0
+  doc.descendants((node) => {
+    if (isPiece(node)) count++
+  })
+  return count
+}
+
 /** The ids of the pieces of `kind`, in the order the text has them; once per document. */
 export function pieceIds(doc: Node, kind: PieceKind): string[] {
   let found = idsByDoc.get(doc)

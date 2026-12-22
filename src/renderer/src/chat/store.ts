@@ -325,10 +325,12 @@ export function flushUnsent() {
   pendingUnsent.clear()
   for (const part of parts) {
     const now = part === 'draft' ? state.draft.doc : state[part]
-    // Without a canvas image's full-quality copy, a Blob, which JSON can't hold.
+    // Without a canvas image's Blob copy or ephemeral audio blob: URLs, which can't survive reload.
     gui.keepUnsent(
       part,
-      JSON.stringify(now, (key, value) => (key === 'asset' ? undefined : value)),
+      JSON.stringify(now, (key, value) =>
+        key === 'asset' || key === 'audioUrl' ? undefined : value,
+      ),
     )
   }
 }
@@ -629,7 +631,8 @@ export function removeAttachments(ids: string[]) {
 
 /** An image main prepared for the draft, such as a screenshot of the preview. */
 function attachFromMain(image: ImageAttachment) {
-  if (useChat.getState().attachments.length >= MAX_IMAGES) {
+  const { attachments, pendingImages } = useChat.getState()
+  if (attachments.length + pendingImages >= MAX_IMAGES) {
     setNotice(`Up to ${MAX_IMAGES} images per message.`)
     return
   }

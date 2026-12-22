@@ -26,7 +26,7 @@ export function audioMimeType(name: string, mimeType?: string): string | null {
 /** Formats a local path for a prompt; wraps in double quotes only when it contains whitespace or quotes. */
 export function formatPathForPrompt(filePath: string): string {
   if (!/[\s"]/.test(filePath)) return filePath
-  return `"${filePath.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  return `"${filePath.replace(/"/g, '\\"')}"`
 }
 
 /**
