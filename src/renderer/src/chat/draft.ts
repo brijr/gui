@@ -3,8 +3,7 @@ import { closeHistory, history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { Fragment, type Node, Schema, Slice } from 'prosemirror-model'
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
-import { imageRef, pickRef } from '../../../shared/image-refs'
-import { formatPathForPrompt } from '../../../shared/path-attachments'
+import { fileRef, imageRef, pickRef } from '../../../shared/image-refs'
 
 /**
  * The message being written: a ProseMirror document of paragraphs holding text and pieces.
@@ -17,7 +16,7 @@ import { formatPathForPrompt } from '../../../shared/path-attachments'
 export const PIECES = {
   image: { label: imageRef },
   pick: { label: pickRef },
-  path: { label: (n: number) => `[File ${n}]` },
+  path: { label: fileRef },
 } satisfies Record<string, { label: (n: number) => string }>
 
 export type PieceKind = keyof typeof PIECES
@@ -169,12 +168,11 @@ export function caretOffset(state: EditorState) {
  * pieces first appear in the text, and those ids in that order. Nothing written but pieces
  * sends no text, as a message of images alone always has.
  */
-export function serializeDraft(doc: Node, resolvePath?: (id: string) => string | null) {
+export function serializeDraft(doc: Node) {
   const order = Object.fromEntries(
     Object.keys(PIECES).map((kind) => [kind, [] as string[]]),
   ) as Record<PieceKind, string[]>
   const lines: string[] = []
-  let hasResolvedPath = false
   doc.forEach((paragraph) => {
     let line = ''
     paragraph.forEach((child) => {
@@ -185,19 +183,11 @@ export function serializeDraft(doc: Node, resolvePath?: (id: string) => string |
       const kind = child.attrs.kind as PieceKind
       const ids = order[kind]
       if (!ids.includes(child.attrs.id)) ids.push(child.attrs.id)
-      if (kind === 'path' && resolvePath) {
-        const resolved = resolvePath(child.attrs.id)
-        if (resolved) {
-          hasResolvedPath = true
-          line += formatPathForPrompt(resolved)
-          return
-        }
-      }
       line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1)
     })
     lines.push(line)
   })
-  return { text: hasWords(doc) || hasResolvedPath ? lines.join('\n').trim() : '', order }
+  return { text: hasWords(doc) ? lines.join('\n').trim() : '', order }
 }
 
 /** `ids` put in the order the message names them, then those it doesn't name, as they were. */

@@ -830,6 +830,7 @@ export interface GuiApi {
     recordings?: string[],
     followUp?: string | null,
     steer?: boolean,
+    files?: PickedPath[],
   ): Promise<boolean>
   /** Drops a queued message */
   removeQueued(id: string): void

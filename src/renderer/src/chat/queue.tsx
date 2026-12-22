@@ -9,6 +9,7 @@ import {
   Clock,
   GripVertical,
   ImageIcon,
+  Paperclip,
   Pencil,
   Play,
   Reply,
@@ -205,7 +206,10 @@ function QueuedItem({
   }
   // Empty text still sends what the message carries (images, clips), as it did when queued.
   const canSave =
-    draft.trim() !== '' || item.attachments.length > 0 || (item.recordings?.length ?? 0) > 0
+    draft.trim() !== '' ||
+    item.attachments.length > 0 ||
+    (item.files?.length ?? 0) > 0 ||
+    (item.recordings?.length ?? 0) > 0
   const save = () => {
     if (!canSave) return
     setEditing(false)
@@ -290,12 +294,24 @@ function QueuedItem({
         title={edit ? `${item.prompt} ${edit}` : item.prompt}
         onDoubleClick={startEdit}
       >
-        <PromptText text={item.prompt} images={item.attachments} picks={item.context} />
+        <PromptText
+          text={item.prompt}
+          images={item.attachments}
+          picks={item.context}
+          files={item.files}
+        />
         {edit && <span className="text-subtle"> {edit}</span>}
       </p>
       {!!item.recordings?.length && (
         <span className="shrink-0 text-caption text-subtle tabular-nums">
           {item.recordings.length} {item.recordings.length === 1 ? 'clip' : 'clips'}
+        </span>
+      )}
+      {!!item.files?.length && (
+        <span className="flex shrink-0 items-center gap-0.5 text-caption text-subtle tabular-nums">
+          <Paperclip className="size-3" aria-hidden="true" />
+          {item.files.length}
+          <span className="sr-only">{item.files.length === 1 ? ' file' : ' files'}</span>
         </span>
       )}
       {item.attachments.length > 0 && (

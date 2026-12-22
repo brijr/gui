@@ -201,8 +201,8 @@ const api: GuiApi = {
   holdChat: send(Send.holdChat),
   chatDrafted: send(Send.chatDrafted),
   keepUnsent: send(Send.keepUnsent),
-  send: (text, images, recordings, followUp, steer) =>
-    legacyInvoke(Invoke.send, text, images, recordings, followUp, steer),
+  send: (text, images, recordings, followUp, steer, files) =>
+    legacyInvoke(Invoke.send, text, images, recordings, followUp, steer, files),
   cancel: send(Send.cancel),
   respondPermission: send(Send.respondPermission),
   stopSubagent: send(Send.stopSubagent),

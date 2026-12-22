@@ -44,6 +44,24 @@ export function appendPathsToPrompt(text: string, paths: readonly string[]): str
   return trimmed ? `${trimmed}\n\n${block}` : block
 }
 
+/**
+ * Expands `[File N]` markers in `text` to the corresponding formatted local path for the agent,
+ * and appends any attached file paths not referenced inline so nothing attached is ever dropped.
+ */
+export function expandFileRefs(text: string, files: readonly { path: string }[]): string {
+  if (files.length === 0) return text
+  const referenced = new Set<number>()
+  const expanded = text.replace(/\[File (\d+)\]/g, (match, digits: string) => {
+    const index = Number(digits) - 1
+    const file = files[index]
+    if (!file) return match
+    referenced.add(index)
+    return formatPathForPrompt(file.path)
+  })
+  const trailing = files.filter((_, i) => !referenced.has(i)).map((file) => file.path)
+  return appendPathsToPrompt(expanded, trailing)
+}
+
 /** Formats seconds as `m:ss` (or `h:mm:ss` when an hour or longer). */
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'

@@ -44,7 +44,7 @@ import {
 import { AgentSetup, shouldShowAgentSetup } from './agent-setup'
 import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
-import { caretOffset, draftText, inTextOrder, replaceRangeWithPiece } from './draft'
+import { caretOffset, draftText, inTextOrder, replaceRangeWithPiece, serializeDraft } from './draft'
 import { imageFiles, sentAsset } from './images'
 import { InsertMenuButton } from './insert-menu'
 import { useMentionMenu } from './mention-menu'
@@ -67,7 +67,6 @@ import {
   removePathAttachments,
   removeRecordings,
   replaceDraftText,
-  serializeComposerPrompt,
   setFollowUp,
   setNotice,
   settleSend,
@@ -246,11 +245,18 @@ export function Composer({
     if (!canSend || sending.current) return
     // Pieces are numbered in the order the message names them, and the images go in that order
     // (main has the picks in it already: they follow their markers).
-    const sentPaths = pathAttachments
-    const { text: message, order } = serializeComposerPrompt(draft.doc, sentPaths)
+    const { text: message, order } = serializeDraft(draft.doc)
     const sent = inTextOrder(attachments, order.image)
+    const sentPaths = inTextOrder(pathAttachments, order.path)
     const clips = recordings.map((clip) => clip.id)
     const pathIds = sentPaths.map((item) => item.id)
+    const files = sentPaths.map(({ path, name, kind, size, mimeType }) => ({
+      path,
+      name,
+      kind,
+      ...(size !== undefined ? { size } : {}),
+      ...(mimeType !== undefined ? { mimeType } : {}),
+    }))
     sending.current = true
     const images = await Promise.all(
       sent.map(async ({ name, mimeType, data, thumbnail, asset }) => {
@@ -272,7 +278,7 @@ export function Composer({
     try {
       // Keep the draft unless main took it (started the turn or queued it). Only what went
       // out clears: an image attached while sending stays for the next message.
-      const accepted = await gui.send(message, images, clips, about, steer)
+      const accepted = await gui.send(message, images, clips, about, steer, files)
       settleSend(
         accepted,
         message,

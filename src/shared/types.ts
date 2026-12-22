@@ -1237,6 +1237,7 @@ export interface QueuedMessage {
   /** What was picked when it was queued */
   context: Picked[]
   attachments: { name: string; thumbnail: string }[]
+  files?: PickedPath[]
   recordings?: RecordingAttachment[]
   followUp?: FollowUp | null
   /** The text edit it asks for; editing the message's text leaves this as it is */
@@ -1534,6 +1535,7 @@ export type TurnItem = (
       /** What was picked when it was sent */
       context: Picked[]
       attachments?: { name: string; thumbnail: string }[]
+      files?: PickedPath[]
       followUp?: FollowUp
       textEdit?: TextEdit
     }
@@ -1649,6 +1651,8 @@ export interface Turn {
   stoppedByUser?: boolean
   /** Reference images the user attached; thumbnails only (the full images went to the agent) */
   attachments?: { name: string; thumbnail: string }[]
+  /** Local files, folders, and audio paths attached to this turn */
+  files?: PickedPath[]
   recordings?: RecordingAttachment[]
   /** The earlier turn this message follows up on */
   followUp?: FollowUp | null

@@ -3,11 +3,7 @@ import { create } from 'zustand'
 import { MAX_IMAGES, MAX_PATH_ATTACHMENTS } from '../../../shared/bounded'
 import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-transport'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
-import {
-  appendPathsToPrompt,
-  audioMimeType,
-  sampleWaveform,
-} from '../../../shared/path-attachments'
+import { audioMimeType, sampleWaveform } from '../../../shared/path-attachments'
 import {
   type ChatFloat,
   type ChatMeta,
@@ -424,20 +420,6 @@ async function populateWaveform(id: string, bytes: ArrayBuffer) {
   }
 }
 
-/** Serializes the draft with inline file/folder/audio pieces expanded to paths in place, plus any unreferenced paths. */
-export function serializeComposerPrompt(
-  doc: EditorState['doc'],
-  pathAttachments: readonly DraftPathAttachment[],
-) {
-  const byId = new Map(pathAttachments.map((item) => [item.id, item.path]))
-  const { text: inlineText, order } = serializeDraft(doc, (id) => byId.get(id) ?? null)
-  const referenced = new Set(order.path)
-  const trailing = pathAttachments
-    .filter((item) => !referenced.has(item.id))
-    .map((item) => item.path)
-  return { text: appendPathsToPrompt(inlineText, trailing), order }
-}
-
 /** Adds picked folders (or other paths from main) to the composer and inserts inline pieces. */
 export function attachPickedPaths(picked: readonly PickedPath[]) {
   if (picked.length === 0) return
@@ -776,9 +758,8 @@ function clearSent(
   followUp: string | null,
   paths: string[] = [],
 ) {
-  const { draft, pathAttachments } = useChat.getState()
-  const sentPaths = pathAttachments.filter((item) => paths.includes(item.id))
-  if (serializeComposerPrompt(draft.doc, sentPaths).text === prompt) clearDraft()
+  const { draft } = useChat.getState()
+  if (serializeDraft(draft.doc).text === prompt) clearDraft()
   if (followUp && useChat.getState().followUp === followUp) setFollowUp(null)
   removeAttachments(images)
   removeRecordings(recordings)
@@ -950,8 +931,9 @@ function restoreStopped(turn: Turn) {
   )
     return
   const images = turn.attachments?.length ?? 0
-  if (turn.prompt === wordlessPrompt(images, turn.recordings?.length ?? 0)) return
-  const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length })
+  const files = turn.files?.length ?? 0
+  if (turn.prompt === wordlessPrompt(images, turn.recordings?.length ?? 0, files)) return
+  const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length, files })
   if (!text) return
   setDraft(text)
   focusComposer()

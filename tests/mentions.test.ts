@@ -57,10 +57,9 @@ describe('replaceRangeWithPiece', () => {
     if (!at) return
 
     state = state.apply(replaceRangeWithPiece(state, at.start, at.end, 'path', 'p1'))
-    const serialized = serializeDraft(state.doc, (id) =>
-      id === 'p1' ? '/home/user/docs/contract.pdf' : null,
-    )
-    expect(serialized.text).toBe('Review /home/user/docs/contract.pdf please')
+    const serialized = serializeDraft(state.doc)
+    expect(serialized.text).toBe('Review [File 1] please')
+    expect(serialized.order.path).toEqual(['p1'])
   })
 
   test('appends trailing space when replacing at end of draft', () => {

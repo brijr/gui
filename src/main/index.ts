@@ -24,6 +24,7 @@ import {
   MAX_PATH_ATTACHMENTS,
   MAX_RECORDING_MS,
   MAX_THUMBNAIL,
+  MAX_TOOL_LOCATION,
   MAX_VOICE_CHUNK_BYTES,
 } from '../shared/bounded'
 import { devicePoint, deviceRect } from '../shared/coords'
@@ -881,6 +882,25 @@ const MAX_PICK_IDS = 500
 /** The whole thumbnail, as history accepts it on load (`THUMBNAIL` in history.ts). */
 const THUMBNAIL = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/
 
+const FILE_KINDS = new Set(['file', 'folder', 'audio'])
+
+function isPickedPath(value: unknown): value is PickedPath {
+  if (!value || typeof value !== 'object') return false
+  const file = value as Record<string, unknown>
+  return (
+    isString(file.path) &&
+    file.path.length > 0 &&
+    file.path.length <= MAX_TOOL_LOCATION &&
+    isString(file.name) &&
+    file.name.length > 0 &&
+    file.name.length <= 200 &&
+    isString(file.kind) &&
+    FILE_KINDS.has(file.kind) &&
+    (file.size === undefined || (isNumber(file.size) && file.size >= 0)) &&
+    (file.mimeType === undefined || (isString(file.mimeType) && file.mimeType.length <= 120))
+  )
+}
+
 function isImage(value: unknown): value is ImageAttachment {
   if (!value || typeof value !== 'object') return false
   const image = value as Record<string, unknown>
@@ -1153,6 +1173,7 @@ function registerIpc() {
       recordings: unknown,
       followUp: unknown,
       steer: unknown,
+      files: unknown,
     ) => {
       if (!isString(text)) return false
       if (steer !== undefined && typeof steer !== 'boolean') return false
@@ -1177,8 +1198,29 @@ function registerIpc() {
         new Set(ids).size !== ids.length
       )
         return false
+      const attachedFiles = files === undefined ? [] : files
+      if (
+        !Array.isArray(attachedFiles) ||
+        attachedFiles.length > MAX_PATH_ATTACHMENTS ||
+        !attachedFiles.every(isPickedPath)
+      )
+        return false
+      const sentFiles: PickedPath[] = attachedFiles.map(({ path, name, kind, size, mimeType }) => ({
+        path,
+        name,
+        kind,
+        ...(size !== undefined ? { size } : {}),
+        ...(mimeType !== undefined ? { mimeType } : {}),
+      }))
       return (
-        tabFor(event)?.sendChatMessage(text, sent, ids, followUp ?? null, steer === true) ?? false
+        tabFor(event)?.sendChatMessage(
+          text,
+          sent,
+          ids,
+          followUp ?? null,
+          steer === true,
+          sentFiles,
+        ) ?? false
       )
     },
   )

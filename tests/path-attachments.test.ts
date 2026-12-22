@@ -12,8 +12,15 @@ import {
 } from '../src/renderer/src/chat/draft'
 import { commandQuery } from '../src/shared/commands'
 import {
+  fileRef,
+  messageRefParts,
+  withoutMessageRefs,
+  wordlessPrompt,
+} from '../src/shared/image-refs'
+import {
   appendPathsToPrompt,
   audioMimeType,
+  expandFileRefs,
   formatDuration,
   formatPathForPrompt,
   sampleWaveform,
@@ -119,30 +126,39 @@ describe('insertSlash', () => {
   })
 })
 
-describe('inline path pieces', () => {
-  test('expands path pieces in place when serializing and works without extra words', () => {
-    const paths: Record<string, string> = {
-      p1: '/tmp/old-spec.pdf',
-      p2: '/tmp/my docs/new spec.pdf',
-    }
+describe('inline path pieces & expandFileRefs', () => {
+  test('serializes path pieces as [File N] and expands them to local paths for the agent', () => {
+    const files = [{ path: '/tmp/old-spec.pdf' }, { path: '/tmp/my docs/new spec.pdf' }]
     let state = createDraft('Compare')
     state = state.apply(insertPieces(state, 'path', ['p1']))
     state = state.apply(state.tr.insertText('with'))
     state = state.apply(insertPieces(state, 'path', ['p2']))
 
-    const serialized = serializeDraft(state.doc, (id) => paths[id] ?? null)
-    expect(serialized.text).toBe('Compare /tmp/old-spec.pdf with "/tmp/my docs/new spec.pdf"')
+    const serialized = serializeDraft(state.doc)
+    expect(serialized.text).toBe(`Compare ${fileRef(1)} with ${fileRef(2)}`)
     expect(serialized.order.path).toEqual(['p1', 'p2'])
+    expect(expandFileRefs(serialized.text, files)).toBe(
+      'Compare /tmp/old-spec.pdf with "/tmp/my docs/new spec.pdf"',
+    )
+
+    // Unreferenced attached files are appended cleanly for the agent.
+    expect(expandFileRefs('Use the attached file as a reference.', [files[0]])).toBe(
+      'Use the attached file as a reference.\n\n/tmp/old-spec.pdf',
+    )
 
     // Removing a path attachment removes its inline piece cleanly.
     state = state.apply(removePieces(state, 'path', ['p1']))
-    expect(serializeDraft(state.doc, (id) => paths[id] ?? null).text).toBe(
-      'Compare with "/tmp/my docs/new spec.pdf"',
-    )
+    expect(serializeDraft(state.doc).text).toBe(`Compare with ${fileRef(1)}`)
 
-    // Path piece alone (with no extra typed words) still serializes its path.
-    let solo = createDraft('')
-    solo = solo.apply(insertPieces(solo, 'path', ['p1']))
-    expect(serializeDraft(solo.doc, (id) => paths[id] ?? null).text).toBe('/tmp/old-spec.pdf')
+    // Message refs parser, wordlessPrompt, and withoutMessageRefs all handle [File N].
+    expect(messageRefParts('See [File 1] and [Image 1]')).toEqual([
+      'See ',
+      { kind: 'file', n: 1 },
+      ' and ',
+      { kind: 'image', n: 1 },
+    ])
+    expect(wordlessPrompt(0, 0, 1)).toBe('Use the attached file as a reference.')
+    expect(wordlessPrompt(0, 0, 2)).toBe('Use the attached files as a reference.')
+    expect(withoutMessageRefs('Compare [File 1] now', { files: 1 })).toBe('Compare now')
   })
 })

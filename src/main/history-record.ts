@@ -4,8 +4,10 @@ import {
   boundedTool,
   MAX_IMAGE_BASE64,
   MAX_NARRATED_RECORDING_MS,
+  MAX_PATH_ATTACHMENTS,
   MAX_RECORDING_FRAMES,
   MAX_THUMBNAIL,
+  MAX_TOOL_LOCATION,
 } from '../shared/bounded'
 import { parseCommands } from '../shared/commands'
 import {
@@ -16,6 +18,7 @@ import {
   type ImageAttachment,
   isAgentId,
   type Picked,
+  type PickedPath,
   type RecordingAttachment,
   type RecordingNarration,
   type Turn,
@@ -86,13 +89,16 @@ export function historyReferences(value: unknown) {
 function settleTurn(turn: Turn, before: string | null): Turn {
   const items = turn.items.map(settleItem)
   const attachments = settleAttachments(turn.attachments)
+  const files = settleFiles(turn.files)
   const context = settleContext(turn.context)
   const recordings = settleRecordings(turn.recordings)
-  if (turn.status !== 'running') return { ...turn, items, attachments, context, recordings }
+  if (turn.status !== 'running')
+    return { ...turn, items, attachments, ...(files ? { files } : {}), context, recordings }
   return {
     ...turn,
     items,
     attachments,
+    ...(files ? { files } : {}),
     context,
     recordings,
     status: 'cancelled',
@@ -144,6 +150,40 @@ function isAttachment(value: unknown): value is Attachment {
 function settleAttachments(value: unknown): Turn['attachments'] {
   if (!Array.isArray(value)) return undefined
   const valid = value.filter(isAttachment).map(({ name, thumbnail }) => ({ name, thumbnail }))
+  return valid.length ? valid : undefined
+}
+
+const FILE_KINDS = new Set(['file', 'folder', 'audio'])
+
+function isPickedPath(value: unknown): value is PickedPath {
+  if (!value || typeof value !== 'object') return false
+  const { path, name, kind, size, mimeType } = value as Record<string, unknown>
+  return (
+    typeof path === 'string' &&
+    path.length > 0 &&
+    path.length <= MAX_TOOL_LOCATION &&
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= MAX_NAME &&
+    typeof kind === 'string' &&
+    FILE_KINDS.has(kind) &&
+    (size === undefined || (typeof size === 'number' && Number.isFinite(size) && size >= 0)) &&
+    (mimeType === undefined || (typeof mimeType === 'string' && mimeType.length <= 120))
+  )
+}
+
+function settleFiles(value: unknown): PickedPath[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const valid = value
+    .slice(0, MAX_PATH_ATTACHMENTS)
+    .filter(isPickedPath)
+    .map(({ path, name, kind, size, mimeType }) => ({
+      path,
+      name,
+      kind,
+      ...(size !== undefined ? { size } : {}),
+      ...(mimeType !== undefined ? { mimeType } : {}),
+    }))
   return valid.length ? valid : undefined
 }
 
@@ -245,13 +285,14 @@ function settleQueue(value: unknown): SavedQueued[] | undefined {
     if (!entry || typeof entry !== 'object') return []
     const { message, images, selection, viewport, fix, spoken } = entry as Record<string, unknown>
     if (!message || typeof message !== 'object') return []
-    const { id, prompt, context, attachments, recordings, followUp } = message as Record<
+    const { id, prompt, context, attachments, files, recordings, followUp } = message as Record<
       string,
       unknown
     >
     if (typeof id !== 'string' || !CHAT_ID.test(id) || typeof prompt !== 'string' || !prompt)
       return []
     const picked = settleContext(context)
+    const settledFiles = settleFiles(files)
     return [
       {
         message: {
@@ -259,6 +300,7 @@ function settleQueue(value: unknown): SavedQueued[] | undefined {
           prompt,
           context: picked,
           attachments: settleAttachments(attachments) ?? [],
+          ...(settledFiles ? { files: settledFiles } : {}),
           recordings: settleRecordings(recordings) ?? [],
           ...(isFollowUp(followUp) ? { followUp } : {}),
         },
@@ -280,6 +322,10 @@ function settleItem(item: TurnItem): TurnItem {
   }
   // Saved before a step's title and paths were capped: the same caps as when one arrives.
   if (item.kind === 'tool') return boundedTool(item)
+  if (item.kind === 'steer') {
+    const files = settleFiles(item.files)
+    return { ...item, ...(files ? { files } : { files: undefined }) }
+  }
   if (item.kind !== 'permission') return item
   // Saved before prompts described the action; fill in what the transcript expects.
   return {
