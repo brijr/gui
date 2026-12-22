@@ -1165,12 +1165,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const steered = [...(sent.payload.steered ?? []), ...(failed ? steeredPrompts(failed) : [])]
     sent.payload = { ...sent.payload, steered }
     if (needsSetup(this.meta.agent)) {
-      const { images, recordings = [], followUp, textEdit, selection } = sent.payload
+      const { images, files = [], recordings = [], followUp, textEdit, selection } = sent.payload
       const item: QueuedMessage = {
         id: randomUUID(),
-        prompt: messagePrompt(sent.text, images, recordings) || sent.text,
+        prompt: messagePrompt(sent.text, images, recordings, files) || sent.text,
         context: withoutScreenshots(selection),
         attachments: images.map(({ name, thumbnail }) => ({ name, thumbnail })),
+        ...(files.length ? { files } : {}),
         recordings,
         ...(followUp ? { followUp } : {}),
         ...(textEdit ? { textEdit } : {}),

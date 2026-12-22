@@ -75,16 +75,14 @@ test('composer + menu, file & audio path attachments, and @ mention menu', async
   await mentions.getByRole('option', { name: /spec\.pdf/ }).click()
   await expect(box.locator('[data-piece="path"]')).toHaveCount(1)
 
-  // Removing an attachment removes its card from the strip.
-  await strip.getByRole('button', { name: 'Remove note.wav' }).click()
-  await expect(strip.getByRole('button', { name: 'Play note.wav' })).toHaveCount(0)
-  await expect(strip.getByText('spec.pdf')).toBeVisible()
-
-  // Sending renders the file inline as a chip in the user message bubble (not a raw path).
+  // Sending keeps both the file chip and playable audio pill above the sent message,
+  // and renders the inline chip in the user message bubble (not a raw path).
   await box.press('Enter')
   const sentChip = chat.locator('[data-user-message] [data-file-ref="1"]')
   await expect(sentChip).toBeVisible()
   await expect(sentChip).toHaveText('spec.pdf')
   await expect(sentChip).toHaveAttribute('title', pdfPath)
+  await expect(strip.getByText('spec.pdf')).toBeVisible()
+  await expect(strip.getByRole('button', { name: 'Play note.wav' })).toBeVisible()
   await chat.evaluate(() => window.gui.cancel())
 })

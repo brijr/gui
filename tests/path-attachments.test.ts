@@ -159,6 +159,8 @@ describe('inline path pieces & expandFileRefs', () => {
     ])
     expect(wordlessPrompt(0, 0, 1)).toBe('Use the attached file as a reference.')
     expect(wordlessPrompt(0, 0, 2)).toBe('Use the attached files as a reference.')
+    expect(wordlessPrompt(1, 0, 1)).toBe('Use the attached image and file as a reference.')
+    expect(wordlessPrompt(2, 0, 2)).toBe('Use the attached images and files as a reference.')
     expect(withoutMessageRefs('Compare [File 1] now', { files: 1 })).toBe('Compare now')
   })
 })

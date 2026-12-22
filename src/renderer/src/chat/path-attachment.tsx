@@ -37,7 +37,7 @@ export function PathAttachmentChip({
   className,
 }: {
   item: DraftPathAttachment
-  onRemove: () => void
+  onRemove?: () => void
   className?: string
 }) {
   const Icon = item.kind === 'folder' ? Folder : item.kind === 'audio' ? Volume2 : FileText
@@ -51,19 +51,22 @@ export function PathAttachmentChip({
       padding="none"
       title={detail}
       className={cn(
-        'inline-flex h-8 w-[132px] max-w-full items-center gap-1.5 pr-1 pl-2',
+        'inline-flex h-8 w-[132px] max-w-full items-center gap-1.5 pl-2',
+        onRemove ? 'pr-1' : 'pr-2',
         className,
       )}
     >
       <Icon className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate text-small text-fg">{shortName(item.name)}</span>
-      <IconButton
-        size="sm"
-        className={TIGHT_HIT_AREA}
-        icon={X}
-        label={`Remove ${item.name}`}
-        onClick={onRemove}
-      />
+      {onRemove && (
+        <IconButton
+          size="sm"
+          className={TIGHT_HIT_AREA}
+          icon={X}
+          label={`Remove ${item.name}`}
+          onClick={onRemove}
+        />
+      )}
     </Card>
   )
 }
@@ -78,7 +81,7 @@ export function AudioAttachmentCard({
   className,
 }: {
   item: DraftPathAttachment
-  onRemove: () => void
+  onRemove?: () => void
   className?: string
 }) {
   const audioRef = useRef<HTMLAudioElement>(null)
@@ -128,7 +131,8 @@ export function AudioAttachmentCard({
       padding="none"
       title={`${item.name}\n${item.path}`}
       className={cn(
-        'inline-flex h-8 w-[270px] max-w-full items-center gap-2 pr-1 pl-1.5',
+        'inline-flex h-8 w-[270px] max-w-full items-center gap-2 pl-1.5',
+        onRemove ? 'pr-1' : 'pr-2.5',
         className,
       )}
     >
@@ -203,16 +207,18 @@ export function AudioAttachmentCard({
       <span className="shrink-0 text-caption text-muted tabular-nums">
         {formatDuration(current)} / {formatDuration(duration)}
       </span>
-      <IconButton
-        size="sm"
-        className={TIGHT_HIT_AREA}
-        icon={X}
-        label={`Remove ${item.name}`}
-        onClick={() => {
-          audioRef.current?.pause()
-          onRemove()
-        }}
-      />
+      {onRemove && (
+        <IconButton
+          size="sm"
+          className={TIGHT_HIT_AREA}
+          icon={X}
+          label={`Remove ${item.name}`}
+          onClick={() => {
+            audioRef.current?.pause()
+            onRemove()
+          }}
+        />
+      )}
     </Card>
   )
 }

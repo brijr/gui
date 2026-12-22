@@ -63,11 +63,12 @@ import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
 import { shortName } from './images'
 import { Markdown } from './markdown'
+import { AudioAttachmentCard, PathAttachmentChip } from './path-attachment'
 import { fileNames, permissionQuestion } from './permission-labels'
 import { pickLabel, pickName } from './picks'
 import { IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
 import { RecordingClip } from './recording-clip'
-import { focusComposer, setFollowUp, useChat, waitingCard } from './store'
+import { focusComposer, getSentAudioPreview, setFollowUp, useChat, waitingCard } from './store'
 import { isNewRow, markSeen } from './transitions'
 import { TurnPresentationScope, useTurnPresentation } from './turn-presentation'
 
@@ -436,19 +437,15 @@ function SteerMessage({ item }: { item: SteerItem }) {
   )
 }
 
-function SentFileChip({ file }: { file: PickedPath }) {
-  const Icon = file.kind === 'folder' ? Folder : file.kind === 'audio' ? Volume2 : FileText
-  return (
-    <Card
-      tone="inset"
-      padding="none"
-      title={file.path}
-      className="inline-flex h-7 max-w-52 items-center gap-1.5 px-2 text-small text-fg"
-    >
-      <Icon className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
-      <span className="min-w-0 truncate">{shortName(file.name)}</span>
-    </Card>
-  )
+function SentFileCard({ file, index }: { file: PickedPath; index: number }) {
+  const preview = file.kind === 'audio' ? getSentAudioPreview(file.path) : undefined
+  const draft = {
+    id: `sent-${index}-${file.path}`,
+    ...file,
+    ...(preview ? { audioUrl: preview.audioUrl, peaks: preview.peaks } : {}),
+  }
+  if (file.kind === 'audio' && preview) return <AudioAttachmentCard item={draft} />
+  return <PathAttachmentChip item={draft} />
 }
 
 /** What a message carries above its bubble (picks, images, files, clips, a follow-up, a text edit). */
@@ -462,9 +459,11 @@ function MessageBody({
   >
   children: ReactNode
 }) {
-  // Picks and files the message names show in it, as their chips; the rest show above it.
+  // Picks the message names show in it, as their markers; the rest above it.
+  // Images and files always show above the bubble so every attachment stays visible and playable.
   const unnamed = turn.context.filter((_, i) => !turn.prompt.includes(pickRef(i + 1)))
-  const unnamedFiles = (turn.files ?? []).filter((_, i) => !turn.prompt.includes(fileRef(i + 1)))
+  const files = turn.files ?? []
+  const images = turn.attachments ?? []
   return (
     <div className="flex flex-col items-end gap-1.5">
       {unnamed.length > 0 && (
@@ -476,29 +475,36 @@ function MessageBody({
           ))}
         </ul>
       )}
-      {unnamedFiles.length > 0 && (
-        <ul
-          aria-label="Attached files and folders"
-          className="flex max-w-7/8 flex-wrap justify-end gap-1"
-        >
-          {unnamedFiles.map((file, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: list never reorders
-            <li key={i} className="min-w-0">
-              <SentFileChip file={file} />
-            </li>
-          ))}
-        </ul>
-      )}
-      {turn.attachments && turn.attachments.length > 0 && (
-        <ul aria-label="Attached images" className="flex max-w-7/8 flex-wrap justify-end gap-1">
-          {turn.attachments.map((image, i) => (
-            // Thumbnails have no id and names repeat (every paste is "image.png").
-            // biome-ignore lint/suspicious/noArrayIndexKey: the list never reorders
-            <li key={i}>
-              <Thumbnail src={image.thumbnail} alt={image.name} title={image.name} />
-            </li>
-          ))}
-        </ul>
+      {(images.length > 0 || files.length > 0) && (
+        <div className="flex max-w-7/8 flex-wrap items-center justify-end gap-1.5">
+          {images.length > 0 && (
+            <ul
+              aria-label="Attached images"
+              className="flex flex-wrap items-center justify-end gap-1.5"
+            >
+              {images.map((image, i) => (
+                // Thumbnails have no id and names repeat (every paste is "image.png").
+                // biome-ignore lint/suspicious/noArrayIndexKey: the list never reorders
+                <li key={i}>
+                  <Thumbnail size="sm" src={image.thumbnail} alt={image.name} title={image.name} />
+                </li>
+              ))}
+            </ul>
+          )}
+          {files.length > 0 && (
+            <ul
+              aria-label="Attached files and folders"
+              className="flex flex-wrap items-center justify-end gap-1.5"
+            >
+              {files.map((file, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: list never reorders
+                <li key={i} className="max-w-full">
+                  <SentFileCard file={file} index={i} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
       {turn.recordings?.map((clip) => (
         <RecordingClip key={clip.id} clip={clip} />

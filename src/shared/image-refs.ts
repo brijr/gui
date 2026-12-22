@@ -16,6 +16,11 @@ export const fileRef = (n: number) => `[File ${n}]`
  * has: Gui's own words, which the transcript and history show. Empty when it has none.
  */
 export function wordlessPrompt(images: number, recordings: number, files = 0) {
+  if (images > 0 && files > 0) {
+    const img = images === 1 ? 'image' : 'images'
+    const file = files === 1 ? 'file' : 'files'
+    return `Use the attached ${img} and ${file} as a reference.`
+  }
   if (images > 0) return `Use the attached ${images === 1 ? 'image' : 'images'} as a reference.`
   if (recordings > 0) return 'Inspect the attached preview recording, especially its animations.'
   if (files > 0) return `Use the attached ${files === 1 ? 'file' : 'files'} as a reference.`

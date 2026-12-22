@@ -403,6 +403,29 @@ function revokeAudioUrl(item: DraftPathAttachment) {
   if (item.audioUrl) URL.revokeObjectURL(item.audioUrl)
 }
 
+/** Bounded in-memory cache of sent audio blob URLs & waveforms so sent messages stay playable. */
+const MAX_SENT_AUDIO_PREVIEWS = 20
+const sentAudioPreviews = new Map<string, { audioUrl: string; peaks?: number[] }>()
+
+function rememberSentAudio(item: DraftPathAttachment) {
+  if (item.kind !== 'audio' || !item.audioUrl) return
+  const existing = sentAudioPreviews.get(item.path)
+  if (existing && existing.audioUrl !== item.audioUrl) URL.revokeObjectURL(existing.audioUrl)
+  sentAudioPreviews.delete(item.path)
+  sentAudioPreviews.set(item.path, { audioUrl: item.audioUrl, peaks: item.peaks })
+  while (sentAudioPreviews.size > MAX_SENT_AUDIO_PREVIEWS) {
+    const oldest = sentAudioPreviews.keys().next().value
+    if (oldest === undefined) break
+    const evicted = sentAudioPreviews.get(oldest)
+    if (evicted) URL.revokeObjectURL(evicted.audioUrl)
+    sentAudioPreviews.delete(oldest)
+  }
+}
+
+export function getSentAudioPreview(path: string) {
+  return sentAudioPreviews.get(path)
+}
+
 /** Decodes real waveform peaks for an attached audio clip in the background, updating it in place. */
 async function populateWaveform(id: string, bytes: ArrayBuffer) {
   if (typeof AudioContext === 'undefined') return
@@ -410,9 +433,18 @@ async function populateWaveform(id: string, bytes: ArrayBuffer) {
   try {
     const decoded = await ctx.decodeAudioData(bytes.slice(0))
     const peaks = sampleWaveform(decoded.getChannelData(0), 28)
+    let matchedPath: string | null = null
     useChat.setState(({ pathAttachments }) => ({
-      pathAttachments: pathAttachments.map((item) => (item.id === id ? { ...item, peaks } : item)),
+      pathAttachments: pathAttachments.map((item) => {
+        if (item.id !== id) return item
+        matchedPath = item.path
+        return { ...item, peaks }
+      }),
     }))
+    if (matchedPath) {
+      const cached = sentAudioPreviews.get(matchedPath)
+      if (cached) sentAudioPreviews.set(matchedPath, { ...cached, peaks })
+    }
   } catch {
     // Fallback bars remain if the codec isn't decodable by Web Audio.
   } finally {
@@ -456,11 +488,14 @@ export function attachPickedPaths(picked: readonly PickedPath[]) {
   focusComposer()
 }
 
-export function removePathAttachments(ids: string[]) {
+export function removePathAttachments(ids: string[], keepSentAudio = false) {
   const { pathAttachments } = useChat.getState()
   const removed = pathAttachments.filter((item) => ids.includes(item.id))
   if (removed.length === 0) return
-  for (const item of removed) revokeAudioUrl(item)
+  for (const item of removed) {
+    if (keepSentAudio) rememberSentAudio(item)
+    else revokeAudioUrl(item)
+  }
   useChat.setState({ pathAttachments: pathAttachments.filter((item) => !ids.includes(item.id)) })
   editDraft((draft) => removePieces(draft, 'path', ids))
 }
@@ -763,7 +798,7 @@ function clearSent(
   if (followUp && useChat.getState().followUp === followUp) setFollowUp(null)
   removeAttachments(images)
   removeRecordings(recordings)
-  removePathAttachments(paths)
+  removePathAttachments(paths, true)
   sentDone()
   flushUnsent()
 }
