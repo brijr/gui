@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { TextSelection } from 'prosemirror-state'
+import { settleHistory } from '../src/main/history-record'
+import { buildPrompt } from '../src/main/prompt'
 import {
   caretOffset,
   createDraft,
@@ -10,6 +12,7 @@ import {
   removePieces,
   serializeDraft,
 } from '../src/renderer/src/chat/draft'
+import { MAX_PATH_ATTACHMENTS } from '../src/shared/bounded'
 import { commandQuery } from '../src/shared/commands'
 import {
   fileRef,
@@ -25,6 +28,7 @@ import {
   formatPathForPrompt,
   sampleWaveform,
 } from '../src/shared/path-attachments'
+import type { PickedPath } from '../src/shared/types'
 
 describe('audioMimeType', () => {
   test('recognizes audio extensions case-insensitively and audio MIME types', () => {
@@ -162,5 +166,135 @@ describe('inline path pieces & expandFileRefs', () => {
     expect(wordlessPrompt(1, 0, 1)).toBe('Use the attached image and file as a reference.')
     expect(wordlessPrompt(2, 0, 2)).toBe('Use the attached images and files as a reference.')
     expect(withoutMessageRefs('Compare [File 1] now', { files: 1 })).toBe('Compare now')
+    expect(withoutMessageRefs('Compare [Image 1] and [File 1]', { images: 1, files: 1 })).toBe(
+      'Compare and',
+    )
+
+    // Duplicate inline refs to the same file expand both without re-appending at the end.
+    expect(expandFileRefs('Compare [File 1] with [File 1]', [files[0]])).toBe(
+      'Compare /tmp/old-spec.pdf with /tmp/old-spec.pdf',
+    )
+  })
+})
+
+describe('buildPrompt with file/folder/audio attachments', () => {
+  const baseOptions = {
+    selection: [],
+    viewport: null,
+    problems: [],
+    preamble: false,
+    tools: false,
+    websites: false,
+  }
+
+  test('expands inline [File N], appends unreferenced files, and keeps image blocks', () => {
+    const blocks = buildPrompt({
+      ...baseOptions,
+      text: 'Compare [Image 1] with [File 1]',
+      images: true,
+      attachments: [
+        {
+          name: 'ref.png',
+          mimeType: 'image/png',
+          data: 'AAAA',
+          thumbnail: 'data:image/png;base64,AA',
+        },
+      ],
+      files: [
+        { path: '/tmp/spec.pdf', name: 'spec.pdf', kind: 'file', size: 120 },
+        { path: '/tmp/my notes/voice.wav', name: 'voice.wav', kind: 'audio', size: 844 },
+      ],
+    })
+    const textBlocks = blocks
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+    expect(textBlocks[0]).toBe('Compare [Image 1] with /tmp/spec.pdf\n\n"/tmp/my notes/voice.wav"')
+    expect(blocks.some((block) => block.type === 'image')).toBe(true)
+  })
+
+  test('still expands [File N] even when agent does not support images', () => {
+    const blocks = buildPrompt({
+      ...baseOptions,
+      text: 'Use [Image 1] and [File 1]',
+      images: false,
+      attachments: [
+        {
+          name: 'ref.png',
+          mimeType: 'image/png',
+          data: 'AAAA',
+          thumbnail: 'data:image/png;base64,AA',
+        },
+      ],
+      files: [{ path: '/tmp/folder name', name: 'folder name', kind: 'folder' }],
+    })
+    const textBlocks = blocks
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+    expect(textBlocks).toEqual(['Use and "/tmp/folder name"'])
+    expect(blocks.some((block) => block.type === 'image')).toBe(false)
+  })
+})
+
+describe('history persistence for attached files', () => {
+  test('settleHistory preserves valid turn, queued, and steer files and strips malformed entries', () => {
+    const validFiles: PickedPath[] = [
+      { path: '/tmp/spec.pdf', name: 'spec.pdf', kind: 'file', size: 128 },
+      { path: '/tmp/assets', name: 'assets', kind: 'folder' },
+      { path: '/tmp/note.wav', name: 'note.wav', kind: 'audio', size: 844, mimeType: 'audio/wav' },
+    ]
+    const tooMany = Array.from({ length: MAX_PATH_ATTACHMENTS + 4 }, (_, i) => ({
+      path: `/tmp/f${i}.txt`,
+      name: `f${i}.txt`,
+      kind: 'file',
+    }))
+    const settled = settleHistory({
+      version: 1,
+      turns: [
+        {
+          id: 't1',
+          index: 0,
+          prompt: 'Check [File 1]',
+          context: [],
+          files: [
+            ...validFiles,
+            { path: '', name: 'bad', kind: 'file' },
+            { path: '/tmp/bad', name: 'bad', kind: 'executable' },
+          ],
+          items: [
+            {
+              kind: 'steer',
+              id: 's1',
+              prompt: 'Also [File 1]',
+              context: [],
+              files: tooMany,
+            },
+          ],
+          status: 'done',
+          error: null,
+          startedAt: 1,
+          endedAt: 2,
+          changes: null,
+          reverted: false,
+        },
+      ],
+      queue: [
+        {
+          message: {
+            id: '11111111-1111-1111-1111-111111111111',
+            prompt: 'Queued [File 1]',
+            context: [],
+            attachments: [],
+            files: validFiles,
+          },
+          images: [],
+          selection: [],
+          viewport: null,
+        },
+      ],
+    })
+    expect(settled.turns[0]?.files).toEqual(validFiles)
+    const steer = settled.turns[0]?.items[0]
+    expect(steer?.kind === 'steer' ? steer.files?.length : 0).toBe(MAX_PATH_ATTACHMENTS)
+    expect(settled.queue?.[0]?.message.files).toEqual(validFiles)
   })
 })
