@@ -78,7 +78,7 @@ export function InsertMenuButton({
   const popover = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [placement, setPlacement] = useState<PopoverPlacement | null>(null)
-  const [active, setActive] = useState(0)
+  const [active, setActive] = useState<number | null>(null)
   const present = usePresence(open, motionMs('--motion-exit'))
 
   const actions: Action[] = [
@@ -117,7 +117,14 @@ export function InsertMenuButton({
 
   const firstEnabled = () => {
     const index = actions.findIndex((action) => !action.disabled)
-    return index === -1 ? 0 : index
+    return index === -1 ? null : index
+  }
+
+  const lastEnabled = () => {
+    for (let i = actions.length - 1; i >= 0; i--) {
+      if (!actions[i]?.disabled) return i
+    }
+    return null
   }
 
   const close = (refocusButton = false) => {
@@ -132,7 +139,7 @@ export function InsertMenuButton({
     }
     if (!button.current) return
     setPlacement(placeInsertMenu(button.current))
-    setActive(firstEnabled())
+    setActive(null)
     setOpen(true)
   }
 
@@ -174,6 +181,10 @@ export function InsertMenuButton({
   }, [open])
 
   const move = (step: 1 | -1) => {
+    if (active === null) {
+      setActive(step === 1 ? firstEnabled() : lastEnabled())
+      return
+    }
     for (let offset = 1; offset <= actions.length; offset++) {
       const next = (active + step * offset + actions.length) % actions.length
       if (!actions[next]?.disabled) {
@@ -199,15 +210,10 @@ export function InsertMenuButton({
       setActive(firstEnabled())
     } else if (event.key === 'End') {
       event.preventDefault()
-      for (let i = actions.length - 1; i >= 0; i--) {
-        if (!actions[i]?.disabled) {
-          setActive(i)
-          break
-        }
-      }
+      setActive(lastEnabled())
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      const current = actions[active]
+      const current = active !== null ? actions[active] : undefined
       if (current) choose(current)
     } else if (event.key === 'Tab') {
       close()
@@ -240,7 +246,7 @@ export function InsertMenuButton({
             onKeyDown={onMenuKeyDown}
             className="outline-none"
           >
-            <div className={POPOVER_LIST}>
+            <div className={POPOVER_LIST} onPointerLeave={() => setActive(null)}>
               {actions.map((action, index) => {
                 const Icon = action.icon
                 return (
