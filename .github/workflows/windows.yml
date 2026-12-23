@@ -1,9 +1,9 @@
 # Builds an unsigned x64 Windows installer of Gui and checks it on a Windows runner: the unit
-# checks, that the installed app starts and quits cleanly (scripts/check-launch.ts), and the
-# Windows integration checks (scripts/windows-checks.ts: finding and running commands,
-# Claude Code, Codex and Node.js set up, a terminal, a dev server and its process tree, the
-# ACP adapters). No agent gets a prompt and no secrets are used. Nothing is published; the
-# installer is kept as the run's artifact:
+# checks, that it updates an installed Gui properly (scripts/check-windows-update.ts), that the
+# installed app starts and quits cleanly (scripts/check-launch.ts), and the Windows integration
+# checks (scripts/windows-checks.ts: finding and running commands, Claude Code, Codex and Node.js
+# set up, a terminal, a dev server and its process tree, the ACP adapters). No agent gets a prompt
+# and no secrets are used. Nothing is published; the installer is kept as the run's artifact:
 #
 #   gh run download <run id> --name windows-x64
 #
@@ -105,8 +105,14 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Gui\Gui.exe'
           if (-not (Test-Path $exe)) { throw "Gui.exe isn't at $exe" }
           "exe=$exe" >> $env:GITHUB_OUTPUT
+          "setup=$($setup.FullName)" >> $env:GITHUB_OUTPUT
           $size = (Get-ChildItem (Split-Path $exe) -Recurse | Measure-Object Length -Sum).Sum
           "Installer $([math]::Round($setup.Length / 1MB)) MB; installed $([math]::Round($size / 1MB)) MB"
+
+      - name: Check update
+        id: update
+        continue-on-error: true
+        run: bun scripts/check-windows-update.ts "${{ steps.install.outputs.setup }}" "${{ steps.install.outputs.exe }}"
 
       - name: Check launch
         id: launch
@@ -141,8 +147,9 @@ jobs:
         if: always()
         env:
           CHECK: ${{ steps.check.outcome }}
+          UPDATE: ${{ steps.update.outcome }}
           LAUNCH: ${{ steps.launch.outcome }}
           WINDOWS: ${{ steps.windows.outcome }}
         run: |
-          "bun run check: $env:CHECK; launch: $env:LAUNCH; Windows checks: $env:WINDOWS"
-          if ($env:CHECK -ne 'success' -or $env:LAUNCH -ne 'success' -or $env:WINDOWS -ne 'success') { exit 1 }
+          "bun run check: $env:CHECK; update: $env:UPDATE; launch: $env:LAUNCH; Windows checks: $env:WINDOWS"
+          if ($env:CHECK -ne 'success' -or $env:UPDATE -ne 'success' -or $env:LAUNCH -ne 'success' -or $env:WINDOWS -ne 'success') { exit 1 }

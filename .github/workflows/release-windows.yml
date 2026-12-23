@@ -7,7 +7,7 @@
 # Signing uses Microsoft Azure Artifact Signing through electron-builder's native
 # azureSignOptions (passed via CLI so unsigned test runs in windows.yml need no credentials).
 # The build job verifies the Authenticode signature, RFC 3161 timestamp, app-update.yml
-# publisherName (using electron-updater's own verifier), package contents, app launch, and
+# publisherName (using electron-updater's own verifier), package contents, an update, launch, and
 # Windows integration checks before anything is uploaded. Only then does the publish job, the one
 # job with the R2 secrets, upload to the gui-releases R2 bucket and attach to the GitHub Release.
 name: Release Windows
@@ -215,6 +215,9 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Gui\Gui.exe'
           if (-not (Test-Path $exe)) { throw "Gui.exe isn't at $exe" }
           "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Check update
+        run: bun scripts/check-windows-update.ts "release\Gui-$env:VERSION-x64-setup.exe" "${{ steps.install.outputs.exe }}"
 
       - name: Check launch
         run: bun scripts/check-launch.ts "${{ steps.install.outputs.exe }}"

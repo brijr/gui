@@ -173,7 +173,8 @@ linux:
     - target: deb
 
 # Windows (x64): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
-# administrator prompt and updates itself (src/main/updates.ts). .github/workflows/windows.yml
+# administrator prompt and updates itself (src/main/updates.ts). build/installer.nsh says what an
+# update shows and which shortcuts it leaves. .github/workflows/windows.yml
 # builds an unsigned copy to test; .github/workflows/release-windows.yml signs with Azure Artifact
 # Signing (passed via CLI -c.win.azureSignOptions.* so unsigned test builds don't require Azure
 # credentials) and publishes Gui-<version>-x64-setup.exe, its .blockmap and <channel>.yml.
@@ -198,6 +199,8 @@ win:
 nsis:
   oneClick: true
   perMachine: false
+  # Installing by hand brings a deleted desktop shortcut back. An update doesn't.
+  createDesktopShortcut: always
 
 # The AppImage's static runtime opens with the FUSE 3 every current desktop has. The default
 # (0.0.0) needs libfuse2, which Ubuntu 22.04+ doesn't install, and on arm64 also libz.so, which

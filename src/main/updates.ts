@@ -298,7 +298,8 @@ function failed(error: Error) {
 /**
  * Keeps an installed Gui up to date from the feed in electron-builder.yml (`publish`). New
  * versions download in the background; once one is ready Gui offers Restart to Update, quietly
- * in the app menu and the toolbar, and otherwise installs it when the user next quits.
+ * in the app menu and the toolbar, and otherwise installs it when the user next quits; on
+ * Windows the installer then shows its progress (build/installer.nsh).
  * Squirrel.Mac only applies an update signed by the same Developer ID, so only official
  * releases check; builds from source never do. A .deb install can't replace itself, so it only
  * reads its feed on the same schedule and offers the download page for a newer version.

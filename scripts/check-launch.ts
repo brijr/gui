@@ -9,9 +9,9 @@
 // closing its window, as taskkill without /F asks (Windows has no SIGTERM); that too must end
 // it with exit code 0.
 //
-// Gui gets a new, empty data folder with crash reports off, so this never reads or changes a
-// person's own Gui data and a failure here never reaches usegui.com. A DevTools port is how this
-// script sees the window's page.
+// Gui gets a new, empty data folder with crash reports and usage data off, so this never reads or
+// changes a person's own Gui data, a failure here never reaches usegui.com, and a release's own
+// check isn't counted there as a user. A DevTools port is how this script sees the window's page.
 import { execFileSync, spawn } from 'node:child_process'
 import {
   mkdtempSync,
@@ -37,7 +37,7 @@ if (!app) {
 }
 
 const data = mkdtempSync(join(tmpdir(), 'gui-launch-'))
-writeFileSync(join(data, 'prefs.json'), JSON.stringify({ crashReports: false }))
+writeFileSync(join(data, 'prefs.json'), JSON.stringify({ crashReports: false, shareUsage: false }))
 
 const child = spawn(resolve(app), [`--user-data-dir=${data}`, '--remote-debugging-port=0'], {
   stdio: ['ignore', 'pipe', 'pipe'],

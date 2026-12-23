@@ -11,6 +11,14 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.47',
+    date: '2026-12-22',
+    changes: [
+      'On Windows, closing Gui with an update waiting now shows the update’s progress. Before, Gui was gone for a while without a word, and a shortcut opened in that time could be deleted. This update brings a lost Start menu shortcut back.',
+      'Signing in works on networks that need a proxy, and on computers with a company’s own certificate. When Gui can’t reach its account service, it says why, instead of “fetch failed”.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.46',
     date: '2026-12-22',
     changes: [

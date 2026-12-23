@@ -1,11 +1,11 @@
-import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
+import { afterAll, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 // Isolated process, run by tests/signed-in.test.ts with `bun test`: account.ts's Electron,
 // browser, usage data and account service are stand-ins here, and a run keeps the first
-// stand-ins it loads. Nothing leaves the machine: the service is a fake `fetch`, and the
+// stand-ins it loads. Nothing leaves the machine: the service is a fake `net.fetch`, and the
 // browser coming back is a request to Gui's own loopback port.
 //
 // `signed_in` is sent once each time a Gui sign-in the user started ends, and never for
@@ -44,7 +44,8 @@ const waitOpened = (count: number) =>
   })
 
 mock.module('electron', () => ({
-  app: { isPackaged: false, getPath: () => userData },
+  app: { isPackaged: false, getPath: () => userData, getVersion: () => '1.2.3' },
+  net: { fetch: (url: string, init: RequestInit) => service(url, init) },
   safeStorage: {
     isEncryptionAvailable: () => encryption,
     getSelectedStorageBackend: () => backend ?? (encryption ? 'gnome_libsecret' : 'unknown'),
@@ -80,27 +81,31 @@ mock.module('../../src/main/atomic-file', () => ({
 const SERVICE = 'http://127.0.0.1:9'
 process.env.GUI_ACCOUNTS_URL = SERVICE
 
-/** How the fake service answers: per path, a status and body. */
-let answers: Record<string, () => { status: number; body: unknown }> = {}
+/** How the fake service answers: per path, a status and body, or what `net.fetch` itself gives. */
+type Answer = { status: number; body: unknown } | Response
+let answers: Record<string, (init: RequestInit) => Answer | Promise<Answer>> = {}
+/** Every call, as Gui handed it to Electron */
+const calls: { path: string; init: RequestInit }[] = []
 /** The loopback port Gui asked the service to send the browser back to */
 let port = 0
 /** How long the next attempt lasts */
 let lasts = 60_000
-const realFetch = globalThis.fetch
-globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-  const url = new URL(String(input))
-  if (url.origin !== SERVICE) return realFetch(input, init)
-  const body = init?.body ? JSON.parse(String(init.body)) : {}
-  if (url.pathname === '/auth/start') port = body.port
-  const answer = answers[url.pathname]?.() ?? { status: 404, body: { error: 'Not found' } }
+async function service(input: string, init: RequestInit) {
+  const { origin, pathname: path } = new URL(input)
+  expect(origin).toBe(SERVICE)
+  calls.push({ path, init })
+  const body = init.body ? JSON.parse(String(init.body)) : {}
+  if (path === '/auth/start') port = body.port
+  const answer = (await answers[path]?.(init)) ?? { status: 404, body: { error: 'Not found' } }
+  if (answer instanceof Response) return answer
   return new Response(JSON.stringify(answer.body), { status: answer.status })
-}) as typeof fetch
+}
 
 const account = await import('../../src/main/account')
 const { NO_KEYRING } = await import('../../src/main/secure-storage')
 
 /** The browser comes back to Gui's loopback port with a code. */
-const comeBack = () => realFetch(`http://127.0.0.1:${port}/callback?code=one-time`)
+const comeBack = () => fetch(`http://127.0.0.1:${port}/callback?code=one-time`)
 const results = () =>
   tracked.map(({ event, props }) => {
     expect(event).toBe('signed_in')
@@ -112,6 +117,7 @@ beforeEach(async () => {
   rmSync(join(userData, 'github-session'), { force: true })
   tracked.length = 0
   opened.length = 0
+  calls.length = 0
   onOpened = null
   onEncrypt = null
   beforeReplace = null
@@ -306,4 +312,110 @@ test('on Linux with no keyring running, a sign-in cancelled or failed keeps noth
   expect(account.accountState().signedIn).toBe(false)
   expect(await account.savedSession()).toBeNull()
   expect(readdirSync(userData)).toEqual([])
+})
+
+/** What a sign-in fails with when the service, asked to start one, answers like this. */
+async function failure(answer: (typeof answers)[string]) {
+  answers['/auth/start'] = answer
+  const error = await account.signIn().catch((reason: Error) => reason)
+  if (!(error instanceof Error)) throw new Error('It signed in')
+  return error
+}
+const NO_ANSWER = 'Couldn’t reach Gui accounts. Check your internet connection, then try again.'
+
+test('every call keeps the token to the service, and says only that it is Gui', async () => {
+  const signing = account.signIn()
+  await waitOpened(1)
+  await comeBack()
+  await signing
+  await account.getAccount()
+  // No cookies either way, nothing cached, and never on to another address.
+  for (const { init } of calls)
+    expect(init).toMatchObject({ credentials: 'omit', cache: 'no-store', redirect: 'error' })
+  const own = { 'Content-Type': 'application/json', 'User-Agent': 'Gui/1.2.3' }
+  expect(calls.map(({ path, init }) => [path, init.method, init.headers])).toEqual([
+    ['/auth/start', 'POST', own],
+    ['/auth/token', 'POST', { ...own, Authorization: 'Bearer attempt-token' }],
+    ['/account', 'GET', { ...own, Authorization: 'Bearer session-token' }],
+  ])
+})
+
+test('no way to the service says why in plain words, and keeps the error as the cause', async () => {
+  for (const [code, words] of [
+    ['ERR_INTERNET_DISCONNECTED', /^You’re offline\./],
+    ['ERR_PROXY_CONNECTION_FAILED', /^Couldn’t reach Gui accounts through your proxy\./],
+    ['ERR_CERT_AUTHORITY_INVALID', /^Couldn’t reach Gui accounts securely\./],
+    ['ERR_NAME_NOT_RESOLVED', /^Couldn’t reach Gui accounts\. Check your internet connection/],
+  ] as const) {
+    const problem = new Error(`net::${code}`)
+    const error = await failure(() => Promise.reject(problem))
+    expect(error.message).toMatch(words)
+    expect(error.cause).toBe(problem)
+    // Only an answer from the service is one (github.ts tells them apart).
+    expect(error).not.toBeInstanceOf(account.AccountError)
+  }
+  expect(opened).toEqual([])
+  expect(results()).toEqual(['failed', 'failed', 'failed', 'failed'])
+})
+
+test('a service that never answers is given up on after 30 seconds', async () => {
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal)
+  const limit = spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(1))
+  try {
+    const error = await failure(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        }),
+    )
+    expect(limit).toHaveBeenCalledWith(30_000)
+    expect(error.message).toBe(NO_ANSWER)
+    expect(error.cause).toMatchObject({ name: 'TimeoutError' })
+  } finally {
+    limit.mockRestore()
+  }
+})
+
+test('an answer that isn’t the service’s, or breaks off, reads as no way to it', async () => {
+  const breaksOff = new ReadableStream({
+    pull(body) {
+      body.enqueue(new TextEncoder().encode('{"attempt":'))
+      body.error(new Error('net::ERR_CONTENT_LENGTH_MISMATCH'))
+    },
+  })
+  // A Wi-Fi's own sign-in page, for one.
+  for (const page of ['<!doctype html><title>Welcome</title>', '', breaksOff]) {
+    const error = await failure(() => new Response(page))
+    expect(error.message).toBe(NO_ANSWER)
+    expect(error).not.toBeInstanceOf(account.AccountError)
+  }
+  // Electron hands over a proxy's request for a sign-in as if the service had answered.
+  const proxy = await failure(() => new Response('', { status: 407 }))
+  expect(proxy.message).toMatch(/^Couldn’t reach Gui accounts through your proxy\./)
+  expect(proxy).not.toBeInstanceOf(account.AccountError)
+})
+
+test('what the service answers with a status is still its own error', async () => {
+  const refused = await failure(() => ({ status: 429, body: { error: 'Too many. Wait a bit.' } }))
+  expect(refused).toBeInstanceOf(account.AccountError)
+  expect(refused).toMatchObject({ status: 429, message: 'Too many. Wait a bit.' })
+  // Cloudflare's page while the service is down
+  const down = await failure(() => new Response('<!doctype html>', { status: 502 }))
+  expect(down).toBeInstanceOf(account.AccountError)
+  expect(down).toMatchObject({ status: 502, message: 'Couldn’t reach Gui accounts. Try again.' })
+})
+
+test('only the service can end the session, not a network in the way', async () => {
+  const signing = account.signIn()
+  await waitOpened(1)
+  await comeBack()
+  await signing
+  answers['/account'] = () => Promise.reject(new Error('net::ERR_CERT_AUTHORITY_INVALID'))
+  await expect(account.getAccount()).rejects.toThrow('Couldn’t reach Gui accounts securely.')
+  answers['/account'] = () => new Response('', { status: 407 })
+  await expect(account.getAccount()).rejects.toThrow('through your proxy')
+  expect(account.accountState().signedIn).toBe(true)
+  answers['/account'] = () => ({ status: 401, body: { error: 'Signed out.' } })
+  expect(await account.getAccount()).toBeNull()
+  expect(account.accountState().signedIn).toBe(false)
 })

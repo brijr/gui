@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { createServer, type IncomingMessage } from 'node:http'
 import { join } from 'node:path'
+import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
 const SESSION = 's'.repeat(72)
@@ -28,26 +29,28 @@ function accountService() {
       response.setHeader('Content-Type', 'application/json')
       response.end(JSON.stringify(body))
     }
+    // A proxy is asked for the whole address, the service itself for the path alone.
+    const { pathname } = new URL(request.url ?? '/', 'http://service')
     void readBody(request).then((body) => {
-      if (request.url === '/auth/start') {
+      if (pathname === '/auth/start') {
         service.starts++
         service.loopback = Number(body.port)
         return reply({ attempt: 'a'.repeat(72), id: 'public', expiresAt: Date.now() + 60_000 })
       }
-      if (request.url === '/auth/token')
+      if (pathname === '/auth/token')
         return body.code === 'one-time'
           ? reply({ session: SESSION })
           : reply({ error: 'Sign-in did not finish. Try again.' }, 401)
-      if (request.url === '/auth/cancel') return reply({ ok: true })
-      if (request.url === '/account/updates') {
+      if (pathname === '/auth/cancel') return reply({ ok: true })
+      if (pathname === '/account/updates') {
         service.updates = body.updates === true
         return reply({ ok: true })
       }
-      if (request.url === '/logout') {
+      if (pathname === '/logout') {
         service.signedOut = true
         return reply({ ok: true })
       }
-      if (request.url === '/account')
+      if (pathname === '/account')
         return reply({
           account: {
             email: 'designer@example.com',
@@ -69,9 +72,28 @@ function accountService() {
           resolve(`http://127.0.0.1:${service.port}`)
         }),
       ),
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      }),
   }
 }
+
+/** No browser opens, and the Keychain isn't asked. */
+const standIns = (session: GuiSession) =>
+  session.app.evaluate(({ shell, safeStorage }) => {
+    const opened: string[] = []
+    ;(globalThis as unknown as { opened: string[] }).opened = opened
+    shell.openExternal = async (target) => void opened.push(target)
+    safeStorage.isEncryptionAvailable = () => true
+    safeStorage.encryptString = (value) => Buffer.from(`test-encrypted:${value}`)
+    safeStorage.decryptString = (value) => value.toString().replace(/^test-encrypted:/, '')
+  })
+
+/** Where the browser was sent, which is only once the service has answered. */
+const opened = (session: GuiSession) =>
+  session.app.evaluate(() => (globalThis as unknown as { opened: string[] }).opened)
 
 test('a new user signs in before Gui opens a project, then the project opens', async ({
   launch,
@@ -84,15 +106,7 @@ test('a new user signs in before Gui opens a project, then the project opens', a
       fixture: 'vite',
       env: { GUI_ACCOUNTS_URL: url, GUI_ACCOUNT_REQUIRED: '1' },
     })
-    await session.app.evaluate(({ shell, safeStorage }) => {
-      ;(globalThis as unknown as { opened: string[] }).opened = []
-      shell.openExternal = async (target) => {
-        ;(globalThis as unknown as { opened: string[] }).opened.push(target)
-      }
-      safeStorage.isEncryptionAvailable = () => true
-      safeStorage.encryptString = (value) => Buffer.from(`test-encrypted:${value}`)
-      safeStorage.decryptString = (value) => value.toString().replace(/^test-encrypted:/, '')
-    })
+    await standIns(session)
     const chrome = session.chrome
     await expect(chrome.getByRole('heading', { name: 'Sign in to Gui' })).toBeVisible()
     await expect(chrome.getByRole('button', { name: 'Open project…' })).toHaveCount(0)
@@ -102,10 +116,7 @@ test('a new user signs in before Gui opens a project, then the project opens', a
     await expect(chrome.getByRole('checkbox')).toHaveCount(0)
     await chrome.getByRole('button', { name: 'Sign in', exact: true }).click()
     await expect(chrome.getByText('Continue in your browser to sign in…')).toBeVisible()
-    const opened = await session.app.evaluate(
-      () => (globalThis as unknown as { opened: string[] }).opened,
-    )
-    expect(opened).toEqual([`${url}/signin/workos?a=public`])
+    await expect.poll(() => opened(session)).toEqual([`${url}/signin/workos?a=public`])
 
     // The browser comes back to Gui's loopback with a one-time code.
     const landing = await fetch(`http://127.0.0.1:${fake.service.loopback}/callback?code=one-time`)
@@ -127,12 +138,7 @@ test('a sign-in that fails says so; cancelling and signing out ask again', async
       open: 'recent',
       env: { GUI_ACCOUNTS_URL: url, GUI_ACCOUNT_REQUIRED: '1' },
     })
-    await session.app.evaluate(({ shell, safeStorage }) => {
-      shell.openExternal = async () => undefined
-      safeStorage.isEncryptionAvailable = () => true
-      safeStorage.encryptString = (value) => Buffer.from(`test-encrypted:${value}`)
-      safeStorage.decryptString = (value) => value.toString().replace(/^test-encrypted:/, '')
-    })
+    await standIns(session)
     const chrome = session.chrome
     const signIn = chrome.getByRole('button', { name: 'Sign in', exact: true })
 
@@ -176,5 +182,43 @@ test('a sign-in that fails says so; cancelling and signing out ask again', async
     await expect(chrome.getByRole('heading', { name: 'Sign in to Gui' })).toBeVisible()
   } finally {
     await fake.close()
+  }
+})
+
+test('sign-in goes through the network’s proxy, and says so when the proxy is gone', async ({
+  launch,
+}) => {
+  const proxy = accountService()
+  const { host } = new URL(await proxy.listen())
+  // Nothing listens at the service's own address any more: only the proxy can answer for it.
+  const service = accountService()
+  const url = await service.listen()
+  await service.close()
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      env: { GUI_ACCOUNTS_URL: url, GUI_ACCOUNT_REQUIRED: '1' },
+      // As the system's settings would set it, but for this computer's own addresses too.
+      args: [`--proxy-server=${host}`, '--proxy-bypass-list=<-loopback>'],
+    })
+    await standIns(session)
+    const chrome = session.chrome
+    const signIn = chrome.getByRole('button', { name: 'Sign in', exact: true })
+
+    await signIn.click()
+    await expect.poll(() => opened(session)).toEqual([`${url}/signin/workos?a=public`])
+    await fetch(`http://127.0.0.1:${proxy.service.loopback}/callback?code=one-time`)
+    await expect(chrome.getByRole('button', { name: 'Open project…' })).toBeVisible()
+    await chrome.evaluate(() => window.gui.signOutAccount())
+    expect(proxy.service.signedOut).toBe(true)
+
+    await proxy.close()
+    await signIn.click()
+    await expect(chrome.getByRole('alert')).toHaveText(
+      'Couldn’t reach Gui accounts through your proxy. Check your proxy settings, then try again.',
+    )
+  } finally {
+    await proxy.close()
   }
 })
