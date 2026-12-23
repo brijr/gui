@@ -1,22 +1,7 @@
 import { MAX_SKETCH_POINTS, MAX_SKETCH_STROKES, MAX_SKETCH_TOTAL_POINTS } from './bounded'
 
-/** High-contrast ink colors available when sketching over a selected area. */
-export const SKETCH_COLORS = ['red', 'blue', 'amber', 'green'] as const
-export type SketchColor = (typeof SKETCH_COLORS)[number]
-
-export interface SketchColorSpec {
-  readonly id: SketchColor
-  readonly label: string
-  readonly hex: string
-  readonly rgb: readonly [number, number, number]
-}
-
-export const SKETCH_PALETTE: Record<SketchColor, SketchColorSpec> = {
-  red: { id: 'red', label: 'Red', hex: '#ef4444', rgb: [239, 68, 68] },
-  blue: { id: 'blue', label: 'Blue', hex: '#3b82f6', rgb: [59, 130, 246] },
-  amber: { id: 'amber', label: 'Amber', hex: '#f59e0b', rgb: [245, 158, 11] },
-  green: { id: 'green', label: 'Green', hex: '#22c55e', rgb: [34, 197, 94] },
-}
+/** The one ink: red, which a white edge keeps readable on any page. */
+export const SKETCH_INK = { hex: '#ef4444', rgb: [239, 68, 68] } as const
 
 export interface SketchPoint {
   /** Normalized horizontal coordinate in [0, 1] within the selected area's rect. */
@@ -26,14 +11,7 @@ export interface SketchPoint {
 }
 
 export interface SketchStroke {
-  color: SketchColor
   points: SketchPoint[]
-}
-
-const VALID_COLORS = new Set<string>(SKETCH_COLORS)
-
-export function isSketchColor(value: unknown): value is SketchColor {
-  return typeof value === 'string' && VALID_COLORS.has(value)
 }
 
 /** Rounds to 4 decimal places (0.01% of area size) to keep IPC payloads small and deterministic. */
@@ -50,9 +28,8 @@ export function normalizeSketch(raw: unknown): SketchStroke[] | undefined {
   for (const entry of raw) {
     if (strokes.length >= MAX_SKETCH_STROKES || totalPoints >= MAX_SKETCH_TOTAL_POINTS) break
     if (!entry || typeof entry !== 'object') continue
-    const candidate = entry as { color?: unknown; points?: unknown }
+    const candidate = entry as { points?: unknown }
     if (!Array.isArray(candidate.points) || candidate.points.length === 0) continue
-    const color: SketchColor = isSketchColor(candidate.color) ? candidate.color : 'red'
     const points: SketchPoint[] = []
     const room = Math.min(MAX_SKETCH_POINTS, MAX_SKETCH_TOTAL_POINTS - totalPoints)
     for (const pt of candidate.points) {
@@ -68,7 +45,7 @@ export function normalizeSketch(raw: unknown): SketchStroke[] | undefined {
     }
     if (points.length === 0) continue
     totalPoints += points.length
-    strokes.push({ color, points })
+    strokes.push({ points })
   }
   return strokes.length ? strokes : undefined
 }
@@ -79,13 +56,56 @@ export function sameSketch(
 ): boolean {
   if (a === b) return true
   if (!a || !b || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const sa = a[i]
-    const sb = b[i]
-    if (sa.color !== sb.color || sa.points.length !== sb.points.length) return false
-    for (let j = 0; j < sa.points.length; j++) {
-      if (sa.points[j].x !== sb.points[j].x || sa.points[j].y !== sb.points[j].y) return false
-    }
+  return a.every(({ points }, i) => {
+    const other = b[i].points
+    return (
+      points.length === other.length &&
+      points.every((pt, j) => pt.x === other[j].x && pt.y === other[j].y)
+    )
+  })
+}
+
+/** Points a new stroke needs left, so that thinning it (`extendStroke`) still leaves its shape. */
+const MIN_STROKE_ROOM = 100
+
+/** The points a new stroke on `strokes` may take; 0 when the drawing is full. */
+export function strokeRoom(strokes: readonly SketchStroke[]): number {
+  if (strokes.length >= MAX_SKETCH_STROKES) return 0
+  const left = MAX_SKETCH_TOTAL_POINTS - strokes.reduce((sum, each) => sum + each.points.length, 0)
+  return left < MIN_STROKE_ROOM ? 0 : Math.min(MAX_SKETCH_POINTS, left)
+}
+
+/** A stroke still being drawn. It keeps one point in `every`, and always the latest. */
+export interface LiveStroke extends SketchStroke {
+  every: number
+  /** Points taken since the last one kept */
+  passed: number
+}
+
+export const startStroke = (point: SketchPoint): LiveStroke => ({
+  points: [point],
+  every: 1,
+  passed: 0,
+})
+
+/**
+ * `stroke` drawn on to `point`, within `room` points. When it's out of room it keeps every
+ * other point, evenly along its whole length, so it never stops under the hand.
+ */
+export function extendStroke(stroke: LiveStroke, point: SketchPoint, room: number): LiveStroke {
+  let { every } = stroke
+  // The last point is only where the hand was, until `every` have gone by.
+  const kept = stroke.passed === 0 ? stroke.points : stroke.points.slice(0, -1)
+  let points = [...kept, point]
+  let passed = (stroke.passed + 1) % every
+  if (points.length >= room) {
+    // From the start, so the first point stays; the latest does too, even out of step.
+    const last = points.length - 1
+    points = points.filter((_, i) => i % 2 === 0 || i === last)
+    // The latest point's distance from the last kept one, which was dropped if it was odd.
+    const keptIndex = passed === 0 ? last : last - 1
+    if (keptIndex % 2 === 1) passed += every
+    every *= 2
   }
-  return true
+  return { points, every, passed }
 }

@@ -387,8 +387,6 @@ export function describeFollowUp(turn: Turn, images: boolean): ContentBlock[] {
     const position = named || turn.context.length > 1 ? i + 1 : null
     const noteLine = formatPickNote(picked.note, position)
     if (noteLine) blocks.push({ type: 'text', text: noteLine })
-    const sketchLine = isRegion(picked) ? formatPickSketch(picked.sketch, position) : null
-    if (sketchLine) blocks.push({ type: 'text', text: sketchLine })
     const text = isRegion(picked)
       ? describeRegion(picked, position)
       : describeElement(picked, position)

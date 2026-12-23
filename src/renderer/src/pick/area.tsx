@@ -1,10 +1,8 @@
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
-import type { SketchStroke } from '../../../shared/sketch'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
 import { Check, Pencil } from '../lib/icons'
 import { Counter } from '../lib/ui'
-import { RegionSketchSvg } from './sketch'
 
 /*
  * An area being dragged out and what's been picked, as Design mode draws them: over the page
@@ -18,6 +16,8 @@ type Room = { width: number; height: number }
 export const DRAG_THRESHOLD = 4
 /** Smaller than this either way, a drag is taken as a click after all. */
 const MIN_AREA = 8
+/** Smaller than this either way, the badge and pencil would cover too much of an area to draw on it. */
+const MIN_DRAWABLE = 32
 /** The label's height (h-5) */
 const LABEL_HEIGHT = 20
 /** Between the label and the outline, so the label doesn't sit on what's above the element */
@@ -26,6 +26,8 @@ const LABEL_GAP = 4
 const LABEL_ROOM = 180
 
 export const isArea = ({ width, height }: Rect) => width >= MIN_AREA && height >= MIN_AREA
+export const isDrawable = ({ width, height }: Rect) =>
+  width >= MIN_DRAWABLE && height >= MIN_DRAWABLE
 
 /** The area, with its size at `scale`. */
 export function DraggedArea({
@@ -147,7 +149,7 @@ export function PickedOutline({
   rect,
   number,
   note,
-  sketch,
+  drawn = false,
   editing = false,
   drawing = false,
   onEditNote,
@@ -156,7 +158,8 @@ export function PickedOutline({
   rect: Rect
   number: number
   note?: string
-  sketch?: readonly SketchStroke[]
+  /** The user drew on it (pick/sketch.tsx) */
+  drawn?: boolean
   editing?: boolean
   drawing?: boolean
   onEditNote?: () => void
@@ -164,13 +167,9 @@ export function PickedOutline({
 }) {
   // Inside the corner when the element is at the view's edge, where it'd be cut off.
   const corner = rect.x < 10 || rect.y < 10 ? 'top-0.5 left-0.5' : '-top-2.5 -left-2.5'
-  const hasSketch = Boolean(sketch?.length)
   if (!onEditNote) {
     return (
       <Outline rect={rect} kind="picked">
-        {hasSketch && sketch && !drawing && (
-          <RegionSketchSvg strokes={sketch} width={rect.width} height={rect.height} />
-        )}
         <Counter
           data-pick-badge={number}
           className={cn('absolute size-5 shadow-raised ring-2 ring-knob', corner)}
@@ -183,9 +182,6 @@ export function PickedOutline({
   const stop = (event: ReactPointerEvent) => event.stopPropagation()
   return (
     <Outline rect={rect} kind="picked">
-      {hasSketch && sketch && !drawing && (
-        <RegionSketchSvg strokes={sketch} width={rect.width} height={rect.height} />
-      )}
       <div className={cn('absolute z-10 flex items-center gap-1', corner)}>
         <button
           type="button"
@@ -210,11 +206,11 @@ export function PickedOutline({
             type="button"
             data-pick-draw={number}
             aria-pressed={drawing}
-            title={drawing ? 'Stop drawing' : hasSketch ? 'Edit drawing' : 'Draw on area'}
+            title={drawing ? 'Stop drawing' : drawn ? 'Edit drawing' : 'Draw on area'}
             aria-label={
               drawing
                 ? `Stop drawing on selection ${number}`
-                : hasSketch
+                : drawn
                   ? `Edit drawing on selection ${number}`
                   : `Draw on selection ${number}`
             }
@@ -227,7 +223,7 @@ export function PickedOutline({
             }}
             className={cn(
               'pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-raised ring-2 ring-knob transition-[transform,background-color,border-color] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
-              drawing || hasSketch
+              drawing || drawn
                 ? 'bg-accent text-accent-fg'
                 : 'border border-line bg-overlay text-fg hover:border-line-strong hover:bg-raised',
             )}

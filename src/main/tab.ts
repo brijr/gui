@@ -727,7 +727,7 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingFeedback: { ids: Set<string>; expiresAt: number } | null = null
   /** Each picked element's node (by pick id), to outline it; an area has none. */
   private readonly pickedNodes = new Map<string, number>()
-  /** Decoded unannotated base screenshot per sketched region, so edits/undos avoid re-decoding PNG. */
+  /** Decoded unannotated base screenshot per sketched region, so undoing avoids re-decoding PNG. */
   private readonly cleanRegionShots = new Map<string, CleanRegionShot | string>()
   /** Picked on the phone since selecting started, and whether one is being read */
   private readonly phonePicked = new Set<string>()
@@ -2442,6 +2442,7 @@ export class ProjectTab implements ChatPanelOwner {
       recordings,
       toolAccess: (onReach) => resources.mcp?.session(onReach) ?? null,
       viewport: () => this.promptViewport(),
+      undrawnShot: (picked) => this.undrawnShot(picked.id),
       guides: () => this.promptGuides(),
       board: board ? () => this.promptBoard() : undefined,
       startupReport: (tools) => startupReport(this.state, this.getLogs(), tools),
@@ -4346,7 +4347,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * Attaches or clears freehand sketch strokes on a selected area, recompositing its screenshot
-   * from the original clean capture so editing, undoing, or clearing stays lossless.
+   * from the original clean capture so undoing stays lossless.
    */
   setPickSketch(id: string, rawStrokes: unknown) {
     const strokes = normalizeSketch(rawStrokes)
@@ -4354,8 +4355,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (picked.id !== id || !isRegion(picked)) return { next: picked, changed: false }
       if (sameSketch(picked.sketch, strokes)) return { next: picked, changed: false }
       const cached = this.cleanRegionShots.get(id)
-      const baseDataUrl =
-        typeof cached === 'string' ? cached : (cached?.dataUrl ?? picked.screenshot)
+      const baseDataUrl = this.undrawnShot(id) ?? picked.screenshot
       if (!strokes) {
         this.cleanRegionShots.delete(id)
         const { sketch: _removed, ...rest } = picked
@@ -4391,8 +4391,18 @@ export class ProjectTab implements ChatPanelOwner {
     this.syncOutlined()
   }
 
+  /** An area's screenshot without the user's drawing; null when nothing is drawn on it. */
+  private undrawnShot(id: string): string | null {
+    const shot = this.cleanRegionShots.get(id)
+    return typeof shot === 'string' ? shot : (shot?.dataUrl ?? null)
+  }
+
   setPickDrawing(drawing: boolean) {
+    const ended = this.picker.sketchDrawing && !drawing
     this.picker.setDrawing(drawing)
+    // The keyboard goes back to the message box, as after a pick; not from a note's field, or
+    // the page in Voice mode, which keep it.
+    if (ended && !this.picker.noteEditing && !this.state.preview.voice) this.panel.focusAfterPick()
   }
 
   /**

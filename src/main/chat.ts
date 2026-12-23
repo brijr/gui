@@ -165,6 +165,8 @@ export interface ChatOptions {
   toolAccess: (onReach: () => void) => McpSessionAccess | null
   /** The preview's viewport as the user sees it now, which each prompt names; null on a canvas's board */
   viewport: () => PromptViewport | null
+  /** What `picked` looked like before the user drew on it, for the turn's before image */
+  undrawnShot?: (picked: Picked) => string | null
   /** The user's guides over the preview while the rulers show them, which each prompt names */
   guides?: () => PromptGuides | null
   /** The canvas this chat is on, as each prompt describes it; absent in a project */
@@ -1748,7 +1750,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
         // pick's crop predates the turns that ran before it, so it can't stand for "before".
         preview:
           shown?.screenshot && !queued
-            ? { before: thumbnail(shown.screenshot), after: null }
+            ? {
+                before: thumbnail(this.options.undrawnShot?.(shown) ?? shown.screenshot),
+                after: null,
+              }
             : null,
         items: [],
         status: 'running',

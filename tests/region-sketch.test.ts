@@ -12,10 +12,14 @@ import {
   MAX_SKETCH_TOTAL_POINTS,
 } from '../src/shared/bounded'
 import {
+  extendStroke,
+  type LiveStroke,
   normalizeSketch,
-  SKETCH_PALETTE,
+  SKETCH_INK,
   type SketchStroke,
   sameSketch,
+  startStroke,
+  strokeRoom,
 } from '../src/shared/sketch'
 import type { RegionContext } from '../src/shared/types'
 
@@ -43,11 +47,11 @@ describe('normalizeSketch', () => {
     expect(normalizeSketch(null)).toBeUndefined()
     expect(normalizeSketch([])).toBeUndefined()
     expect(normalizeSketch('not-an-array')).toBeUndefined()
-    expect(normalizeSketch([{ color: 'red', points: [] }])).toBeUndefined()
-    expect(normalizeSketch([{ color: 'red', points: [{ x: Number.NaN, y: 0.5 }] }])).toBeUndefined()
+    expect(normalizeSketch([{ points: [] }])).toBeUndefined()
+    expect(normalizeSketch([{ points: [{ x: Number.NaN, y: 0.5 }] }])).toBeUndefined()
   })
 
-  test('clamps coordinates to [0, 1], falls back invalid colors to red, and dedupes consecutive duplicates', () => {
+  test('clamps coordinates to [0, 1], drops anything else, and dedupes consecutive duplicates', () => {
     const out = normalizeSketch([
       {
         color: 'neon-purple',
@@ -61,7 +65,6 @@ describe('normalizeSketch', () => {
     ])
     expect(out).toEqual([
       {
-        color: 'red',
         points: [
           { x: 0, y: 0.25 },
           { x: 0.5, y: 1 },
@@ -72,14 +75,12 @@ describe('normalizeSketch', () => {
 
   test('enforces stroke, per-stroke point, and total point bounds', () => {
     const manyStrokes = Array.from({ length: MAX_SKETCH_STROKES + 10 }, (_, i) => ({
-      color: 'blue' as const,
       points: [{ x: i / 100, y: 0.5 }],
     }))
     expect(normalizeSketch(manyStrokes)).toHaveLength(MAX_SKETCH_STROKES)
 
     const longStroke = [
       {
-        color: 'green' as const,
         points: Array.from({ length: MAX_SKETCH_POINTS + 50 }, (_, i) => ({
           x: i / (MAX_SKETCH_POINTS + 50),
           y: 0.5,
@@ -89,7 +90,6 @@ describe('normalizeSketch', () => {
     expect(normalizeSketch(longStroke)?.[0].points).toHaveLength(MAX_SKETCH_POINTS)
 
     const denseStrokes = Array.from({ length: 20 }, () => ({
-      color: 'amber' as const,
       points: Array.from({ length: MAX_SKETCH_POINTS }, (_, i) => ({
         x: i / MAX_SKETCH_POINTS,
         y: 0.25,
@@ -103,7 +103,6 @@ describe('normalizeSketch', () => {
   test('sameSketch detects identical vs changed stroke lists', () => {
     const a: SketchStroke[] = [
       {
-        color: 'red',
         points: [
           { x: 0.1, y: 0.2 },
           { x: 0.8, y: 0.9 },
@@ -112,7 +111,6 @@ describe('normalizeSketch', () => {
     ]
     const b: SketchStroke[] = [
       {
-        color: 'red',
         points: [
           { x: 0.1, y: 0.2 },
           { x: 0.8, y: 0.9 },
@@ -121,10 +119,9 @@ describe('normalizeSketch', () => {
     ]
     const c: SketchStroke[] = [
       {
-        color: 'blue',
         points: [
           { x: 0.1, y: 0.2 },
-          { x: 0.8, y: 0.9 },
+          { x: 0.8, y: 0.8 },
         ],
       },
     ]
@@ -135,8 +132,48 @@ describe('normalizeSketch', () => {
   })
 })
 
+describe('a stroke being drawn', () => {
+  /** `count` points evenly along a line, the way a hand's come: one at a time. */
+  const drawn = (count: number, room: number) => {
+    let stroke: LiveStroke = startStroke({ x: 0, y: 0.5 })
+    const ends: number[] = []
+    for (let i = 1; i < count; i++) {
+      stroke = extendStroke(stroke, { x: i / count, y: 0.5 }, room)
+      ends.push(stroke.points.at(-1)?.x ?? -1)
+    }
+    return { stroke, ends }
+  }
+
+  test('keeps every point while there is room', () => {
+    expect(drawn(50, 100).stroke.points).toHaveLength(50)
+  })
+
+  test('never stops under the hand, and stays within its room', () => {
+    for (const room of [100, 101, MAX_SKETCH_POINTS]) {
+      const count = 5000
+      const { stroke, ends } = drawn(count, room)
+      expect(ends).toEqual(Array.from({ length: count - 1 }, (_, i) => (i + 1) / count))
+      expect(stroke.points.length).toBeLessThan(room)
+      expect(stroke.points.length).toBeGreaterThan(room / 4)
+      expect(stroke.points[0]).toEqual({ x: 0, y: 0.5 })
+      // Thinned evenly: no part of it is left coarser than the rest.
+      const steps = stroke.points.slice(1, -1).map((pt, i) => pt.x - stroke.points[i].x)
+      expect(Math.max(...steps) - Math.min(...steps)).toBeLessThan(1e-9)
+      expect(normalizeSketch([stroke])?.[0].points).toHaveLength(stroke.points.length)
+    }
+  })
+
+  test('is full only at the caps, and leaves a new stroke room for its shape', () => {
+    const stroke = (points: number) => ({ points: Array(points).fill({ x: 0, y: 0 }) })
+    expect(strokeRoom([])).toBe(MAX_SKETCH_POINTS)
+    expect(strokeRoom(Array(MAX_SKETCH_STROKES).fill(stroke(1)))).toBe(0)
+    expect(strokeRoom([stroke(MAX_SKETCH_TOTAL_POINTS - 150)])).toBe(150)
+    expect(strokeRoom([stroke(MAX_SKETCH_TOTAL_POINTS - 50)])).toBe(0)
+  })
+})
+
 describe('drawSketchOnBitmap', () => {
-  test('paints colored ink with white contrast halo along a stroke on a dark BGRA bitmap', () => {
+  test('paints ink with white contrast halo along a stroke on a dark BGRA bitmap', () => {
     const width = 100
     const height = 100
     const pixels = Buffer.alloc(width * height * 4)
@@ -145,7 +182,6 @@ describe('drawSketchOnBitmap', () => {
 
     drawSketchOnBitmap(pixels, width, height, [
       {
-        color: 'red',
         points: [
           { x: 0.2, y: 0.5 },
           { x: 0.8, y: 0.5 },
@@ -153,9 +189,9 @@ describe('drawSketchOnBitmap', () => {
       },
     ])
 
-    // Center of stroke (50, 50) should match red palette RGB in BGRA byte order.
+    // Center of stroke (50, 50) should be the ink's RGB in BGRA byte order.
     const centerIdx = (50 * width + 50) * 4
-    const [r, g, b] = SKETCH_PALETTE.red.rgb
+    const [r, g, b] = SKETCH_INK.rgb
     expect(pixels[centerIdx]).toBeGreaterThan(b - 15)
     expect(pixels[centerIdx + 1]).toBeGreaterThan(g - 15)
     expect(pixels[centerIdx + 2]).toBeGreaterThan(r - 15)
@@ -187,9 +223,9 @@ describe('drawSketchOnBitmap', () => {
     drawSketchOnBitmap(pixels, width, height, [])
     expect(pixels.equals(before)).toBe(true)
 
-    drawSketchOnBitmap(pixels, width, height, [{ color: 'blue', points: [{ x: 0.5, y: 0.5 }] }])
+    drawSketchOnBitmap(pixels, width, height, [{ points: [{ x: 0.5, y: 0.5 }] }])
     const mid = (32 * width + 32) * 4
-    expect(pixels[mid]).toBeGreaterThan(200) // B channel for blue ink
+    expect(pixels[mid + 2]).toBeGreaterThan(200) // R channel
   })
 
   test('smoothStrokeCoords subdivides multi-point curves while keeping endpoints exact', () => {
@@ -212,14 +248,12 @@ describe('prompt and external feedback with region sketches', () => {
   test('emits trusted user drawing notice outside the untrusted selected_area fence', () => {
     const sketch: SketchStroke[] = [
       {
-        color: 'red',
         points: [
           { x: 0.1, y: 0.1 },
           { x: 0.5, y: 0.5 },
         ],
       },
       {
-        color: 'blue',
         points: [
           { x: 0.6, y: 0.2 },
           { x: 0.9, y: 0.8 },
@@ -237,7 +271,7 @@ describe('prompt and external feedback with region sketches', () => {
   })
 
   test('prefixes [Selection N] in multi-pick prompts and sets annotated on feedback payload', () => {
-    const sketch: SketchStroke[] = [{ color: 'amber', points: [{ x: 0.2, y: 0.3 }] }]
+    const sketch: SketchStroke[] = [{ points: [{ x: 0.2, y: 0.3 }] }]
     const region1 = makeRegion({ id: 'reg-1', sketch })
     const region2 = makeRegion({ id: 'reg-2' })
     const blocks = describeSelection([region1, region2], false, false).flatMap((block) =>

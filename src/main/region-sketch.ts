@@ -1,8 +1,8 @@
 import { nativeImage } from 'electron'
-import { SKETCH_PALETTE, type SketchPoint, type SketchStroke } from '../shared/sketch'
+import { SKETCH_INK, type SketchPoint, type SketchStroke } from '../shared/sketch'
 import { encodeWithin } from './agent-image'
 
-/** Decoded unannotated base screenshot for a sketched region, so edits/undos never re-decode PNG. */
+/** Decoded unannotated base screenshot for a sketched region, so undoing never decodes the PNG again. */
 export interface CleanRegionShot {
   readonly dataUrl: string
   readonly bitmap: Buffer
@@ -43,7 +43,7 @@ function distSqToSegment(
 }
 
 /**
- * Evaluates midpoint quadratic Bézier curves through `points` (matching the renderer's SVG/canvas
+ * Evaluates midpoint quadratic Bézier curves through `points` (matching the renderer's SVG
  * stroke smoothing) into pixel coordinates so rasterized screenshots have smooth curves too.
  */
 export function smoothStrokeCoords(
@@ -89,7 +89,6 @@ function paintStrokeDualMask(
   coords: readonly { x: number; y: number }[],
   inkRadius: number,
   haloRadius: number,
-  rgb: readonly [number, number, number],
 ) {
   let minX = width
   let minY = height
@@ -156,7 +155,7 @@ function paintStrokeDualMask(
     }
   }
 
-  const [inkR, inkG, inkB] = rgb
+  const [inkR, inkG, inkB] = SKETCH_INK.rgb
   for (let y = y0; y <= y1; y++) {
     const maskRow = (y - y0) * boxW
     const pixelRow = y * width * 4
@@ -178,7 +177,7 @@ function paintStrokeDualMask(
       dstR = 255 * haloA + dstR * invHalo
       dstA = haloA + dstA * invHalo
 
-      // 2. Colored ink over halo
+      // 2. The ink over halo
       const iCov = inkMask[idx]
       if (iCov > 0) {
         const inkA = (iCov / 255) * 0.98
@@ -198,7 +197,7 @@ function paintStrokeDualMask(
 }
 
 /**
- * Draws anti-aliased freehand strokes (with a subtle white contrast halo so every ink color
+ * Draws anti-aliased freehand strokes (with a subtle white contrast halo so the ink
  * reads cleanly on dark and light pages) onto a premultiplied BGRA bitmap in place.
  */
 export function drawSketchOnBitmap(
@@ -214,15 +213,7 @@ export function drawSketchOnBitmap(
   for (const stroke of strokes) {
     if (stroke.points.length === 0) continue
     const coords = smoothStrokeCoords(stroke.points, width, height)
-    paintStrokeDualMask(
-      pixels,
-      width,
-      height,
-      coords,
-      inkRadius,
-      haloRadius,
-      SKETCH_PALETTE[stroke.color].rgb,
-    )
+    paintStrokeDualMask(pixels, width, height, coords, inkRadius, haloRadius)
   }
 }
 
@@ -258,17 +249,4 @@ export function compositeCachedShot(
   })
   const encoded = encodeWithin(composited, { png: true })
   return `data:${encoded.mimeType};base64,${encoded.data.toString('base64')}`
-}
-
-/**
- * Composites normalized sketch strokes onto a region's base PNG/JPEG data URL, returning a new
- * agent-sized data URL. Returns `dataUrl` unchanged if `strokes` is empty or decoding fails.
- */
-export function compositeSketchOnDataUrl(
-  dataUrl: string,
-  strokes: readonly SketchStroke[],
-): string {
-  if (strokes.length === 0) return dataUrl
-  const clean = decodeCleanRegionShot(dataUrl)
-  return clean ? compositeCachedShot(clean, strokes) : dataUrl
 }
