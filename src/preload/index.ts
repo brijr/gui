@@ -148,6 +148,8 @@ const api: GuiApi = {
   pickElement: send(Send.pickElement),
   pickArea: send(Send.pickArea),
   setPickNote: send(Send.setPickNote),
+  setPickSketch: send(Send.setPickSketch),
+  setPickDrawing: send(Send.setPickDrawing),
   removePick: send(Send.removePick),
   setPickNoteEditing: send(Send.setPickNoteEditing),
   setPickNoteDraft: send(Send.setPickNoteDraft),

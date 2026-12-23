@@ -114,6 +114,7 @@ export function buildFeedbackPayload(context: FeedbackDeliveryContext, picks: re
             id: pick.id,
             kind: 'region' as const,
             ...(pick.note ? { note: pick.note } : {}),
+            ...(pick.sketch?.length ? { annotated: true } : {}),
             pageUrl: pick.url,
             rect: pick.rect,
             ...(pick.container

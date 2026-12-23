@@ -115,6 +115,10 @@ export const MAX_CACHED_MODELS = 1000
 export const MAX_MODEL_TEXT = 200
 /** Characters kept of an inline Design-mode pick note (`ElementContext.note`, `RegionContext.note`). */
 export const MAX_PICK_NOTE_CHARS = 500
+/** Freehand strokes kept on a Design-mode selected area (`RegionContext.sketch`). */
+export const MAX_SKETCH_STROKES = 40
+export const MAX_SKETCH_POINTS = 400
+export const MAX_SKETCH_TOTAL_POINTS = 4000
 
 /** Picks held on a remote preview tab (no chat there); the oldest give way to new ones. */
 export const MAX_REMOTE_PICKS = 50

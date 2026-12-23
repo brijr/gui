@@ -14,6 +14,7 @@ import {
 } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { IS_MAC } from '../shared/platform'
+import type { SketchStroke } from '../shared/sketch'
 import {
   type GuideOverlay,
   type NoteFieldMode,
@@ -61,7 +62,14 @@ function doubleClickMs() {
  */
 export type Outlined =
   | { id: string; kind: 'element'; node: number; note?: string }
-  | { id: string; kind: 'region'; area: Rect; fixed?: boolean; note?: string }
+  | {
+      id: string
+      kind: 'region'
+      area: Rect
+      fixed?: boolean
+      note?: string
+      sketch?: SketchStroke[]
+    }
 
 /**
  * An outlined pick with its badge's number: its place in the whole selection, as the message
@@ -96,6 +104,7 @@ export class Picker {
   private notePrompt: { id: string; seq: number } | null = null
   private noteSeq = 0
   private editingNote = false
+  private drawing = false
   private busy = false
   private refreshing = false
   /** Something changed while a refresh ran; it runs again when that one ends. */
@@ -162,6 +171,7 @@ export class Picker {
     // A reloaded overlay starts with fresh local UI state; reset main's editing/prompt flags too.
     this.view.webContents.on('did-finish-load', () => {
       this.editingNote = false
+      this.drawing = false
       this.notePrompt = null
       this.lastSent = null
       if (this.shown) this.schedule()
@@ -178,6 +188,10 @@ export class Picker {
 
   get noteEditing() {
     return this.editingNote
+  }
+
+  get sketchDrawing() {
+    return this.drawing
   }
 
   focus() {
@@ -263,6 +277,11 @@ export class Picker {
     if (this.editingNote) this.focus()
   }
 
+  setDrawing(drawing: boolean) {
+    this.drawing = drawing && this.active
+    if (this.drawing) this.focus()
+  }
+
   get guiding() {
     return this.guided !== null
   }
@@ -295,6 +314,7 @@ export class Picker {
     this.active = true
     this.notePrompt = null
     this.editingNote = false
+    this.drawing = false
     this.area = bounds
     this.viewOffset = offset
     this.run++
@@ -329,6 +349,7 @@ export class Picker {
     this.hovered = null
     this.notePrompt = null
     this.editingNote = false
+    this.drawing = false
     this.busy = false
     this.lastMeasuredPicked = []
     this.recentMeasuredPicked.clear()
@@ -782,6 +803,7 @@ export class Picker {
           number: picked.number,
           rect: this.toView(box),
           ...(picked.note ? { note: picked.note } : {}),
+          ...(picked.kind === 'region' && picked.sketch?.length ? { sketch: picked.sketch } : {}),
         },
       ]
     })

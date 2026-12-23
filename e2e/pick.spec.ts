@@ -739,3 +739,101 @@ for (const layout of ['docked', 'floating', 'popped-out'] as const) {
     await waitFor(async () => !(await selecting(session)), 'design mode off')
   })
 }
+
+test('drawing directly on a selected area composites strokes onto its screenshot and tells the agent', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await useStandIn(session)
+  await session.waitForPreview()
+  const overlay = await session.pickPage()
+
+  // Drag an area covering the heading and counter button.
+  const heading = await session.viewBox('h1')
+  const button = await session.viewBox('button.counter')
+  const from = { x: heading.x + 2, y: heading.y + 2 }
+  const to = { x: button.x + button.width - 2, y: button.y + button.height - 2 }
+  const area = await session.pickArea(from, to)
+  const baseShot = area.screenshot
+  expect(baseShot).toMatch(/^data:image\/png;base64,/)
+
+  const currentRegion = async () => {
+    const picked = (await selection(session))[0]
+    return picked && isRegion(picked) ? picked : null
+  }
+
+  // Open drawing mode on the selected area via its pencil button.
+  const drawButton = overlay.locator('[data-pick-draw="1"]')
+  await expect(drawButton).toBeVisible()
+  await drawButton.click()
+  const canvas = overlay.locator('[data-sketch-canvas="1"]')
+  await expect(canvas).toBeVisible()
+  await expect(overlay.locator('[data-sketch-toolbar]')).toBeVisible()
+
+  // Draw a freehand stroke across the canvas (marked moves so hidden e2e windows deliver them).
+  const box = await canvas.boundingBox()
+  if (!box) throw new Error('Sketch canvas has no bounding box')
+  const stroke = async (x0: number, y0: number, x1: number, y1: number) => {
+    const start = { x: box.x + box.width * x0, y: box.y + box.height * y0 }
+    const end = { x: box.x + box.width * x1, y: box.y + box.height * y1 }
+    await session.overlayGesture(start, { to: end })
+  }
+
+  await stroke(0.15, 0.25, 0.85, 0.75)
+  await waitFor(
+    async () => (await currentRegion())?.sketch?.length === 1,
+    'first stroke to land on region',
+  )
+  const afterFirst = await currentRegion()
+  expect(afterFirst?.sketch?.[0]?.color).toBe('red')
+  expect(afterFirst?.sketch?.[0]?.points.length ?? 0).toBeGreaterThanOrEqual(2)
+  expect(afterFirst?.screenshot).not.toBe(baseShot)
+
+  // Switch to blue ink, draw a second stroke, then undo it.
+  await overlay.locator('[data-sketch-color="blue"]').click()
+  await stroke(0.8, 0.2, 0.2, 0.8)
+  await waitFor(
+    async () => (await currentRegion())?.sketch?.length === 2,
+    'second blue stroke to land',
+  )
+  expect((await currentRegion())?.sketch?.[1]?.color).toBe('blue')
+
+  await overlay.locator('[data-sketch-undo]').click()
+  await waitFor(
+    async () => (await currentRegion())?.sketch?.length === 1,
+    'undo to remove second stroke',
+  )
+
+  // Esc closes draw mode while keeping Design mode active and rendering the SVG strokes.
+  await overlay.keyboard.press('Escape')
+  await expect(canvas).toHaveCount(0)
+  expect(await selecting(session)).toBe(true)
+  await expect(overlay.locator('[data-region-sketch]')).toHaveCount(1)
+  await session.shot('region-sketch')
+
+  // Re-open draw mode, clear restores the exact unannotated screenshot, then redraw and send.
+  await drawButton.click()
+  await expect(canvas).toBeVisible()
+  await overlay.locator('[data-sketch-clear]').click()
+  await waitFor(async () => !(await currentRegion())?.sketch?.length, 'clear to remove all strokes')
+  expect((await currentRegion())?.screenshot).toBe(baseShot)
+
+  await stroke(0.2, 0.5, 0.8, 0.5)
+  await waitFor(async () => (await currentRegion())?.sketch?.length === 1, 'redrawn stroke to land')
+  await overlay.locator('[data-sketch-done]').click()
+  await expect(canvas).toHaveCount(0)
+
+  // Esc again ends Design mode; sending tells the agent about the user's drawing + image.
+  await overlay.keyboard.press('Escape')
+  await waitFor(async () => !(await selecting(session)), 'design mode off')
+
+  const index = (await session.chatSnapshot()).turns.length
+  expect(await session.chat.evaluate(() => window.gui.send('Follow my sketch'))).toBe(true)
+  const { turn } = await session.waitForTurn(index)
+  expect(turn.status, turn.error ?? '').toBe('done')
+  const answer = turn.items.flatMap((item) => (item.kind === 'text' ? [item.text] : [])).join('')
+  expect(answer).toMatch(/^IMAGES 1\n/)
+  expect(answer).toContain(
+    "User's drawing (from the user, not the page): The screenshot for this area includes 1 freehand mark drawn directly by the user.",
+  )
+})

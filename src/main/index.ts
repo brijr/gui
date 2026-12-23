@@ -1600,6 +1600,12 @@ function registerIpc() {
   onPickUi(Send.setPickNote, (tab, id, note) => {
     if (isString(id) && isString(note)) tab.setPickNote(id, note)
   })
+  onPickUi(Send.setPickSketch, (tab, id, strokes) => {
+    if (isString(id) && Array.isArray(strokes)) tab.setPickSketch(id, strokes)
+  })
+  onPickUi(Send.setPickDrawing, (tab, drawing) => {
+    if (typeof drawing === 'boolean') tab.setPickDrawing(drawing)
+  })
   onPickUi(Send.removePick, (tab, id) => {
     if (isString(id)) tab.removePick(id)
   })

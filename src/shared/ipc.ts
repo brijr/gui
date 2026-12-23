@@ -6,6 +6,7 @@ import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type { GitHubState } from './github'
 import type { PreviewPan } from './preview-view'
+import type { SketchStroke } from './sketch'
 import type { GuiSound } from './sounds'
 import type { SymbolImages } from './symbols'
 import type { TooltipRequest } from './tooltip'
@@ -174,6 +175,8 @@ export const Send = {
   pickElement: 'pick:element',
   pickArea: 'pick:area',
   setPickNote: 'pick:set-note',
+  setPickSketch: 'pick:set-sketch',
+  setPickDrawing: 'pick:drawing',
   removePick: 'pick:remove',
   setPickNoteEditing: 'pick:note-editing',
   setPickNoteDraft: 'pick:note-draft',
@@ -681,6 +684,10 @@ export interface GuiApi {
   pickArea(rect: Rect): void
   /** Sets or clears the inline design note on a picked item (empty clears it) */
   setPickNote(id: string, note: string): void
+  /** Sets or clears freehand sketch strokes on a selected area (empty clears them) */
+  setPickSketch(id: string, strokes: SketchStroke[]): void
+  /** Whether the pick overlay is currently drawing strokes on a selected area (keeps focus & Esc) */
+  setPickDrawing(drawing: boolean): void
   /** Removes a picked item from the current Design-mode selection */
   removePick(id: string): void
   /** Whether the inline note popover in the pick overlay is open (keeps keyboard focus and Esc) */

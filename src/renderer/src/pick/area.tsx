@@ -1,8 +1,10 @@
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
+import type { SketchStroke } from '../../../shared/sketch'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
-import { Check } from '../lib/icons'
+import { Check, Pencil } from '../lib/icons'
 import { Counter } from '../lib/ui'
+import { RegionSketchSvg } from './sketch'
 
 /*
  * An area being dragged out and what's been picked, as Design mode draws them: over the page
@@ -145,20 +147,30 @@ export function PickedOutline({
   rect,
   number,
   note,
+  sketch,
   editing = false,
+  drawing = false,
   onEditNote,
+  onDraw,
 }: {
   rect: Rect
   number: number
   note?: string
+  sketch?: readonly SketchStroke[]
   editing?: boolean
+  drawing?: boolean
   onEditNote?: () => void
+  onDraw?: () => void
 }) {
   // Inside the corner when the element is at the view's edge, where it'd be cut off.
   const corner = rect.x < 10 || rect.y < 10 ? 'top-0.5 left-0.5' : '-top-2.5 -left-2.5'
+  const hasSketch = Boolean(sketch?.length)
   if (!onEditNote) {
     return (
       <Outline rect={rect} kind="picked">
+        {hasSketch && sketch && !drawing && (
+          <RegionSketchSvg strokes={sketch} width={rect.width} height={rect.height} />
+        )}
         <Counter
           data-pick-badge={number}
           className={cn('absolute size-5 shadow-raised ring-2 ring-knob', corner)}
@@ -171,7 +183,10 @@ export function PickedOutline({
   const stop = (event: ReactPointerEvent) => event.stopPropagation()
   return (
     <Outline rect={rect} kind="picked">
-      <div className={cn('absolute flex items-center gap-1', corner)}>
+      {hasSketch && sketch && !drawing && (
+        <RegionSketchSvg strokes={sketch} width={rect.width} height={rect.height} />
+      )}
+      <div className={cn('absolute z-10 flex items-center gap-1', corner)}>
         <button
           type="button"
           data-pick-badge={number}
@@ -190,6 +205,36 @@ export function PickedOutline({
         >
           {number}
         </button>
+        {onDraw && (
+          <button
+            type="button"
+            data-pick-draw={number}
+            aria-pressed={drawing}
+            title={drawing ? 'Stop drawing' : hasSketch ? 'Edit drawing' : 'Draw on area'}
+            aria-label={
+              drawing
+                ? `Stop drawing on selection ${number}`
+                : hasSketch
+                  ? `Edit drawing on selection ${number}`
+                  : `Draw on selection ${number}`
+            }
+            onPointerDown={stop}
+            onPointerMove={stop}
+            onPointerUp={stop}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDraw()
+            }}
+            className={cn(
+              'pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-raised ring-2 ring-knob transition-[transform,background-color,border-color] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+              drawing || hasSketch
+                ? 'bg-accent text-accent-fg'
+                : 'border border-line bg-overlay text-fg hover:border-line-strong hover:bg-raised',
+            )}
+          >
+            <Pencil className="size-3" />
+          </button>
+        )}
         {note && !editing && (
           <button
             type="button"
@@ -223,7 +268,7 @@ export function ResolvedOutline({ id, rect, note }: { id: string; rect: Rect; no
       className="pointer-events-none absolute rounded-sm border-2 border-success bg-success-soft motion-safe:animate-resolved-out motion-reduce:animate-resolved-fade"
       style={place(rect)}
     >
-      <div className={cn('absolute flex items-center gap-1', corner)}>
+      <div className={cn('absolute z-10 flex items-center gap-1', corner)}>
         <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-knob shadow-raised ring-2 ring-knob">
           <Check className="size-3" />
         </span>

@@ -257,6 +257,8 @@ export function describeSelection(
     const position = named || count > 1 ? i + 1 : null
     const noteLine = formatPickNote(picked.note, position)
     if (noteLine) blocks.push({ type: 'text', text: noteLine })
+    const sketchLine = isRegion(picked) ? formatPickSketch(picked.sketch, position) : null
+    if (sketchLine) blocks.push({ type: 'text', text: sketchLine })
     const text = isRegion(picked)
       ? describeRegion(picked, position)
       : describeElement(picked, position)
@@ -385,6 +387,8 @@ export function describeFollowUp(turn: Turn, images: boolean): ContentBlock[] {
     const position = named || turn.context.length > 1 ? i + 1 : null
     const noteLine = formatPickNote(picked.note, position)
     if (noteLine) blocks.push({ type: 'text', text: noteLine })
+    const sketchLine = isRegion(picked) ? formatPickSketch(picked.sketch, position) : null
+    if (sketchLine) blocks.push({ type: 'text', text: sketchLine })
     const text = isRegion(picked)
       ? describeRegion(picked, position)
       : describeElement(picked, position)
@@ -488,6 +492,17 @@ export function formatPickNote(
   if (!line) return null
   const prefix = position ? `${pickRef(position)} ` : ''
   return `${prefix}User's note (from the user, not the page): ${line}`
+}
+
+/** Notes that a region's screenshot carries freehand annotations drawn by the user in Gui. */
+export function formatPickSketch(
+  sketch: RegionContext['sketch'],
+  position: PickPosition = null,
+): string | null {
+  if (!sketch?.length) return null
+  const prefix = position ? `${pickRef(position)} ` : ''
+  const count = sketch.length === 1 ? '1 freehand mark' : `${sketch.length} freehand marks`
+  return `${prefix}User's drawing (from the user, not the page): The screenshot for this area includes ${count} drawn directly by the user.`
 }
 
 export function describeElement(el: ElementContext, position: PickPosition = null) {

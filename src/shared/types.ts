@@ -1,6 +1,7 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
+import type { SketchStroke } from './sketch'
 
 /** A built-in agent's id, or `custom:<name>` for one the user added in agents.json */
 export type AgentId = string
@@ -1069,6 +1070,8 @@ export interface RegionContext {
   } | null
   /** Optional inline design note attached to this pick in Design mode */
   note?: string
+  /** Optional freehand strokes drawn directly on this selected area (normalized [0, 1]) */
+  sketch?: SketchStroke[]
 }
 
 /** Something the user picked in the preview to talk about: an element, or an area. */
@@ -1111,7 +1114,14 @@ export interface PickOverlayState {
     size: string
   } | null
   /** `number`: its badge, its place in the whole selection (as the message box numbers it) */
-  picked: { id: string; rect: Rect; kind: 'element' | 'region'; number: number; note?: string }[]
+  picked: {
+    id: string
+    rect: Rect
+    kind: 'element' | 'region'
+    number: number
+    note?: string
+    sketch?: SketchStroke[]
+  }[]
   /** Picks just resolved or delivered by an agent: shown briefly with a green check before fading */
   resolved?: { id: string; rect: Rect; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */

@@ -108,9 +108,10 @@ Each selection adds a numbered marker to your message at the cursor (`1 Heading`
 
 Hover a marker to highlight its element and see its source file. Backspace removes a marker and its selection (⌘Z brings both back), cut and paste reorders selections and updates their numbers, and Esc in the message box clears all selections.
 
-### Inline notes, measuring, and editing text
+### Inline notes, drawing, measuring, and editing text
 
 - Click any selected badge on the page to attach an inline note that travels with that selection.
+- Click the pencil button on any selected area to draw directly on it with freehand strokes (choose a color, undo with ⌘Z, clear, or press Esc/Done). Gui composites your strokes onto the area's screenshot before sending it to the agent.
 - Hold Option (Alt on Windows and Linux) while hovering another element to measure pixel spacing to the last selected element, or to its container.
 - Double-click text while in design mode to edit it in place. Press Return or click away to keep the change, or Esc to revert. When the text sits plainly in your JSX, Astro, or HTML source, Gui writes the edit directly as an undoable line in chat; otherwise it asks your agent to make the edit. Outside design mode, double-clicking selects text in your app as usual.
 

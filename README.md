@@ -28,7 +28,7 @@ Official builds update themselves automatically. iPhone and Expo previews need A
 
 - Open any local web app, or a plain folder with an `index.html` (no `package.json` or Node.js needed).
 - Point at elements or drag around an area in design mode (⌘D). Your agent gets a screenshot, the HTML and styles, and the source file and line.
-- Click a selected badge to attach an inline note, hold Option/Alt to measure spacing, double-click text to edit it in place, or ask for variations to flip through live code options.
+- Click a selected badge to attach an inline note, click the pencil on a selected area to draw directly on it, hold Option/Alt to measure spacing, double-click text to edit it in place, or ask for variations to flip through live code options.
 - Run the coding agent already on your computer with your own login and plan. Gui does not include a model.
 - Undo any message, or roll back to an earlier one. Gui keeps local copies before and after each change without touching `.git`.
 - Preview at Desktop, Laptop, Tablet, Mobile, custom sizes, or a built-in iPhone simulator on macOS (for web apps in Safari and Expo SDK 54+ apps in Expo Go), with snapping rulers and guides (⇧R).
@@ -101,7 +101,6 @@ The code has four layers: Electron main (`src/main`), preloads (`src/preload`), 
 ## Not yet
 
 - Android emulator
-- Drawing directly on a selected area
 - Quick direct-manipulation style tweaks
 - Vue and Svelte source mapping, and exact Next.js webpack mapping
 - Parallel variations
