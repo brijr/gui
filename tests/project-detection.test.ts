@@ -507,6 +507,20 @@ describe('detecting a project', () => {
     expect(info.staticSite).toBe(true)
   })
 
+  test('notes a folder with no package.json, whose index.html is not at the root', async () => {
+    const root = project({ 'docs/index.html': '<h1>Docs</h1>' })
+    const { project: info } = await detectProject(root)
+    expect(info.devCommand).toBeNull()
+    expect(info.staticSite).toBeUndefined()
+    expect(info.noPackageJson).toBe(true)
+
+    const withPackage = project({
+      'package.json': { name: 'docs' },
+      'docs/index.html': '<h1>Docs</h1>',
+    })
+    expect((await detectProject(withPackage)).project.noPackageJson).toBeUndefined()
+  })
+
   test('does not mark as staticSite when a dev script or production start exists', async () => {
     const withDev = project({
       'package.json': { scripts: { dev: 'vite' } },

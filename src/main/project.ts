@@ -734,7 +734,12 @@ export async function detectProject(
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
   const packageManager = await detectPackageManager(root, pkg, fallback)
-  const base = { root, name: pkg?.name || basename(root), packageManager }
+  const base = {
+    root,
+    name: pkg?.name || basename(root),
+    packageManager,
+    ...(pkg ? {} : { noPackageJson: true }),
+  }
   const rootChoice = chooseDevScript(pkg)
   const run = (
     script: DevScript | null,

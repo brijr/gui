@@ -183,6 +183,7 @@ export interface ProjectInfo {
    * with its built-in static server, without needing Node.js or a package.json.
    */
   staticSite?: boolean
+  noPackageJson?: boolean
 }
 
 export interface ExpoStart {

@@ -7,6 +7,7 @@ import { waitFor } from './helpers/env'
 import { FIXTURES, type FixtureCopy, git } from './helpers/fixtures'
 import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
 import { type GuiSession, launchGui } from './helpers/session'
+import { ask, installToolAgent } from './helpers/tool-agent'
 
 interface StaticFixture {
   openStatic: (files: Record<string, string>) => Promise<{ session: GuiSession; root: string }>
@@ -148,4 +149,21 @@ console.log('Local: ' + server.url)
 
   const upgraded = await session.previewPage()
   await expect(upgraded.locator('h1')).toHaveText('From dev script', { timeout: 30_000 })
+})
+
+test('a folder with no package.json and its index.html only in docs/ says why nothing starts', async ({
+  openStatic,
+}) => {
+  const { session } = await openStatic({ 'docs/index.html': '<!doctype html><h1>Docs</h1>\n' })
+  const opened = async () => (await session.state()).project ?? null
+  const project = await waitFor(opened, 'the project to open')
+  expect(project.devCommand).toBeNull()
+  expect(project.staticSite).toBeUndefined()
+
+  await installToolAgent(session)
+  const [restarted] = await ask(session, [{ name: 'dev_server_restart' }])
+  const text = restarted.content.map((item) => item.text ?? '').join('\n')
+  expect(text).toContain(
+    'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
+  )
 })
