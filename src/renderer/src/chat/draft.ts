@@ -3,7 +3,8 @@ import { closeHistory, history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { Fragment, type Node, Schema, Slice } from 'prosemirror-model'
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
-import { fileRef, imageRef, pickRef } from '../../../shared/image-refs'
+import { fileLink, fileLinkParts } from '../../../shared/file-links'
+import { imageRef, pickRef } from '../../../shared/image-refs'
 
 /**
  * The message being written: a ProseMirror document of paragraphs holding text and pieces.
@@ -11,13 +12,16 @@ import { fileRef, imageRef, pickRef } from '../../../shared/image-refs'
  * picked in the preview) by that thing's id, never by a number: numbers are given only when the message is sent (`serializeDraft`),
  * in the order the pieces appear in the text. Text the user types is only ever text.
  *
+ * A file or folder's id is its path, which is all there is to it: its label is a link to it
+ * (file-links.ts).
+ *
  * Another kind of piece is one more entry in PIECES: its label for the sent message.
  */
 export const PIECES = {
   image: { label: imageRef },
   pick: { label: pickRef },
-  path: { label: fileRef },
-} satisfies Record<string, { label: (n: number) => string }>
+  file: { label: (_n: number, path: string) => fileLink(path) ?? path },
+} satisfies Record<string, { label: (n: number, id: string) => string }>
 
 export type PieceKind = keyof typeof PIECES
 
@@ -107,16 +111,10 @@ export const draftText = (doc: Node) => doc.textBetween(0, doc.content.size, '\n
 /** Whether anything is written besides pieces and space. */
 export const hasWords = (doc: Node) => draftText(doc).replaceAll(OBJECT, '').trim() !== ''
 
-const idsByDoc = new WeakMap<Node, Record<PieceKind, string[]>>()
+/** Whether there's a message in it: words, or a file, which is as good as named in words. */
+export const hasMessage = (doc: Node) => hasWords(doc) || pieceIds(doc, 'file').length > 0
 
-/** Total number of inline piece nodes (picks, images, paths) currently in `doc`. */
-export function countPieces(doc: Node): number {
-  let count = 0
-  doc.descendants((node) => {
-    if (isPiece(node)) count++
-  })
-  return count
-}
+const idsByDoc = new WeakMap<Node, Record<PieceKind, string[]>>()
 
 /** The ids of the pieces of `kind`, in the order the text has them; once per document. */
 export function pieceIds(doc: Node, kind: PieceKind): string[] {
@@ -174,8 +172,8 @@ export function caretOffset(state: EditorState) {
 
 /**
  * The message as sent: each piece written as its label, numbered per kind in the order the
- * pieces first appear in the text, and those ids in that order. Nothing written but pieces
- * sends no text, as a message of images alone always has.
+ * pieces first appear in the text, and those ids in that order. Nothing written but images or
+ * picks sends no text, as a message of images alone always has.
  */
 export function serializeDraft(doc: Node) {
   const order = Object.fromEntries(
@@ -192,11 +190,11 @@ export function serializeDraft(doc: Node) {
       const kind = child.attrs.kind as PieceKind
       const ids = order[kind]
       if (!ids.includes(child.attrs.id)) ids.push(child.attrs.id)
-      line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1)
+      line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1, child.attrs.id)
     })
     lines.push(line)
   })
-  return { text: hasWords(doc) ? lines.join('\n').trim() : '', order }
+  return { text: hasMessage(doc) ? lines.join('\n').trim() : '', order }
 }
 
 /** `ids` put in the order the message names them, then those it doesn't name, as they were. */
@@ -230,31 +228,6 @@ export function insertPieces(state: EditorState, kind: PieceKind, ids: string[])
   if (!/^\s/.test(after)) nodes.push(schema.text(' '))
   const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
   tr.replaceWith(from, to, nodes)
-  tr.setSelection(TextSelection.create(tr.doc, from + size)).scrollIntoView()
-  return closed(tr)
-}
-
-/**
- * Replaces the text range `[startOffset, endOffset]` (e.g. an `@query` mention trigger) with
- * an inline piece, adding a trailing space if text immediately follows, and leaves the caret
- * right after it. One step in the undo history.
- */
-export function replaceRangeWithPiece(
-  state: EditorState,
-  startOffset: number,
-  endOffset: number,
-  kind: PieceKind,
-  id: string,
-): Transaction {
-  const { doc } = state
-  const from = positionAt(doc, startOffset)
-  const to = positionAt(doc, endOffset)
-  const $to = doc.resolve(to)
-  const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, OBJECT)
-  const nodes: Node[] = [pieceNode(kind, id)]
-  if (!/^\s/.test(after)) nodes.push(schema.text(' '))
-  const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
-  const tr = state.tr.replaceWith(from, to, nodes)
   tr.setSelection(TextSelection.create(tr.doc, from + size)).scrollIntoView()
   return closed(tr)
 }
@@ -327,31 +300,15 @@ export function appendText(state: EditorState, text: string): Transaction {
   return closed(state.tr.insertText(`${gap}${text}`, end))
 }
 
-/**
- * Inserts a prefix trigger (`/` or `@`) at the caret (with surrounding space when needed)
- * so its composer menu opens right where the user is typing. Idempotent when already there.
- */
-function insertTrigger(state: EditorState, trigger: '/' | '@'): Transaction {
-  const { $from, $to, from, to, empty } = state.selection
-  const before = $from.parent.textBetween(0, $from.parentOffset, undefined, OBJECT)
-  const after = $to.parent.textBetween($to.parentOffset, $to.parent.content.size, undefined, OBJECT)
-  const escaped = trigger === '/' ? '\\/' : '@'
-  if (empty && new RegExp(`(?:^|\\s)${escaped}$`).test(before) && (!after || /^\s/.test(after)))
-    return state.tr
-  const lead = before && !/\s$/.test(before) ? ' ' : ''
-  const trail = after && !/^\s/.test(after) ? ' ' : ''
-  const tr = state.tr.insertText(`${lead}${trigger}${trail}`, from, to)
-  const caret = from + lead.length + 1
-  tr.setSelection(TextSelection.create(tr.doc, caret)).scrollIntoView()
-  return closed(tr)
-}
-
-export const insertSlash = (state: EditorState) => insertTrigger(state, '/')
-export const insertAt = (state: EditorState) => insertTrigger(state, '@')
-
-/** The whole draft replaced by `text`, caret at its end: one step to undo. */
+/** The whole draft replaced by `text`, its files as pieces, caret at its end: one step to undo. */
 export function setText(state: EditorState, text: string): Transaction {
-  const tr = state.tr.replaceWith(0, state.doc.content.size, paragraphs(text))
+  const files: Node[] = []
+  const words = fileLinkParts(text).map((part) => {
+    if (typeof part === 'string') return part.replaceAll(OBJECT, '')
+    files.push(pieceNode('file', part.path))
+    return OBJECT
+  })
+  const tr = state.tr.replaceWith(0, state.doc.content.size, paragraphs(words.join(''), files))
   tr.setSelection(Selection.atEnd(tr.doc))
   return closed(tr)
 }

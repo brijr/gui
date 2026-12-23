@@ -414,54 +414,6 @@ applyDraft(useChat.getState().draft.tr.insertText('!'))
 assert.equal(keepUnsentCalls, 0)
 disconnectDebounce()
 assert.equal(keepUnsentCalls, 1)
-
-// Reload/crash recovery keeps pathAttachments (stripping ephemeral audioUrl) alongside inline pieces.
-const { attachPickedPaths } = await import('../../src/renderer/src/chat/store')
-const { MAX_IMAGES } = await import('../../src/shared/bounded')
-const disconnectPaths = connectChat()
-requests.shift()?.resolve({ meta, turns: [], revisions: {} })
-await new Promise((resolve) => setTimeout(resolve, 10))
-useChat.setState({ draft: createDraft(), attachments: [], pathAttachments: [], pendingImages: 0 })
-attachPickedPaths([{ path: '/tmp/spec.pdf', name: 'spec.pdf', kind: 'file', size: 120 }])
-applyDraft(useChat.getState().draft.tr.insertText('check this'))
-useChat.setState(({ pathAttachments }) => ({
-  pathAttachments: pathAttachments.map((item) => ({ ...item, audioUrl: 'blob:ephemeral' })),
-}))
-disconnectPaths()
-assert.ok(unsent.pathAttachments)
-assert.equal(unsent.pathAttachments.includes('blob:ephemeral'), false)
-useChat.setState({ draft: createDraft(), pathAttachments: [] })
-const disconnectPathsReload = connectChat()
-requests.shift()?.resolve({
-  meta,
-  turns: [],
-  revisions: {},
-  unsent: { draft: unsent.draft, pathAttachments: unsent.pathAttachments },
-})
-await new Promise((resolve) => setTimeout(resolve, 10))
-assert.equal(useChat.getState().pathAttachments.length, 1)
-assert.equal(useChat.getState().pathAttachments[0]?.path, '/tmp/spec.pdf')
-assert.equal(useChat.getState().pathAttachments[0]?.audioUrl, undefined)
-assert.equal(serializeDraft(useChat.getState().draft.doc).text, '[File 1] check this')
-assert.equal(serializeDraft(useChat.getState().draft.doc).order.path.length, 1)
-
-// Concurrent screenshot attachment from main respects pendingImages against MAX_IMAGES.
-useChat.setState({
-  attachments: Array.from({ length: MAX_IMAGES - 1 }, (_, i) => ({
-    id: `img-${i}`,
-    name: `img-${i}.png`,
-    mimeType: 'image/png' as const,
-    data: 'AAAA',
-    thumbnail: 'data:,',
-  })),
-  pendingImages: 1,
-  notice: null,
-})
-say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thumbnail: 'data:,' })
-assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
-assert.equal(useChat.getState().notice, `Up to ${MAX_IMAGES} images per message.`)
-disconnectPathsReload()
-
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, pathAttachments reload recovery, concurrent image cap, and stopped-reply prompt restoration.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, and stopped-reply prompt restoration.',
 )

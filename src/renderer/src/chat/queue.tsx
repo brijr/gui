@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { fullFileLinks, shortFileLinks, withFileNames } from '../../../shared/file-links'
 import type { ChatMeta, QueuedMessage, QueuePauseReason } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -9,7 +10,6 @@ import {
   Clock,
   GripVertical,
   ImageIcon,
-  Paperclip,
   Pencil,
   Play,
   Reply,
@@ -34,7 +34,7 @@ const PAUSED: Record<QueuePauseReason, string> = {
 
 /** Enough of a queued message to tell its buttons from the others. */
 function excerpt(prompt: string) {
-  const text = prompt.replace(/\s+/g, ' ').trim()
+  const text = withFileNames(prompt).replace(/\s+/g, ' ').trim()
   return text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
 }
 
@@ -178,7 +178,7 @@ function QueuedItem({
   // New until its rise has played once, so coming back from editing doesn't play it again.
   const [fresh, setFresh] = useState(() => isNewRow(key))
   const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(item.prompt)
+  const [draft, setDraft] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
   const editButton = useRef<HTMLButtonElement>(null)
   useEffect(() => markSeen([key]), [key])
@@ -201,19 +201,17 @@ function QueuedItem({
   const name = excerpt(item.prompt)
   const edit = item.textEdit ? textEditLabel(item.textEdit) : null
   const startEdit = () => {
-    setDraft(item.prompt)
+    setDraft(shortFileLinks(item.prompt))
     setEditing(true)
   }
   // Empty text still sends what the message carries (images, clips), as it did when queued.
   const canSave =
-    draft.trim() !== '' ||
-    item.attachments.length > 0 ||
-    (item.files?.length ?? 0) > 0 ||
-    (item.recordings?.length ?? 0) > 0
+    draft.trim() !== '' || item.attachments.length > 0 || (item.recordings?.length ?? 0) > 0
   const save = () => {
     if (!canSave) return
     setEditing(false)
-    if (draft !== item.prompt) gui.editQueued(item.id, draft)
+    const text = fullFileLinks(draft, item.prompt)
+    if (text !== item.prompt) gui.editQueued(item.id, text)
   }
   const onEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -291,27 +289,15 @@ function QueuedItem({
       {/* A text edit shows beside the message and stays out of its text, which is what Edit edits. */}
       <p
         className="min-w-0 flex-1 truncate text-small"
-        title={edit ? `${item.prompt} ${edit}` : item.prompt}
+        title={edit ? `${withFileNames(item.prompt)} ${edit}` : withFileNames(item.prompt)}
         onDoubleClick={startEdit}
       >
-        <PromptText
-          text={item.prompt}
-          images={item.attachments}
-          picks={item.context}
-          files={item.files}
-        />
+        <PromptText text={item.prompt} images={item.attachments} picks={item.context} />
         {edit && <span className="text-subtle"> {edit}</span>}
       </p>
       {!!item.recordings?.length && (
         <span className="shrink-0 text-caption text-subtle tabular-nums">
           {item.recordings.length} {item.recordings.length === 1 ? 'clip' : 'clips'}
-        </span>
-      )}
-      {!!item.files?.length && (
-        <span className="flex shrink-0 items-center gap-0.5 text-caption text-subtle tabular-nums">
-          <Paperclip className="size-3" aria-hidden="true" />
-          {item.files.length}
-          <span className="sr-only">{item.files.length === 1 ? ' file' : ' files'}</span>
         </span>
       )}
       {item.attachments.length > 0 && (

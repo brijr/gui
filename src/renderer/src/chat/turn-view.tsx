@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { offersAuto } from '../../../shared/auto-answer'
-import { fileRef, imageRef, messageRefParts, pickRef } from '../../../shared/image-refs'
+import { fileName, withFileNames } from '../../../shared/file-links'
+import { imageRef, messageRefParts, pickRef } from '../../../shared/image-refs'
 import { replyText } from '../../../shared/reply-text'
 import {
   ariaShortcut,
@@ -13,7 +14,6 @@ import {
   isRegion,
   type PermissionChoice,
   type Picked,
-  type PickedPath,
   type TextEdit,
   type Turn,
   type TurnItem,
@@ -36,7 +36,6 @@ import {
   Eye,
   FilePen,
   FileText,
-  Folder,
   Globe,
   Hand,
   Info,
@@ -51,7 +50,6 @@ import {
   SquareTerminal,
   TriangleAlert,
   Undo2,
-  Volume2,
   Wrench,
   X,
 } from '../lib/icons'
@@ -63,12 +61,11 @@ import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
 import { shortName } from './images'
 import { Markdown } from './markdown'
-import { AudioAttachmentCard, PathAttachmentChip } from './path-attachment'
 import { fileNames, permissionQuestion } from './permission-labels'
 import { pickLabel, pickName } from './picks'
-import { IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
+import { FILE_PIECE, FileIcon, IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
 import { RecordingClip } from './recording-clip'
-import { focusComposer, getSentAudioPreview, setFollowUp, useChat, waitingCard } from './store'
+import { focusComposer, setFollowUp, useChat, waitingCard } from './store'
 import { isNewRow, markSeen } from './transitions'
 import { TurnPresentationScope, useTurnPresentation } from './turn-presentation'
 
@@ -323,12 +320,7 @@ function UserMessage({ turn }: { turn: Turn }) {
         data-user-message={turn.id}
         className="max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
       >
-        <PromptText
-          text={turn.prompt}
-          images={turn.attachments}
-          picks={turn.context}
-          files={turn.files}
-        />
+        <PromptText text={turn.prompt} images={turn.attachments} picks={turn.context} />
       </p>
     </MessageBody>
   )
@@ -338,20 +330,18 @@ type SteerItem = Extract<TurnItem, { kind: 'steer' }>
 
 /**
  * A sent (or queued) message, each label in it shown as what it names: an image as that
- * image, a pick as its marker (its number, as the page showed it, and its name).
+ * image, a pick as its marker (its number, as the page showed it, and its name), a file or
+ * folder as its icon and name.
  */
 export function PromptText({
   text,
   images,
   picks,
-  files,
 }: {
   text: string
   images?: Turn['attachments']
   picks?: Picked[]
-  files?: Turn['files']
 }) {
-  if (!images?.length && !picks?.length && !files?.length) return text
   const nodes: ReactNode[] = []
   let at = 0
   for (const part of messageRefParts(text)) {
@@ -360,15 +350,19 @@ export function PromptText({
       at += part.length
       continue
     }
-    const label =
-      part.kind === 'image'
-        ? imageRef(part.n)
-        : part.kind === 'pick'
-          ? pickRef(part.n)
-          : fileRef(part.n)
+    if (part.kind === 'file') {
+      nodes.push(
+        <span key={at} title={part.path} data-file-ref="" className={cn(PIECE, FILE_PIECE)}>
+          <FileIcon path={part.path} />
+          <span className="truncate">{shortName(fileName(part.path))}</span>
+        </span>,
+      )
+      at += part.path.length
+      continue
+    }
+    const label = part.kind === 'image' ? imageRef(part.n) : pickRef(part.n)
     const image = part.kind === 'image' ? images?.[part.n - 1] : undefined
     const picked = part.kind === 'pick' ? picks?.[part.n - 1] : undefined
-    const file = part.kind === 'file' ? files?.[part.n - 1] : undefined
     if (image)
       nodes.push(
         <span
@@ -398,14 +392,6 @@ export function PromptText({
           <span className="truncate">{pickName(picked)}</span>
         </span>,
       )
-    } else if (file) {
-      const Icon = file.kind === 'folder' ? Folder : file.kind === 'audio' ? Volume2 : FileText
-      nodes.push(
-        <span key={at} title={file.path} data-file-ref={part.n} className={cn(PIECE, IMAGE_PIECE)}>
-          <Icon className="size-3 shrink-0 self-center text-subtle" aria-hidden="true" />
-          <span className="truncate">{shortName(file.name)}</span>
-        </span>,
-      )
     } else nodes.push(label)
     at += label.length
   }
@@ -425,45 +411,24 @@ function SteerMessage({ item }: { item: SteerItem }) {
           data-steer-message={item.id}
           className="max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
         >
-          <PromptText
-            text={item.prompt}
-            images={item.attachments}
-            picks={item.context}
-            files={item.files}
-          />
+          <PromptText text={item.prompt} images={item.attachments} picks={item.context} />
         </p>
       </MessageBody>
     </>
   )
 }
 
-function SentFileCard({ file, index }: { file: PickedPath; index: number }) {
-  const preview = file.kind === 'audio' ? getSentAudioPreview(file.path) : undefined
-  const draft = {
-    id: `sent-${index}-${file.path}`,
-    ...file,
-    ...(preview ? { audioUrl: preview.audioUrl, peaks: preview.peaks } : {}),
-  }
-  if (file.kind === 'audio' && preview) return <AudioAttachmentCard item={draft} />
-  return <PathAttachmentChip item={draft} />
-}
-
-/** What a message carries above its bubble (picks, images, files, clips, a follow-up, a text edit). */
+/** What a message carries above its bubble (picks, images, clips, a follow-up, a text edit). */
 function MessageBody({
   message: turn,
   children,
 }: {
-  message: Pick<
-    Turn,
-    'prompt' | 'context' | 'attachments' | 'files' | 'recordings' | 'followUp' | 'textEdit'
-  >
+  message: Pick<Turn, 'prompt' | 'context' | 'attachments' | 'recordings' | 'followUp' | 'textEdit'>
   children: ReactNode
 }) {
-  // Picks the message names show in it, as their markers; the rest above it.
-  // Images and files always show above the bubble so every attachment stays visible and playable.
+  // Picks the message names show in it, as their markers; the rest (a text edit's, or from
+  // before markers) above it.
   const unnamed = turn.context.filter((_, i) => !turn.prompt.includes(pickRef(i + 1)))
-  const files = turn.files ?? []
-  const images = turn.attachments ?? []
   return (
     <div className="flex flex-col items-end gap-1.5">
       {unnamed.length > 0 && (
@@ -475,36 +440,16 @@ function MessageBody({
           ))}
         </ul>
       )}
-      {(images.length > 0 || files.length > 0) && (
-        <div className="flex max-w-7/8 flex-wrap items-center justify-end gap-1.5">
-          {images.length > 0 && (
-            <ul
-              aria-label="Attached images"
-              className="flex flex-wrap items-center justify-end gap-1.5"
-            >
-              {images.map((image, i) => (
-                // Thumbnails have no id and names repeat (every paste is "image.png").
-                // biome-ignore lint/suspicious/noArrayIndexKey: the list never reorders
-                <li key={i}>
-                  <Thumbnail size="sm" src={image.thumbnail} alt={image.name} title={image.name} />
-                </li>
-              ))}
-            </ul>
-          )}
-          {files.length > 0 && (
-            <ul
-              aria-label="Attached files and folders"
-              className="flex flex-wrap items-center justify-end gap-1.5"
-            >
-              {files.map((file, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: list never reorders
-                <li key={i} className="max-w-full">
-                  <SentFileCard file={file} index={i} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+      {turn.attachments && turn.attachments.length > 0 && (
+        <ul aria-label="Attached images" className="flex max-w-7/8 flex-wrap justify-end gap-1">
+          {turn.attachments.map((image, i) => (
+            // Thumbnails have no id and names repeat (every paste is "image.png").
+            // biome-ignore lint/suspicious/noArrayIndexKey: the list never reorders
+            <li key={i}>
+              <Thumbnail src={image.thumbnail} alt={image.name} title={image.name} />
+            </li>
+          ))}
+        </ul>
       )}
       {turn.recordings?.map((clip) => (
         <RecordingClip key={clip.id} clip={clip} />
@@ -512,10 +457,10 @@ function MessageBody({
       {turn.followUp && (
         <p
           className="flex max-w-7/8 min-w-0 items-center gap-1.5 text-caption text-subtle"
-          title={turn.followUp.prompt}
+          title={withFileNames(turn.followUp.prompt)}
         >
           <Reply className="size-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">Following up on “{turn.followUp.prompt}”</span>
+          <span className="truncate">Following up on “{withFileNames(turn.followUp.prompt)}”</span>
         </p>
       )}
       {turn.textEdit && <TextEdited edit={turn.textEdit} />}

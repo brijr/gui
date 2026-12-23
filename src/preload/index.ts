@@ -201,8 +201,9 @@ const api: GuiApi = {
   holdChat: send(Send.holdChat),
   chatDrafted: send(Send.chatDrafted),
   keepUnsent: send(Send.keepUnsent),
-  send: (text, images, recordings, followUp, steer, files) =>
-    legacyInvoke(Invoke.send, text, images, recordings, followUp, steer, files),
+  filePathOf: (file) => webUtils.getPathForFile(file),
+  send: (text, images, recordings, followUp, steer) =>
+    legacyInvoke(Invoke.send, text, images, recordings, followUp, steer),
   cancel: send(Send.cancel),
   respondPermission: send(Send.respondPermission),
   stopSubagent: send(Send.stopSubagent),
@@ -241,14 +242,6 @@ const api: GuiApi = {
   setAgentSetting: send(Send.setAgentSetting),
   pickModel: send(Send.pickModel),
   loadCommands: () => legacyInvoke(Invoke.loadCommands),
-  pickComposerFolders: () => legacyInvoke(Invoke.pickComposerFolders),
-  filePathOf: (file) => {
-    try {
-      return webUtils.getPathForFile(file)
-    } catch {
-      return ''
-    }
-  },
   setProvider: (value) => legacyInvoke(Invoke.setProvider, value),
   startRecording: (narrate) => legacyInvoke(Invoke.startRecording, narrate === true),
   saveRecordingFrame: (id, at, jpeg) => legacyInvoke(Invoke.recordingFrame, id, at, jpeg),

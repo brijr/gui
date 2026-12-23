@@ -2,13 +2,11 @@ import { randomBytes } from 'node:crypto'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { normalizePickNote } from '../shared/bounded'
 import { imageRef, pickRef, withoutImageRefs } from '../shared/image-refs'
-import { expandFileRefs } from '../shared/path-attachments'
 import {
   type ElementContext,
   type ImageAttachment,
   isRegion,
   type Picked,
-  type PickedPath,
   type Problem,
   type Rect,
   type RegionContext,
@@ -180,8 +178,6 @@ interface PromptOptions {
   images: boolean
   /** Reference images the user attached to this message */
   attachments: ImageAttachment[]
-  /** Local files, folders, and audio paths attached to this message */
-  files?: PickedPath[]
   /** The earlier turn this message follows up on (describeFollowUp), right before it */
   followUp?: ContentBlock[]
   /** Text the user edited in the preview, which the message asks to change in the source */
@@ -203,7 +199,6 @@ export function buildPrompt({
   websites = true,
   images,
   attachments,
-  files = [],
   followUp = [],
   textEdit = null,
   spoken = false,
@@ -223,10 +218,8 @@ export function buildPrompt({
   if (textEdit) blocks.push({ type: 'text', text: describeTextEdit(textEdit) })
   blocks.push(...followUp)
   // An agent that can't see the images doesn't get their labels either, as if none were attached.
-  // File/folder/audio references ([File N]) always expand to their local paths for the agent.
   if (text !== null) {
-    const withoutImages = images ? text : withoutImageRefs(text, attachments.length)
-    const said = files.length ? expandFileRefs(withoutImages, files) : withoutImages
+    const said = images ? text : withoutImageRefs(text, attachments.length)
     if (said && spoken) blocks.push({ type: 'text', text: SPOKEN_LINE })
     if (said) blocks.push({ type: 'text', text: said })
   }

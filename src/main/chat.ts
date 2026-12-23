@@ -22,7 +22,6 @@ import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
 import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
 import { pickRef, wordlessPrompt } from '../shared/image-refs'
-import { expandFileRefs } from '../shared/path-attachments'
 import { replyText } from '../shared/reply-text'
 import {
   type AgentCommand,
@@ -37,7 +36,6 @@ import {
   needsSetup,
   type PageCommentOptions,
   type Picked,
-  type PickedPath,
   type PreviewFrame,
   type Problem,
   primaryPick,
@@ -224,7 +222,6 @@ interface QueueEntry {
 
 interface QueuedPayload {
   recordings?: RecordingAttachment[]
-  files?: PickedPath[]
   followUp?: FollowUp | null
   textEdit?: TextEdit | null
   images: ImageAttachment[]
@@ -281,8 +278,7 @@ const messagePrompt = (
   text: string,
   images: ImageAttachment[],
   recordings: RecordingAttachment[] = [],
-  files: PickedPath[] = [],
-) => text.trim() || wordlessPrompt(images.length, recordings.length, files.length)
+) => text.trim() || wordlessPrompt(images.length, recordings.length)
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -694,7 +690,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
     for (const { message, images, selection, viewport, fix, spoken } of saved) {
       this.queued.set(message.id, {
         images,
-        files: message.files ?? [],
         recordings: message.recordings ?? [],
         followUp: message.followUp ?? null,
         textEdit: message.textEdit ?? null,
@@ -971,18 +966,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     recordings: RecordingAttachment[] = [],
     followUpId: string | null = null,
     steer = false,
-    files: PickedPath[] = [],
   ): boolean {
-    const sent = this.submit(
-      text,
-      images,
-      recordings,
-      this.followUpFor(followUpId),
-      null,
-      steer,
-      false,
-      files,
-    )
+    const sent = this.submit(text, images, recordings, this.followUpFor(followUpId), null, steer)
     if (sent) this.rememberModel()
     return sent
   }
@@ -1116,10 +1101,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     textEdit: TextEdit | null,
     steer = false,
     spoken = false,
-    files: PickedPath[] = [],
   ): boolean {
     if (this.lock && !this.disposed) {
-      const entry = this.queueEntry(text, images, recordings, followUp, textEdit, spoken, files)
+      const entry = this.queueEntry(text, images, recordings, followUp, textEdit, spoken)
       if (!entry) return false
       if (steer && this.steerable(entry)) {
         this.clearSentSelection()
@@ -1130,11 +1114,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     // An agent that isn't installed or signed in can't take it yet: it waits, with the setup
     // step above it, and goes out once the agent is ready (refreshAgent).
     if (needsSetup(this.meta.agent)) {
-      if (!this.enqueue(text, images, recordings, followUp, textEdit, spoken, files)) return false
+      if (!this.enqueue(text, images, recordings, followUp, textEdit, spoken)) return false
       this.patchMeta({ queuePaused: true, queuePauseReason: 'setup' })
       return true
     }
-    return this.startTurn(text, null, images, null, recordings, followUp, textEdit, spoken, files)
+    return this.startTurn(text, null, images, null, recordings, followUp, textEdit, spoken)
   }
 
   /**
@@ -1165,13 +1149,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const steered = [...(sent.payload.steered ?? []), ...(failed ? steeredPrompts(failed) : [])]
     sent.payload = { ...sent.payload, steered }
     if (needsSetup(this.meta.agent)) {
-      const { images, files = [], recordings = [], followUp, textEdit, selection } = sent.payload
+      const { images, recordings = [], followUp, textEdit, selection } = sent.payload
       const item: QueuedMessage = {
         id: randomUUID(),
-        prompt: messagePrompt(sent.text, images, recordings, files) || sent.text,
+        prompt: messagePrompt(sent.text, images, recordings) || sent.text,
         context: withoutScreenshots(selection),
         attachments: images.map(({ name, thumbnail }) => ({ name, thumbnail })),
-        ...(files.length ? { files } : {}),
         recordings,
         ...(followUp ? { followUp } : {}),
         ...(textEdit ? { textEdit } : {}),
@@ -1262,7 +1245,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const item = this.meta.queue.find((queued) => queued.id === id)
     if (!item || this.steering.has(id)) return
     const payload = this.queued.get(id)
-    const prompt = messagePrompt(text, payload?.images ?? [], item.recordings, item.files)
+    const prompt = messagePrompt(text, payload?.images ?? [], item.recordings)
     if (!prompt || prompt === item.prompt) return
     this.patchMeta({
       queue: this.meta.queue.map((queued) => (queued.id === id ? { ...queued, prompt } : queued)),
@@ -1374,7 +1357,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
       websites: opensWebsites(agent.agentId),
       images: info.supportsImages,
       attachments: payload.images,
-      files: payload.files ?? [],
       followUp: earlier ? describeFollowUp(earlier, info.supportsImages) : [],
       textEdit: payload.textEdit ?? null,
       spoken: payload.spoken === true,
@@ -1424,7 +1406,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
       prompt: item.prompt,
       context: item.context,
       ...(item.attachments.length ? { attachments: item.attachments } : {}),
-      ...(item.files?.length ? { files: item.files } : {}),
       ...(item.followUp ? { followUp: item.followUp } : {}),
       ...(item.textEdit ? { textEdit: item.textEdit } : {}),
     })
@@ -1716,9 +1697,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     followUp: FollowUp | null = queued?.followUp ?? null,
     textEdit: TextEdit | null = queued?.textEdit ?? null,
     spoken: boolean = queued?.spoken === true,
-    files: PickedPath[] = queued?.files ?? [],
   ): boolean {
-    const prompt = messagePrompt(text, images, recordings, files)
+    const prompt = messagePrompt(text, images, recordings)
     if (!prompt || this.lock || this.disposed) return false
 
     // A session command (/compact, /rename…) goes to the agent alone: the picked element
@@ -1728,7 +1708,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const command = invoked ? (takesContext(invoked) ? 'with' : 'alone') : null
     if (command === 'alone') {
       images = []
-      files = []
       recordings = []
       followUp = null
       textEdit = null
@@ -1759,7 +1738,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
         ...(images.length
           ? { attachments: images.map(({ name, thumbnail }) => ({ name, thumbnail })) }
           : {}),
-        ...(files.length ? { files } : {}),
         recordings,
         ...(followUp ? { followUp } : {}),
         ...(textEdit ? { textEdit } : {}),
@@ -1783,7 +1761,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
       fix,
       payload: {
         images,
-        files,
         recordings,
         followUp,
         textEdit,
@@ -1820,9 +1797,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     followUp: FollowUp | null = null,
     textEdit: TextEdit | null = null,
     spoken = false,
-    files: PickedPath[] = [],
   ): boolean {
-    const entry = this.queueEntry(text, images, recordings, followUp, textEdit, spoken, files)
+    const entry = this.queueEntry(text, images, recordings, followUp, textEdit, spoken)
     if (entry) this.enqueueEntry(entry)
     return entry !== null
   }
@@ -1835,9 +1811,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     followUp: FollowUp | null = null,
     textEdit: TextEdit | null = null,
     spoken = false,
-    files: PickedPath[] = [],
   ): QueueEntry | null {
-    const prompt = messagePrompt(text, images, recordings, files)
+    const prompt = messagePrompt(text, images, recordings)
     if (!prompt) return null
     const selection = this.outgoingSelection
     const item: QueuedMessage = {
@@ -1845,14 +1820,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
       prompt,
       context: withoutScreenshots(selection),
       attachments: images.map(({ name, thumbnail }) => ({ name, thumbnail })),
-      ...(files.length ? { files } : {}),
       recordings,
       ...(followUp ? { followUp } : {}),
       ...(textEdit ? { textEdit } : {}),
     }
     const payload: QueuedPayload = {
       images,
-      files,
       recordings,
       followUp,
       textEdit,
@@ -1884,7 +1857,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private startQueued(next: QueuedMessage, rest: QueuedMessage[]) {
     const payload = this.queued.get(next.id) ?? {
       images: [],
-      files: next.files ?? [],
       followUp: next.followUp ?? null,
       textEdit: next.textEdit ?? null,
       selection: next.context,
@@ -2041,7 +2013,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
               websites: opensWebsites(agent.agentId),
               images: info.supportsImages,
               attachments: images,
-              files: record.turn.files ?? [],
               followUp: earlier ? describeFollowUp(earlier, info.supportsImages) : [],
               textEdit: record.turn.textEdit ?? null,
               spoken: record.spoken === true,
@@ -2079,11 +2050,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         return
       }
       const sending = record.command
-        ? placeCommand(
-            expandFileRefs(record.turn.prompt, record.turn.files ?? []),
-            blocks,
-            agent.agentId,
-          )
+        ? placeCommand(record.turn.prompt, blocks, agent.agentId)
         : blocks
       prompted = true
       const pending = agent.prompt(sending)

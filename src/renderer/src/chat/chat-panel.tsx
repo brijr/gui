@@ -48,7 +48,7 @@ import { useWindowTooltips } from '../lib/tooltips'
 import { IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
 import { WindowControls } from '../lib/window-controls'
 import { ArchivePopover } from './archive'
-import { Composer, useImageDrop } from './composer'
+import { Composer, ImageDropOverlay, useImageDrop } from './composer'
 import { Morph } from './morph'
 import { connectShape, currentShape, subscribeShape, useShaping } from './shape'
 import {
@@ -107,11 +107,7 @@ export function ChatPanel() {
   const float = useChat((s) => s.float)
   // Something to send keeps the floating panel open when the user presses in the page.
   const drafted = useChat(
-    (s) =>
-      draftHasWords(s.draft) ||
-      s.attachments.length > 0 ||
-      s.recordings.length > 0 ||
-      s.pathAttachments.length > 0,
+    (s) => draftHasWords(s.draft) || s.attachments.length > 0 || s.recordings.length > 0,
   )
   useEffect(() => {
     gui.chatDrafted(drafted)
@@ -234,11 +230,12 @@ function Sidebar({
         )}
         {...drop.handlers}
       >
+        {drop.dropping && <ImageDropOverlay />}
         {!meta.popped && !shaping && (
           <ResizeHandle edge={side === 'left' ? 'right' : 'left'} docked />
         )}
         <Header meta={meta} shaping={shaping} />
-        <Body meta={meta} turnIds={turnIds} running={running} dropping={drop.dropping} />
+        <Body meta={meta} turnIds={turnIds} running={running} />
       </div>
     </div>
   )
@@ -448,6 +445,7 @@ function FloatingPanel({
         )}
         {...drop.handlers}
       >
+        {drop.dropping && <ImageDropOverlay />}
         <div
           ref={upper}
           inert={float.collapsed}
@@ -458,21 +456,13 @@ function FloatingPanel({
             className={cn('absolute inset-x-0 flex h-full flex-col', top ? 'top-0' : 'bottom-0')}
           >
             <Header meta={meta} />
-            <div
-              className={cn(
-                'flex min-h-0 flex-1 flex-col transition-opacity duration-(--motion-fade)',
-                drop.dropping && 'opacity-45',
-              )}
-            >
-              <Transcript turnIds={turnIds} meta={meta} />
-            </div>
+            <Transcript turnIds={turnIds} meta={meta} />
           </div>
         </div>
         <Composer
           formRef={composer}
           meta={meta}
           running={running}
-          dropping={drop.dropping}
           maxHeight={float.panelHeight > 0 ? Math.round(float.panelHeight * 0.6) : undefined}
           onGrab={onDragStart}
           // With a conversation to show, or the chat New chat just archived to reopen.
@@ -498,28 +488,11 @@ function FloatingPanel({
 }
 
 /** Under the header: the transcript and the composer. */
-function Body({
-  meta,
-  turnIds,
-  running,
-  dropping,
-}: {
-  meta: ChatMeta
-  turnIds: string[]
-  running: boolean
-  dropping: boolean
-}) {
+function Body({ meta, turnIds, running }: { meta: ChatMeta; turnIds: string[]; running: boolean }) {
   return (
     <>
-      <div
-        className={cn(
-          'flex min-h-0 flex-1 flex-col transition-opacity duration-(--motion-fade)',
-          dropping && 'opacity-45',
-        )}
-      >
-        <Transcript turnIds={turnIds} meta={meta} />
-      </div>
-      <Composer meta={meta} running={running} dropping={dropping} />
+      <Transcript turnIds={turnIds} meta={meta} />
+      <Composer meta={meta} running={running} />
     </>
   )
 }

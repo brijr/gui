@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from 'react'
-import { MAX_IMAGES, MAX_PATH_ATTACHMENTS } from '../../../shared/bounded'
+import { withFileNames } from '../../../shared/file-links'
 import { matchesShortcut, shortcutText } from '../../../shared/shortcuts'
 import type { ChatMeta, Problem, VariationAction, VariationsShown } from '../../../shared/types'
 import { gui } from '../lib/api'
@@ -44,27 +44,19 @@ import {
 import { AgentSetup, shouldShowAgentSetup } from './agent-setup'
 import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
-import { caretOffset, draftText, inTextOrder, replaceRangeWithPiece, serializeDraft } from './draft'
-import { imageFiles, sentAsset } from './images'
-import { InsertMenuButton } from './insert-menu'
-import { useMentionMenu } from './mention-menu'
+import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
+import { sentAsset, transferredFiles } from './images'
 import { ModelButton } from './model-picker'
 import { NewChatQuestion } from './new-chat-question'
-import { AudioAttachmentCard, PathAttachmentChip } from './path-attachment'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
 import { QueuedMessages } from './queue'
 import { RecordingClip } from './recording-clip'
 import {
-  applyDraft,
   attachFiles,
-  attachPickedPaths,
   dismissProblems,
   draftHasWords,
   noteSend,
-  openCommandSlash,
-  openMentionAt,
   removeAttachments,
-  removePathAttachments,
   removeRecordings,
   replaceDraftText,
   setFollowUp,
@@ -97,21 +89,8 @@ export function useImageDrop(canvas: boolean) {
       if (!hasFiles(event)) return
       event.preventDefault()
       setDropping(false)
-      const directories = new Set<File>()
-      const files: File[] = []
-      const items = event.dataTransfer.items
-      if (items && items.length > 0) {
-        for (const item of items) {
-          if (item.kind !== 'file') continue
-          const file = item.getAsFile()
-          if (!file) continue
-          files.push(file)
-          if (item.webkitGetAsEntry?.()?.isDirectory) directories.add(file)
-        }
-      } else {
-        files.push(...event.dataTransfer.files)
-      }
-      void attachFiles(files, canvas, directories)
+      const { files, folders } = transferredFiles(event.dataTransfer)
+      void attachFiles(files, canvas, folders)
     },
   }
   return { dropping, handlers }
@@ -122,7 +101,7 @@ export function ImageDropOverlay() {
     <div
       aria-hidden="true"
       style={{ background: 'linear-gradient(var(--fill), var(--fill)), var(--raised)' }}
-      className="pointer-events-none absolute inset-0 z-sticky flex items-center justify-center gap-2 rounded-lg border border-dashed border-muted text-small font-medium text-muted motion-safe:animate-fade-in"
+      className="pointer-events-none absolute inset-2 z-chrome flex items-center gap-2 rounded-lg border border-dashed border-muted px-3 text-small font-medium text-muted"
     >
       <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
       Drop files to attach
@@ -133,8 +112,6 @@ export function ImageDropOverlay() {
 interface ComposerProps {
   meta: ChatMeta
   running: boolean
-  /** Files are currently dragged over the chat panel */
-  dropping?: boolean
   /** The form, for the floating panel to measure */
   formRef?: Ref<HTMLFormElement>
   /** Its tallest, in px, with the rest scrolling; otherwise three fifths of the panel */
@@ -154,7 +131,6 @@ interface ComposerProps {
 export function Composer({
   meta,
   running,
-  dropping = false,
   formRef,
   maxHeight,
   onShowConversation,
@@ -165,7 +141,6 @@ export function Composer({
   const text = draftText(draft.doc)
   const firstMessage = useChat((s) => s.turnIds.length === 0)
   const attachments = useChat((s) => s.attachments)
-  const pathAttachments = useChat((s) => s.pathAttachments)
   const recordings = useChat((s) => s.recordings)
   // A turn that's gone (a new session) or undone has nothing to follow up on.
   const followUp = useChat((s) => {
@@ -211,10 +186,7 @@ export function Composer({
   // A narrated clip goes out with what was said, once it's transcribed (a second or two).
   const transcribing = recordings.some((clip) => clip.narration?.status === 'transcribing')
   const canSend =
-    (draftHasWords(draft) ||
-      attachments.length > 0 ||
-      recordings.length > 0 ||
-      pathAttachments.length > 0) &&
+    (draftHasWords(draft) || attachments.length > 0 || recordings.length > 0) &&
     pending === 0 &&
     !transcribing
   /** Why Send is off, for its tooltip. */
@@ -224,8 +196,6 @@ export function Composer({
       : transcribing
         ? 'Wait for the narration to be transcribed'
         : 'Write a message first'
-
-  const attach = (files: Iterable<File>) => attachFiles(files, meta.canvas)
 
   // While the agent works, Enter queues the message or steers its reply, as Settings says,
   // and ⌘↩ does the other. Steering needs a reply that can take it (`canSteer`): without
@@ -247,16 +217,7 @@ export function Composer({
     // (main has the picks in it already: they follow their markers).
     const { text: message, order } = serializeDraft(draft.doc)
     const sent = inTextOrder(attachments, order.image)
-    const sentPaths = inTextOrder(pathAttachments, order.path)
     const clips = recordings.map((clip) => clip.id)
-    const pathIds = sentPaths.map((item) => item.id)
-    const files = sentPaths.map(({ path, name, kind, size, mimeType }) => ({
-      path,
-      name,
-      kind,
-      ...(size !== undefined ? { size } : {}),
-      ...(mimeType !== undefined ? { mimeType } : {}),
-    }))
     sending.current = true
     const images = await Promise.all(
       sent.map(async ({ name, mimeType, data, thumbnail, asset }) => {
@@ -273,19 +234,17 @@ export function Composer({
       order.pick,
       clips,
       about,
-      pathIds,
     )
     try {
       // Keep the draft unless main took it (started the turn or queued it). Only what went
       // out clears: an image attached while sending stays for the next message.
-      const accepted = await gui.send(message, images, clips, about, steer, files)
+      const accepted = await gui.send(message, images, clips, about, steer)
       settleSend(
         accepted,
         message,
         sent.map((image) => image.id),
         clips,
         about,
-        pathIds,
       )
       setNotice(accepted ? null : 'Gui couldn’t send that message. Try again.')
     } finally {
@@ -301,20 +260,8 @@ export function Composer({
     send: () => void submit(undefined, steers(false)),
   })
 
-  const mentions = useMentionMenu({
-    text,
-    caret: caretOffset(draft),
-    attachments,
-    pathAttachments,
-    picks: meta.selection,
-    onChoose: (at, kind, id) => {
-      applyDraft(replaceRangeWithPiece(useChat.getState().draft, at.start, at.end, kind, id))
-      input.current?.focus({ preventScroll: true })
-    },
-  })
-
   const onKeyDown = (event: KeyboardEvent) => {
-    if (mentions.onKeyDown(event) || commands.onKeyDown(event)) return true
+    if (commands.onKeyDown(event)) return true
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
       // ⌘↩ while a permission card waits is Allow: the menu, or the chat panel, takes it first.
@@ -334,12 +281,11 @@ export function Composer({
   }
 
   const onPaste = (event: ClipboardEvent) => {
-    const files = [...(event.clipboardData?.files ?? [])]
-    const attachable =
-      imageFiles(files).images.length > 0 || files.some((file) => gui.filePathOf(file) !== '')
-    if (!attachable) return false
-    void attach(files)
-    const names = new Set(files.map((file) => file.name))
+    const { files, folders } = transferredFiles(event.clipboardData)
+    if (files.length === 0) return false
+    void attachFiles(files, meta.canvas, folders)
+    // Copied files come with their names as text, or their paths.
+    const names = new Set(files.flatMap((file) => [file.name, gui.filePathOf(file)]))
     const lines = (event.clipboardData?.getData('text/plain') ?? '').split(/[\r\n]+/)
     if (!lines.every((line) => !line.trim() || names.has(line.trim()))) return false
     event.preventDefault()
@@ -382,7 +328,7 @@ export function Composer({
         {followUp && (
           <FollowUpCard
             number={followUp.index + 1}
-            prompt={followUp.prompt}
+            prompt={withFileNames(followUp.prompt)}
             onRemove={() => {
               setFollowUp(null)
               input.current?.focus({ preventScroll: true })
@@ -400,7 +346,6 @@ export function Composer({
           />
         )}
         {commands.element}
-        {mentions.element}
         {/* A soft fill that reads as a field without an outline; with the caret in it, a quiet
           hairline comes in. It takes a card's radius, as the cards stacked on it and the
           bubbles above it do. Popovers from the controls in it open off its edge
@@ -409,7 +354,6 @@ export function Composer({
           data-popover-anchor=""
           className="relative rounded-lg border-hairline border-transparent bg-fill transition-colors focus-within:border-line-strong"
         >
-          {dropping && <ImageDropOverlay />}
           {onShowConversation && (
             // Centered on the same line as Send below it, level with the first line of text.
             <IconButton
@@ -420,102 +364,58 @@ export function Composer({
               className={cn(HIT_AREA, 'absolute top-0.75 right-2 z-sticky')}
             />
           )}
-          {(attachments.length > 0 ||
-            pending > 0 ||
-            pathAttachments.length > 0 ||
-            recordings.length > 0) && (
-            <div className="flex flex-col gap-2 border-b border-line pb-2">
-              {(attachments.length > 0 || pending > 0 || pathAttachments.length > 0) && (
-                <div className={cn('flex flex-wrap items-center gap-1.5 px-2 pt-2', cornered)}>
-                  {(attachments.length > 0 || pending > 0) && (
-                    <ul
-                      aria-label="Attached images"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {attachments.map((image) => (
-                        <li key={image.id} className={PLACE}>
-                          <Thumbnail
-                            size="sm"
-                            src={image.thumbnail}
-                            alt={image.name}
-                            title={image.name}
-                            onRemove={() => {
-                              removeAttachments([image.id])
-                              input.current?.focus({ preventScroll: true })
-                            }}
-                            removeLabel={`Remove ${image.name}`}
-                          />
-                        </li>
-                      ))}
-                      {pending > 0 && (
-                        <li>
-                          <Thumbnail size="sm">
-                            <Spinner />
-                            <span className="sr-only">Preparing image</span>
-                          </Thumbnail>
-                        </li>
-                      )}
-                    </ul>
-                  )}
-                  {pathAttachments.length > 0 && (
-                    <ul
-                      aria-label="Attached files and folders"
-                      className="flex flex-wrap items-center gap-1.5"
-                    >
-                      {pathAttachments.map((item) => (
-                        <li key={item.id} className={cn(PLACE, 'max-w-full')}>
-                          {item.kind === 'audio' ? (
-                            <AudioAttachmentCard
-                              item={item}
-                              onRemove={() => {
-                                removePathAttachments([item.id])
-                                input.current?.focus({ preventScroll: true })
-                              }}
-                            />
-                          ) : (
-                            <PathAttachmentChip
-                              item={item}
-                              onRemove={() => {
-                                removePathAttachments([item.id])
-                                input.current?.focus({ preventScroll: true })
-                              }}
-                            />
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
+          {(attachments.length > 0 || pending > 0) && (
+            <ul
+              aria-label="Attached images"
+              className={cn('flex flex-wrap gap-2 px-2 pt-2', cornered)}
+            >
+              {attachments.map((image) => (
+                <li key={image.id} className={PLACE}>
+                  <Thumbnail
+                    src={image.thumbnail}
+                    alt={image.name}
+                    title={image.name}
+                    onRemove={() => {
+                      removeAttachments([image.id])
+                      input.current?.focus({ preventScroll: true })
+                    }}
+                    removeLabel={`Remove ${image.name}`}
+                  />
+                </li>
+              ))}
+              {pending > 0 && (
+                <li>
+                  <Thumbnail>
+                    <Spinner />
+                    <span className="sr-only">Preparing image</span>
+                  </Thumbnail>
+                </li>
               )}
-              {recordings.length > 0 && (
-                <fieldset
-                  aria-label="Attached recordings"
-                  // A slim scrollbar, so the clips sit 8px in on both sides as the images do;
-                  // clear of Show conversation as they are (cornered).
-                  className={cn(
-                    'flex max-h-36 flex-col gap-2 overflow-y-auto scrollbar-slim pl-2 scroll-stable-2',
-                    attachments.length === 0 &&
-                      pending === 0 &&
-                      pathAttachments.length === 0 &&
-                      'pt-2',
-                    onShowConversation && 'scroll-stable-8',
-                  )}
-                >
-                  {recordings.map((clip) => (
-                    <RecordingClip
-                      key={clip.id}
-                      clip={clip}
-                      compact
-                      onPreviewClose={() => input.current?.focus({ preventScroll: true })}
-                      onRemove={() => {
-                        removeRecordings([clip.id], true)
-                        input.current?.focus({ preventScroll: true })
-                      }}
-                    />
-                  ))}
-                </fieldset>
+            </ul>
+          )}
+          {recordings.length > 0 && (
+            <fieldset
+              aria-label="Attached recordings"
+              // A slim scrollbar, so the clips sit 8px in on both sides as the images do;
+              // clear of Show conversation as they are (cornered).
+              className={cn(
+                'flex max-h-36 flex-col gap-2 overflow-y-auto scrollbar-slim pt-2 pl-2 scroll-stable-2',
+                onShowConversation && 'scroll-stable-8',
               )}
-            </div>
+            >
+              {recordings.map((clip) => (
+                <RecordingClip
+                  key={clip.id}
+                  clip={clip}
+                  compact
+                  onPreviewClose={() => input.current?.focus({ preventScroll: true })}
+                  onRemove={() => {
+                    removeRecordings([clip.id], true)
+                    input.current?.focus({ preventScroll: true })
+                  }}
+                />
+              ))}
+            </fieldset>
           )}
           <PromptEditor
             ref={input}
@@ -527,19 +427,14 @@ export function Composer({
               // ⌘L hides the chat from here (main checks for it).
               'data-composer': '',
               'aria-label': `Message ${meta.agentName}`,
-              ...(Object.keys(mentions.inputAttributes).length > 0
-                ? mentions.inputAttributes
-                : commands.inputAttributes),
+              ...commands.inputAttributes,
             }}
             placeholder={
               running
                 ? steering
                   ? 'Steer the agent…'
                   : 'Queue a message…'
-                : meta.selection.length > 0 ||
-                    attachments.length > 0 ||
-                    recordings.length > 0 ||
-                    pathAttachments.length > 0
+                : meta.selection.length > 0 || attachments.length > 0 || recordings.length > 0
                   ? 'Describe the change…'
                   : `Ask ${meta.agentName}…`
             }
@@ -547,7 +442,7 @@ export function Composer({
               'block max-h-40 min-h-8.5 w-full overflow-y-auto bg-transparent pt-1.5 pb-1 pl-2.5 scroll-stable-2.5 text-fg',
               // Clear of Show conversation only where it sits: on the first line.
               onShowConversation &&
-                attachments.length + pending + recordings.length + pathAttachments.length === 0 &&
+                attachments.length + pending + recordings.length === 0 &&
                 'scroll-stable-10',
             )}
           />
@@ -568,18 +463,11 @@ export function Composer({
           )}
           {/* A container: in a narrow panel, Auto and the model button get more compact. */}
           <div className="@container flex items-center gap-1 px-2 pb-2">
-            <InsertMenuButton
-              filesFull={
-                attachments.length + pending >= MAX_IMAGES &&
-                pathAttachments.length >= MAX_PATH_ATTACHMENTS
-              }
-              foldersFull={pathAttachments.length >= MAX_PATH_ATTACHMENTS}
-              onAttachFiles={() => picker.current?.click()}
-              onAttachFolders={() => {
-                void gui.pickComposerFolders().then(attachPickedPaths)
-              }}
-              onOpenCommands={() => openCommandSlash()}
-              onOpenMentions={() => openMentionAt()}
+            <IconButton
+              className={HIT_AREA}
+              label="Attach files"
+              icon={Paperclip}
+              onClick={() => picker.current?.click()}
             />
             <input
               ref={picker}
@@ -590,7 +478,7 @@ export function Composer({
                 const files = [...(event.target.files ?? [])]
                 // Cleared so choosing the same file again still fires a change.
                 event.target.value = ''
-                void attach(files)
+                void attachFiles(files, meta.canvas)
               }}
             />
             <AutoToggle meta={meta} />

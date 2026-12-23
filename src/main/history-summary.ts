@@ -1,12 +1,14 @@
 import type { Stats } from 'node:fs'
+import { withFileNames } from '../shared/file-links'
 import { type ChatSummary, isAgentId } from '../shared/types'
 import type { SavedChat } from './history'
 
 export const CHAT_ID = /^[a-f0-9-]{36}$/
 const MAX_TITLE = 120
 export const MAX_PROMPT = 200
-/** Normal input is trimmed; legacy whitespace must not turn a preview into an unbounded scan. */
-const MAX_PROMPT_SCAN = 4096
+/** Normal input is trimmed; legacy whitespace must not turn a preview into an unbounded scan.
+ * Room for the paths of the files a message links, which show as their names. */
+const MAX_PROMPT_SCAN = 16 * 1024
 
 export interface LastMessage {
   prompt: string
@@ -65,7 +67,7 @@ function shortPrompt(value: unknown): string {
   if (typeof value !== 'string') return ''
   let text = ''
   let space = false
-  for (const character of value.slice(0, MAX_PROMPT_SCAN)) {
+  for (const character of withFileNames(value.slice(0, MAX_PROMPT_SCAN))) {
     if (/\s/.test(character)) space = text.length > 0
     else {
       const next = (space ? ' ' : '') + character

@@ -90,7 +90,6 @@ import {
   type PanelEdge,
   type PhonePicks,
   type Picked,
-  type PickedPath,
   type Point,
   type PreviewState,
   type ProjectInfo,
@@ -5265,7 +5264,6 @@ export class ProjectTab implements ChatPanelOwner {
     ids: string[] = [],
     followUp: string | null = null,
     steer = false,
-    files: PickedPath[] = [],
   ) {
     const recordings = this.recordings
     const chat = this.resources.chat
@@ -5282,7 +5280,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (
         this.resources.chat === chat &&
         this.resources.stillCurrent(generation) &&
-        chat.send(text, images, clips, followUp, steer, files)
+        chat.send(text, images, clips, followUp, steer)
       ) {
         recordings.retain(ids)
         // A message from outside the chat (the board's starters): the chat shows it going.

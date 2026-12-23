@@ -26,7 +26,7 @@ export interface DraftImage extends ImageAttachment {
 /** A file that can't be attached; the message is shown in the composer as is. */
 export class ImageError extends Error {}
 
-const isImageFile = (file: File) => file.type.startsWith('image/')
+export const isImageFile = (file: File) => file.type.startsWith('image/')
 
 export function shortName(name: string) {
   return name.length <= 32 ? name : `${name.slice(0, 18)}…${name.slice(-12)}`
@@ -38,15 +38,17 @@ export function fileSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-/** Image files dropped or pasted along with other content; the rest is reported, not attached. */
-export function imageFiles(files: Iterable<File>) {
-  const images: File[] = []
-  let rejected: string | null = null
-  for (const file of files) {
-    if (isImageFile(file)) images.push(file)
-    else rejected ??= `${file.name || 'That file'} isn’t an image.`
+/** The files in a drop or a paste, and which of them are folders. */
+export function transferredFiles(data: DataTransfer | null) {
+  const files: File[] = []
+  const folders = new Set<File>()
+  for (const item of data?.items ?? []) {
+    const file = item.kind === 'file' ? item.getAsFile() : null
+    if (!file) continue
+    files.push(file)
+    if (item.webkitGetAsEntry()?.isDirectory) folders.add(file)
   }
-  return { images, rejected }
+  return { files, folders }
 }
 
 /**
