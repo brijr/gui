@@ -720,15 +720,14 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     )
   }
 
-  /** The section goes; its frames stay where they are. The user's can be undone. */
-  removeSection(id: string, user = true) {
+  /** Remove the groupings in one undo step, leaving their frames in place. */
+  removeSection(id: string | string[], user = true) {
+    const removed = new Set(typeof id === 'string' ? [id] : id)
     return this.mutations.run(async () => {
-      if (!this.section(id)) return
+      const sections = this.manifest.sections.filter((section) => !removed.has(section.id))
+      if (sections.length === this.manifest.sections.length) return
       this.beginEdit(user)
-      this.setFrames(
-        this.manifest.frames,
-        this.manifest.sections.filter((section) => section.id !== id),
-      )
+      this.setFrames(this.manifest.frames, sections)
     })
   }
 

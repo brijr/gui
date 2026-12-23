@@ -126,7 +126,7 @@ export function registerBoardIpc(
   })
   onBoard(
     Send.boardDeleteSection,
-    (tab, id) => string(id) && void tab.boardSession?.removeSection(id),
+    (tab, value) => ids(value) && void tab.boardSession?.removeSection(value),
   )
   onBoard(Send.showSectionMenu, (tab, id, at) => string(id) && tab.showSectionMenu(id, place(at)))
   onBoard(Send.boardRenameFrame, (tab, id, name) => {

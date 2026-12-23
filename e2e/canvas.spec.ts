@@ -897,6 +897,55 @@ function stubClipboard({ clipboard }: typeof import('electron')) {
     )
 }
 
+test('Shift-click selects sections by name and drags them together', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', open: 'recent', reducedMotion: 'reduce' })
+  const { chrome } = session
+  await openCanvas(session)
+  await chrome.evaluate(() => {
+    window.gui.boardAddFrame('desktop', null)
+    window.gui.boardAddFrame('desktop', null)
+  })
+  const frames = await waitFor(async () => {
+    const { frames } = await board(session)
+    return frames.length === 2 ? frames : null
+  }, 'two frames')
+  for (const frame of frames) {
+    await chrome.evaluate((id) => window.gui.boardAddSection([id]), frame.id)
+    await waitFor(
+      async () => (await board(session)).sections.some((s) => s.frames.includes(frame.id)),
+      'section added',
+    )
+  }
+  await chrome.locator('[role="application"]').focus()
+  await zoomToFit(session)
+  const names = chrome.locator('[data-section]')
+  await names.first().click()
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(2)
+  const box = await names.first().boundingBox()
+  if (!box) throw new Error('Missing section name')
+  await chrome.mouse.move(box.x + 8, box.y + 8)
+  await chrome.mouse.down()
+  await chrome.mouse.move(box.x + 48, box.y + 48, { steps: 5 })
+  await chrome.mouse.up()
+  const moved = await waitFor(async () => {
+    const state = await board(session)
+    return state.frames.every((f, i) => f.x !== frames[i].x) ? state : null
+  }, 'both sections moved')
+  expect(moved.frames[1].x - moved.frames[0].x).toBe(frames[1].x - frames[0].x)
+  expect(moved.sections).toHaveLength(2)
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(1)
+  await expect.poll(async () => (await board(session)).selection).toEqual(moved.sections[0].frames)
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(2)
+  await chrome.keyboard.press('Backspace')
+  await expect(names).toHaveCount(0)
+  expect((await board(session)).frames).toEqual(moved.frames)
+  await undo(session)
+  await expect.poll(async () => (await board(session)).sections).toEqual(moved.sections)
+})
+
 test('frames in a section keep their names zoomed out, under the section name', async ({
   launch,
 }) => {

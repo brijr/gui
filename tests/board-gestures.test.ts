@@ -35,6 +35,7 @@ const board = (selection: string[] = [], drawn = frames): GestureBoard => ({
   frames,
   drawn,
   sections: [{ id: 's', name: 'Hero', frames: ['b', 'c'] }],
+  pickedSections: [],
   selection,
 })
 /** 1:1, so board-view pixels are board pixels. */
@@ -75,6 +76,30 @@ describe('a press on the board', () => {
       hit: null,
       section: 's',
     })
+  })
+
+  test('Shift-click mixes frames and named sections in either order', () => {
+    const shift = { shiftKey: true }
+    const frameFirst = pressGesture(press({ section: 's' }, shift), board(['a']), camera)
+    const named = { ...board(['b', 'c']), pickedSections: ['s'] }
+    const sectionFirst = pressGesture(press({ frame: 'a' }, shift), named, camera)
+    for (const { select } of [frameFirst, sectionFirst]) {
+      expect(select?.section).toEqual(['s'])
+      expect(select?.ids.slice().sort()).toEqual(['a', 'b', 'c'])
+    }
+  })
+
+  test('Shift-click removes just the middle of three named sections without renaming', () => {
+    const all = {
+      ...board(['a', 'b', 'c']),
+      sections: frames.map(({ id }) => ({ id, name: id, frames: [id] })),
+      pickedSections: ['a', 'b', 'c'],
+    }
+    const { gesture } = pressGesture(press({ section: 'b' }, { shiftKey: true }), all, camera)
+    if (!gesture) throw new Error('Expected a section press')
+    const end = endGesture(gesture, all, {}, camera, view, { id: 'section:b', at: 4900 }, 5000)
+    expect(end.select).toEqual({ ids: ['a', 'c'], section: ['a', 'c'] })
+    expect(end.renameSection).toBeUndefined()
   })
 
   test('the handle resizes the frame as drawn, and a handle with no frame starts nothing', () => {

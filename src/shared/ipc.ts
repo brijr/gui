@@ -540,7 +540,7 @@ export interface GuiApi {
   boardAddSection(ids: string[]): void
   boardRenameSection(id: string, name: string): void
   /** The section goes; its frames stay */
-  boardDeleteSection(id: string): void
+  boardDeleteSection(ids: string[]): void
   /** A section's context menu on the board, at `at` in the window, or at the pointer */
   showSectionMenu(id: string, at?: Point): void
   boardRenameFrame(id: string, name: string): void

@@ -34,7 +34,7 @@ const board = (selection: string[] = [], picked = false): KeyBoard => ({
   drawn: frames,
   sections: [section],
   selection,
-  picked: picked ? section : undefined,
+  picked: picked ? [section] : [],
 })
 const key = (name: string, extra: Partial<BoardKey> = {}): BoardKey => ({
   key: name,
@@ -51,8 +51,12 @@ describe('keys on the board', () => {
   test('Delete removes the selected frames, or the picked section alone', () => {
     expect(boardKey(key('Backspace'), board(['a']))).toEqual({ type: 'delete', ids: ['a'] })
     expect(boardKey(key('Delete'), board(['b', 'c'], true))).toEqual({
-      type: 'deleteSection',
-      id: 's',
+      type: 'deleteSections',
+      ids: ['s'],
+    })
+    expect(boardKey(key('Delete'), board(['a', 'b', 'c'], true))).toEqual({
+      type: 'deleteSections',
+      ids: ['s'],
     })
     expect(boardKey(key('Delete'), board())).toBeNull()
     // ⌘⌫ is the menu's.
