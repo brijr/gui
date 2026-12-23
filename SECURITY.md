@@ -4,4 +4,4 @@ Please report security issues privately, through [GitHub's private vulnerability
 
 Include what you found, how to reproduce it, and what it affects (the app, the website at `www/`, or the account service at `accounts/`). You'll get a reply within a few days.
 
-The README's **Security model** section describes what Gui trusts and what it doesn't.
+[docs/security.md](docs/security.md) describes what Gui trusts and what it doesn't.

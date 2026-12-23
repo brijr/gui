@@ -1,0 +1,70 @@
+# Security model
+
+How Gui isolates your app preview, handles permissions, and protects your files and agents. To report a security issue privately, see [SECURITY.md](../SECURITY.md).
+
+## Preview isolation
+
+The preview runs your app along with any third-party scripts it loads, so Gui treats it as semi-trusted.
+
+- The preview never receives the preload used by Gui's own UI (`src/preload/index.ts`).
+- Gui's own IPC messages are accepted only from the window or tab page that sent them, never from a preview view.
+- The preview session denies browser permission requests (camera, clipboard reads, devices, external protocols) by default.
+- Element picking works only on local origins.
+
+## In-place text edits and rulers
+
+The preview uses a small preload of its own (`src/preload/preview.ts`) for editing text in place and keeping rulers synced with page scroll. It runs in an isolated world and exposes nothing to the page: no `contextBridge` API and no globals, so page scripts cannot call it or read what it sends.
+
+It sends only four messages to the main process:
+
+1. The text of an element double-clicked in design mode, when it holds only text. Main sends the coordinates first; a page's own double-clicks never start an edit.
+2. How that edit ended (the new text, or nothing).
+3. How far the page is scrolled, so ruler guides stay aligned with content.
+4. `⇧R` pressed outside any text input, to show or hide rulers (only on real `isTrusted` key presses, not script-dispatched events).
+
+Main accepts these messages only from the top frame of a view owned by a tab as its preview, and validates every argument (finite numbers, and text up to 4,000 characters).
+
+An edit starts only from main after a double-click in design mode's overlay (Gui's own view over the page, which page scripts cannot reach). It runs only in an open project or canvas frame on a local address, at the point main asked about, one edit at a time, and its end message must carry the ID main issued.
+
+Main locates the element itself through the Chrome DevTools Protocol. Everything else (old text, new text, and which file rendered the element from React debug data or Astro source attributes) comes from the page, so main trusts none of it:
+
+- Every direct rewrite is its own turn in chat, checkpointed before and after like an agent's turn, so **Undo** restores the file.
+- Gui rewrites a file directly only when swapping plain text for plain text: the file must be JSX, Astro, or HTML; the old text must be all that single element holds between its opening and closing tags (never inside `<script>` or `<style>`); and neither text may contain characters that are not literal in markup (`<`, `>`, braces, backslashes, character references, percent escapes, a comment's end, control characters, or a quote that could close a surrounding string or attribute).
+- String literals, attribute values, matching code, and other files in the project are left untouched.
+- Any edit that does not meet those rules goes to the agent with Gui's fixed message (`"Change this text."`). The old and new text travel in a fenced `<text_edit_…>` block, one line each, marked as untrusted like selected-element context, and stay separate from any queued message text even if you edit it.
+
+## Terminals
+
+Terminals run your own login shell at the project root and start only when you open one. Nothing defined by the project runs on its own, though your shell's startup files run as they do in Terminal (so hooks like `direnv` react to the folder as usual). Only the window's own UI can send keystrokes to a terminal.
+
+## Agent preview tools and websites
+
+Agents access Gui's preview tools over a loopback MCP server that requires a token generated for each project opening and rejects unrecognized `Host` headers.
+
+- Page tools act on your app at its local address, or on a public website the agent opens (`preview_open_website`, or `canvas_screenshot_url` in a canvas), which asks first in **Ask** mode.
+- Agents whose own settings control what they ask (Amp, fx, Kiro, OpenCode, and Pi) are not offered `preview_open_website`, because Gui cannot force them to ask first.
+- Public websites load in a view with no preload, inside a separate signed-out in-memory session that is wiped when closed. Only public addresses are allowed, with no permissions, downloads, or form posts.
+- Everything returned from a page or dev server (element data, console output, logs) is fenced and marked as untrusted, the same as selected-element context.
+- Claude's preview tools are pre-allowed by exact name, except the two website-opening tools (which carry a Claude `ask` rule so **Ask** mode leaves them to you). Nothing is auto-approved by matching a tool's title.
+- Chat history is stored owner-only (`0600`), without URL query strings.
+
+## Outside agents (MCP and Tailscale)
+
+External agent access (**Settings → Connect → Other agents**) is off by default. When turned on, Gui runs a separate loopback MCP server on `127.0.0.1:29417` behind a rotatable owner-only (`0600`) bearer token and rejects unrecognized `Host` headers.
+
+- Turning on **Allow over Tailscale** proxies that loopback server over HTTPS to your tailnet through Tailscale Serve, with optional same-account trust. Running `gui mcp` prints setup URLs and commands without printing tokens.
+- The external server exposes an explicit allow-list of preview, remote-tab, canvas, and selection tools. It omits shell-command, dev-server-control, website-opening, and chat tools.
+- Opening a folder Gui has not opened before asks you in Gui first.
+
+## iPhone simulator and Expo Go (macOS)
+
+The iPhone simulator's screen and touch helper runs in an isolated utility process that communicates over a parent port rather than opening a network port.
+
+Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts, with no user or project data sent, and are verified for size, archive entries, and bundle ID before unpacking.
+
+## Permissions: Auto and Ask
+
+Each project keeps its own permission setting, switched with the Auto/Ask button in the chat or `⇧⌘A`. Commands are not sandboxed in either mode.
+
+- **Auto** (default) answers every permission request from the agent with a one-time approval, never "always allow", so Gui makes no lasting grants in the agent's own settings. This covers commands, network fetches, file reads and edits anywhere, sensitive files, opening websites, and anything the agent flags. It still leaves to you the agent's own questions, Claude Code's plan approvals (`switch_mode`), requests with no one-time approval option, and Gui's own prompts before changing how your app starts (`set_start_command`) or running changed start scripts.
+- **Ask** approves edits to ordinary source files inside the project and asks you in chat about everything else: commands, files outside the project, sensitive files (build, tool, and deploy configs, dotfiles, dependency manifests and lockfiles, scripts, Dockerfiles, and git hooks), opening websites, and anything the agent flags.

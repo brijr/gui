@@ -1,137 +1,388 @@
 # Using Gui
 
-How Gui works from the user's side: opening projects, design mode, the chat, viewports, the terminal and canvases. The [README](../README.md) has the short version.
+How to use Gui day to day: setting up an agent, opening projects, editing in design mode, previewing devices, designing on canvases, and connecting external agents. For installation and source builds, see the [README](../README.md).
+
+## Contents
+
+- [Getting started](#getting-started)
+- [Agents](#agents)
+- [Opening projects](#opening-projects)
+- [Design mode](#design-mode)
+- [The chat](#the-chat)
+- [Screen sizes, zoom, and iPhone](#screen-sizes-zoom-and-iphone)
+- [Rulers and guides](#rulers-and-guides)
+- [Screenshots and recordings](#screenshots-and-recordings)
+- [Dev server, logs, and terminal](#dev-server-logs-and-terminal)
+- [Canvases](#canvases)
+- [Connecting other agents](#connecting-other-agents)
+- [GitHub cloning](#github-cloning)
+- [Data and Linux sign-in](#data-and-linux-sign-in)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+
+## Getting started
+
+1. Open Gui and connect a coding agent on the start screen. Claude Code and Codex can be installed and signed in right inside Gui.
+2. Click **Open project…** (⌘O) and choose a project folder, or click **New canvas** (⌥⌘N) to design without a project.
+3. Press ⌘D to enter design mode, click an element or drag around an area, and say what should change.
+
+The preview updates as your agent edits your code. Click **Undo** on any message to revert its changes.
 
 ## Agents
 
-The start screen shows the agent in use with its one next step (its **Change** opens **Settings → Agents**, which lists them all): **Install** downloads Claude Code or Codex (other agents: opens their install page), and **Sign in** runs its login in Terminal (Claude Code and Codex sign in from Gui directly); Gui re-checks when you come back. OpenCode needs version 2.2.6 or newer (v2): an older `opencode` on your PATH reads as too old, and the message tells you how to update it (`opencode upgrade --major`). Every installed agent is on by default; switch off the ones you don't use in **Settings → Agents** (⌘,). Any other [ACP](https://agentclientprotocol.com) agent can be added there too. Custom agents live in `agents.json` in Gui's app data folder, in the shape of Zed's `agent_servers` (a pasted `{ "agent_servers": { … } }` block works too); `command` is a name on your PATH or an absolute or `~/` path:
+Gui speaks the [Agent Client Protocol](https://agentclientprotocol.com) and runs the agent on your computer using your own login and plan.
+
+On the start screen, Gui shows your current agent and its next step:
+
+- **Install** downloads Claude Code or Codex for Gui, or opens the install page for other agents.
+- **Sign in** signs you in directly for Claude Code and Codex, or runs the login command in a terminal for other agents.
+- **Change** opens **Settings → Agents** (⌘,), where you can switch off agents you do not use or add custom ones.
+
+### Supported agents
+
+| Agent | How Gui runs it | Sign in |
+| --- | --- | --- |
+| Claude Code | Bundled adapter. Uses your `claude` (2.1.296+), or installs the version it needs | From Gui |
+| Codex | Bundled adapter. Uses your `codex` (0.164.0+), or installs the version it needs | From Gui |
+| Grok Build | `grok agent stdio` | `grok login` |
+| Kiro | `kiro-cli acp` | `kiro-cli login` |
+| OpenCode | `opencode acp` (OpenCode 2.2.6+, v2; update v1 with `opencode upgrade --major`) | `opencode auth login` |
+| Pi | Your `pi` 0.81+, through the bundled [`pi-acp`](https://github.com/svkozak/pi-acp) adapter | `pi`, then `/login` |
+| Muse Code | `muse acp --trust-workspace` (Muse 1.4.23+) | `muse login` |
+| Amp | Your `amp`, through the bundled [`amp-acp`](https://github.com/tao12345666333/amp-acp) adapter | `amp login` |
+| Devin | `devin acp` | `devin auth login` |
+| Cursor | `cursor-agent acp`, or `agent acp` when that command belongs to Cursor | `cursor-agent login` |
+| fx | `fx acp` | `fx login` |
+| jcode | `jcode acp` | `jcode` (runs first-time setup) |
+| Antigravity CLI | `agy acp --process-per-session` (agy 1.5.0+) | `agy acp --login` |
+
+### Custom agents
+
+Add any other agent that uses the Agent Client Protocol in **Settings → Agents**, or edit `agents.json` in Gui's app data folder. The format matches Zed's `agent_servers` (pasting a full `{ "agent_servers": { … } }` block works too). `command` can be a name on your PATH or an absolute or `~/` path:
 
 ```json
 { "My Agent": { "command": "my-agent", "args": ["--acp"], "env": {} } }
 ```
 
-## Projects
+## Opening projects
 
-Open a project folder (⌘O). Gui detects the package manager and `dev` script. Nothing runs until you agree: a project you haven't started before shows a card instead (**What runs** shows the exact scripts), and its **Start dev server** (or **Install and start**) button is your OK, to run the project and to let your agent work in it. The card comes back whenever a script changes, also when your agent changed it; a restart your agent asks for shows a sheet that you answer yourself. Then Gui starts it and loads the URL it prints. If its server restarts just as the page loads, the preview waits and loads the page once your app answers; after about five seconds it says your app couldn't load, and goes on waiting. For a fresh clone, Gui installs missing dependencies (on the same card), asks which app to preview in a monorepo, and offers to create `.env.local` from `.env.example`. Opening an app's folder inside a monorepo (say `shape/website`) opens the monorepo with that app chosen. Each project opens in a tab of the window (⌘T for a new one, ⌘1 to ⌘8 to show one by its place and ⌘9 the last, as in a browser; ⌘N still opens a new window), with its own preview, chat, dev server and agent; tabs in the background keep running, and the tab strip shows when one's agent is working, waiting for your answer, or has failed. When an agent starts waiting for your answer and you're not looking at its chat, Gui also shows a system notification that brings you to the card when clicked (**Settings → Agents → Notify me when an agent is waiting for me**, on by default). A project that's already open shows its tab when you open it from the `gui` command, the Dock or File → Open Recent. ⌘O and the start screen's recent projects open it again in another tab, so a monorepo can run two of its apps side by side. To open a project on launch: `GUI_OPEN=/path/to/project bun run dev`.
+Press ⌘O or click **Open project…** to choose a folder. Gui detects your package manager and `dev` script automatically.
 
-From a terminal, `gui` opens the current folder in the installed Gui and starts its dev server (`gui path/to/app` opens another folder). A folder that's already open shows its tab. `bun run install-app` installs the command at `/usr/local/bin/gui`, or choose **Gui → 'gui' Command → Install 'gui' Command…** when that folder needs an administrator password. It says first that it also adds the open-in-gui skill for your agents (in `~/.agents/skills` and `~/.claude/skills`); **Remove Agent Skill…** beside it takes the skill out.
+Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the exact scripts. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever a start script changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
 
-## Design mode and the chat
+- For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`.
+- In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
+- Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
+- If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
+- Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
 
-Design mode (⌘D, or the pointer button in the toolbar) outlines whatever is under the pointer, naming what it is (h1, button) and then, quieter, its component and size. While it's on, its button reads "Design" beside the pointer, as Rulers and Voice mode name themselves while they're on; on a narrow window the toolbar keeps them as icons first. Click an element to pick it, or drag out an area to pick a screenshot of it; design mode stays on, so keep clicking to pick more (click a picked one again to drop it), and Esc when you're done. Each pick is a marker in your message where the caret was, numbered like its badge on the page ("1 Heading"), and the keyboard goes straight to the message box after it, so you can write a note about each one in one message: "1 Heading make this shorter 2 Button make it blue". The numbers follow the order of the markers in your text, on the page too. Backspace deletes a marker and drops its pick (⌘Z brings both back), cutting and pasting one moves it, and Esc in the message box clears every pick and its marker. Point at a marker to see its element in the page; its tooltip says what it is and where it comes from. The wheel scrolls the page while you pick. The agent gets your message with each marker as a label ([Selection 1]), and below it the picks under the same labels, in that order, each with its screenshot; an area also names the element around it and its source. Sent and queued messages show the markers as they were. In design mode, double-click text to edit it in place (a double-click outside design mode is your app's, and selects a word): Return or clicking away keeps it, Esc puts it back, as the hint beside it says. Gui writes the change into your source when the text is there plainly, and the chat shows it in one line (“Ship faster” → “Ship today” · App.tsx) with **Undo**; otherwise it asks the agent to make it. In the chat, the agent's name in the header switches agents (or starts a new chat). Each turn folds the agent's steps into one line ("6 steps · 12s") and, when it changed files, ends with the result: the picked element before and after, the files changed, and **Undo** (**Undo to here** on an older message, which asks first because it undoes the later ones too; ⌘Z undoes the last change only while the chat is showing). Undo is the one way back: an undone message dims and reads **Undone**, with **Redo** until the next message. Paste reference images, or drop them anywhere on the chat ("make it look like this"): each one sits in your message by name where the caret was, and the agent sees them with those names. Any other file or folder goes in the same way, by name, and the agent gets its path; Backspace removes it. Backspace takes an image out of the text but keeps it attached; its **×** in the row above the message removes it. Messages sent while the agent works wait in a queue above the composer and run in order (Stop pauses it; you can remove one or send the next now). Claude Code and Codex can also take a message mid-reply: ⌘↩ adds it to the reply under way, where the agent reads it at its next step, and **Send now** on a queued one does the same. **Settings → Agents → Sending while the agent works** makes **Steer** what ↩ does (then ⌘↩ queues); **Queue** is the default. **Settings → Agents → Keep awake** keeps the Mac from going to sleep on its own: **While agents work** while an agent runs a reply, except while a permission card waits for you, and **Always** the whole time Gui is open. **Off** is the default. The screen still turns off, and closing the lid still sleeps the Mac. While a permission card waits, ⌘↩ is Allow. The model button opens a searchable list of the agent's models, with its effort levels when it has them. **Auto** (on by default, per project) answers every permission request for you, so the agent edits files, runs commands and reads anywhere without asking; it still asks you its own questions, and Claude Code asks you to approve its plan. Switch a project to **Ask** with the Auto/Ask button in the composer (amber with a dot while Auto is on) or ⇧⌘A. Amp, fx, Kiro, OpenCode and Pi have no mode Gui can switch to ask first, so their own settings decide what they ask about, and the composer says "Amp's own setting" (or the agent's name) in the button's place; what they do ask, Auto answers. A permission card waiting for you is answered with ⌘↩ (Allow) or ⌘⌫ (Don't allow), never with an "always". In Ask, once you've answered two in one reply, the next card offers **Turn on Auto**; switching Auto on, there or with the Auto/Ask button, also answers the cards already waiting, except the agent's own questions and Claude Code's plan. Desktop fills the canvas; Laptop (1440 × 900), Tablet (820 × 1180) and Mobile (390 × 844) show your app in a device frame at exactly that size, so you see what fits above the fold on each. For any other size, choose **Custom Size…** in the viewport menu: give it a name if you like, and its width and height (100 to 4000 CSS px each). **Add size** shows the preview at it in a frame like a device's, and every window's viewport menu lists it by its name from then on, as does a canvas's **Frame** menu, where **Custom Size…** makes a new frame at the size instead; delete it in **Settings → General → Preview sizes**. On a smaller window the frame is drawn smaller (the label above it says how much) while the page still lays out at the device's size; the agent is told which viewport you're looking at. ⌘+ and ⌘− zoom: a device frame between 25% and the largest that fits (⌘0 fits it again), Desktop like a browser's page zoom (⌘0 is 100%, and the address bar shows the level otherwise); the page keeps its CSS size, and picking and the agent's screenshots work at any zoom. Focus mode (⌘\) hides everything but the preview until ⌘\ or Esc brings it all back. The camera button in the toolbar copies or saves a full-resolution screenshot of the preview (the visible area or the full page), or attaches it to the chat. The Record button beside it records only the preview: choose **Record** for up to 60 seconds, keeping frames for the agent at up to 30 fps, or **Record with Voice** to talk and point while you record (⌥⌘R starts whichever you chose last). With your voice, the mic's level shows beside the timer, and Gui asks macOS for the microphone, records your voice into the clip, and transcribes it on this Mac (macOS 26 or later); a narrated clip runs up to 3 minutes and keeps frames at up to 10 fps. Stop attaches a playable clip to your next message; with a narrated one, Send waits until it's transcribed. The agent receives timestamped overview frames and a timeline of what happened in the page, and for a narrated clip what you said, with where the pointer was as you said it. When it supports Gui’s tools, it can inspect exact captured frames or short animation ranges; agents without image support cannot see the clip, and work from the timeline and what you said. Recordings stay locally with chat history. The agent can also play an animation in your app itself and watch it: it gets a strip of timed frames and a list of the animations that ran, slowed down or with reduced motion if it asks. The dot at the start of the address bar is the dev server's status: click it to restart or stop the server, show its logs, or open the app in your browser. Once the server stops (Stop, a crash, or something outside Gui), its last page stays dimmed behind a card that says so and starts it again, so it never passes for live. The logs live in the drawer under the preview (⌘J), next to terminals: your own login shell at the project root, as in Terminal. The first ⌘J opens a terminal; after that ⌘J shows whichever tab you left the drawer on. Drag the drawer's top edge to make it taller or shorter (with the keyboard on that edge, ↑ and ↓ do the same; double-click it for the usual height); Gui remembers the height. **+** adds another terminal, its **×** (or Delete on its tab) ends it and everything it started, and `exit` ends the shell but keeps the terminal, with **Restart** for a new one. ⌘K clears a terminal and ⌘⌫ deletes the line you're typing; copy, paste and the app's shortcuts (⌘D, ⌘↩ for a waiting card) work as usual while one has the keyboard (⌘W still closes the project's tab). Each project's terminals are its own: they keep running in a tab in the background and come back with their output when you switch to it. Drag the floating chat by its header and let go: it settles into the nearest corner of the canvas, or flick it toward another corner and it lands there. Drag it to the window's left or right edge and the sidebar's place lights up there; let go and the panel grows into it, docked on that side. Pull the sidebar's header and it shrinks back into the floating panel under the pointer, to drop in a corner or dock on the other side; ⇧⌘D does the same from where the chat is. Drag any edge or corner of the chat panel to resize it (docked: its left edge); Gui remembers the size. Use your agent or terminal for source control. The toolbar shows the project's current branch, read only, so you notice when it changes.
+### Tabs and notifications
 
-## Variations
+Each project opens in its own tab (⌘T for a new tab, ⌘1 to ⌘8 by position, ⌘9 for the last tab, ⌘N for a new window). Background tabs keep running their dev server and agent, and the tab strip shows when an agent is working, waiting for you, or failed.
 
-Pick an element and ask for options ("show me 15 ways to make this better"): the agent writes each version as real code in your project, behind a small switch, and a row right above the chat's message box flips through them in the live preview (**3 of 15 · Tighter hierarchy**), the original among them. ‹ › flip, as do ← and → once the row has the keyboard (in the page they stay the page's); the page scrolls to the element when it isn't in view, and keeps the one showing when it reloads. **Use this** asks the agent to keep that version and remove the rest; × (or Esc in the row) closes the row and changes nothing else, and Undo on the message that made them takes the versions out of the code. [Variations](variations.md) has the details.
+When an agent finishes or waits for your answer while you are not looking at its chat, Gui can show a system notification. Configure notifications and sounds in **Settings → General**.
+
+Opening a project that is already open via the `gui` command, the Dock, or **File → Open Recent** switches to its existing tab. Using ⌘O or recent projects on the start screen opens it in a second tab, so you can run two apps from a monorepo side by side.
+
+### Opening from the terminal
+
+Install the `gui` command from **Gui → 'gui' Command → Install 'gui' Command…** (or **Settings → Connect → Command line**). This also adds the `open-in-gui` skill for your agents in `~/.agents/skills` and `~/.claude/skills`; **Remove Agent Skill…** removes it.
+
+- `gui` opens the current folder and starts its dev server.
+- `gui path/to/app` opens another folder.
+- From a source checkout, `GUI_OPEN=/path/to/project bun run dev` opens a folder on launch.
+
+## Design mode
+
+Press ⌘D (or click the pointer button in the toolbar) to enter design mode. Hovering outlines each element with its tag, component name, and dimensions.
+
+### Selecting elements and areas
+
+- Click an element to select it. Keep clicking to select more, or click a selected element again to remove it.
+- Drag across the page to capture a region screenshot, along with its surrounding element and source.
+- Scroll with the wheel while design mode stays active, and press Esc when you are done.
+
+Each selection adds a numbered marker to your message at the cursor (`1 Heading`, `2 Button`), matching its badge on the page. You can write around them in one message: `"1 Heading make this shorter, 2 Button make it blue"`.
+
+Hover a marker to highlight its element and see its source file. Backspace removes a marker and its selection (⌘Z brings both back), cut and paste reorders selections and updates their numbers, and Esc in the message box clears all selections.
+
+### Inline notes, measuring, and editing text
+
+- Click any selected badge on the page to attach an inline note that travels with that selection.
+- Hold Option (Alt on Windows and Linux) while hovering another element to measure pixel spacing to the last selected element, or to its container.
+- Double-click text while in design mode to edit it in place. Press Return or click away to keep the change, or Esc to revert. When the text sits plainly in your JSX, Astro, or HTML source, Gui writes the edit directly as an undoable line in chat; otherwise it asks your agent to make the edit. Outside design mode, double-clicking selects text in your app as usual.
+
+### Voice mode (macOS 26+)
+
+Press ⌥⌘V (or click the microphone button next to Design mode) to turn on voice mode. Click what you want changed and speak. Words appear live as you talk and send after a pause. Press Esc to exit. Audio is transcribed on your Mac and never saved.
+
+### Variations
+
+Select an element and ask for options, such as `"show me 10 ways to make this better"`. Your agent writes each version as real code behind a small switch, and a row appears above the message box (for example, **3 of 10 · Tighter hierarchy**).
+
+- Use ‹ and › (or ← and → once the row has focus) to flip through versions, including the original. The page scrolls to the element automatically.
+- Click **Use this** to keep the visible version and remove the other versions and the switch.
+- Click × (or press Esc in the row) to close the row without removing the code. Undo the message that created them to revert everything.
+
+See [variations.md](variations.md) for how the switch works under the hood.
+
+## The chat
+
+The chat panel floats over your preview. Drag it by its header to move it to any corner (or flick it across the window), and drag any edge or corner to resize it.
+
+Drag the panel to the left or right edge of the window, or press ⇧⌘D, to show it as a sidebar. Pull the sidebar header back out to float it again. Press ⌥⌘L to move the chat into its own window, or ⌘B to hide and show it.
+
+### Agents, models, and slash commands
+
+- Click the agent name in the chat header to switch agents or start a new chat (⇧⌘K).
+- Click the model button (or press ⇧⌘M) to search models and set effort levels.
+- Type `/` at the start of a message to use your agent's slash commands and skills.
+
+### Images and files
+
+Paste an image or drop it anywhere on the chat to use it as a reference (`"make the header look like this"`). Images sit inline in your message where your cursor was. Backspace takes an image out of the text while keeping it attached; click **×** in the attachment row to remove it completely.
+
+Any other file or folder goes along the same way: paste it, drop it, or choose files with the paperclip. It sits in your message by name, and the agent gets its path. Backspace removes it.
+
+### Undo and redo
+
+Each finished turn folds the agent's steps into a single summary line (`6 steps · 12s`). When files change, Gui shows before-and-after previews of selected elements, the changed files, and an **Undo** button.
+
+- **Undo** restores the files from that change.
+- **Undo to here** on an older message reverts that change and every change after it (Gui asks first).
+- ⌘Z undoes the latest change while the chat is showing, and **Redo** brings it back until you send a new message.
+
+Undo relies on local copies inside Gui's app data folder. Gui never commits, pushes, or touches your project's `.git` directory.
+
+### Queuing and steering messages
+
+Messages sent while an agent is working wait in a queue above the message box and run in order. You can edit, reorder, remove, or click **Send next** on queued messages. Clicking **Stop** (⌘.) stops the agent and pauses the queue.
+
+With Claude Code and Codex, you can also steer an active reply mid-turn:
+
+- Press ⌘↩ (or click **Send now** on a queued message) to send the message into the current reply so the agent reads it on its next step.
+- Change what ↩ does while the agent works between **Queue** (default) and **Steer** in **Settings → General → Sending while the agent works**.
+
+### Permissions: Auto and Ask
+
+Use the Auto/Ask button in the composer (or press ⇧⌘A) to switch how Gui handles agent permission requests. Each project keeps its own setting.
+
+- **Auto** (default) approves each agent request once, never "always allow", covering edits, commands, reads, and opening websites. Your agent still asks its own questions, Claude Code still asks for plan approval, and Gui asks before changing start scripts.
+- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files, or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
+
+Amp, fx, Kiro, OpenCode, and Pi use their own settings to decide when to ask, so the composer shows their name instead of Auto/Ask. When they do ask, Auto approves and Ask prompts you.
+
+### Keep awake
+
+In **Settings → General → Keep awake**, choose **Off** (default), **While agents work**, or **Always** to stop your computer from sleeping on its own while Gui runs. Your display still turns off, and closing the lid still sleeps a laptop.
+
+## Screen sizes, zoom, and iPhone
+
+Switch viewport sizes from the toolbar menu or with shortcuts:
+
+- **Desktop** (⌃1) fills the window.
+- **Laptop** (⌃2) is 1440 × 900.
+- **Tablet** (⌃3) is 820 × 1180.
+- **Mobile** (⌃4) is 390 × 844.
+
+Choose **Custom Size…** in the viewport menu to add your own width and height (100 to 4000 CSS px) with an optional name. Custom sizes appear in every window's viewport menu and in a canvas's **Frame** menu; delete them in **Settings → General → Preview sizes**.
+
+When a device frame is larger than your window, Gui scales it down to fit while keeping the page laid out at the full device size. Your agent always knows which viewport you are looking at.
+
+Use ⌘+ to zoom in, ⌘− to zoom out, and ⌘0 to reset to 100% (or fit a device frame). Selection and screenshots work at any zoom level. Press ⌘\ for Focus mode to hide everything except the preview, and ⌘\ or Esc to exit.
+
+### iPhone and Expo (macOS)
+
+On macOS 14+ with Xcode and an iOS Simulator runtime installed (from Xcode's **Settings → Components**), choose **iPhone** in the viewport menu to open your web app in a headless iPhone simulator's Safari. Click to tap, drag to swipe, scroll, and type directly on the phone.
+
+Expo projects (SDK 54+) open on the iPhone automatically. Gui starts the server, downloads Expo Go once per SDK version, and lets you click native views in design mode to jump to their component and source line. Projects with custom native code need a development build, which Gui does not build.
+
+Agents can switch to the iPhone, see its screen, tap, swipe, and type. Rulers and video recording work on web previews only.
 
 ## Rulers and guides
 
-The ruler button in the toolbar (⇧R, or View → Rulers) shows rulers along the top and left of the preview, in your page's CSS pixels. Drag out of a ruler to make a guide: the top ruler gives a horizontal one, the left ruler a vertical one. Drag a guide to move it, or back onto its ruler to remove it. While you drag, a guide snaps to the nearest edge or middle of the element under the pointer. Guides stay with the page as it scrolls and are kept per project (up to 50). They are drawn over the preview, not in your page, so they don't show in screenshots or recordings. ⇧R works whenever you aren't typing in a field. Rulers are for projects; a canvas has none.
+Press ⇧R (outside text fields) or click the ruler button in the toolbar to show CSS-pixel rulers along the top and left edges of a project preview.
 
-While the rulers are on, the agent sees your guides with each message, so "line this up with the guide" works. It can also check alignment against them: it reads which element edges sit within 8 pixels of a guide without being on it, and it can add or remove guides to show you what lines up.
+- Drag out of the top ruler for a horizontal guide, or the left ruler for a vertical guide.
+- Drag a guide to move it, or drag it back onto its ruler to delete it.
+- Guides snap to the nearest edge or center of the element under your pointer, scroll with your page, and save per project (up to 50).
+
+Guides are drawn over the preview, so they never show up in your DOM, screenshots, or recordings. While rulers are visible, your agent sees your guides with every message, can flag elements within 8 px of a guide, and can add or remove guides for you. Canvases do not have rulers.
+
+## Screenshots and recordings
+
+Click the camera button (or press ⇧⌘S) to copy or save a full-resolution screenshot of the visible area or the full page, or attach it to chat.
+
+Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
+
+- **Record** captures up to 60 seconds at up to 30 fps.
+- **Record with Voice** (macOS 26+) lets you talk and point for up to 3 minutes at up to 10 fps. Speech is transcribed on your Mac and paired with your pointer position.
+
+Stopping attaches a playable clip to your next message. Your agent gets timestamped frames, a timeline of page events (clicks, scrolls, animations, layout shifts, slow frames), and any narration, and can inspect exact frames on demand. Agents can also trigger and film an animation themselves, including slowed down or with reduced motion, to verify motion work.
+
+## Dev server, logs, and terminal
+
+The status dot at the left of the address bar shows your dev server's state. Click it to restart or stop the server, view logs, or open your app in a regular browser. If the server stops or crashes, the preview dims behind a card so a stale page never looks live, and console or build errors appear above the message box with a **Fix** button.
+
+Press ⌘J to open the bottom drawer with dev server logs and built-in terminals:
+
+- Each terminal runs your own login shell at the project root.
+- Click **+** to add another terminal, press ⌘K to clear, and press ⌘⌫ to clear the current line.
+- Closing a terminal with **×** ends the shell and its child processes. Terminals keep running in background tabs.
+- Drag the top edge of the drawer to resize it, or double-click to reset its height.
+
+The toolbar displays your project's current git branch (read-only). Use your agent or the terminal for git commands.
 
 ## Canvases
 
-**New canvas** on the start screen (⌥⌘N) opens a freeform board at once, with no folder, install or dev server: ask the agent for a page, or a few versions of one, and each lands as a frame you can move, resize, compare and name, like artboards in Figma. Each frame is a single-file HTML page. Scroll pans, ⌘-scroll or a pinch zooms, and dragging pans with the Hand tool (H, or hold Space; V goes back to Move), and the board's corner handle resizes a frame; drag across empty board (or ⇧-click) to select several, which the agent's next message is about. ⌘D duplicates the selection, as in Figma, ⌘C and ⌘V copy and paste it onto this canvas or another (⌘X cuts), ⇧⌘E (or the toolbar's export button) exports it as PNGs at 2×, Delete deletes it, arrow keys nudge it, ⇧1 (or ⌘0) fits the board, ⇧2 zooms to the selection, ⇧0 goes to 100%, + and − zoom, holding Z makes a click zoom in (⌥-click out) and a drag zoom to that area, ⌘Z takes back your own board changes before the agent's turns, and ⇧⌘Z puts them back (until you or the agent change the board again). **+ Frame** adds a Desktop, Tablet or Mobile frame. **Sections** group frames under a name (⌥⌘G or right-click → Add Section, around what's selected): a section sizes itself to its frames, dragging its name moves them all, a frame dropped on it joins it and one dragged out leaves it, and Delete with the section picked removes only the section. The agent groups related frames into sections too. **Export** saves PNGs at 2× (the right-click menu's Export also offers 1×, 3× and PDF): a frame, the selection (⇧⌘E), a section, or the whole canvas (the canvas menu's Export All Frames…), with a folder per section when the frames span several. Double-click a frame (or press Return) to open it live in the preview: in the device viewport its size (or width) is, or else at exactly its own size, like a 1080 × 1080 post or a 300 × 250 ad, drawn smaller when the window can't fit it; the size menu lists that size above the devices, so you can try a device and come back. The toolbar's Design mode button opens the selected frame and starts picking in it. Live, picking (⌘D), viewports, screenshots and the agent's preview tools work as in a project; **Canvas** or Esc goes back. The agent can also screenshot any website ("make it feel like linear.app") to use as a reference, at a desktop or mobile width or as the whole page, and save it to the canvas's `assets/` to put it in a frame; it loads the site in a hidden window with its own cookies, apart from your previews, so it isn't signed in anywhere. Right-click a frame to rename, duplicate, delete, copy it as a PNG, export it as PNG at 1×, 2× or 3× or as PDF, copy or save its HTML, or **Turn into Project…**, which makes a Vite project of it where you choose and opens it in a new tab. Canvases are listed on the start screen and kept in Gui's data folder, with their chats, Undo, and the board's layout, across restarts.
+A canvas is a freeform workspace for designing pages without a project folder or dev server. Click **New canvas** (⌥⌘N) on the start screen and ask your agent for a page or several versions of one. Each frame is a single HTML file that you can move, resize, rename, and compare side by side.
 
-## Other agents
+### Navigating and arranging
 
-Claude Code, Codex or Cursor running outside Gui (in Terminal or your editor) can use Gui's canvas and preview tools, the way they would a design app's. Turn on **Settings → Connect → Let other agents use Gui** (off by default) and copy the setup for your agent; it carries a token that Gui keeps in its data folder, so the setup keeps working across launches. For Claude Code it's a command, `claude mcp add --transport http gui http://127.0.0.1:29417/mcp --header "Authorization: Bearer …"`; Codex and Cursor get the lines for their config files. **New token** there makes a new one and the old setup stops working. Gui answers only on this Mac, only while the setting is on and you're signed in to Gui, and every call acts on the project or canvas in Gui's front window (or the one you were last in): the agent's `gui_status` tool says which. When you've picked something in design mode, the agent's `gui_selection` tool gives it what you picked, as Gui's own agent gets it with your message, so "make this bigger" works from your terminal too. With nothing open, the agent can open one itself: `gui_list` lists your recent projects and canvases, and `gui_open` opens one in the front window (its start-screen tab, or a new tab there), which shows without taking the keyboard from the app you're typing in. A folder Gui has never opened asks you first, on the start screen, naming it; **Don't open** (or no answer within two minutes) tells the agent you declined, and a project you open still asks before its dev server runs, as always. What the agent opens has no chat, and Gui's own agent doesn't start for it, until you show the chat (⌘B); opened again later from Gui, it's a tab like any other. On a canvas, the agent writes each frame's HTML page into the canvas folder and places it with the canvas tools; in a project it uses the preview as Gui's own agent does. Tools that run commands, open websites or need the chat (changing the start command, restarting the dev server, variations) are Gui's own agent's only. If another app has port 29417, Settings says so.
+- Scroll to pan, and pinch or ⌘-scroll to zoom. Press H for the Hand tool (or hold Space), V for Move, and hold Z to zoom (click to zoom in, Option/Alt-click out, or drag an area). Press ⇧1 or ⌘0 to fit everything, ⇧2 to fit the selection, and ⇧0 for 100%.
+- Click or drag across empty space (or Shift-click) to select frames. Your next chat message applies to what is selected. Use ⌘D to duplicate, ⌘C / ⌘X / ⌘V to copy or move frames (even across canvases), arrow keys to nudge (Shift for 10 px), Delete to remove, and ⌘Z / ⇧⌘Z for undo and redo.
+- Click **+ Frame** for Desktop, Tablet, or Mobile frames. Press ⌥⌘G (or right-click → Add Section) to group selected frames in a named section that moves and resizes with them.
+
+### Live preview and website references
+
+Double-click a frame (or press Return) to open it live in the preview at its exact size, where design mode (⌘D), viewports, screenshots, and agent preview tools work just like in a project. Click **Canvas** or press Esc to go back.
+
+You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder.
+
+### Exporting, git, and turning into a project
+
+- Press ⇧⌘E (or right-click a frame) to export as PNG (1×, 2×, or 3×), PDF, or HTML. **Export All Frames…** exports the entire canvas, grouped into folders by section.
+- Right-click any frame and choose **Turn into Project…** to create a standalone Vite project from it and open it in a new tab.
+- You can store a canvas in any folder inside a git repository. When a turn changes that folder, Gui offers **Commit to git** (and an optional **Commit After Each Turn** menu option) that stages and commits only the canvas folder.
+
+## Connecting other agents
+
+Claude Code, Codex, Cursor, or T3 Code running outside Gui (in your terminal or editor) can use Gui's preview, canvas, and design-mode selections over MCP.
+
+1. Open **Settings → Connect → Other agents** and turn on **Let other agents use Gui** (off by default).
+2. Copy the setup snippet for your agent. For Claude Code it is a `claude mcp add` command; Codex, Cursor, and T3 Code get config lines. Click **New token** anytime to rotate the bearer token.
+3. Optional: turn on **Allow over Tailscale** to connect from other devices on your tailnet via Tailscale Serve, and optionally **Trust my Tailscale account** to skip tokens for devices signed into your own tailnet account.
+
+External agents act on Gui's front window while Gui is open and signed in:
+
+- Select elements in design mode in Gui, and your external agent reads them via `gui_selection`.
+- Agents can list and open recent projects or canvases (`gui_list`, `gui_open`, `gui_status`). Opening a folder Gui has never seen asks you in Gui first, and projects still ask before starting a dev server.
+- Tabs opened by an external agent keep Gui's own chat and agent paused until you open chat (⌘B).
+- Shell commands, dev server restart and start-command changes, website opening, and variations stay exclusive to Gui's built-in agent.
+
+## GitHub cloning
+
+Click **Clone…** (⇧⌘O) on the start screen to clone any repository by URL, or connect GitHub in **Settings → Connect → GitHub** to browse and clone your repositories, including private ones. Gui uses the GitHub connection only for cloning.
+
+If you are building Gui from source and want GitHub OAuth cloning, you need to run the account service in `accounts/`. Cloning by URL works without it. See [accounts/README.md](../accounts/README.md).
+
+## Data and Linux sign-in
+
+Your projects stay on your computer. Gui stores chats, undo history, recordings, and local canvases in:
+
+- **macOS:** `~/Library/Application Support/Gui`
+- **Windows:** `%APPDATA%\Gui`
+- **Linux:** `~/.config/Gui`
+
+Official builds send anonymous crash reports and basic usage counts, never your code, files, or chats. Turn either off in **Settings → Account**.
+
+### Signing in on Linux
+
+Official Linux builds store your session in your desktop keyring and never write it unencrypted to disk. Without a keyring, sign-in still works for as long as Gui stays open.
+
+To stay signed in across restarts:
+
+- **GNOME, Cinnamon, XFCE, Hyprland, Sway, and similar:** install `gnome-keyring` and `libsecret` (or turn on Secret Service in KeePassXC) and make sure the keyring unlocks when you log in.
+- **KDE Plasma:** turn on KWallet in System Settings.
+
+Restart Gui after setting up your keyring.
 
 ## Keyboard shortcuts
 
-Every shortcut is in the app's menus, and **Help → Keyboard Shortcuts** (⌘/) lists them all; toolbar and chat buttons name theirs in their tooltips. They're defined once, in `src/shared/shortcuts.ts`.
+Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut inside Gui. Toolbar and chat tooltips also show their shortcuts. On Windows and Linux, `Ctrl` replaces `⌘`, `Alt` replaces `⌥`, and `Alt+1` to `Alt+4` switch viewports. Shortcuts live in `src/shared/shortcuts.ts`.
+
+### App
 
 | Action | Shortcut |
 | --- | --- |
-| **App** | |
 | Open Settings | ⌘, |
 | Open a new window | ⌘N |
 | Open a project folder | ⌘O |
-| Start a project in a new, empty folder | ⇧⌘N |
-| Open a new canvas to design on freely | ⌥⌘N |
-| Copy a GitHub repository to your Mac and open it | ⇧⌘O |
+| Start a project in a new folder | ⇧⌘N |
+| Open a new canvas | ⌥⌘N |
+| Clone a GitHub repository | ⇧⌘O |
 | Close the window and its tabs | ⇧⌘W |
-| Undo typing, or with the chat showing, the agent's last change | ⌘Z |
-| Redo typing, or with the chat showing, the agent's change you undid | ⇧⌘Z |
-| Show the keyboard shortcuts | ⌘/ |
-| Find text in the preview, or in the terminal you're typing in | ⌘F |
-| Show the next match | ⌘G |
-| Show the previous match | ⇧⌘G |
-| Close the find bar (in it) | Esc |
-| Move the keyboard to the next pane: toolbar, preview, chat | F6 |
-| Move the keyboard to the previous pane | ⇧F6 |
+| Undo typing, or the agent's last change (when chat is visible) | ⌘Z |
+| Redo typing, or the undone agent change | ⇧⌘Z |
+| Find in the preview or active terminal | ⌘F |
+| Next / previous find match | ⌘G / ⇧⌘G |
+| Close the find bar | Esc |
+| Show keyboard shortcuts | ⌘/ |
+| Focus next / previous pane (toolbar, preview, chat) | F6 / ⇧F6 |
 | Inspect Gui's own window | ⌥⌘J |
-| **Preview** | |
-| Edit the preview's address | ⇧⌘L |
-| Reload the preview | ⌘R |
-| Reload the preview, ignoring the cache | ⇧⌘R |
-| Go back | ⌘[ |
-| Go forward | ⌘] |
-| Desktop: fill the window | ⌃1 |
-| Laptop: 1440 × 900 | ⌃2 |
-| Tablet: 820 × 1180 | ⌃3 |
-| Mobile: 390 × 844 | ⌃4 |
-| Zoom in: the page, or a device frame up to the size that fits | ⌘+ or ⌘= |
-| Zoom out | ⌘− |
-| Page at 100%, or a device frame back to fit | ⌘0 |
-| Design mode: click an element or drag out an area to change (Esc when done) | ⌘D or ⇧⌘C |
-| Show or hide rulers; drag a guide out of one, back onto it to remove | ⇧R |
-| Copy, save or attach a screenshot | ⇧⌘S |
-| Start or stop a video of the preview, to attach to a message | ⌥⌘R |
-| Show only the preview (Esc exits) | ⌘\ |
+
+### Preview
+
+| Action | Shortcut |
+| --- | --- |
+| Focus address bar | ⇧⌘L |
+| Reload / hard reload preview | ⌘R / ⇧⌘R |
+| Go back / forward | ⌘[ / ⌘] |
+| Desktop, Laptop, Tablet, Mobile viewport | ⌃1 to ⌃4 |
+| Zoom in / out / reset | ⌘+ (or ⌘=) / ⌘− / ⌘0 |
+| Design mode (Esc when done) | ⌘D or ⇧⌘C |
+| Voice mode (Esc when done, macOS 26+) | ⌥⌘V |
+| Show or hide rulers (outside text fields) | ⇧R |
+| Copy, save, or attach a screenshot | ⇧⌘S |
+| Start or stop recording the preview | ⌥⌘R |
+| Focus mode: preview only (Esc exits) | ⌘\ |
 | Inspect your app's page | ⌥⌘I |
-| **Chat & agent** | |
-| Show or hide the chat | ⌘B |
-| Put the cursor in the chat's message box, showing the chat if it's hidden | ⌘L |
-| Send the message; while the agent works, queue it, or steer the reply if set in Settings (in the message box) | ↩ |
-| While the agent works, send the message the other way: into the reply if Enter queues, to the queue if Enter steers (in the message box) | ⌘↩ |
-| Start a new line in the message (in the message box) | ⇧↩ |
-| Show the chat as a sidebar, or float it over the preview | ⇧⌘D |
-| Move the chat into a window of its own, or back into this one | ⌥⌘L |
-| Choose the agent's model and effort | ⇧⌘M |
+
+### Chat and agent
+
+| Action | Shortcut |
+| --- | --- |
+| Show or hide chat | ⌘B |
+| Focus message box | ⌘L |
+| Send message (queue or steer while agent works, per Settings) | ↩ |
+| Send the other way while agent works (steer if ↩ queues, or vice versa) | ⌘↩ |
+| Insert a new line in the message box | ⇧↩ |
+| Show chat as a sidebar, or float it over the preview | ⇧⌘D |
+| Move chat into its own window (or back) | ⌥⌘L |
+| Choose agent model and effort | ⇧⌘M |
 | Start a new chat | ⇧⌘K |
 | Stop the agent | ⌘. |
-| Auto or Ask for the agent's permission requests | ⇧⌘A |
-| Allow what the agent's waiting to do | ⌘↩ |
-| Don't allow what the agent's waiting to do | ⌘⌫ |
-| **Canvas** | |
-| Hand tool: drag to pan | H |
-| Move tool: select and drag frames | V |
-| Zoom tool while held: click to zoom in, ⌥-click to zoom out, drag to zoom to an area | Z |
-| Zoom the canvas in | + or = or ⌘+ |
-| Zoom the canvas out | − or ⌘− |
-| Zoom to 100% | ⇧0 |
-| Zoom to fit every frame | ⇧1 or ⌘0 |
-| Zoom to the selected frames, or the section picked by its name | ⇧2 |
-| Select the next section or frame, or the previous one | ⇥ or ⇧⇥ |
-| Open the selected frame | ↩ |
-| Rename the selected frame or section | F2 |
-| Show the selected frame's or section's menu | ⇧F10 |
-| Move the selected frames a pixel | ← → ↑ ↓ |
-| Move the selected frames 10 pixels | ⇧ with ← → ↑ ↓ |
-| Select every frame | ⌘A |
-| Group the selected frames in a section | ⌥⌘G |
-| Duplicate the selected frames | ⌘D |
-| Copy the selected frames, to paste on any canvas | ⌘C |
-| Cut the selected frames | ⌘X |
-| Paste copied frames onto this canvas | ⌘V |
-| Export the selected frames as PNG | ⇧⌘E |
-| Delete the selected frames, or the section picked by its name | ⌫ or ⌦ |
-| **Terminal** | |
-| Show or hide the terminal and the dev server's logs | ⌘J |
-| Clear the terminal (in a terminal) | ⌘K |
-| Delete the line you're typing (in a terminal) | ⌘⌫ |
-| **Tabs** | |
+| Switch Auto / Ask permission mode | ⇧⌘A |
+| Allow / don't allow a waiting permission card | ⌘↩ / ⌘⌫ |
+
+### Canvas
+
+| Action | Shortcut |
+| --- | --- |
+| Hand tool (pan) / Move tool | H / V |
+| Zoom tool (hold: click in, ⌥-click out, drag area) | Z |
+| Zoom in / out | + (or =, ⌘+) / − (or ⌘−) |
+| Zoom to 100% / fit all / fit selection | ⇧0 / ⇧1 (or ⌘0) / ⇧2 |
+| Select next / previous frame or section | ⇥ / ⇧⇥ |
+| Open selected frame live | ↩ |
+| Rename selected frame or section | F2 |
+| Show frame or section menu | ⇧F10 |
+| Nudge selected frames 1 px / 10 px | ← → ↑ ↓ / ⇧ + arrows |
+| Select all frames | ⌘A |
+| Group selected frames into a section | ⌥⌘G |
+| Duplicate selected frames | ⌘D |
+| Copy / cut / paste frames (works across canvases) | ⌘C / ⌘X / ⌘V |
+| Export selected frames as PNG | ⇧⌘E |
+| Delete selected frames or section | ⌫ or ⌦ |
+
+### Terminal and tabs
+
+| Action | Shortcut |
+| --- | --- |
+| Show or hide terminal and dev server logs | ⌘J |
+| Clear terminal (macOS / Windows & Linux) | ⌘K / Ctrl+Shift+K |
+| Delete typed line in terminal (macOS / Windows & Linux) | ⌘⌫ / Ctrl+Shift+Backspace |
 | Open a new tab | ⌘T |
-| Close the tab, stopping its agent and app | ⌘W |
-| Open the tab you closed last again, with its chat | ⇧⌘T |
-| Show the previous tab | ⌃⇧⇥ or ⇧⌘[ |
-| Show the next tab | ⌃⇥ or ⇧⌘] |
-| Show tab 1 to 8, or the last tab | ⌘1 – ⌘8 or ⌘9 |
-
-## GitHub
-
-**Clone…** on the start screen (⇧⌘O) has an address field and, under it, the connected GitHub repositories (eight at a time; typing narrows them), or offers **Connect GitHub** when there's no connection yet. **Settings → Connect → GitHub** connects or disconnects GitHub and chooses repositories for the Gui GitHub App. The connection is only for cloning. Cloning by address works without a GitHub connection. The account service stores the GitHub profile and verified primary email, with an optional product-update preference.
-
-This requires configuring and deploying the separate account service, registering a GitHub App, and building Gui with its service URL. See [account service setup](../accounts/README.md). Builds without a configured service retain local project access and explain that GitHub connections are unavailable.
+| Close tab (stops its agent and dev server) | ⌘W |
+| Reopen last closed tab | ⇧⌘T |
+| Previous / next tab | ⌃⇧⇥ (or ⇧⌘[) / ⌃⇥ (or ⇧⌘]) |
+| Switch to tab 1 to 8, or last tab | ⌘1 to ⌘8 / ⌘9 |
