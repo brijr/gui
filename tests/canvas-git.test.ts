@@ -79,6 +79,9 @@ test('a message comes from the turn’s request, short', () => {
   expect(commitMessage('Landing', 'Make the hero bolder\nand the footer quieter')).toBe(
     'Landing: Make the hero bolder',
   )
+  expect(commitMessage('Landing', 'Use [@brief.pdf](</Users/me/brief.pdf>)')).toBe(
+    'Landing: Use brief.pdf',
+  )
   expect(commitMessage('Landing', null)).toBe('Update Landing')
   expect(commitMessage('Landing', 'x'.repeat(200))).toHaveLength(72)
 })

@@ -13,6 +13,7 @@ import {
   removePieces,
   replaceText,
   serializeDraft,
+  setText,
 } from '../src/renderer/src/chat/draft'
 
 const typed = (state: EditorState, text: string) => state.apply(state.tr.insertText(text))
@@ -133,4 +134,22 @@ test('offsets count newlines and pieces as one character each', () => {
   expect(draftText(draft.doc)).toBe('ab\nXcd')
   expect(caretOffset(draft)).toBe(4)
   expect(sent(draft)).toBe('ab\nXcd')
+})
+
+test('a file is a piece on its own: sent as a link, back as a piece, and undone like typing', () => {
+  const link = '[@brief.pdf](</tmp/brief.pdf>)'
+  let draft = createDraft()
+  draft = draft.apply(insertPieces(draft, 'file', ['/tmp/brief.pdf']))
+  // A message can be just a file, though nothing is typed.
+  expect(sent(draft)).toBe(link)
+  expect(hasWords(draft.doc)).toBe(false)
+  draft = typed(draft, 'and [x](</tmp/x>)')
+  const text = `${link} and [x](</tmp/x>)`
+  expect(sent(draft)).toBe(text)
+  const back = createDraft().apply(setText(createDraft(), `First\n${text}`))
+  expect(draftText(back.doc)).toBe(`First\n${OBJECT} and [x](</tmp/x>)`)
+  expect(sent(back)).toBe(`First\n${text}`)
+  const removed = back.apply(closeHistory(back.tr.delete(8, 9)))
+  expect(sent(removed)).toBe('First\n and [x](</tmp/x>)')
+  expect(sent(undone(removed))).toBe(`First\n${text}`)
 })

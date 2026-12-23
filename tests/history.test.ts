@@ -14,6 +14,7 @@ import {
 } from '../src/main/history-summary'
 import { HistoryWriter } from '../src/main/history-writer'
 import { clampMiddle, MAX_TOOL_LOCATIONS, MAX_TOOL_TITLE } from '../src/shared/bounded'
+import { fileLink } from '../src/shared/file-links'
 import type { TurnItem } from '../src/shared/types'
 
 let userData = ''
@@ -360,4 +361,11 @@ test('overlapping archive writes keep the final acknowledged snapshot in both fi
   await Promise.all([archiveChat(root, older), archiveChat(root, newer)])
   expect((await listArchived(root))[0]?.prompt).toBe('New prompt')
   expect((await loadArchived(root, newer.id))?.turns[0].prompt).toBe('New prompt')
+})
+
+test('a message with files is listed by their names, however long their paths', () => {
+  const files = ['a', 'b', 'c', 'd'].map((name) => `/${`${name}/`.repeat(700)}${name}.pdf`)
+  const state = chat(`Use ${files.map((path) => fileLink(path)).join(' ')}`)
+  expect(lastMessageFor(state)?.prompt).toBe('Use a.pdf b.pdf c.pdf d.pdf')
+  expect(summarizeHistory(state)?.prompt).toBe('Use a.pdf b.pdf c.pdf d.pdf')
 })

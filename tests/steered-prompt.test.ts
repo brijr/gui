@@ -39,6 +39,14 @@ describe('steered messages', () => {
     expect(said).toContain('> Changing the header. Done.')
   })
 
+  test('a follow-up has the full path of a file in either', () => {
+    const [asked, added] = ['[@a b.pdf](</Users/me/a b.pdf>)', '[@Site](</Users/me/Site/>)']
+    const steer = { kind: 'steer' as const, id: 's', prompt: `And ${added}`, context: [] }
+    const said = text(describeFollowUp({ ...turn, prompt: `Use ${asked}`, items: [steer] }, false))
+    expect(said).toContain(`> Use ${asked}`)
+    expect(said).toContain(`> And ${added}`)
+  })
+
   test('a follow-up on a turn without them says nothing of them', () => {
     const plain = { ...turn, items: turn.items.filter((item) => item.kind !== 'steer') }
     expect(text(describeFollowUp(plain, false))).not.toContain('they added')

@@ -8,6 +8,8 @@ const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Err
 /** The message being written, as main holds it. */
 const unsent: NonNullable<ChatSnapshot['unsent']> = {}
 let keepUnsentCalls = 0
+/** Where each file is on disk; one that isn't there has no path. */
+const filePaths = new Map<File, string>()
 const gui = new Proxy(
   {},
   {
@@ -15,6 +17,7 @@ const gui = new Proxy(
       if (name === 'getChat')
         return () =>
           new Promise<ChatSnapshot>((resolve, reject) => requests.push({ resolve, reject }))
+      if (name === 'filePathOf') return (file: File) => filePaths.get(file) ?? ''
       if (name === 'keepUnsent')
         return (part: UnsentPart, json: string) => {
           keepUnsentCalls++
@@ -333,7 +336,19 @@ publishTurn(stopped)
 publishTurn({ ...stopped, status: 'cancelled', stoppedByUser: true })
 assert.equal(message().text, 'make the button blue')
 
+// The files in it come back as files.
+useChat.setState({ draft: createDraft(), ...empty })
+const link = '[@a b.pdf](</tmp/a b.pdf>)'
+const withFile = makeRunning('stop-file', 2, `Read ${link} by [Image 1]`, {
+  attachments: [{ name: 'shot.png', thumbnail: 'data:,' }],
+})
+publishTurn(withFile)
+publishTurn({ ...withFile, status: 'cancelled', stoppedByUser: true })
+assert.equal(message().text, `Read ${link} by`)
+assert.deepEqual(message().order.file, ['/tmp/a b.pdf'])
+
 // Existing draft is preserved when another turn stops.
+useChat.setState({ draft: createDraft('make the button blue') })
 const stopped2 = makeRunning('stop-2', 2, 'other prompt')
 publishTurn(stopped2)
 publishTurn({ ...stopped2, status: 'cancelled', stoppedByUser: true })
@@ -414,6 +429,70 @@ applyDraft(useChat.getState().draft.tr.insertText('!'))
 assert.equal(keepUnsentCalls, 0)
 disconnectDebounce()
 assert.equal(keepUnsentCalls, 1)
+
+// Files go in as pieces that are their paths, each once; what can't is said.
+const { attachFiles } = await import('../../src/renderer/src/chat/store')
+const { MAX_FILES, MAX_IMAGES } = await import('../../src/shared/bounded')
+const fileAt = (path: string, type = '') => {
+  const file = new File(['x'], path.split('/').at(-1) ?? '', { type })
+  filePaths.set(file, path)
+  return file
+}
+const files = () => serializeDraft(useChat.getState().draft.doc).order.file
+const notice = () => useChat.getState().notice
+requests.length = 0
+const disconnectFiles = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 10))
+useChat.setState({ draft: createDraft(), ...empty })
+const site = fileAt('/tmp/Site')
+await attachFiles([fileAt('/tmp/a.pdf'), site, fileAt('/tmp/a.pdf')], false, new Set([site]))
+await attachFiles([fileAt('/tmp/a.pdf')], false)
+assert.deepEqual(files(), ['/tmp/a.pdf', '/tmp/Site/'])
+assert.equal(notice(), null)
+await attachFiles([new File(['x'], 'from the web.pdf')], false)
+assert.equal(notice(), 'Couldn’t attach from the web.pdf.')
+await attachFiles([fileAt('/tmp/a<b.pdf')], false)
+assert.equal(notice(), 'Couldn’t attach a<b.pdf.')
+// An image that can't be read (nothing here can read one) goes in as a file when it's on disk.
+await attachFiles([fileAt('/tmp/photo.heic', 'image/heic')], false)
+assert.deepEqual(files(), ['/tmp/a.pdf', '/tmp/Site/', '/tmp/photo.heic'])
+assert.equal(notice(), null)
+await attachFiles([new File(['x'], 'pasted.heic', { type: 'image/heic' })], false)
+assert.equal(notice(), 'Couldn’t read pasted.heic. Try a PNG or JPEG.')
+await attachFiles(
+  Array.from({ length: MAX_FILES }, (_, i) => fileAt(`/tmp/${i}.txt`)),
+  false,
+)
+assert.equal(files().length, MAX_FILES)
+assert.equal(notice(), `Up to ${MAX_FILES} files or folders per message.`)
+
+// Loaded again, the page still has them.
+const beforeReload = files()
+disconnectFiles()
+useChat.setState({ draft: createDraft() })
+requests.length = 0
+const disconnectReload = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {}, unsent: { draft: unsent.draft } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+assert.deepEqual(files(), beforeReload)
+
+// An image from main counts the ones still loading.
+useChat.setState({
+  attachments: Array.from({ length: MAX_IMAGES - 1 }, (_, i) => ({
+    id: `img-${i}`,
+    name: `img-${i}.png`,
+    mimeType: 'image/png' as const,
+    data: 'AAAA',
+    thumbnail: 'data:,',
+  })),
+  pendingImages: 1,
+  notice: null,
+})
+say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thumbnail: 'data:,' })
+assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
+assert.equal(notice(), `Up to ${MAX_IMAGES} images per message.`)
+disconnectReload()
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, and stopped-reply prompt restoration.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, and stopped-reply prompt restoration.',
 )
