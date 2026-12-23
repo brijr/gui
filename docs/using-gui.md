@@ -2,6 +2,15 @@
 
 How Gui works from the user's side: opening projects, design mode, the chat, viewports, the terminal and canvases. The [README](../README.md) has the short version.
 
+## Make your first edit
+
+1. [Install Gui](https://usegui.com/download) and open it. On the start screen, use the agent card to install or sign in to your coding agent if prompted. Gui uses that agent's account.
+2. Choose **Open project…** and select a web app folder with a `dev` script in its `package.json`. On the startup card, expand **What runs** to see the commands, then choose **Start dev server** or **Install and start**. Your app opens in the preview when the server is ready.
+3. Turn on **Design Mode** in the preview toolbar, then click a heading on your page. Gui adds a marker for the heading to your message. Type a request such as “Change this heading to Welcome” and send it.
+4. See the change in the preview. If you want to revert it, click **Undo** below the agent's reply.
+
+For more detail, see [Agents](#agents), [Projects](#projects), or [Design mode and the chat](#design-mode-and-the-chat).
+
 ## Agents
 
 The start screen shows the agent in use with its one next step (its **Change** opens **Settings → Agents**, which lists them all): **Install** downloads Claude Code or Codex (other agents: opens their install page), and **Sign in** runs its login in Terminal (Claude Code and Codex sign in from Gui directly); Gui re-checks when you come back. OpenCode needs version 2.2.6 or newer (v2): an older `opencode` on your PATH reads as too old, and the message tells you how to update it (`opencode upgrade --major`). Every installed agent is on by default; switch off the ones you don't use in **Settings → Agents** (⌘,). Any other [ACP](https://agentclientprotocol.com) agent can be added there too. Custom agents live in `agents.json` in Gui's app data folder, in the shape of Zed's `agent_servers` (a pasted `{ "agent_servers": { … } }` block works too); `command` is a name on your PATH or an absolute or `~/` path:

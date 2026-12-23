@@ -20,7 +20,7 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the AI c
 - **Canvases.** Start without a project: ask for a page, or a few versions of one, and compare them side by side on a board, or keep a canvas folder inside a git repo.
 - **The rest of a dev setup.** Tabs per project, a floating or docked chat panel (and draggable collapsed bubble), the dev server's logs, your own shell in a terminal, screen recordings (with on-device voice narration on macOS 26+), and reference images you paste or drop into the chat.
 
-[Using Gui](docs/using-gui.md) covers every feature and shortcut.
+[Make your first edit](docs/using-gui.md#make-your-first-edit), or see [Using Gui](docs/using-gui.md) for the full reference.
 
 ## Agents
 
