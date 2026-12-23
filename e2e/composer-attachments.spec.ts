@@ -68,8 +68,17 @@ async function useStandIn(session: GuiSession) {
     }),
   )
   await session.waitForPreview()
+  await session.chrome.evaluate(() => window.gui.checkAgents('pi'))
+  await waitFor(
+    async () =>
+      (await session.state()).agents.some((agent) => agent.id === 'pi' && agent.status === 'ready'),
+    'Pi stand-in to be ready',
+  )
   await session.chrome.evaluate(() => window.gui.setAgent('pi'))
-  await waitFor(async () => (await session.chatSnapshot()).meta.agentId === 'pi', 'Pi')
+  await waitFor(async () => {
+    const { meta } = await session.chatSnapshot()
+    return meta.agentId === 'pi' && meta.agent?.status === 'ready'
+  }, 'Pi to be selected and ready')
   return {
     prompts: (): Block[][] =>
       existsSync(log)
