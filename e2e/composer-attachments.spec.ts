@@ -1,21 +1,25 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Turn } from '../src/shared/types'
-import { electronExecutable, waitFor } from './helpers/env'
+import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
 
-/** Stand-in ACP agent that advertises image support + slash commands and logs every prompt block. */
+// Any file or folder goes along with a message as a tag in its text: a link to its path, which
+// the agent reads. A small ACP agent stands in for a real one and logs what it was sent.
+
+/** Answers every prompt with a word and a change to follow up on, except one with HOLD in it, which waits for Stop. */
 const AGENT_SCRIPT = String.raw`
 const { appendFileSync } = require('node:fs')
 const [log] = process.argv.slice(2)
-const COMMANDS = [
-  { name: 'compact', description: 'Summarize the conversation' },
-  { name: 'review', description: 'Review changes', input: { hint: 'branch or PR' } },
-]
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
-const notify = (sessionId, update) => write({ method: 'session/update', params: { sessionId, update } })
+let held = null
+let cwd = ''
 const handle = ({ id, method, params }) => {
+  if (method === 'session/cancel' && held !== null) {
+    write({ id: held, result: { stopReason: 'cancelled' } })
+    held = null
+    return
+  }
   if (id === undefined || method === undefined) return
   if (method === 'initialize') {
     return write({
@@ -28,12 +32,18 @@ const handle = ({ id, method, params }) => {
     })
   }
   if (method === 'session/new') {
-    write({ id, result: { sessionId: 'session-1' } })
-    setTimeout(() => notify('session-1', { sessionUpdate: 'available_commands_update', availableCommands: COMMANDS }), 0)
-    return
+    cwd = params.cwd
+    return write({ id, result: { sessionId: 'session-1' } })
   }
   if (method === 'session/prompt') {
     appendFileSync(log, JSON.stringify(params.prompt) + '\n')
+    if (JSON.stringify(params.prompt).includes('HOLD')) {
+      held = id
+      return
+    }
+    appendFileSync(cwd + '/read.md', 'Read\n')
+    const update = { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Read them.' } }
+    write({ method: 'session/update', params: { sessionId: params.sessionId, update } })
     return write({ id, result: { stopReason: 'end_turn' } })
   }
   write({ id, error: { code: -32601, message: 'Method not found' } })
@@ -50,23 +60,20 @@ process.stdin.on('data', (chunk) => {
 })
 `
 
-type Block = { type: string; text?: string; mimeType?: string }
+type Block = { type: string; text?: string }
 
+/** Selects the stand-in agent, and returns the prompts it has received. */
 async function useStandIn(session: GuiSession) {
   const { base } = session.fixture
   const log = join(base, 'prompts.ndjson')
   const script = join(base, 'attachments-agent.cjs')
   writeFileSync(script, AGENT_SCRIPT)
-  writeFileSync(
-    standInsFile(session.fixture),
-    JSON.stringify({
-      pi: {
-        command: electronExecutable(),
-        args: [script, log],
-        env: { ELECTRON_RUN_AS_NODE: '1' },
-      },
-    }),
-  )
+  const pi = {
+    command: electronExecutable(),
+    args: [script, log],
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+  }
+  writeFileSync(standInsFile(session.fixture), JSON.stringify({ pi }))
   await session.waitForPreview()
   await session.chrome.evaluate(() => window.gui.checkAgents('pi'))
   await waitFor(
@@ -79,290 +86,151 @@ async function useStandIn(session: GuiSession) {
     const { meta } = await session.chatSnapshot()
     return meta.agentId === 'pi' && meta.agent?.status === 'ready'
   }, 'Pi to be selected and ready')
-  return {
-    prompts: (): Block[][] =>
-      existsSync(log)
-        ? readFileSync(log, 'utf8')
-            .split('\n')
-            .filter(Boolean)
-            .map((line) => JSON.parse(line) as Block[])
-        : [],
+  const prompts = (): Block[][] =>
+    existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line))
+      : []
+  return (index: number) => {
+    const blocks = prompts()[index] ?? []
+    return {
+      text: blocks.flatMap((block) => block.text ?? []).join('\n'),
+      images: blocks.filter((block) => block.type === 'image').length,
+    }
   }
 }
 
-/** Valid 1x1 red PNG buffer. */
-const TINY_PNG = Buffer.from(
+/** A 1x1 red PNG. */
+const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
   'base64',
 )
 
-/** Valid 0.5s 8 kHz mono PCM WAV buffer so Chromium decodes duration & plays cleanly. */
-function silentWav(): Buffer {
-  const sampleRate = 8000
-  const samples = 4000
-  const dataSize = samples * 2
-  const buf = Buffer.alloc(44 + dataSize)
-  buf.write('RIFF', 0)
-  buf.writeUInt32LE(36 + dataSize, 4)
-  buf.write('WAVE', 8)
-  buf.write('fmt ', 12)
-  buf.writeUInt32LE(16, 16)
-  buf.writeUInt16LE(1, 20)
-  buf.writeUInt16LE(1, 22)
-  buf.writeUInt32LE(sampleRate, 24)
-  buf.writeUInt32LE(sampleRate * 2, 28)
-  buf.writeUInt16LE(2, 32)
-  buf.writeUInt16LE(16, 34)
-  buf.write('data', 36)
-  buf.writeUInt32LE(dataSize, 40)
-  return buf
-}
+const fileLink = (name: string, path: string) => `[@${name}](<${path}>)`
 
-function savedHistory(userData: string): Turn[] | null {
-  const dir = join(userData, 'chats')
-  if (!existsSync(dir)) return null
-  const file = readdirSync(dir).find((name) => /^[0-9a-f]+\.json$/.test(name))
-  if (!file) return null
-  return (JSON.parse(readFileSync(join(dir, file), 'utf8')) as { turns: Turn[] }).turns
-}
+test('any file is a tag in the message, and its path reaches the agent', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  const prompt = await useStandIn(session)
+  const { chat, fixture } = session
+  const at = (name: string, content: string | Buffer) => {
+    const path = join(fixture.base, name)
+    writeFileSync(path, content)
+    return path
+  }
+  const image = at('ref.png', PNG)
+  const pdf = at('brand guidelines.pdf', '%PDF-1.4\n')
+  const sound = at('voice note.wav', 'RIFF')
+  const photo = at('photo.heic', 'not one Gui can read')
 
-test('composer + menu opens unhighlighted, triggers / commands, and shows quiet @ empty hint', async ({
+  const field = chat.getByRole('textbox', { name: /^Message / })
+  const files = field.locator('[data-piece="file"]')
+  const picker = chat.locator('input[type="file"]')
+  await field.fill('Compare')
+  await picker.setInputFiles([pdf, sound, image])
+  await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav'])
+  await expect(files.first()).toHaveAttribute('title', pdf)
+  // Only the image is above the text as well.
+  const images = chat.getByRole('list', { name: 'Attached images' })
+  await expect(images.getByRole('listitem')).toHaveCount(1)
+  await expect(images.getByRole('img', { name: 'ref.png' })).toBeVisible()
+  await expect(field.locator('[data-piece="image"]')).toHaveCount(1)
+
+  // One it can't read goes in as a file; one that's there already stays the once.
+  await picker.setInputFiles([photo, pdf])
+  await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav', 'photo.heic'])
+  await expect(images.getByRole('listitem')).toHaveCount(1)
+
+  // Its own step to undo.
+  await sleep(700)
+  await field.press('Backspace')
+  await field.press('Backspace')
+  await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav'])
+  await field.press('ControlOrMeta+z')
+  await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav', 'photo.heic'])
+
+  await field.press('Enter')
+  const { turn } = await session.waitForTurn(0)
+  expect(turn.status).toBe('done')
+  await expect(field).toHaveText('')
+  const links = [
+    fileLink('brand guidelines.pdf', pdf),
+    fileLink('voice note.wav', sound),
+    '[Image 1]',
+    fileLink('photo.heic', photo),
+  ].join(' ')
+  expect(prompt(0).text).toContain(`Compare ${links}`)
+  expect(prompt(0).images).toBe(1)
+  const sent = chat.locator(`[data-user-message="${turn.id}"]`)
+  await expect(sent).toHaveText('Compare brand guidelines.pdf voice note.wav ref.png photo.heic')
+  await expect(sent.locator('[data-file-ref]').first()).toHaveAttribute('title', pdf)
+
+  // Following up on it names the files to the user, and tells the agent where they are.
+  await sent.hover()
+  await chat.getByRole('button', { name: /^Follow up/ }).click()
+  const about = 'Compare brand guidelines.pdf voice note.wav [Image 1] photo.heic'
+  await expect(chat.getByTitle(about)).toHaveText(`Following up on ${about}`)
+  // A message can be just a file.
+  await picker.setInputFiles(sound)
+  await field.press('Enter')
+  const { turn: next } = await session.waitForTurn(1)
+  expect(next.prompt).toBe(fileLink('voice note.wav', sound))
+  expect(prompt(1).text).toContain(`> Compare ${links}`)
+  await expect(chat.getByTitle(about)).toHaveText(`Following up on “${about}”`)
+})
+
+test('files and folders drop anywhere on the chat, up to ten, and wait in the queue', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
   await useStandIn(session)
-  const { chat } = session
-
-  const box = chat
-    .getByRole('textbox', { name: /^Message / })
-    .or(chat.getByRole('combobox', { name: /^Message / }))
-  const addButton = chat.getByRole('button', { name: 'Add to message' })
-
-  // Opening + menu shows all 4 items with none pre-highlighted until hovered or arrow-navigated.
-  await addButton.click()
-  const menu = chat.getByRole('menu', { name: 'Add to message' })
-  await expect(menu.getByRole('menuitem', { name: 'Attach files…' })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Attach folder…' })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: /Commands/ })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: /Mention attachment/ })).toBeVisible()
-  await expect(menu.locator('[role="menuitem"].bg-selected')).toHaveCount(0)
-  // Expanding from the collapsed floating box must leave the entire menu unclipped in view.
-  const menuFit = await menu.evaluate((el) => {
-    const rect = el.getBoundingClientRect()
-    return { top: rect.top, bottom: rect.bottom, viewportHeight: window.innerHeight }
-  })
-  expect(menuFit.top).toBeGreaterThanOrEqual(0)
-  expect(menuFit.bottom).toBeLessThanOrEqual(menuFit.viewportHeight)
-
-  // Mention attachment with nothing attached shows quiet hint, which hides as soon as typing continues.
-  await menu.getByRole('menuitem', { name: /Mention attachment/ }).click()
-  await expect(chat.getByText('Attach files or images to mention them')).toBeVisible()
-  await box.pressSequentially('media')
-  await expect(chat.getByText('Attach files or images to mention them')).toBeHidden()
-
-  // Typing an email never triggers the @ mention menu.
-  await box.fill('Contact user@example.com')
-  await expect(chat.getByText('Attach files or images to mention them')).toBeHidden()
-  await expect(chat.getByRole('listbox', { name: 'Attached items' })).toHaveCount(0)
-
-  // Commands entry inserts `/` and opens the active agent's live command menu.
-  await box.fill('')
-  await addButton.click()
-  await menu.getByRole('menuitem', { name: /Commands/ }).click()
-  const commands = chat.getByRole('listbox', { name: 'Commands' })
-  await expect(commands.getByRole('option', { name: /\/compact/ })).toBeVisible()
-  await expect(commands.getByRole('option', { name: /\/review/ })).toBeVisible()
-})
-
-test('mixed image + PDF + audio attachments render in composer, re-mention via @, stay visible after send, and reach the agent', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  const { prompts } = await useStandIn(session)
   const { chat, fixture } = session
-  const { userData } = fixture
+  const folder = join(fixture.base, 'brand [2026]')
+  mkdirSync(folder)
+  const notes = Array.from({ length: 10 }, (_, i) => join(fixture.base, `note ${i}.txt`))
+  for (const path of notes) writeFileSync(path, 'x')
 
-  const box = chat
-    .getByRole('textbox', { name: /^Message / })
-    .or(chat.getByRole('combobox', { name: /^Message / }))
+  await session.expandChat()
+  const field = chat.getByRole('textbox', { name: /^Message / })
+  const files = field.locator('[data-piece="file"]')
+  const overlay = chat.getByText('Drop files to attach')
+  const header = await chat.locator('[data-chat-panel] header').first().boundingBox()
+  if (!header) throw new Error('No header to drop on')
+  const cdp = await chat.context().newCDPSession(chat)
+  const drag = (type: 'dragEnter' | 'dragOver' | 'drop', paths: string[]) =>
+    cdp.send('Input.dispatchDragEvent', {
+      type,
+      x: header.x + header.width / 2,
+      y: header.y + header.height / 2,
+      data: { items: [], files: paths, dragOperationsMask: 1 },
+    })
+  await drag('dragEnter', [folder, notes[0]])
+  await drag('dragOver', [folder, notes[0]])
+  await expect(overlay).toBeVisible()
+  await drag('drop', [folder, notes[0]])
+  await expect(overlay).toHaveCount(0)
+  await expect(files).toHaveText(['brand [2026]', 'note 0.txt'])
+  await expect(files.first()).toHaveAttribute('title', `${folder}/`)
 
-  const imgPath = join(fixture.base, 'ref.png')
-  const pdfPath = join(fixture.base, 'spec.pdf')
-  const wavPath = join(fixture.base, 'my voice note.wav')
-  writeFileSync(imgPath, TINY_PNG)
-  writeFileSync(pdfPath, '%PDF-1.4\n%spec\n')
-  writeFileSync(wavPath, silentWav())
+  await chat.locator('input[type="file"]').setInputFiles(notes)
+  await expect(files).toHaveCount(10)
+  await expect(chat.getByText('Up to 10 files or folders per message.')).toBeVisible()
 
-  // Unified file picker attaches PNG + PDF + WAV simultaneously; re-picking same PDF deduplicates.
-  await chat.locator('input[type="file"]').setInputFiles([imgPath, pdfPath, wavPath])
-  await chat.locator('input[type="file"]').setInputFiles([pdfPath])
-
-  const composerBox = chat.locator('[data-popover-anchor]')
-  await expect(
-    composerBox
-      .getByRole('list', { name: 'Attached images' })
-      .getByRole('img', { name: 'ref.png' }),
-  ).toBeVisible()
-  const composerFiles = composerBox.getByRole('list', { name: 'Attached files and folders' })
-  await expect(composerFiles.getByText('spec.pdf')).toHaveCount(1)
-  await expect(composerFiles.getByRole('button', { name: 'Play my voice note.wav' })).toBeVisible()
-  await expect(box.locator('[data-piece="image"]')).toHaveCount(1)
-  await expect(box.locator('[data-piece="path"]')).toHaveCount(2)
-
-  // Deleting inline pieces keeps all attachments in the top strip; @ lists images, PDFs, and audio.
-  await box.click()
-  await box.press('ControlOrMeta+a')
-  await box.press('Backspace')
-  await expect(box.locator('[data-piece]')).toHaveCount(0)
-
-  await box.pressSequentially('Compare @')
-  const mentions = chat.getByRole('listbox', { name: 'Attached items' })
-  await expect(mentions.getByRole('option', { name: /spec\.pdf/ })).toBeVisible()
-  await expect(mentions.getByRole('option', { name: /my voice note\.wav/ })).toBeVisible()
-  await expect(mentions.getByRole('option', { name: /ref\.png/ })).toBeVisible()
-  await mentions.getByRole('option', { name: /spec\.pdf/ }).click()
-
-  await box.pressSequentially('with @ref')
-  await mentions.getByRole('option', { name: /ref\.png/ }).click()
-
-  // Send with spec.pdf + ref.png mentioned inline and my voice note.wav kept unreferenced in strip.
-  await box.press('Enter')
-  const { turn } = await session.waitForTurn(0)
-  expect(turn.status).toBe('done')
-
-  // Sent bubble shows inline chips (no raw paths), AND above the bubble all 3 stay visible & audio stays playable!
-  const bubble = chat.locator(`[data-user-message="${turn.id}"]`)
-  await expect(bubble.locator('[data-file-ref="1"]')).toHaveText('spec.pdf')
-  await expect(bubble.locator('[data-file-ref="1"]')).toHaveAttribute('title', pdfPath)
-  await expect(bubble.locator('[data-image-ref="1"]')).toHaveText('ref.png')
-  await expect(bubble).not.toContainText(fixture.base)
-
-  const transcript = chat.locator('[data-chat-panel]')
-  await expect(
-    transcript.getByRole('list', { name: 'Attached images' }).getByRole('img', { name: 'ref.png' }),
-  ).toBeVisible()
-  const sentFiles = transcript.getByRole('list', { name: 'Attached files and folders' })
-  await expect(sentFiles.getByText('spec.pdf')).toBeVisible()
-  await expect(sentFiles.getByRole('button', { name: 'Play my voice note.wav' })).toBeVisible()
-
-  // Stand-in agent received the image block, inline expanded spec.pdf path, and quoted trailing wav path.
-  const sentBlocks = prompts()[0] ?? []
-  const promptText = sentBlocks
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text ?? '')
-    .join('\n')
-  expect(promptText).toContain(`Compare ${pdfPath} with [Image 1]`)
-  expect(promptText).toContain(`"${wavPath}"`)
-  expect(sentBlocks.some((block) => block.type === 'image')).toBe(true)
-
-  // Chat history persists turn.files cleanly on disk.
-  const turns = await waitFor(() => {
-    const loaded = savedHistory(userData)
-    return loaded?.[0]?.status === 'done' ? loaded : null
-  }, 'saved history')
-  expect(turns[0]?.files?.map((file) => file.name)).toEqual(['spec.pdf', 'my voice note.wav'])
-})
-
-test('wordless send with image + file + audio sends all attachments and shows them above the bubble', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  const { prompts } = await useStandIn(session)
-  const { chat, fixture } = session
-
-  const box = chat
-    .getByRole('textbox', { name: /^Message / })
-    .or(chat.getByRole('combobox', { name: /^Message / }))
-
-  const imgPath = join(fixture.base, 'shot.png')
-  const pdfPath = join(fixture.base, 'brief.pdf')
-  const wavPath = join(fixture.base, 'clip.wav')
-  writeFileSync(imgPath, TINY_PNG)
-  writeFileSync(pdfPath, '%PDF-1.4\n%brief\n')
-  writeFileSync(wavPath, silentWav())
-
-  // Attach all three and send without typing a single word.
-  await chat.locator('input[type="file"]').setInputFiles([imgPath, pdfPath, wavPath])
-  await expect(box.locator('[data-piece]')).toHaveCount(3)
-  await box.press('Enter')
-
-  const { turn } = await session.waitForTurn(0)
-  expect(turn.status).toBe('done')
-
-  const bubble = chat.locator(`[data-user-message="${turn.id}"]`)
-  await expect(bubble).toHaveText('Use the attached image and files as a reference.')
-
-  await expect(chat.getByRole('img', { name: 'shot.png' })).toBeVisible()
-  await expect(
-    chat.getByRole('list', { name: 'Attached files and folders' }).getByText('brief.pdf'),
-  ).toBeVisible()
-  await expect(chat.getByRole('button', { name: 'Play clip.wav' })).toBeVisible()
-
-  // Agent received the image AND both local file paths.
-  const sentBlocks = prompts()[0] ?? []
-  const text = sentBlocks
-    .filter((block) => block.type === 'text')
-    .map((block) => block.text ?? '')
-    .join('\n')
-  expect(text).toContain(pdfPath)
-  expect(text).toContain(wavPath)
-  expect(sentBlocks.some((block) => block.type === 'image')).toBe(true)
-})
-
-test('drag overlay highlights composer while dimming transcript, remove clears inline chip, and only one audio plays at once', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  await session.waitForPreview()
-  const { chat, fixture } = session
-
-  const box = chat
-    .getByRole('textbox', { name: /^Message / })
-    .or(chat.getByRole('combobox', { name: /^Message / }))
-
-  // Dragging over the chat panel dims the transcript and shows Drop files to attach inside the composer.
-  const transfer = await chat.evaluateHandle(() => {
-    const dt = new DataTransfer()
-    dt.items.add(new File(['hello'], 'doc.txt', { type: 'text/plain' }))
-    return dt
-  })
-  const header = chat.locator('[data-chat-panel] header').first()
-  await header.dispatchEvent('dragover', { dataTransfer: transfer })
-  await expect(
-    chat.locator('[data-popover-anchor]').getByText('Drop files to attach'),
-  ).toBeVisible()
-  await expect(chat.locator('[data-chat-panel] .opacity-45')).toHaveCount(1)
-  await header.dispatchEvent('dragleave', { dataTransfer: transfer })
-  await expect(chat.locator('[data-popover-anchor]').getByText('Drop files to attach')).toHaveCount(
-    0,
-  )
-
-  // Removing an attached file removes its inline piece while preserving surrounding typed text.
-  const wav1 = join(fixture.base, 'first.wav')
-  const wav2 = join(fixture.base, 'second.wav')
-  const pdf = join(fixture.base, 'notes.pdf')
-  writeFileSync(wav1, silentWav())
-  writeFileSync(wav2, silentWav())
-  writeFileSync(pdf, '%PDF-1.4\n')
-
-  await box.fill('Check')
-  await chat.locator('input[type="file"]').setInputFiles([pdf, wav1, wav2])
-  await expect(box.locator('[data-piece="path"]')).toHaveCount(3)
-
-  // Typing immediately after attaching while focused lands AFTER the pieces, never before/inside them.
-  await box.pressSequentially('now')
-  await expect(box).toHaveText(/^Check\s+notes\.pdf\s+first\.wav\s+second\.wav\s+now$/)
-
-  await chat.getByRole('button', { name: 'Remove notes.pdf' }).click()
-  await expect(box.locator('[data-piece="path"]')).toHaveCount(2)
-  await expect(chat.getByText('notes.pdf')).toHaveCount(0)
-  await expect(box).toContainText('Check')
-  await expect(box).toContainText('now')
-
-  // Playing the second audio pauses the first audio automatically.
-  await chat.getByRole('button', { name: 'Play first.wav' }).click()
-  await expect(chat.getByRole('button', { name: 'Pause first.wav' })).toBeVisible()
-  await chat.getByRole('button', { name: 'Play second.wav' }).click()
-  await expect(chat.getByRole('button', { name: 'Pause second.wav' })).toBeVisible()
-  await expect(chat.getByRole('button', { name: 'Play first.wav' })).toBeVisible()
+  // While the agent works, a message with a file waits, and can be edited without losing it.
+  await field.fill('HOLD')
+  await field.press('Enter')
+  await expect(chat.getByRole('button', { name: 'Stop' })).toBeVisible()
+  await chat.locator('input[type="file"]').setInputFiles(notes[1])
+  await field.press('Enter')
+  const waiting = chat.locator('[data-queue-item]')
+  await expect(waiting.getByTitle('note 1.txt', { exact: true })).toHaveText('note 1.txt')
+  await waiting.hover()
+  await waiting.getByRole('button', { name: 'Edit queued message: note 1.txt' }).click()
+  await expect(waiting.getByRole('textbox')).toHaveValue('[@note 1.txt]')
+  await waiting.getByRole('textbox').fill('Read [@note 1.txt]')
+  await waiting.getByRole('button', { name: 'Save' }).click()
+  await expect
+    .poll(async () => (await session.chatSnapshot()).meta.queue.map((item) => item.prompt))
+    .toEqual([`Read ${fileLink('note 1.txt', notes[1])}`])
 })

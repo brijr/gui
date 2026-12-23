@@ -1,7 +1,12 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentId, ImageAttachment, Turn } from '../src/shared/types'
-import { sleep, waitFor } from './helpers/env'
+import {
+  type AgentId,
+  CUSTOM_AGENT_PREFIX,
+  type ImageAttachment,
+  type Turn,
+} from '../src/shared/types'
+import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { gitStatus } from './helpers/fixtures'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -59,6 +64,74 @@ async function imageSize(url: string) {
   return { width: img.naturalWidth, height: img.naturalHeight }
 }
 
+const STARTING_AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Images`
+
+/** Stand-in ACP agent that passes health checks immediately and holds every prompt until cancelled. */
+const STARTING_AGENT_SCRIPT = String.raw`
+const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+let pendingPromptId = null
+const handle = ({ id, method }) => {
+  if (method === 'session/cancel' && pendingPromptId !== null) {
+    const cancelled = pendingPromptId
+    pendingPromptId = null
+    return write({ id: cancelled, result: { stopReason: 'cancelled' } })
+  }
+  if (id === undefined || method === undefined) return
+  if (method === 'initialize') {
+    return write({
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { promptCapabilities: { image: true } },
+        authMethods: [],
+      },
+    })
+  }
+  if (method === 'session/new') return write({ id, result: { sessionId: 'session-1' } })
+  if (method === 'session/prompt') {
+    pendingPromptId = id
+    return // Hold open until Gui cancels the turn.
+  }
+  write({ id, error: { code: -32601, message: 'Method not found' } })
+}
+let buffer = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buffer += chunk
+  for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
+    const line = buffer.slice(0, end).trim()
+    buffer = buffer.slice(end + 1)
+    if (line) handle(JSON.parse(line))
+  }
+})
+`
+
+/**
+ * Selects a stand-in agent that stays in its starting phase until cancelled, so tests don't
+ * depend on any real agent being installed (e.g. on CI runners) and never spend usage.
+ */
+async function useStartingStandIn(session: GuiSession) {
+  const script = join(session.fixture.base, 'starting-agent.cjs')
+  writeFileSync(script, STARTING_AGENT_SCRIPT)
+  const agents = {
+    Images: { command: electronExecutable(), args: [script], env: { ELECTRON_RUN_AS_NODE: '1' } },
+  }
+  writeFileSync(join(session.fixture.userData, 'agents.json'), JSON.stringify(agents))
+  await session.chrome.evaluate((id) => window.gui.checkAgents(id), STARTING_AGENT)
+  await waitFor(
+    async () =>
+      (await session.state()).agents.some(
+        (agent) => agent.id === STARTING_AGENT && agent.status === 'ready',
+      ),
+    'the stand-in agent to be ready',
+  )
+  await session.chrome.evaluate((id) => window.gui.setAgent(id), STARTING_AGENT)
+  await waitFor(async () => {
+    const { meta } = await session.chatSnapshot()
+    return meta.agentId === STARTING_AGENT && meta.agent?.status === 'ready'
+  }, 'the stand-in agent to be selected')
+}
+
 /**
  * Stops a turn while its agent is still starting, so no prompt reaches an agent and no
  * usage is spent (as in chat.spec.ts).
@@ -83,6 +156,7 @@ function savedHistory(userData: string): { text: string; turns: Turn[] } | null 
 test('send validates images and keeps only thumbnails on the turn', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { root, userData } = session.fixture
 
   const red = await session.chat.evaluate(solidImage, {
@@ -134,6 +208,7 @@ test('send validates images and keeps only thumbnails on the turn', async ({ lau
 test('the composer downscales, previews and sends attached images', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { chat } = session
 
   const big = await chat.evaluate(solidImage, {
@@ -161,8 +236,8 @@ test('the composer downscales, previews and sends attached images', async ({ lau
     mimeType: 'text/plain',
     buffer: Buffer.from('hello'),
   })
-  await expect(chat.getByRole('status').filter({ hasText: 'isn’t an image' })).toHaveText(
-    'notes.txt isn’t an image.',
+  await expect(chat.getByRole('status').filter({ hasText: 'attach' })).toHaveText(
+    'Couldn’t attach notes.txt.',
   )
 
   await picker.setInputFiles([file(big), file(small)])
@@ -194,6 +269,7 @@ test('the composer downscales, previews and sends attached images', async ({ lau
 test('images dropped anywhere on the chat sit in the message by name', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { chat } = session
 
   const images = await Promise.all(
@@ -217,9 +293,9 @@ test('images dropped anywhere on the chat sit in the message by name', async ({ 
   await field.fill('Compare')
   const header = chat.locator('[data-chat-panel] header').first()
   await header.dispatchEvent('dragover', { dataTransfer: transfer })
-  await expect(chat.getByText('Drop images to attach')).toBeVisible()
+  await expect(chat.getByText('Drop files to attach')).toBeVisible()
   await header.dispatchEvent('drop', { dataTransfer: transfer })
-  await expect(chat.getByText('Drop images to attach')).toHaveCount(0)
+  await expect(chat.getByText('Drop files to attach')).toHaveCount(0)
   await expect(chips).toHaveCount(3)
   await expect(chips.nth(0)).toHaveAttribute('title', 'red.png')
   await expect(chips.nth(2)).toContainText('green.png')
@@ -252,6 +328,7 @@ test('images dropped anywhere on the chat sit in the message by name', async ({ 
 test('a message of images alone sends them with the default prompt', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { chat } = session
   const red = await chat.evaluate(solidImage, {
     name: 'red.png',
@@ -278,6 +355,7 @@ test('typed text stays text when an image goes, and ⌘Z then undoes the typing'
 }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { chat } = session
   const red = await chat.evaluate(solidImage, {
     name: 'red.png',
@@ -328,6 +406,7 @@ function paste(data: Record<string, string>) {
 test('pasted text goes in once, as plain text, and never as an image', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingStandIn(session)
   const { chat } = session
   const red = await chat.evaluate(solidImage, {
     name: 'red.png',
