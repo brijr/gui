@@ -150,6 +150,17 @@ test('any file is a tag in the message, and its path reaches the agent', async (
   await field.press('ControlOrMeta+z')
   await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav', 'photo.heic'])
 
+  // Cut and pasted, they move. Not through the system's clipboard, which is the user's.
+  await field.press('ControlOrMeta+a')
+  await field.evaluate((el) => {
+    const clipboardData = new DataTransfer()
+    const event = { clipboardData, bubbles: true, cancelable: true }
+    el.dispatchEvent(new ClipboardEvent('cut', event))
+    if (el.querySelector('[data-piece]')) throw new Error('Nothing was cut')
+    el.dispatchEvent(new ClipboardEvent('paste', event))
+  })
+  await expect(files).toHaveText(['brand guidelines.pdf', 'voice note.wav', 'photo.heic'])
+
   await field.press('Enter')
   const { turn } = await session.waitForTurn(0)
   expect(turn.status).toBe('done')
