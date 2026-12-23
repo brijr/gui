@@ -14,6 +14,7 @@ import {
 import { motionMs, usePresence } from '../lib/motion'
 import { MenuRow, POPOVER_LIST, Popover, type PopoverPlacement } from '../lib/surface'
 import { HIT_AREA, IconButton, Kbd, OPEN } from '../lib/ui'
+import { whenPanelShown } from './store'
 
 const MENU_WIDTH = 224
 const MENU_EDGE = 8
@@ -137,10 +138,13 @@ export function InsertMenuButton({
       close()
       return
     }
-    if (!button.current) return
-    setPlacement(placeInsertMenu(button.current))
-    setActive(null)
-    setOpen(true)
+    // The message box alone has no room for the menu: the floating panel grows first.
+    whenPanelShown(() => {
+      if (!button.current) return
+      setPlacement(placeInsertMenu(button.current))
+      setActive(null)
+      setOpen(true)
+    })
   }
 
   const choose = (action: Action) => {

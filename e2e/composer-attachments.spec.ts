@@ -146,6 +146,13 @@ test('composer + menu opens unhighlighted, triggers / commands, and shows quiet 
   await expect(menu.getByRole('menuitem', { name: /Commands/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: /Mention attachment/ })).toBeVisible()
   await expect(menu.locator('[role="menuitem"].bg-selected')).toHaveCount(0)
+  // Expanding from the collapsed floating box must leave the entire menu unclipped in view.
+  const menuFit = await menu.evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    return { top: rect.top, bottom: rect.bottom, viewportHeight: window.innerHeight }
+  })
+  expect(menuFit.top).toBeGreaterThanOrEqual(0)
+  expect(menuFit.bottom).toBeLessThanOrEqual(menuFit.viewportHeight)
 
   // Mention attachment with nothing attached shows quiet hint, which hides as soon as typing continues.
   await menu.getByRole('menuitem', { name: /Mention attachment/ }).click()
