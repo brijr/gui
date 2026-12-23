@@ -1,5 +1,5 @@
 import * as acp from '@agentclientprotocol/sdk'
-import type { AgentSetting, ModelSettings } from '../shared/types'
+import { type AgentSetting, FAST_MODE, type ModelSettings } from '../shared/types'
 import type { AgentFailure } from './analytics-queue'
 
 // How Gui reads what agents send where they differ from one another. No Electron here,
@@ -377,7 +377,8 @@ function fieldChoices(field: Record<string, unknown>) {
  * category, since every agent names them differently (`effort`, `reasoning_effort`, …).
  * An agent may put other settings in the model category too (fx: its provider, and fast
  * mode, before the model), so one with the id `model` wins. The provider is one of those
- * others, named as one, with a choice to make. Null when the agent offers no model choice.
+ * others, named as one, with a choice to make. Fast mode is only Codex's own (FAST_MODE), by
+ * its exact id and choices. Null when the agent offers no model choice.
  */
 export function parseModelSettings(
   configOptions: acp.SessionConfigOption[] | null | undefined,
@@ -393,7 +394,10 @@ export function parseModelSettings(
     findSetting(configOptions, (option) => inModels(option) && option.id === 'model') ??
     findSetting(configOptions, (option) => inModels(option) && option.id !== found?.id)
   if (!model) return null
-  return { model, effort: selectSetting(configOptions, 'thought_level'), provider }
+  const offered = findSetting(configOptions, (option) => option.id === FAST_MODE.id)
+  const has = (value: string) => offered?.options.some((option) => option.value === value)
+  const fast = has(FAST_MODE.on) && has(FAST_MODE.off) ? offered : null
+  return { model, effort: selectSetting(configOptions, 'thought_level'), provider, fast }
 }
 
 export function selectSetting(

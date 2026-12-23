@@ -31,6 +31,7 @@ import {
   type CanvasCommit,
   type ChatMeta,
   type ChatSnapshot,
+  FAST_MODE,
   type FollowUp,
   type ImageAttachment,
   type ModelSettings,
@@ -824,7 +825,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * The user's model or effort choice, saved for this agent so later sessions start with
+   * The user's model, effort or Fast mode choice, saved for this agent so later sessions start with
    * it. A running session switches now when it's between turns, else before the next prompt.
    */
   setAgentSetting(configId: string, value: string) {
@@ -2445,14 +2446,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /**
    * Brings the running session in line with the project's Ask or Auto, then the user's
    * saved choices: the provider first, since the models on offer depend on it, then the
-   * model, since the effort levels on offer can depend on it.
+   * model, since the effort levels on offer, and whether there's a Fast mode, can depend on it.
    * Never throws. During a turn, a refusal is a notice and the turn goes on with the
    * agent's own setting; between turns it stays quiet and the next turn tries again.
    */
   private applySettings(agent: AgentSession, record: TurnRecord | null) {
     const run = this.settingChanges.then(async () => {
       await this.applyPolicy(agent, record)
-      for (const key of ['provider', 'model', 'effort'] as const) {
+      for (const key of ['provider', 'model', 'effort', 'fast'] as const) {
         const setting = this.agent === agent ? this.sessionModels?.[key] : null
         if (!setting) continue
         const value = chosenValue(setting, savedAgentSettings(agent.agentId), this.refused)
@@ -2474,7 +2475,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
             kind: 'notice',
             id: randomUUID(),
             tone: 'info',
-            text: `Couldn’t switch the ${key} to ${name(value)}, so this message uses ${name(setting.value)}.`,
+            text:
+              key !== 'fast'
+                ? `Couldn’t switch the ${key} to ${name(value)}, so this message uses ${name(setting.value)}.`
+                : value === FAST_MODE.on
+                  ? 'Couldn’t turn on Fast mode, so this message runs at normal speed.'
+                  : 'Couldn’t turn off Fast mode, so this message still uses it.',
             detail: describeError(error).message,
           })
         }

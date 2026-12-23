@@ -278,8 +278,23 @@ export function reportedModels(agentId: AgentId, provider: string): ModelSetting
   return reported.get(agentId)?.get(provider) ?? null
 }
 
+/** Fast mode as each agent's sessions last reported it, by agent and then by model. */
+const reportedFast = new Map<AgentId, Map<string, AgentSetting | null>>()
+
+/**
+ * Fast mode as `agentId` last reported it on `model`, from any of its sessions since Gui
+ * started: null when that model has none, undefined when no session has been on it yet.
+ */
+export function reportedFastMode(agentId: AgentId, model: string) {
+  return reportedFast.get(agentId)?.get(model)
+}
+
 function reportModels(agentId: AgentId, models: ModelSettings | null) {
-  if (!models?.provider) return
+  if (!models) return
+  const byModel = reportedFast.get(agentId) ?? new Map<string, AgentSetting | null>()
+  byModel.set(models.model.value, models.fast)
+  reportedFast.set(agentId, byModel)
+  if (!models.provider) return
   const byProvider = reported.get(agentId) ?? new Map<string, ModelSettings>()
   byProvider.set(models.provider.value, models)
   reported.set(agentId, byProvider)

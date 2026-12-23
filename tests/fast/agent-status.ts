@@ -20,6 +20,8 @@ const started: AgentId[] = []
 const gone = new Set<AgentId>()
 /** Models a check finds, by agent (none for the others) */
 const lists = new Map<AgentId, ModelSettings>()
+/** Settings checks changed in their sessions, in order */
+const switched: [string, string][] = []
 /** Checks running at once, now and at most */
 const checks = { running: 0, most: 0 }
 class AgentMissingError extends Error {}
@@ -93,21 +95,25 @@ mock.module('../../src/main/agents', () => ({
 mock.module('../../src/main/agent', () => ({
   AgentAuthError,
   AgentSession: class {
-    constructor(readonly id: AgentId) {}
+    constructor(readonly agentId: AgentId) {}
     async start() {
-      started.push(this.id)
+      started.push(this.agentId)
       checks.running++
       checks.most = Math.max(checks.most, checks.running)
       await new Promise((resolve) => setTimeout(resolve, 2))
       checks.running--
-      if (gone.has(this.id)) throw new AgentMissingError(`${this.id} isn't installed.`)
-      if (signedOut.has(this.id)) throw new AgentAuthError(`Sign in to ${this.id}.`)
-      return { models: lists.get(this.id) ?? null }
+      if (gone.has(this.agentId)) throw new AgentMissingError(`${this.agentId} isn't installed.`)
+      if (signedOut.has(this.agentId)) throw new AgentAuthError(`Sign in to ${this.agentId}.`)
+      return { models: lists.get(this.agentId) ?? null }
     }
     async signInRequired() {
-      return saysSignedOut.has(this.id)
-        ? new AgentAuthError(`${this.id} is not signed in.`, [CLAUDE_LOGIN])
+      return saysSignedOut.has(this.agentId)
+        ? new AgentAuthError(`${this.agentId} is not signed in.`, [CLAUDE_LOGIN])
         : null
+    }
+    async setConfigOption(configId: string, value: string) {
+      switched.push([configId, value])
+      return null
     }
     dispose() {}
   },
@@ -188,6 +194,7 @@ beforeEach(() => {
   tracked.length = 0
   installs.length = 0
   lists.clear()
+  switched.length = 0
   checks.most = 0
   scanning = Promise.resolve()
   codexTooOld = false
@@ -336,6 +343,7 @@ test('an agent’s models are listed from its last check until it is checked aga
   const models: ModelSettings = {
     model: { id: 'model', value: 'k3', options: [{ value: 'k3', name: 'Kimi K3', group: null }] },
     effort: null,
+    fast: null,
     provider: null,
   }
   lists.set('opencode', models)
@@ -356,6 +364,30 @@ test('an agent’s models are listed from its last check until it is checked aga
   expect(store.listedModels('opencode')).toBeNull()
 })
 
+test('a check looks at the model the user picked, only for an agent with Fast mode', async () => {
+  const choice = (value: string) => ({ value, name: value, group: null })
+  const plain: ModelSettings = {
+    model: { id: 'model', value: 'a', options: [choice('a'), choice('b')] },
+    effort: null,
+    provider: null,
+    fast: null,
+  }
+  const fast = { id: 'fast-mode', value: 'off', options: [choice('off'), choice('on')] }
+  setPrefs({
+    disabledAgents: [],
+    agentSettings: { codex: { model: 'b' }, opencode: { model: 'b' } },
+  })
+  lists.set('codex', { ...plain, fast })
+  lists.set('opencode', plain)
+  store = new AgentHealthStore()
+  await store.check('opencode')
+  expect(switched).toEqual([])
+  await store.check('codex')
+  expect(switched).toEqual([['model', 'b']])
+  // Its models stay the agent's own.
+  expect(store.list().find((agent) => agent.id === 'codex')?.models?.model.value).toBe('a')
+})
+
 // Each check starts the agent's CLI, so the checks after launch skip an agent a check found in
 // the last day: it lists its models from then, and is checked when the user picks it.
 
@@ -364,6 +396,7 @@ const T = Date.UTC(2026, 10, 17)
 const kimi: ModelSettings = {
   model: { id: 'model', value: 'k3', options: [{ value: 'k3', name: 'Kimi K3', group: null }] },
   effort: null,
+  fast: null,
   provider: null,
 }
 /** A launch at `now`: the agents in use, then the others in the background. */

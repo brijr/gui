@@ -18,8 +18,10 @@ import {
   type AgentSetting,
   agentName,
   type ChatMeta,
+  FAST_MODE,
 } from '../../../shared/types'
 import { AgentIcon } from '../agents/agent-icon'
+import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { ChevronDown, Clock, Settings } from '../lib/icons'
@@ -160,9 +162,39 @@ function effortName(setting: AgentSetting) {
   return choice ? effortLabel(choice) : setting.value
 }
 
+/** Fast mode's switch, with what it costs beside it: it uses more of the user's plan. */
+function FastModeRow({
+  id,
+  on,
+  onChange,
+}: {
+  id: string
+  on: boolean
+  onChange: (on: boolean) => void
+}) {
+  return (
+    // Its text on the labels' 14px, as the rows' is.
+    <div className="flex shrink-0 items-center gap-3 px-3.5 pt-1.5 pb-3">
+      <label htmlFor={id} className="flex min-w-0 flex-1 flex-col">
+        <span className="text-small">Fast mode</span>
+        <span id={`${id}-cost`} className="text-caption text-pretty text-subtle">
+          1.5x speed, uses more of your plan
+        </span>
+      </label>
+      <Switch
+        id={id}
+        aria-label="Fast mode"
+        aria-describedby={`${id}-cost`}
+        checked={on}
+        onCheckedChange={onChange}
+      />
+    </div>
+  )
+}
+
 /**
- * What the next turn runs on: the agent's model and effort, or the agent alone when it has
- * no models to choose. Opens the picker, which changes the model, the effort and the agent.
+ * What the next turn runs on: the agent's model and effort, and whether it's in Fast mode, or
+ * the agent alone when it has no models to choose. Opens the picker, which changes them all.
  */
 export function ModelButton({ meta }: { meta: ChatMeta }) {
   const models = meta.models
@@ -177,10 +209,11 @@ export function ModelButton({ meta }: { meta: ChatMeta }) {
   const model = fullName && shortName(fullName)
   const effort = models?.effort ? effortName(models.effort) : null
   const provider = models?.provider ? choiceName(models.provider) : null
+  const fast = models?.fast?.value === FAST_MODE.on
   const label = model
-    ? effort
-      ? `Model: ${model}, effort ${effort}`
-      : `Model: ${model}`
+    ? [`Model: ${model}`, effort && `effort ${effort}`, fast && 'Fast mode on']
+        .filter(Boolean)
+        .join(', ')
     : `Agent: ${meta.agentName}`
   const pickModel = useChat((s) => s.pickModel)
 
@@ -214,7 +247,9 @@ export function ModelButton({ meta }: { meta: ChatMeta }) {
         aria-controls={open ? pickerId : undefined}
         aria-label={label}
         title={withShortcut(
-          [meta.agentName, provider, fullName, effort].filter(Boolean).join(' · '),
+          [meta.agentName, provider, fullName, effort, fast && 'Fast mode']
+            .filter(Boolean)
+            .join(' · '),
           'chooseModel',
         )}
         aria-keyshortcuts={ariaShortcut('chooseModel')}
@@ -237,6 +272,8 @@ export function ModelButton({ meta }: { meta: ChatMeta }) {
         <span className="flex min-w-0">
           <span className="truncate">{model ?? meta.agentName}</span>
           {effort && <span className="shrink-0 whitespace-pre @max-sm:hidden"> · {effort}</span>}
+          {/* It uses more of the user's plan, so it's never left to the tooltip. */}
+          {fast && <span className="shrink-0 whitespace-pre"> · Fast</span>}
         </span>
       </Button>
       {shown && placement && (
@@ -269,7 +306,7 @@ interface ModelPickerProps {
 }
 
 /** Another agent the user picked while the chat works: asked about before it's stopped. */
-interface Switch {
+interface AgentSwitch {
   agentId: AgentId
   /** The model to start it on; null for the agent alone */
   model: string | null
@@ -295,8 +332,8 @@ function stateText(choice: AgentChoice, hasModels: boolean) {
 /**
  * What the chat runs on, in one place. A strip of tabs across the top: Recent (the models used
  * last, from any agent), then each agent, then Agent settings. An agent's tab lists its
- * models under their provider; the chat's own agent also has its Provider row (fx) and effort
- * levels. Typing searches every agent's models at once. A model of the chat's agent applies on
+ * models under their provider; the chat's own agent also has its Provider row (fx), effort
+ * levels and Fast mode (Codex). Typing searches every agent's models at once. A model of the chat's agent applies on
  * pick; another agent's takes this chat while nothing has been said in it, and starts a new
  * chat on it after that. While the chat works or has messages queued, that asks first: yes
  * stops it, archives it, and starts the other agent.
@@ -306,6 +343,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
   const model = models?.model ?? null
   const effort = models?.effort ?? null
   const provider = models?.provider ?? null
+  const fast = models?.fast ?? null
   const root = useRef<HTMLDivElement>(null)
   const searchField = useRef<HTMLInputElement>(null)
   const strip = useRef<HTMLDivElement>(null)
@@ -321,7 +359,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
   /** The tab: an agent, or null for Recent. It opens on Recent once there's something in it. */
   const [tab, setTab] = useState<AgentId | null>(recentModels.length ? null : agentId)
   const [query, setQuery] = useState('')
-  const [asking, setAsking] = useState<Switch | null>(null)
+  const [asking, setAsking] = useState<AgentSwitch | null>(null)
   const hasTurns = useChat((s) => s.turnIds.length > 0)
   // Said or waiting to be said: the chat keeps its agent.
   const started = hasTurns || meta.queue.length > 0
@@ -418,6 +456,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
     ? rows.length > 0 && rows.every((row) => row.entry.agentId === agentId)
     : shownTab === null || shownTab === agentId
   const showEffort = !asking && effort && ownRows
+  const showFast = !asking && fast && ownRows
   const showProvider = !asking && provider && !searching && shownTab === agentId
   // Why a model of another agent starts a new chat, said before the pick rather than after.
   const showHint = !asking && !searching && started && rows.length > 0 && shownTab !== agentId
@@ -475,7 +514,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
   }, [open, button, onClose])
 
   /** Another agent: now, or once the user says to stop this chat's work. */
-  const switchTo = (next: Switch) => {
+  const switchTo = (next: AgentSwitch) => {
     if (started && busy) return setAsking(next)
     if (next.model !== null) gui.pickModel(next.agentId, next.model, next.provider, false)
     else if (started) gui.newSession(next.agentId)
@@ -483,7 +522,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
     onClose(true)
   }
 
-  const stopAndSwitch = (next: Switch) => {
+  const stopAndSwitch = (next: AgentSwitch) => {
     if (next.model !== null) gui.pickModel(next.agentId, next.model, next.provider, true)
     else gui.newSession(next.agentId, true)
     onClose(true)
@@ -837,6 +876,13 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
             onChange={(value) => gui.setAgentSetting(effort.id, value)}
           />
         </div>
+      )}
+      {showFast && (
+        <FastModeRow
+          id={`${id}-fast`}
+          on={fast.value === FAST_MODE.on}
+          onChange={(on) => gui.setAgentSetting(fast.id, on ? FAST_MODE.on : FAST_MODE.off)}
+        />
       )}
     </Popover>,
     document.body,

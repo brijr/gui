@@ -1234,6 +1234,9 @@ export interface AgentSetting {
   options: { value: string; name: string; group: string | null }[]
 }
 
+/** Codex's Fast mode, as its adapter names the setting and its two choices */
+export const FAST_MODE = { id: 'fast-mode', on: 'on', off: 'off' } as const
+
 /** The agent's model, and its effort (reasoning) level and model provider when it has them */
 export interface ModelSettings {
   model: AgentSetting
@@ -1243,6 +1246,11 @@ export interface ModelSettings {
    * Grok). The model list is that provider's: switching it changes the list.
    */
   provider: AgentSetting | null
+  /**
+   * Codex's Fast mode (FAST_MODE), while the model has one: quicker replies that use more of
+   * the user's plan. Only ever on because the user, or their own Codex settings, turned it on.
+   */
+  fast: AgentSetting | null
 }
 
 /** A slash command the agent offers (ACP `available_commands_update`), e.g. `compact` */

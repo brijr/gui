@@ -28,6 +28,7 @@ const models = (count: number, provider = false): ModelSettings => ({
         options: [{ value: 'gateway', name: 'Gateway', group: null }],
       }
     : null,
+  fast: null,
 })
 
 const NOW = Date.UTC(2026, 10, 17)

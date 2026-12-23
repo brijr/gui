@@ -1,13 +1,14 @@
 import { listedRecents } from '../shared/recent-models'
-import type {
-  AgentChoice,
-  AgentId,
-  AgentModelList,
-  AgentSetting,
-  ChatMeta,
-  ModelSettings,
+import {
+  type AgentChoice,
+  type AgentId,
+  type AgentModelList,
+  type AgentSetting,
+  type ChatMeta,
+  FAST_MODE,
+  type ModelSettings,
 } from '../shared/types'
-import { reportedModels } from './agent'
+import { reportedFastMode, reportedModels } from './agent'
 import { agentHealth } from './agent-status'
 import { agentChoices } from './agents'
 import { listOf } from './model-cache'
@@ -26,7 +27,7 @@ export function availableModels(agentId: AgentId): ModelSettings | null {
 export function listedModels(agentId: AgentId): AgentModelList | null {
   const models = agentHealth.listedModels(agentId)
   if (!models) return null
-  const { model, provider } = withChoices({ effort: null, ...models }, agentId, null)
+  const { model, provider } = withChoices({ effort: null, fast: null, ...models }, agentId, null)
   return listOf({ model, provider })
 }
 
@@ -73,7 +74,9 @@ export function pickerFields(
 
 /** Whether `value` is one of the choices `models` lists for its setting `settingId`. */
 export function offersChoice(models: ModelSettings | null, settingId: string, value: string) {
-  const setting = [models?.model, models?.effort, models?.provider].find((s) => s?.id === settingId)
+  const setting = [models?.model, models?.effort, models?.provider, models?.fast].find(
+    (s) => s?.id === settingId,
+  )
   return setting?.options.some((option) => option.value === value) ?? false
 }
 
@@ -95,11 +98,45 @@ export function withChoices(
     ...setting,
     value: chosenValue(setting, saved, refused) ?? setting.value,
   })
+  const model = apply(listed.model)
   return {
-    model: apply(listed.model),
+    model,
     effort: listed.effort && apply(listed.effort),
     provider: listed.provider,
+    fast: fastModeFor(
+      listed,
+      model.value === listed.model.value ? listed.fast : reportedFastMode(agentId, model.value),
+      saved,
+      refused,
+    ),
   }
+}
+
+const FAST_MODE_OFF: AgentSetting = {
+  id: FAST_MODE.id,
+  value: FAST_MODE.off,
+  options: [
+    { value: FAST_MODE.off, name: 'Off', group: null },
+    { value: FAST_MODE.on, name: 'On', group: null },
+  ],
+}
+
+/**
+ * Fast mode on the chosen model, which the session behind `models` may not be on yet: `offered`
+ * is what that model is known to have, undefined when no session has been on it. Then it's
+ * shown only if it would be on, so a message never costs more without the chat saying so.
+ */
+export function fastModeFor(
+  models: ModelSettings,
+  offered: AgentSetting | null | undefined,
+  saved: Record<string, string>,
+  refused: Map<string, string> | null,
+): AgentSetting | null {
+  if (offered === null) return null
+  // On or off is the session's, whichever model it's on; Gui's own guess is always off.
+  const setting = models.fast ?? { ...(offered ?? FAST_MODE_OFF), value: FAST_MODE.off }
+  const value = chosenValue(setting, saved, refused) ?? setting.value
+  return offered || value === FAST_MODE.on ? { ...setting, value } : null
 }
 
 /** The user's saved choice for `setting`, when it's still on offer and wasn't refused. */

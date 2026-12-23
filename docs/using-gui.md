@@ -138,7 +138,7 @@ Drag the panel to the left or right edge of the window, or press ⇧⌘D, to sho
 ### Agents, models, and slash commands
 
 - Click the agent name in the chat header to switch agents or start a new chat (⇧⌘K).
-- Click the model button (or press ⇧⌘M) to search models and set effort levels.
+- Click the model button (or press ⇧⌘M) to search models and set effort levels. With Codex, on models that offer it, you can also turn on Fast mode there: 1.5x speed, but it uses more of your plan.
 - Type `/` at the start of a message to use your agent's slash commands and skills.
 
 ### Images and files

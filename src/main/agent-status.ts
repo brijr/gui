@@ -7,6 +7,7 @@ import {
   type AgentHealth,
   type AgentId,
   type AgentModelList,
+  FAST_MODE,
   type ModelSettings,
 } from '../shared/types'
 import { AgentAuthError, AgentSession, type AuthMethod } from './agent'
@@ -609,6 +610,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (signIn) throw signIn
       this.methods.delete(id)
       await this.listSavedProvider(session, info.models)
+      await this.learnFastMode(session, info.models)
       // So the chat can offer the agent's models before its own session starts.
       this.set(id, {
         status: 'ready',
@@ -658,6 +660,24 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       session.setConfigOption(provider.id, saved),
       PROVIDER_TIMEOUT_MS,
       'The agent didn’t switch providers.',
+    ).catch(() => undefined)
+  }
+
+  /**
+   * For an agent with Fast mode, moves the check's session to the model the user picked, so
+   * the picker knows whether that model has it (reportedFastMode) before a chat's own session
+   * starts. As in `listSavedProvider`, the check's models stay the agent's own.
+   */
+  private async learnFastMode(session: AgentSession, models: ModelSettings | null) {
+    const all = savedAgentSettings(session.agentId)
+    if (!models || !(models.fast || Object.hasOwn(all, FAST_MODE.id))) return
+    const { id, value, options } = models.model
+    const saved = Object.hasOwn(all, id) ? all[id] : value
+    if (saved === value || !options.some((option) => option.value === saved)) return
+    await withTimeout(
+      session.setConfigOption(id, saved),
+      PROVIDER_TIMEOUT_MS,
+      'The agent didn’t switch models.',
     ).catch(() => undefined)
   }
 

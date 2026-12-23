@@ -26,13 +26,15 @@ const AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Models`
  * effort is flat, and refuses "max". A `mode` setting stands in for the categories Gui
  * ignores. "signed-out" turns every session down until the user signs in. "providers" adds a
  * provider setting, as fx has: Gateway lists the long list, Codex two models of its own, and
- * Grok isn't signed in. A message saying SLOW keeps its turn running until it's stopped. With
+ * Grok isn't signed in. "fast" adds Codex's Fast mode to the short list, on every model but
+ * Atlas; "fast-refused" won't turn it on. A message saying SLOW keeps its turn running until it's stopped. With
  * a `gate` file, its health check's session waits for that file to exist.
  */
 const AGENT_SCRIPT = String.raw`
 const { appendFileSync, existsSync } = require('node:fs')
 const [log, size, gate] = process.argv.slice(2)
-const state = { provider: 'gateway', llm: 'swift', depth: 'medium' }
+const state = { provider: 'gateway', llm: 'swift', depth: 'medium', 'fast-mode': 'off' }
+const fast = size.startsWith('fast')
 const CODEX = [{ value: 'gpt-5-codex', name: 'GPT-5 Codex' }, { value: 'gpt-5', name: 'GPT-5' }]
 let held = null
 const PROVIDERS = {
@@ -48,7 +50,7 @@ const PROVIDERS = {
   'Moonshot AI': ['Kimi K2', 'Kimi K2 Turbo'],
 }
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9.]+/g, '-')
-const models = () => size === 'short'
+const models = () => size === 'short' || fast
   ? ['Swift', 'Sage', 'Atlas'].map((name) => ({ value: slug(name), name }))
   : state.provider === 'codex' ? CODEX
   : [
@@ -74,6 +76,11 @@ const configOptions = () => size === 'none' ? [MODE] : [
   { id: 'depth', name: 'Thinking', category: 'thought_level', type: 'select',
     currentValue: state.depth,
     options: ['Low', 'Medium', 'High', 'Max'].map((name) => ({ value: name.toLowerCase(), name })) },
+  ...(fast && state.llm !== 'atlas'
+    ? [{ id: 'fast-mode', name: 'Fast mode', description: '1.5x speed, increased usage',
+        category: 'model_config', type: 'select', currentValue: state['fast-mode'],
+        options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }]
+    : []),
 ]
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const handle = ({ id, method, params }) => {
@@ -104,6 +111,9 @@ const handle = ({ id, method, params }) => {
   }
   if (method === 'session/set_config_option') {
     if (params.value === 'max') return write({ id, error: { code: -32602, message: 'Max is not on this plan' } })
+    if (size === 'fast-refused' && params.value === 'on') {
+      return write({ id, error: { code: -32603, message: 'Fast mode is not on this plan' } })
+    }
     if (params.value === 'grok') {
       return write({ id, error: { code: -32603, message: "Grok isn't signed in. Run fx login grok." } })
     }
@@ -140,7 +150,7 @@ process.stdin.on('data', (chunk) => {
  */
 const STAND_INS_ONLY = { disabledAgents: AGENTS.map((agent) => agent.id) }
 
-type Kind = 'long' | 'short' | 'none' | 'signed-out' | 'providers'
+type Kind = 'long' | 'short' | 'none' | 'signed-out' | 'providers' | 'fast' | 'fast-refused'
 
 interface Call {
   pid: number
@@ -229,6 +239,7 @@ function pickerOf(session: GuiSession) {
     options: dialog.getByRole('option'),
     effort: dialog.getByRole('group', { name: 'Effort' }),
     provider: dialog.getByRole('group', { name: 'Provider' }),
+    fast: dialog.getByRole('switch', { name: 'Fast mode' }),
     tabs,
     /** Recent, an agent's, by name */
     tab: (name: string) => tabs.getByRole('tab', { name, exact: true }),
@@ -724,6 +735,139 @@ test('an agent with providers: the picker switches provider, lists its models, a
   ])
   expect(turn.meta.models?.provider?.value).toBe('codex')
   expect(turn.meta.models?.model.value).toBe('gpt-5')
+})
+
+test('Fast mode is off until it’s switched on in the picker, and the closed button says when it’s on', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: STAND_INS_ONLY })
+  await session.declineConsentDialogs()
+  const runs = await addAgent(session, 'fast')
+  const { chat } = session
+  const { dialog, search, options, effort, fast, tab } = pickerOf(session)
+  const named = (name: string) => chat.getByRole('button', { name, exact: true })
+  const fastIs = (value: string | null) =>
+    waitFor(
+      async () => ((await models(session))?.fast?.value ?? null) === value,
+      `Fast mode ${value}`,
+    )
+
+  // Off, and never set, until the user says so.
+  await modelsAre(session, 'swift', 'medium')
+  expect(await send(session, 'Hello')).toBe(true)
+  await session.waitForTurn(0)
+  expect(configCalls(runs()[0])).toEqual([])
+  await named('Model: Swift, effort Medium').click()
+  await expect(fast).toHaveAttribute('aria-checked', 'false')
+  await expect(fast).toHaveAccessibleDescription('1.5x speed, uses more of your plan')
+  await shots(session, 'fast-mode-off')
+
+  // From the keyboard, after the effort levels. The picker stays where it is.
+  const before = await dialog.boundingBox()
+  await effort.getByRole('button', { name: 'Max' }).focus()
+  await chat.keyboard.press('Tab')
+  await expect(fast).toBeFocused()
+  await chat.keyboard.press('Space')
+  await expect(fast).toHaveAttribute('aria-checked', 'true')
+  await waitFor(() => configCalls(runs()[0]).length === 1, 'the Fast mode change')
+  expect(configCalls(runs()[0])).toEqual([{ configId: 'fast-mode', value: 'on' }])
+  expect(await dialog.boundingBox()).toEqual(before)
+  await shots(session, 'fast-mode-on')
+  await chat.keyboard.press('Escape')
+  await expect(named('Model: Swift, effort Medium, Fast mode on')).toBeFocused()
+  await expect(named('Model: Swift, effort Medium, Fast mode on')).toContainText('Fast')
+  await chat.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await shots(session, 'fast-mode-closed')
+
+  // At the panel's smallest, the switch still fits, with models to choose above it.
+  await chat.evaluate(() => {
+    window.gui.resizeChat('bottom-left', 10_000, -10_000)
+    window.gui.endResizeChat()
+  })
+  const panel = chat.locator('[data-chat-panel]')
+  await waitFor(async () => {
+    const box = await panel.boundingBox()
+    return box && box.width <= 320 && box.height <= 360
+  }, 'the smallest panel')
+  await named('Model: Swift, effort Medium, Fast mode on').click()
+  await tab('Models').click()
+  await expect(fast).toBeInViewport({ ratio: 1 })
+  const rowsBox = await pickerOf(session).list.boundingBox()
+  expect(rowsBox?.height).toBeGreaterThan(80)
+  await shots(session, 'fast-mode-small')
+  await chat.keyboard.press('Escape')
+
+  // Gone on a model without it, and on again, as it was left, on one that has it.
+  const pick = async (from: string, name: string) => {
+    await named(from).click()
+    await search.fill(name)
+    await expect(options).toHaveText([name])
+    await search.press('Enter')
+    await expect(dialog).toBeHidden()
+  }
+  await pick('Model: Swift, effort Medium, Fast mode on', 'Atlas')
+  await fastIs(null)
+  await named('Model: Atlas, effort Medium').click()
+  await tab('Models').click()
+  await expect(effort).toBeVisible()
+  await expect(fast).toHaveCount(0)
+  await chat.keyboard.press('Escape')
+  await pick('Model: Atlas, effort Medium', 'Sage')
+  await fastIs('on')
+
+  // A new chat keeps it, as it does the effort, and says so before its first message.
+  await chat.evaluate(() => window.gui.newSession())
+  await waitFor(async () => (await session.chatSnapshot()).turns.length === 0, 'the new chat')
+  await expect(named('Model: Sage, effort Medium, Fast mode on')).toBeVisible()
+  expect(await send(session, 'Hello again')).toBe(true)
+  await session.waitForTurn(0)
+  expect(configCalls(runs()[1])).toEqual([
+    { configId: 'llm', value: 'sage' },
+    { configId: 'fast-mode', value: 'on' },
+  ])
+
+  // Switched off during a turn, by its label: it holds from the next message.
+  expect(await send(session, 'SLOW')).toBe(true)
+  await waitFor(
+    () => (runs()[1] ?? []).filter((call) => call.method === 'session/prompt').length === 2,
+    'the slow turn',
+  )
+  await named('Model: Sage, effort Medium, Fast mode on').click()
+  await dialog.getByText('Fast mode', { exact: true }).click()
+  await expect(fast).toHaveAttribute('aria-checked', 'false')
+  await chat.keyboard.press('Escape')
+  await expect(named('Model: Sage, effort Medium')).toBeVisible()
+  expect(configCalls(runs()[1])).toHaveLength(2)
+  await chat.evaluate(() => window.gui.cancel())
+  await session.waitForTurn(1)
+  expect(await send(session, 'And now')).toBe(true)
+  await session.waitForTurn(2)
+  expect(configCalls(runs()[1]).slice(2)).toEqual([{ configId: 'fast-mode', value: 'off' }])
+})
+
+test('Fast mode the agent refuses goes back off, and the message says so', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', prefs: STAND_INS_ONLY })
+  await session.declineConsentDialogs()
+  await addAgent(session, 'fast-refused')
+  await modelsAre(session, 'swift', 'medium')
+  await session.chat.getByRole('button', { name: 'Model: Swift, effort Medium' }).click()
+  const { fast } = pickerOf(session)
+  await fast.click()
+  await expect(fast).toHaveAttribute('aria-checked', 'true')
+  expect(await send(session, 'Hello')).toBe(true)
+  const { turn, meta } = await session.waitForTurn(0)
+  expect(turn.status).toBe('done')
+  expect(turn.items).toContainEqual(
+    expect.objectContaining({
+      kind: 'notice',
+      text: 'Couldn’t turn on Fast mode, so this message runs at normal speed.',
+      detail: 'Fast mode is not on this plan',
+    }),
+  )
+  expect(meta.models?.fast?.value).toBe('off')
+  await expect(
+    session.chat.getByRole('button', { name: 'Model: Swift, effort Medium', exact: true }),
+  ).toBeVisible()
 })
 
 const OTHER: AgentId = `${CUSTOM_AGENT_PREFIX}Other`
