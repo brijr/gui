@@ -762,7 +762,11 @@ test('Fast mode is off until it’s switched on in the picker, and the closed bu
   await expect(fast).toHaveAccessibleDescription('1.5x speed, uses more of your plan')
   await shots(session, 'fast-mode-off')
 
-  // From the keyboard, after the effort levels. The picker stays where it is.
+  // From the keyboard, after the effort levels. The picker stays where it is, once it's done
+  // easing open.
+  await dialog.evaluate((picker) => {
+    for (const animation of picker.getAnimations()) animation.finish()
+  })
   const before = await dialog.boundingBox()
   await effort.getByRole('button', { name: 'Max' }).focus()
   await chat.keyboard.press('Tab')
