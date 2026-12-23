@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
+import { MAX_FRAMES, SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
 import { electronExecutable, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
@@ -896,6 +896,46 @@ function stubClipboard({ clipboard }: typeof import('electron')) {
         }) as unknown as Electron.ClipboardItem,
     )
 }
+
+test('a full canvas explains the frame limit and accepts a new frame once there is room', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { chrome } = session
+  await openCanvas(session)
+  await session.acceptConsentDialogs()
+  await session.app.evaluate(stubClipboard)
+  const dir = join((await session.state()).project?.root ?? '', 'frames')
+  for (let i = 0; i < MAX_FRAMES - 1; i++) {
+    writeFileSync(join(dir, `frame-${i}.html`), '<p>Frame</p>')
+  }
+  const count = async () => (await board(session)).frames.length
+  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  const add = () => chrome.evaluate(() => window.gui.boardAddFrame('mobile', null))
+  const messages = async () => (await session.consentPrompts()).map((prompt) => prompt.detail)
+  await add()
+  await expect.poll(count).toBe(MAX_FRAMES)
+  await add()
+  await expect.poll(messages).toEqual([expect.stringContaining(`${MAX_FRAMES} frames`)])
+  await chrome.evaluate(() => window.gui.boardCopy(['frame-0']))
+  await waitFor(
+    () =>
+      session.app.evaluate(
+        () => !!(globalThis as unknown as { guiClipboard: unknown[] }).guiClipboard.length,
+      ),
+    'a copied frame',
+  )
+  await chrome.evaluate(() => window.gui.boardPaste())
+  await expect.poll(messages).toHaveLength(2)
+  await chrome.evaluate(() => window.gui.boardDelete(['frame-1']))
+  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  await chrome.evaluate(() => window.gui.boardDuplicate(['frame-0', 'frame-2']))
+  await expect.poll(async () => (await messages())[2]).toContain('room for 1 more')
+  expect(await count()).toBe(MAX_FRAMES - 1)
+  await add()
+  await expect.poll(count).toBe(MAX_FRAMES)
+  expect(readdirSync(dir).filter((name) => name.endsWith('.html'))).toHaveLength(MAX_FRAMES)
+})
 
 test('frames in a section keep their names zoomed out, under the section name', async ({
   launch,

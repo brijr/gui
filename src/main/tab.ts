@@ -1880,9 +1880,11 @@ export class ProjectTab implements ChatPanelOwner {
     height: number,
     at: { x: number; y: number } | null,
   ) {
-    const board = this.resources.board
+    const { resources } = this
+    const { board, generation } = resources
     if (!board) return Promise.resolve()
     const added = this.addingFrames.then(async () => {
+      if (!resources.stillCurrent(generation)) return
       const frame = await board.create({
         name: nextFrameName(name, board.frames),
         width,
@@ -1890,14 +1892,31 @@ export class ProjectTab implements ChatPanelOwner {
         at: at ?? undefined,
         after: [...board.selected],
       })
-      board.select([frame.id])
+      resources.ifCurrent(generation, () => board.select([frame.id]))
     })
-    this.addingFrames = added.catch(() => undefined)
-    return added
+    this.addingFrames = added.catch((error) =>
+      this.frameAdditionError(board, 'Couldn’t add the frame', error),
+    )
+    return this.addingFrames
+  }
+
+  private frameAdditionError(board: BoardSession, message: string, error: unknown) {
+    if (this.disposed || this.resources.board !== board || !this.host.isActive(this)) return
+    void dialog.showMessageBox(this.host.win, {
+      type: 'warning',
+      message,
+      detail: error instanceof Error ? error.message : String(error),
+    })
   }
 
   async boardDuplicate(ids: string[]) {
-    await this.resources.board?.duplicate(ids)
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.duplicate(ids)
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t duplicate the selection', error)
+    }
   }
 
   async boardDelete(ids: string[]) {
@@ -1931,8 +1950,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       await board.paste(pasted.copied, pasted.assets)
     } catch (error) {
-      console.error('[gui] pasting frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, 'Couldn’t paste the selection', error)
     }
   }
 
@@ -7417,7 +7435,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Duplicate ${ids.length} Frames` : 'Duplicate',
         accelerator: 'CmdOrCtrl+D',
         registerAccelerator: false,
-        click: () => void board.duplicate(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDuplicate(ids)
+        },
       },
       {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',
