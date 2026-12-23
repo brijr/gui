@@ -1,25 +1,42 @@
 # Packaging and releases
 
-Builds from source are yours: they don't ask for a Gui account (you can still sign in from **Settings → Account** to connect GitHub), don't take updates from usegui.com, and never send crash reports. Only releases from `bun run release` do those (`src/main/official-build.ts`).
+Builds from source are yours: they do not ask for a Gui account (you can still sign in from **Settings → Account** to connect GitHub), do not check usegui.com for updates, and never send crash reports. Only official builds produced by `bun run release` enable those (`src/main/official-build.ts`).
 
-## Packaging
+## Packaging locally
 
-`CSC_IDENTITY_AUTO_DISCOVERY=false bun run dist` builds an unsigned arm64 `.app`, `.dmg`, and `.zip` (the agent CLIs aren't included; see [Agents](architecture.md)). For a signed, notarized build, put a Developer ID Application certificate in your keychain (or set `CSC_LINK` + `CSC_KEY_PASSWORD`) and one set of notarization credentials (`APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`, or an App Store Connect API key) before `bun run dist`. `electron-builder.yml` explains each fuse and entitlement. Unsigned builds get a new ad-hoc signature each time, so macOS asks for keychain access on first launch.
+- **Unsigned macOS build:** run `CSC_IDENTITY_AUTO_DISCOVERY=false bun run dist` to produce an unsigned arm64 `.app`, `.dmg`, and `.zip` in `release/`. Agent CLIs are not bundled (see [Agents](architecture.md#agents)). Because unsigned builds get a fresh ad-hoc signature each build, macOS prompts for keychain access on first launch.
+- **Signed and notarized macOS build:** install a Developer ID Application certificate in your keychain (or set `CSC_LINK` and `CSC_KEY_PASSWORD`) plus notarization credentials (`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID`, or an App Store Connect API key), then run `bun run dist`.
+- **Fuses and entitlements:** see `electron-builder.yml` for the rationale behind each fuse and entitlement.
 
-## Releases
+## Cutting a release
 
-Before a release, add it to the top of `www/src/changelog.ts` (the site's /changelog): the version the script will release, today's date, and a few plain bullets of what a user would notice. The script stops before building without that entry, and the bullets become the GitHub Release's notes.
+1. Add the new version to the top of `www/src/changelog.ts` (`/changelog`) with today's date and short user-facing bullets. `scripts/release.sh` aborts without that entry, and those bullets become the GitHub Release notes.
+2. Make sure `main` is up to date with `origin/main`, and verify the prerequisites listed at the top of `scripts/release.sh` (Developer ID certificate, notarization credentials, and signed-in Wrangler and `gh` CLIs).
+3. Run `bun run release`. If `package.json`'s version is already tagged, the script bumps the trailing number (`0.1.0-alpha.9` to `0.1.0-alpha.10`) and commits it; commit the version yourself beforehand if you want a specific version.
+4. After the release completes, deploy the website (`cd www && bun run deploy`) so `/changelog` publishes the new entry.
 
-`bun run release` publishes a version from main, which must already have everything on `origin/main`. If the version in `package.json` is already tagged, it bumps the last number (`0.1.0-alpha.9` → `0.1.0-alpha.10`) and commits that; to pick a version yourself, commit it first. It runs `bun run check`, builds, checks that the packaged app can load its agent adapters and the main process's modules (`scripts/check-packaged-app.sh`), verifies the signature, notarization and Gatekeeper, notarizes the DMG, uploads the build to the `gui-releases` R2 bucket, reads the feed back from `usegui.com/releases`, tags and pushes `v<version>`, and creates the GitHub Release (a prerelease for an alpha). The setup it needs is at the top of `scripts/release.sh`: a Developer ID certificate, notarization credentials, and Wrangler and `gh` signed in. Afterwards, deploy the site (`cd www && bun run deploy`) so /changelog shows the release.
+What `bun run release` automates:
 
-Official releases check `usegui.com/releases` at launch and every 4 hours, download a new version in the background, and offer it quietly: **Gui → Restart to Update** and a button after the address bar, never a dialog; otherwise it installs on the next quit, on Windows with a small progress window (**Gui → Check for Updates…** checks now).
+- Runs `bun run check`, builds the app, and verifies with `scripts/check-packaged-app.sh` that the packaged binary loads its agent adapters and main modules.
+- Verifies code signing, notarization, and Gatekeeper, then notarizes the DMG.
+- Uploads artifacts to the `gui-releases` R2 bucket and reads the update feed back from `usegui.com/releases`.
+- Tags and pushes `v<version>` and creates the GitHub Release (marked prerelease for alpha builds).
 
-An installed copy follows the channel of its own version: `0.1.0-alpha.N` reads `alpha-mac.yml`, a stable version reads `latest-mac.yml`. An alpha release writes only `alpha-mac.yml`. A stable release writes `latest-mac.yml`, `alpha-mac.yml` and `beta-mac.yml`, so copies installed from an alpha update to it and follow stable releases from then on. `usegui.com/download` serves the newest stable DMG (`Gui-arm64.dmg`), and the newest alpha's (`Gui-alpha-arm64.dmg`) until there is one.
+## Auto-updates and channels
+
+Official builds check `usegui.com/releases` at launch and every 4 hours, download updates in the background, and surface them quietly via **Gui → Restart to Update** and a button next to the address bar (never a modal dialog). Otherwise the update installs on quit (on Windows with a small progress window). **Gui → Check for Updates…** checks immediately.
+
+- Installed builds follow their version's channel: `0.1.0-alpha.N` reads `alpha-mac.yml`; stable versions read `latest-mac.yml`.
+- An alpha release updates only `alpha-mac.yml`.
+- A stable release updates `latest-mac.yml`, `alpha-mac.yml`, and `beta-mac.yml` so alpha users upgrade cleanly onto stable.
+- `usegui.com/download` serves the latest stable DMG (`Gui-arm64.dmg`), falling back to the latest alpha DMG (`Gui-alpha-arm64.dmg`) until a stable build exists.
 
 ## Crash reports
 
-Official releases send crash reports (`src/main/crash-reports.ts`): uncaught errors in main, errors that stop one of Gui's windows drawing, crashed renderer and helper processes, and pages that stopped responding or stood still for some seconds (`src/main/frozen-page.ts`), with home folders removed from paths. They go to `usegui.com/crash`, which keeps them in the `gui-www` D1 database; `bun run --cwd www crashes` lists the last 7 days. **Settings → Account → Send crash reports** turns them off, and builds from source never send them.
+Official releases send crash reports (`src/main/crash-reports.ts`) for uncaught main-process errors, window rendering errors, crashed renderer or helper processes, and frozen pages (`src/main/frozen-page.ts`), stripping home-directory prefixes from paths.
 
-## Signing and the runAsNode fuse
+Reports post to `usegui.com/crash` and are stored in the `gui-www` D1 database. Run `bun run --cwd www crashes` to list the last 7 days. Users can opt out in **Settings → Account → Send crash reports**; source builds never send them.
 
-Before shipping a signed build, note that the `runAsNode` fuse is on because the agent adapters run on Electron's bundled Node. Any process that can launch the signed app binary with `ELECTRON_RUN_AS_NODE=1` inherits the app's TCC grants. Running the adapters on a separately signed Node binary would allow the fuse to be turned off.
+## Signing and the `runAsNode` fuse
+
+Signed builds currently leave the `runAsNode` fuse enabled because agent adapters run on Electron's bundled Node runtime. Any local process able to launch the signed Gui binary with `ELECTRON_RUN_AS_NODE=1` inherits Gui's TCC grants. Moving adapters onto a separately signed Node binary would let us turn this fuse off.

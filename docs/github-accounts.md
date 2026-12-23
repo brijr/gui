@@ -1,27 +1,32 @@
 # GitHub projects and accounts
 
-Gui requires a Gui account, made on WorkOS AuthKit with Google, GitHub or email (see [the account service](../accounts/README.md)). GitHub is also a connection on that account, used only to pick a repository to clone. Local projects need an account but not GitHub. The project owner has created the GitHub App and D1 database. Worker code, database binding, rate limiter, public GitHub identifiers, and encrypted server secrets are deployed at `https://accounts.usegui.com` (and `https://gui-accounts.brijr.workers.dev` for earlier builds). Gui defaults to `accounts.usegui.com`. Live device authorization, attempt storage, cancellation, sign-in from the installed Gui app, and connected repository listing have been verified. Live private cloning remains unverified.
+Gui requires a Gui account, made on WorkOS AuthKit with Google, GitHub or email (see [the account service](../accounts/README.md)). GitHub is also a connection on that account, used only to pick a repository to clone. Local projects need an account but not GitHub.
 
-## Journey
+The project owner has created the GitHub App and D1 database. Worker code, database binding, rate limiter, public GitHub identifiers, and encrypted server secrets are deployed at `https://accounts.usegui.com` (and `https://gui-accounts.brijr.workers.dev` for earlier builds). Gui defaults to `accounts.usegui.com`. Live device authorization, attempt storage, cancellation, sign-in from the installed Gui app, and connected repository listing have been verified; live private cloning remains unverified.
+
+## User journey
 
 1. Sign in to Gui from the start screen.
-2. For GitHub projects, choose **Connect GitHub** in the start screen's **Clone…** form or in **Settings → Connect → GitHub**, and allow Gui in the browser. Cancel and denial leave local projects available.
-3. Gui shows the GitHub name and handle. Product updates are in **Settings → Account**.
-4. **Choose on GitHub** installs Gui on selected repositories. The **Clone…** list reads them again when Gui comes back into focus.
-5. Clone a connected repository from **Clone…** on the start screen, or any repository by its address there with the user's own git credentials.
-6. After that, Gui leaves Git alone: it never commits, pushes, branches, fetches or opens pull requests. The agent does that through its own shell when asked, and the user can use the terminal drawer. The toolbar shows the current branch, read only.
-7. Disconnect removes the GitHub tokens from the account, and Gui stays signed in. **Settings → Account → Sign out** ends the device's session. Account deletion is available through the authenticated service endpoint.
+2. To browse GitHub repositories, click **Connect GitHub** in the start screen's **Clone…** form or in **Settings → Connect → GitHub**, then authorize Gui in your browser. Cancelling or denying leaves local projects working.
+3. Gui displays the connected GitHub name and handle. Product-update email preferences live in **Settings → Account**.
+4. Click **Choose on GitHub** to install the GitHub App on selected repositories. The **Clone…** list refreshes when Gui regains focus.
+5. Clone any connected repository from **Clone…**, or clone any repository by URL using your local git credentials.
+6. After cloning, Gui leaves git alone: it never commits, pushes, branches, fetches, or opens pull requests for projects. Ask your agent or use the terminal drawer; the toolbar shows the current branch read-only.
+7. Disconnecting GitHub removes GitHub tokens while keeping you signed in to Gui. **Settings → Account → Sign out** ends the device session. Full account deletion is exposed via the authenticated service endpoint.
 
-## Ownership
+## Component ownership
 
-The `accounts/` Cloudflare Worker owns sign-in (WorkOS AuthKit, and the legacy device flow), identities, sessions, token refresh, contact preferences, and repository credentials for cloning. D1 stores encrypted provider tokens and pending device codes; it stores hashes of Gui session and attempt tokens. Server secrets remain in Cloudflare.
+- **`accounts/` Cloudflare Worker:** owns sign-in (WorkOS AuthKit and legacy device flow), identities, sessions, token refresh, contact preferences, and per-clone repository credentials. D1 stores encrypted provider tokens and pending device codes alongside hashed Gui session and attempt tokens. Server secrets stay in Cloudflare.
+- **Electron main process:** stores the device session in secure storage, validates canonical repository names, requests a fresh credential per clone, and passes git credentials via a temporary askpass script. Failed clones delete only the newly created destination folder, never an existing folder or remote repository.
+- **Renderer and previews:** the renderer receives display state and triggers project actions. Untrusted previews cannot invoke account IPC.
 
-The Electron main process stores the device session using secure storage, checks canonical repository names, and supplies git credentials using a temporary askpass script. The renderer receives display state and project actions. Untrusted project previews cannot invoke account IPC. Clone failure only removes the directory reserved by that clone, and never an existing directory or remote repository. Each clone asks the service for a fresh credential.
+## Permissions and contact data
 
-Repository access is the intersection of the user's access and the installed app's access. Credentials recheck the connected repository ID. The GitHub App asks only for what cloning needs: Contents and Metadata read, and account Email read.
+- Repository access is the intersection of the user's access and the GitHub App installation's access, rechecked against the connected repository ID when issuing credentials.
+- The GitHub App requests read-only permissions only: **Repository contents**, **Repository metadata**, and **Account email addresses**.
+- GitHub name, handle, and verified primary email refresh whenever GitHub is connected or used to sign in.
+- Product-update emails start off for new accounts until opted in via **Settings → Account** (**Email me about new Gui features**), surviving repeat sign-ins. Email campaigns require a separate provider and authorization. Authorized Cloudflare operators can query opted-in contact fields directly; there is no public export endpoint.
 
-The GitHub name, handle, and verified primary email refresh when GitHub is connected or used to sign in. Product updates are off for new accounts until people turn them on in **Settings → Account** (**Email me about new Gui features**), as the terms and privacy page say, and the choice survives repeat sign-in. Email campaigns require a separate provider and authorization. Authorized Cloudflare operators can query opted-in contact fields; there is no public export endpoint.
+## Setup and verification status
 
-## Activation and evidence
-
-See [service setup](../accounts/README.md) for secrets, deployment, desktop build configuration, and checks. Automated tests use GitHub, keychain, and git stand-ins where indicated. They do not establish live private clone, token refresh, or production behavior. Organization creation, merging, and email delivery are outside this implementation.
+See [accounts/README.md](../accounts/README.md) for secrets, deployment, desktop build flags, and checks. Automated tests use GitHub, keychain, and git stand-ins where noted and do not prove live private cloning, token refresh, or production behavior. Organization creation, account merging, and email delivery are out of scope.
