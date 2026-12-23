@@ -447,11 +447,11 @@ export function overlayScene(
 export function sectionAreas(
   sections: readonly BoardSection[],
   frames: readonly BoardFrame[],
-  picked: string | null,
+  picked: readonly string[],
 ): SceneInput['sections'] {
   return sections.flatMap((section) => {
     const area = sectionBounds(section, frames)
-    return area ? [{ id: section.id, area, picked: picked === section.id }] : []
+    return area ? [{ id: section.id, area, picked: picked.includes(section.id) }] : []
   })
 }
 

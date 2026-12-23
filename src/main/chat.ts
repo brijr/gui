@@ -173,6 +173,11 @@ export interface ChatOptions {
   startupReport: (tools: boolean) => string
   /** A canvas's layout file, which Gui writes itself (see `BoardLayout`); absent in a project */
   layout?: BoardLayout
+  /**
+   * Asks the user to let the agent work in this canvas, which has no setup card to ask on;
+   * true once they agree. Absent in a project, whose card asks.
+   */
+  askTrust?: () => Promise<boolean>
 }
 
 /**
@@ -1151,8 +1156,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Sends the latest turn's message again after it failed, with what it carried (the pick,
-   * images, clips). Messages held after the error follow it. While the agent needs setting up,
+   * Sends the latest turn's message again after it failed (or never started, the folder not
+   * being trusted), with what it carried (the pick, images, clips). Messages held after it
+   * follow. While the agent needs setting up,
    * it waits at the front of the queue, as a message sent then would.
    */
   retry(turnId: string): boolean {
@@ -2150,7 +2156,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       })
       if (this.active === record) this.setActive(null)
       if (this.lock === record) this.lock = null
-      const retryable = status === 'error' && this.lastSent?.turnId === record.turn.id
+      // One the user hasn't trusted the folder for goes again as it was, once they have.
+      const unsent = status === 'error' || pause === 'untrusted'
+      const retryable = unsent && this.lastSent?.turnId === record.turn.id
       if (!retryable && this.lastSent?.turnId === record.turn.id) this.lastSent = null
       this.flushTurn(record)
       if (retryable && live()) this.patchMeta({ retryTurnId: record.turn.id })
@@ -2174,12 +2182,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /**
    * Agents load the project's own agent settings (Claude Code's .claude/settings.json,
    * OpenCode's opencode.json and plugins, and so on), which can run commands, so none works
-   * in a project the user hasn't trusted. Nothing asks here: the setup card is where the user
-   * agrees, to running the project and to the agent working in it. Checked every turn: trust
-   * revoked in Settings stops the next one.
+   * in a project the user hasn't trusted. A project asks on its setup card, where the user
+   * agrees to running it and to the agent working in it. A canvas has no card, so the message
+   * waits here while a sheet asks (`askTrust`), and goes on once the user agrees. Checked every
+   * turn: trust revoked in Settings stops the next one.
    */
-  private confirmTrust() {
-    return isTrusted(this.root)
+  private async confirmTrust() {
+    if (await isTrusted(this.root)) return true
+    return (await this.options.askTrust?.()) === true
   }
 
   /** Untrusted: the turn ends unstarted, and an agent still running here (trust was revoked) stops. */
@@ -2188,7 +2198,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       kind: 'notice',
       id: randomUUID(),
       tone: 'info',
-      text: 'Not started: agree to start this project first, on its card.',
+      text: this.options.askTrust
+        ? 'Not started: you haven’t let your agent work in this canvas. Your next message asks again.'
+        : 'Not started: agree to start this project first, on its card.',
     })
     if (!this.agent) return
     this.stopAgent()

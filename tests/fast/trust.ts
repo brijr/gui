@@ -28,11 +28,14 @@ let userData = ''
 /** The button the next trust prompt is answered with, and what the prompt was shown with. */
 let answer = 0
 const shown: Array<{ sheet: boolean; options: MessageBoxOptions }> = []
+/** Runs while the prompt is up, before its answer comes back. */
+let whileAsking: () => void = () => {}
 mock.module('electron', () => ({
   app: { getPath: () => userData },
   dialog: {
     showMessageBox: async (first: unknown, second?: MessageBoxOptions) => {
       shown.push({ sheet: second !== undefined, options: second ?? (first as MessageBoxOptions) })
+      whileAsking()
       return { response: answer }
     },
   },
@@ -64,6 +67,7 @@ beforeEach(() => {
   base = mkdtempSync(join(realpathSync(tmpdir()), 'gui-trust-'))
   userData = folder('gui-data')
   answer = 0
+  whileAsking = () => {}
   shown.length = 0
 })
 
@@ -287,6 +291,19 @@ describe('the trust prompt', () => {
     await askToTrust(proj, prompt, open)
     await askToTrust(proj, prompt, closed)
     expect(shown.map((box) => box.sheet)).toEqual([true, false])
+  })
+
+  test('a yes that comes once what it asked about was closed trusts nothing', async () => {
+    const proj = folder('proj')
+    const closing = new AbortController()
+    whileAsking = () => closing.abort()
+    const options = { ...prompt, signal: closing.signal }
+    expect(await askToTrust(proj, options, null, scripts('vite'))).toBe(false)
+    expect(await isTrusted(proj)).toBe(false)
+    expect(await trustedScripts(proj)).toBeNull()
+    // Closed already: nothing shows at all.
+    expect(await askToTrust(proj, options, null)).toBe(false)
+    expect(shown).toHaveLength(1)
   })
 
   test('when the answer cannot be saved, this run goes ahead and the next asks again', async () => {

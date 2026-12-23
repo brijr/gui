@@ -20,7 +20,7 @@ export type BoardIntent =
   | { type: 'open'; id: string }
   | { type: 'delete'; ids: string[] }
   /** The section goes; its frames stay */
-  | { type: 'deleteSection'; id: string }
+  | { type: 'deleteSections'; ids: string[] }
   | { type: 'addSection'; ids: string[] }
   | { type: 'duplicate'; ids: string[] }
   /** Frames on the clipboard; a cut takes them off the board too */
@@ -48,8 +48,8 @@ export function sendIntent(intent: BoardIntent) {
       return gui.boardOpenFrame(intent.id)
     case 'delete':
       return gui.boardDelete(intent.ids)
-    case 'deleteSection':
-      return gui.boardDeleteSection(intent.id)
+    case 'deleteSections':
+      return gui.boardDeleteSection(intent.ids)
     case 'addSection':
       return gui.boardAddSection(intent.ids)
     case 'duplicate':

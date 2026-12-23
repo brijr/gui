@@ -57,10 +57,43 @@ func ms(_ time: CMTime) -> Int {
   return seconds.isFinite ? Int((seconds * 1000).rounded()) : 0
 }
 
+/// The model's locale for `requested`. A region with no model of its own (English in Germany)
+/// takes its language's usual one: asked for such a region, macOS answers with any of the
+/// language's models, a different one each run, so the one --prepare got wasn't --listen's.
+@available(macOS 26, *)
+func supported(_ requested: Locale) async -> Locale? {
+  let language = requested.language
+  let exact = await SpeechTranscriber.supportedLocales.contains {
+    $0.language.languageCode == language.languageCode && $0.language.region == language.region
+  }
+  if !exact {
+    let usual = Locale.Language(
+      languageCode: language.languageCode, script: language.script, region: nil)
+    let locale = Locale(identifier: usual.maximalIdentifier)
+    if let found = await SpeechTranscriber.supportedLocale(equivalentTo: locale) { return found }
+  }
+  return await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+}
+
+/// Reserves the locale's model for Gui: until then macOS doesn't call it installed, even when
+/// it's here. An app may reserve only a few, and Gui hears one, so another makes room.
+@available(macOS 26, *)
+func reserve(_ locale: Locale) async throws {
+  do {
+    try await AssetInventory.reserve(locale: locale)
+  } catch {
+    let reserved = await AssetInventory.reservedLocales
+    guard reserved.count >= AssetInventory.maximumReservedLocales, let other = reserved.first
+    else { throw error }
+    await AssetInventory.release(reservedLocale: other)
+    try await AssetInventory.reserve(locale: locale)
+  }
+}
+
 @available(macOS 26, *)
 func transcriber(_ requested: Locale) async throws -> (SpeechTranscriber, Locale) {
   guard SpeechTranscriber.isAvailable else { fail("Speech transcription is unavailable on this Mac.", 3) }
-  guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
+  guard let locale = await supported(requested) else {
     fail("Speech transcription doesn't support \(requested.identifier(.bcp47)).", 4)
   }
   let transcriber = SpeechTranscriber(
@@ -70,6 +103,7 @@ func transcriber(_ requested: Locale) async throws -> (SpeechTranscriber, Locale
     attributeOptions: [.audioTimeRange]
   )
   // The system downloads a language's model the first time it's used, then keeps it.
+  try await reserve(locale)
   if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
     try await request.downloadAndInstall()
   }
@@ -241,7 +275,7 @@ final class Feed: @unchecked Sendable {
 @available(macOS 26, *)
 func listen(_ requested: Locale, hints: [String]) async throws {
   guard SpeechTranscriber.isAvailable else { fail("Speech transcription is unavailable on this Mac.", 3) }
-  guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
+  guard let locale = await supported(requested) else {
     fail("Speech transcription doesn't support \(requested.identifier(.bcp47)).", 4)
   }
   let transcriber = SpeechTranscriber(
@@ -252,14 +286,15 @@ func listen(_ requested: Locale, hints: [String]) async throws {
   )
   // Never a download here: a model that isn't on this Mac comes with --prepare.
   let name = locale.identifier(.bcp47)
+  if await SpeechTranscriber.installedLocales.contains(where: { $0.identifier(.bcp47) == name }) {
+    try? await reserve(locale)
+  }
+  // The status alone says whether it can hear: an installation request can come back for a
+  // model that's installed too.
   switch await AssetInventory.status(forModules: [transcriber]) {
   case .installed: break
   case .unsupported: fail("Speech transcription doesn't support \(name).", 4)
   default: fail("This Mac doesn't have the speech model for \(name) yet.", 5)
-  }
-  // With the model here there's nothing to get; asking keeps it for Gui.
-  if try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) != nil {
-    fail("This Mac doesn't have the speech model for \(name) yet.", 5)
   }
   guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
   else { fail("No audio format for speech transcription.", 1) }

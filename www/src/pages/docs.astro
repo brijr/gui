@@ -175,7 +175,8 @@ const shortcuts = [
     <li>
       A linked git worktree starts with its main checkout’s settings, such as the start command,
       Auto or Ask, and guides. Changes you make there stay in that worktree, and Gui still asks
-      before running a new worktree’s scripts.
+      before running a new worktree’s scripts. To open another worktree in its own tab, click the
+      branch name in the toolbar.
     </li>
     <li>
       Any local web app works. For React (Vite and Next.js), Astro, and Expo, Gui also maps every
@@ -521,6 +522,7 @@ const shortcuts = [
       ⌘D to duplicate, ⌘C and ⌘V to copy across canvases, ⌘Z and ⇧⌘Z to undo or redo board edits,
       and ⇧⌘E to export PNGs at 2×.
     </li>
+    <li>Shift-click section names to select several sections and move them together.</li>
     <li>
       Double-click a frame to open it live with design mode and viewport sizes. Click{' '}
       <strong>Canvas</strong> or press Esc to go back.
@@ -535,6 +537,11 @@ const shortcuts = [
     A canvas can also live inside a git repository. When its folder changes, chat offers{' '}
     <strong>Commit to git</strong> (and <strong>Commit After Each Turn</strong> in the canvas
     menu), committing only the canvas folder.
+  </p>
+  <p>
+    A canvas made outside Gui, cloned, or moved to another folder opens without asking. Your first
+    message there asks before your agent works in it. <strong>Settings → Projects</strong> can
+    revoke that.
   </p>
 
   <h2 id="other-agents">Other agents</h2>

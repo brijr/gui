@@ -38,6 +38,8 @@ export type Gesture =
       toggle: string | null
       /** The press was on this section's name, which moves all its frames */
       section?: string
+      /** Shift-click removes the section only on release, so dragging keeps the selection. */
+      shiftSection?: 'add' | 'remove'
     }
   | { kind: 'resize'; start: BoardViewPoint; id: string; from: Area }
   | { kind: 'pan'; start: BoardViewPoint; from: BoardCamera }
@@ -53,6 +55,7 @@ export interface GestureBoard {
   drawn: readonly BoardFrame[]
   sections: readonly BoardSection[]
   selection: string[]
+  pickedSections: string[]
 }
 
 /** What a press landed on: the board's elements under the pointer, by their ids. */
@@ -78,7 +81,7 @@ export interface Press {
 /** A selection a gesture makes; `section` when it's a section picked by its name. */
 export interface Selecting {
   ids: string[]
-  section: string | null
+  section: string | string[] | null
 }
 
 /**
@@ -102,18 +105,30 @@ export function pressGesture(
     return { gesture: { kind: 'zoom', start: at, now: at, out: press.altKey }, select: null }
   const section = board.sections.find((s) => s.id === target.section)
   if (section) {
-    // Its name picks the section, selecting its frames, and drags them all.
+    const picked = board.pickedSections
+    const alreadyPicked = picked.includes(section.id)
+    const narrow =
+      !press.shiftKey && alreadyPicked && board.selection.length > section.frames.length
+    const adding = press.shiftKey && !alreadyPicked
+    const ids = adding
+      ? [...new Set([...board.selection, ...section.frames])]
+      : alreadyPicked
+        ? board.selection
+        : section.frames
     return {
-      select: { ids: section.frames, section: section.id },
+      select: alreadyPicked
+        ? null
+        : { ids, section: adding ? [...picked, section.id] : section.id },
       gesture: {
         kind: 'move',
         start: at,
-        ids: section.frames,
+        ids,
         hit: null,
-        narrow: false,
+        narrow,
         moved: false,
         toggle: null,
         section: section.id,
+        shiftSection: press.shiftKey ? (adding ? 'add' : 'remove') : undefined,
       },
     }
   }
@@ -136,7 +151,13 @@ export function pressGesture(
     // Pressing one of several selected frames drags them all; a click selects it alone.
     const narrow = !press.shiftKey && selected.has(frameId) && board.selection.length > 1
     return {
-      select: ids !== board.selection ? { ids, section: null } : null,
+      select:
+        ids !== board.selection
+          ? {
+              ids,
+              section: press.shiftKey && board.pickedSections.length ? board.pickedSections : null,
+            }
+          : null,
       gesture: { kind: 'move', start: at, ids, hit: frameId, narrow, moved: false, toggle },
     }
   }
@@ -291,17 +312,38 @@ export function endGesture(
           : [],
       }
     }
-    if (done.toggle)
+    if (done.toggle) {
+      const frame = done.toggle
+      const owner = board.sections.find((section) => section.frames.includes(frame))
+      const remaining = board.pickedSections.filter((id) => id !== owner?.id)
       return {
-        select: { ids: board.selection.filter((id) => id !== done.toggle), section: null },
+        select: {
+          ids: board.selection.filter((id) => id !== done.toggle),
+          section: remaining.length ? remaining : null,
+        },
         intents: [],
       }
+    }
     if (done.section) {
+      const section = board.sections.find((s) => s.id === done.section)
+      if (!section || done.shiftSection === 'add') return { intents: [], click: null }
+      if (done.shiftSection === 'remove') {
+        const removed = new Set(section.frames)
+        return {
+          select: {
+            ids: board.selection.filter((id) => !removed.has(id)),
+            section: board.pickedSections.filter((id) => id !== section.id),
+          },
+          intents: [],
+          click: null,
+        }
+      }
       // A second click on its name soon after: rename it.
       const click = clickOn(last, `section:${done.section}`, now)
       return {
         intents: [],
         click: click.last,
+        select: done.narrow ? { ids: section.frames, section: section.id } : undefined,
         renameSection: click.twice ? done.section : undefined,
       }
     }

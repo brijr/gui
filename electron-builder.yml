@@ -224,6 +224,22 @@ toolsets:
 # even when it's notarized. scripts/release.sh notarizes and staples it after this.
 dmg:
   sign: true
+  # The window's name; the default adds the version and "-arm64".
+  title: Gui
+  # The picture sets the window's size, title bar included. electron-builder adds the @2x one
+  # beside it for Retina. scripts/dmg-background.c draws both. Keep it light where the icons'
+  # names go: with a picture, Finder writes them in black even in dark mode.
+  background: build/dmg-background.png
+  iconSize: 128
+  iconTextSize: 13
+  # Each icon's center, standing on its block in the picture.
+  contents:
+    - x: 150
+      y: 196
+    - x: 454
+      y: 110
+      type: link
+      path: /Applications
 
 electronFuses:
   # The agent adapters run on Electron's bundled Node via ELECTRON_RUN_AS_NODE.

@@ -1428,7 +1428,7 @@ export interface ChatMeta {
   popped: boolean
   /** Turns the pending redo would bring back; empty when there's nothing to redo */
   redoTurnIds: string[]
-  /** The latest turn, failed, which Retry sends again with what it carried; null otherwise */
+  /** The latest turn, failed or never started (the folder isn't trusted), which Retry sends again with what it carried; null otherwise */
   retryTurnId: string | null
   /** The latest turn, cut short when Gui closed, which Resume asks the agent to finish; null otherwise */
   resumeTurnId: string | null

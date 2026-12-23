@@ -248,7 +248,7 @@ function setUp(
   const shown: (VoiceField | null)[] = []
   const captures: VoiceCapture[] = []
   const sent: string[] = []
-  const state = { current: true, accepts: options.accepts ?? true, model: true }
+  const state = { current: true, accepts: options.accepts ?? true, prepares: 0 }
   let prepared: (ready: boolean) => void = () => {}
   const deps: VoiceDeps = {
     listen: (events, hints) => {
@@ -259,6 +259,7 @@ function setUp(
     microphone: async () => options.allowed ?? true,
     prepare: () =>
       new Promise<boolean>((resolve) => {
+        state.prepares++
         prepared = resolve
       }),
     unavailable: () => options.unavailable ?? null,
@@ -703,8 +704,45 @@ describe('when it can’t hear', () => {
     await Promise.resolve()
     expect(v.field()).toEqual({
       state: 'note',
-      message: 'The speech model is ready. Click again to talk.',
+      message: 'The speech model is ready. Click an element or drag an area to talk.',
     })
+  })
+
+  /** A pick whose transcriber finds no model, and how getting it went, if Gui got it */
+  async function withoutModel(v: ReturnType<typeof setUp>, got: boolean) {
+    await v.pick()
+    v.last().end({ kind: 'model' })
+    v.prepared(got)
+    await Promise.resolve()
+    const field = v.field()
+    return field?.state === 'note' ? field.message : null
+  }
+  const READY = /^The speech model is ready/
+  const STUCK =
+    'macOS still says the speech model isn’t ready. Quit and reopen Gui, then try again.'
+
+  test('the model still missing after it was ready: every pick says what to do, not ready again', async () => {
+    const v = setUp()
+    expect(await withoutModel(v, true)).toMatch(READY)
+    expect(await withoutModel(v, true)).toBe(STUCK)
+    expect(await withoutModel(v, true)).toBe(STUCK)
+    expect(v.state.prepares).toBe(1)
+  })
+
+  test('once it has listened, a model that goes missing is fetched again', async () => {
+    const v = setUp()
+    expect(await withoutModel(v, true)).toMatch(READY)
+    await v.pick()
+    v.last().events.ready()
+    expect(await withoutModel(v, true)).toMatch(READY)
+    expect(v.state.prepares).toBe(2)
+  })
+
+  test('a model that couldn’t be fetched is tried again at the next pick', async () => {
+    const v = setUp()
+    expect(await withoutModel(v, false)).toMatch(/^Gui couldn’t get the speech model/)
+    expect(await withoutModel(v, true)).toMatch(READY)
+    expect(v.state.prepares).toBe(2)
   })
 
   test('the transcriber failing keeps what it heard in the field', async () => {

@@ -372,8 +372,11 @@ const CHROME_ESC_FREE = `(() => {
 type ShownConsent = Omit<SetupConsent, 'id'>
 /** The worktree menu opens within this, saying so when the list isn't there (a dead network disk) */
 const WORKTREES_WAIT_MS = 6000
+/** Why the agent working in a folder needs the user's agreement, for what's in it. */
+const agentSettings = (what: 'project' | 'canvas') =>
+  `the ${what}’s own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}`
 /** One agreement covers the agent too: the card says so under what runs. */
-const AGENT_TOO = `Your agent will work in this folder too. It loads the project’s own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}. Only start projects you trust.`
+const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
 /** A project trusted to run a start command set in Gui, and nothing of its own yet */
 const NOTHING_AGREED: TrustedScripts = { starts: {}, installs: null }
 /** The package.json a script is in, as the trust prompt names it: the app's folder's or the root's. */
@@ -1888,9 +1891,11 @@ export class ProjectTab implements ChatPanelOwner {
     height: number,
     at: { x: number; y: number } | null,
   ) {
-    const board = this.resources.board
+    const { resources } = this
+    const { board, generation } = resources
     if (!board) return Promise.resolve()
     const added = this.addingFrames.then(async () => {
+      if (!resources.stillCurrent(generation)) return
       const frame = await board.create({
         name: nextFrameName(name, board.frames),
         width,
@@ -1898,14 +1903,31 @@ export class ProjectTab implements ChatPanelOwner {
         at: at ?? undefined,
         after: [...board.selected],
       })
-      board.select([frame.id])
+      resources.ifCurrent(generation, () => board.select([frame.id]))
     })
-    this.addingFrames = added.catch(() => undefined)
-    return added
+    this.addingFrames = added.catch((error) =>
+      this.frameAdditionError(board, 'Couldn’t add the frame', error),
+    )
+    return this.addingFrames
+  }
+
+  private frameAdditionError(board: BoardSession, message: string, error: unknown) {
+    if (this.disposed || this.resources.board !== board || !this.host.isActive(this)) return
+    void dialog.showMessageBox(this.host.win, {
+      type: 'warning',
+      message,
+      detail: error instanceof Error ? error.message : String(error),
+    })
   }
 
   async boardDuplicate(ids: string[]) {
-    await this.resources.board?.duplicate(ids)
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.duplicate(ids)
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t duplicate the selection', error)
+    }
   }
 
   async boardDelete(ids: string[]) {
@@ -1939,8 +1961,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       await board.paste(pasted.copied, pasted.assets)
     } catch (error) {
-      console.error('[gui] pasting frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, 'Couldn’t paste the selection', error)
     }
   }
 
@@ -2425,6 +2446,7 @@ export class ProjectTab implements ChatPanelOwner {
       board: board ? () => this.promptBoard() : undefined,
       startupReport: (tools) => startupReport(this.state, this.getLogs(), tools),
       layout: board ? boardLayout(board, checkpoints, current) : undefined,
+      askTrust: board ? () => this.confirmCanvas(board, resources) : undefined,
     })
     this.bindChat(chat, this.waitingNotice(chat, root, resources))
     resources.chat = chat
@@ -2773,6 +2795,31 @@ export class ProjectTab implements ChatPanelOwner {
       details: [{ text: AGENT_TOO }],
     }
     return this.askOnCard(project, consent, scripts, agreed, null)
+  }
+
+  /**
+   * A canvas Gui didn't make here (written by another tool, cloned, moved) opens to look at
+   * without asking. It has no card, so the first message asks, in a sheet only the user can
+   * answer, about the canvas this opening is on. As in `confirmFolder`, agreeing keeps nothing
+   * as agreed to run: the folder opened as a project one day still asks before its scripts run.
+   */
+  private async confirmCanvas(board: BoardSession, resources: ProjectResources) {
+    const { generation, signal } = resources
+    const scripts = (await trustedScripts(board.root)) ?? NOTHING_AGREED
+    if (!resources.stillCurrent(generation)) return false
+    return this.askToTrust(
+      board.root,
+      {
+        message: `Let your agent work in ${promptName(board.name)}?`,
+        // The canvas names itself, so the folder is there too, in full.
+        detail: `Your agent loads ${agentSettings('canvas')}. Only continue with canvases you trust.\n\n${promptName(board.root, board.root.length)}`,
+        buttons: ['Continue', 'Not Now'],
+        // Return just sent the message: a second press mustn't be what agrees.
+        defaultId: 1,
+        signal,
+      },
+      scripts,
+    )
   }
 
   /**
@@ -7485,7 +7532,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Duplicate ${ids.length} Frames` : 'Duplicate',
         accelerator: 'CmdOrCtrl+D',
         registerAccelerator: false,
-        click: () => void board.duplicate(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDuplicate(ids)
+        },
       },
       {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',

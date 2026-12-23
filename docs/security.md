@@ -54,7 +54,7 @@ External agent access (**Settings → Connect → Other agents**) is off by defa
 
 - Turning on **Allow over Tailscale** proxies that loopback server over HTTPS to your tailnet through Tailscale Serve, with optional same-account trust. Running `gui mcp` prints setup URLs and commands without printing tokens.
 - The external server exposes an explicit allow-list of preview, remote-tab, canvas, and selection tools. It omits shell-command, dev-server-control, website-opening, and chat tools.
-- Opening a folder Gui has not opened before asks you in Gui first.
+- Opening a project folder Gui has not opened before asks you in Gui first. A canvas opens without asking, but no agent of Gui's starts in one Gui did not create until you agree in a dialog, which outside agents cannot answer.
 
 ## iPhone simulator and Expo Go (macOS)
 

@@ -132,6 +132,24 @@ export function TurnView({ turn, showRedo }: { turn: Turn; showRedo: boolean }) 
   return <AgentTurn turn={turn} showRedo={showRedo} />
 }
 
+/** Sends the turn's message again, with what it carried (`ChatMeta.retryTurnId`). */
+function RetryButton({ turnId }: { turnId: string }) {
+  return (
+    <Button
+      size="sm"
+      icon={RotateCw}
+      title="Send this message again"
+      onClick={() => {
+        // The button goes as the message goes out: the keyboard waits in the box.
+        focusComposer()
+        gui.retry(turnId)
+      }}
+    >
+      Retry
+    </Button>
+  )
+}
+
 function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   const running = turn.status === 'running'
   const blocks = toBlocks(turn.items, running)
@@ -177,22 +195,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
                 detail={turn.errorDetail}
                 stateKey="error"
                 announce={end}
-                action={
-                  retryable && (
-                    <Button
-                      size="sm"
-                      icon={RotateCw}
-                      title="Send this message again"
-                      onClick={() => {
-                        // The button goes as the message goes out: the keyboard waits in the box.
-                        focusComposer()
-                        gui.retry(turn.id)
-                      }}
-                    >
-                      Retry
-                    </Button>
-                  )
-                }
+                action={retryable && <RetryButton turnId={turn.id} />}
               >
                 {turn.error}
               </Note>
@@ -224,9 +227,11 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
                   Gui closed before {agent} finished.
                 </Note>
               ) : (
-                <Badge icon={CircleSlash} className="self-start">
-                  Stopped
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <Badge icon={CircleSlash}>Stopped</Badge>
+                  {/* Never sent: the folder wasn't trusted (chat.ts `notTrusted`). */}
+                  {retryable && <RetryButton turnId={turn.id} />}
+                </div>
               )}
             </Row>
           )}

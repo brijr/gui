@@ -11,6 +11,26 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.51',
+    date: '2026-12-23',
+    changes: [
+      'Brings everything in 0.1.0-alpha.50 to Linux, where that version wasn’t released. Nothing else changes on Mac or Windows.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.50',
+    date: '2026-12-23',
+    changes: [
+      'If your repository has more than one git worktree, click the branch name in the toolbar to open another one in its own tab, or go to its tab if it’s already open.',
+      'On a canvas, Shift-click section names to select several sections and move them together. Delete removes only the sections and keeps their frames.',
+      'Voice mode listens once your Mac has the speech model, instead of saying “The speech model is ready” again and again.',
+      'Your agent can work in a canvas made outside Gui, cloned, or moved to another folder. Your first message there asks you to allow it; before, every message was blocked.',
+      'When a canvas has no room for more frames, Gui says so when you add, paste or duplicate one, instead of doing nothing or only beeping.',
+      'When a message doesn’t start because you haven’t agreed to let your agent work there, Retry sends it again as it was.',
+      'Ruler guides you clear in a linked git worktree stay cleared the next time you open it.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.49',
     date: '2026-12-22',
     changes: [

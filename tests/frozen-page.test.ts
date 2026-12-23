@@ -24,6 +24,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const settled = () => sleep(WAIT * 5)
 /** Past every wait a page can be given. */
 const longest = () => sleep(WAIT * (MOST_WAITS + 8))
+/** Wait until the watchdog reports an unanswered page (or `timeoutMs` passes). */
+async function waitForEnded(ended: Unanswered[], timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs
+  while (ended.length === 0 && Date.now() < deadline) await sleep(WAIT)
+}
 
 const press = (key: string, code: string, held: Partial<Input> = {}) =>
   ({
@@ -299,7 +304,7 @@ test('a paste from a menu is heard, and has the page asked', async () => {
     const { wc, state, ended, stop } = page(Infinity)
     wc[paste]()
     expect(state.pasted).toBe(1)
-    await longest()
+    await waitForEnded(ended)
     stop()
     expect(ended).toEqual([expect.objectContaining({ asked: 'paste' })])
   }

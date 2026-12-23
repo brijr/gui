@@ -73,7 +73,8 @@ export async function trust(root: string) {
  * The trust prompt, as a sheet on `parent` when there is one. Its first button agrees,
  * which trusts the project from then on, and keeps `scripts` as what was agreed to run;
  * `options` names the buttons and may move the default. Project text in it must go
- * through `promptText`/`promptName`.
+ * through `promptText`/`promptName`. Once `options.signal` aborts (what it asks about was
+ * closed) the prompt goes, and an answer already on its way agrees to nothing.
  */
 export async function askToTrust(
   root: string,
@@ -81,12 +82,14 @@ export async function askToTrust(
   parent: BrowserWindow | null,
   scripts: TrustedScripts | null = null,
 ) {
+  const { signal } = options
+  if (signal?.aborted) return false
   const prompt: MessageBoxOptions = { type: 'question', defaultId: 0, cancelId: 1, ...options }
   const { response } =
     parent && !parent.isDestroyed()
       ? await dialog.showMessageBox(parent, prompt)
       : await dialog.showMessageBox(prompt)
-  if (response !== 0) return false
+  if (response !== 0 || signal?.aborted) return false
   await agreeTo(root, scripts)
   return true
 }
@@ -180,8 +183,8 @@ export function scriptLines(
 /** What the setup card shows, as the text of a native prompt. */
 export const consentText = (lines: ConsentLine[]) => lines.map((line) => line.text).join('\n\n')
 
-/** Project text on one line, for a name inside a sentence: cut off at 80 characters with "…". */
-export function promptName(text: string): string {
+/** Project text on one line, for a name inside a sentence: cut off past `max` characters with "…". */
+export function promptName(text: string, max = MAX_PROMPT_NAME): string {
   const chars = shownChars(text, true)
-  return chars.length > MAX_PROMPT_NAME ? cutAt(chars, MAX_PROMPT_NAME) : chars.join('')
+  return chars.length > max ? cutAt(chars, max) : chars.join('')
 }

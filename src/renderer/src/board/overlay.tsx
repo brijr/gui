@@ -119,8 +119,8 @@ export function BoardOverlay({
   selected: ReadonlySet<string>
   /** The one frame selected, which has the resize handle */
   single: string | null
-  /** The section picked by its name */
-  picked: BoardSection | undefined
+  /** Sections picked by name */
+  picked: readonly string[]
   renaming: string | null
   renamingSection: string | null
   /** The frame a screen reader is on, whose tile stays mounted wherever it is */
@@ -179,7 +179,7 @@ export function BoardOverlay({
             x={area.x}
             y={area.y}
             width={area.width}
-            picked={picked?.id === section.id}
+            picked={picked.includes(section.id)}
             hand={hand}
             renaming={renamingSection === section.id}
             onDone={labels.renamedSection}

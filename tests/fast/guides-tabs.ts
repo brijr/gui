@@ -152,5 +152,7 @@ try {
   c.dispose()
   console.log('Guides shared by two tabs passed.')
 } finally {
+  // A change still being saved would look for the folder after it's gone.
+  flushPrefsSync()
   await rm(userData, { recursive: true, force: true })
 }
