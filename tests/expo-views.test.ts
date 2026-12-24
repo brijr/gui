@@ -118,6 +118,15 @@ describe('what the app and its server say', () => {
     expect(
       mapUrl('http://localhost:8081/node_modules/expo-router/entry.bundle?platform=ios', 8081),
     ).toBe('http://127.0.0.1:8081/node_modules/expo-router/entry.map?platform=ios')
+    expect(
+      mapUrl(
+        'http://127.0.0.1:8081/index.bundle//&platform=ios&dev=true&sourcePaths=url-server&hot=false',
+        8081,
+      ),
+    ).toBe('http://127.0.0.1:8081/index.map?platform=ios&dev=true&hot=false')
+    expect(mapUrl('http://127.0.0.1:8081/index.bundle?sourcePaths=url-server', 8081)).toBe(
+      'http://127.0.0.1:8081/index.map',
+    )
     for (const bad of [
       'http://127.0.0.1:9/index.bundle?a=b',
       'http://evil.test:8081/index.bundle?a=b',

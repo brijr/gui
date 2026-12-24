@@ -83,7 +83,13 @@ export function mapUrl(bundle: string, port: number): string | null {
       bundle,
     )
   if (!parts || Number(parts[1]) !== port || parts[2]?.includes('..')) return null
-  return `http://127.0.0.1:${port}${parts[2]}.map?${parts[3]}`
+  // Metro's `sourcePaths=url-server` rewrites paths to `/[metro-project]/...`; drop it so the
+  // map carries real filesystem paths under the project root.
+  const query = (parts[3] ?? '')
+    .split('&')
+    .filter((param) => param && !param.startsWith('sourcePaths='))
+    .join('&')
+  return `http://127.0.0.1:${port}${parts[2]}.map${query ? `?${query}` : ''}`
 }
 
 /** When a file was last written, moved or replaced. */
