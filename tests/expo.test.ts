@@ -507,7 +507,9 @@ describe.skipIf(!onMac)('Expo Go’s copies', () => {
     const closed = new AbortController()
     const first = go.get(58, { signal: closed.signal, busy() {} })
     const second = go.get(58, expo.asker)
-    while (!expo.said.length) await new Promise((resolve) => setTimeout(resolve, 5))
+    // Not just said to be under way: an abort before it's asked for would go unheard, and Bun
+    // never leaves a `rejects` that nothing settles.
+    while (hangs) await new Promise((resolve) => setTimeout(resolve, 5))
     closed.abort()
     await expect(first).rejects.toThrow()
     expect((await second).app.version).toBe('58.0.7')
