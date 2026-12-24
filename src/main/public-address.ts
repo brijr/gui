@@ -1,5 +1,6 @@
 import { lookup, Resolver } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import { sameLoopbackOrigin } from './loopback'
 
 /**
  * Whether an address is on the open internet, for fetching pages on the agent's behalf:
@@ -192,19 +193,34 @@ export function standInWebsite(
 export function navigationTarget(
   input: string,
   appOrigin: string | null,
+  options: { matchLoopbackAliases?: boolean; currentUrl?: string | null } = {},
 ): { kind: 'app' | 'website'; url: URL } {
   const trimmed = input.trim()
   const schemed = /^[a-z][a-z\d+.-]*:/i.test(trimmed) || trimmed.startsWith('//')
   if (!schemed && !appOrigin) throw new Error('The dev server is not running')
+  const baseOrigin =
+    !schemed &&
+    options.matchLoopbackAliases &&
+    appOrigin &&
+    options.currentUrl &&
+    sameLoopbackOrigin(options.currentUrl, appOrigin)
+      ? new URL(options.currentUrl).origin
+      : appOrigin
   let url: URL
   try {
-    url = new URL(trimmed, appOrigin ?? undefined)
+    url = new URL(trimmed, baseOrigin ?? undefined)
   } catch {
     throw new Error(`${trimmed} isn’t an address`)
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     throw new Error('Only http and https addresses can be opened.')
-  if (appOrigin && url.origin === new URL(appOrigin).origin) return { kind: 'app', url }
+  if (
+    appOrigin &&
+    (options.matchLoopbackAliases
+      ? sameLoopbackOrigin(url.origin, appOrigin)
+      : url.origin === new URL(appOrigin).origin)
+  )
+    return { kind: 'app', url }
   if (!schemed) throw new Error('Only paths on the dev server can be opened')
   return { kind: 'website', url }
 }

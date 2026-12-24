@@ -97,6 +97,35 @@ test("paths and the app's own addresses stay on the app; full addresses elsewher
   expect(target(' https://stripe.com/checkout ')).toBe('website https://stripe.com/checkout')
   // Another port on this machine is not the app; it opens only if it's public (it isn't).
   expect(target('http://localhost:3000')).toBe('website http://localhost:3000/')
+  // Without loopback aliasing (remote/canvas tabs), 127.0.0.1 is distinct from localhost.
+  expect(navigationTarget('http://127.0.0.1:5173/settings', app).kind).toBe('website')
+})
+
+test('local navigationTarget treats loopback aliases on the same port as the app and preserves the active alias', () => {
+  const app = 'http://127.0.0.1:4006'
+  const options = {
+    matchLoopbackAliases: true,
+    currentUrl: 'http://localhost:4006/dashboard',
+  }
+  const target = (input: string, opts = options) => {
+    const { kind, url } = navigationTarget(input, app, opts)
+    return `${kind} ${url}`
+  }
+
+  expect(target('/marketplace/funds')).toBe('app http://localhost:4006/marketplace/funds')
+  expect(target('marketplace/funds?tab=all')).toBe(
+    'app http://localhost:4006/marketplace/funds?tab=all',
+  )
+  expect(target('http://localhost:4006/settings')).toBe('app http://localhost:4006/settings')
+  expect(target('http://127.0.0.1:4006/settings')).toBe('app http://127.0.0.1:4006/settings')
+  expect(target('http://[::1]:4006/settings')).toBe('app http://[::1]:4006/settings')
+  expect(target('/funds', { matchLoopbackAliases: true, currentUrl: 'https://linear.app/' })).toBe(
+    'app http://127.0.0.1:4006/funds',
+  )
+
+  expect(target('http://localhost:3000/')).toBe('website http://localhost:3000/')
+  expect(target('https://localhost:4006/')).toBe('website https://localhost:4006/')
+  expect(target('http://app.localhost:4006/')).toBe('website http://app.localhost:4006/')
 })
 
 test('only http and https open, and a path needs the dev server', () => {

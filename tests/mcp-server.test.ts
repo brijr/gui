@@ -202,3 +202,52 @@ test('caps observed MCP request body size at 4 MiB', async () => {
   expect(response.status).toBe(413)
   expect(seen).toHaveLength(0)
 })
+
+test('set_start_command supports mode: attach and validates required arguments', async () => {
+  const { registerPreviewTools } = await import('../src/main/mcp-preview-tools')
+  const registered = new Map<
+    string,
+    (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: { text?: string }[] }>
+  >()
+  const fakeServer = {
+    registerTool(
+      name: string,
+      _spec: unknown,
+      handler: (args: Record<string, unknown>) => Promise<{
+        isError?: boolean
+        content: { text?: string }[]
+      }>,
+    ) {
+      registered.set(name, handler)
+    },
+  }
+  const calls: unknown[] = []
+  registerPreviewTools(
+    fakeServer as never,
+    {
+      setStartCommand: async (input: unknown) => {
+        calls.push(input)
+        return 'ok'
+      },
+    } as never,
+    unused,
+  )
+  const setStart = registered.get('set_start_command')
+  expect(setStart).toBeDefined()
+
+  const missingUrl = await setStart?.({ mode: 'attach' })
+  expect(missingUrl?.isError).toBe(true)
+  expect(missingUrl?.content[0]?.text).toContain('url')
+
+  const missingCmd = await setStart?.({ mode: 'spawn' })
+  expect(missingCmd?.isError).toBe(true)
+  expect(missingCmd?.content[0]?.text).toContain('command')
+
+  const attached = await setStart?.({
+    mode: 'attach',
+    url: 'http://127.0.0.1:4006',
+    logFile: 'log/dev.log',
+  })
+  expect(attached?.isError).not.toBe(true)
+  expect(calls).toEqual([{ mode: 'attach', url: 'http://127.0.0.1:4006', logFile: 'log/dev.log' }])
+})

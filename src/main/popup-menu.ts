@@ -153,7 +153,7 @@ export function menuIconFor({
   // Common actions
   if (lower.startsWith('open project') || lower === 'open') return 'folder-open'
   if (lower.startsWith('new project') || lower.startsWith('turn into project')) return 'folder-plus'
-  if (lower.startsWith('new canvas')) return 'shapes'
+  if (lower.startsWith('new canvas') || lower.startsWith('open existing canvas')) return 'shapes'
   if (lower.startsWith('new tab') || lower.startsWith('new chat') || lower.startsWith('add '))
     return 'plus'
   if (lower.startsWith('new window') || lower.startsWith('move tab to new window')) return 'window'

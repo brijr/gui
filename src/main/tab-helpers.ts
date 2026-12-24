@@ -5,7 +5,13 @@ import { app, dialog, type NativeImage, nativeImage } from 'electron'
 import { FRAMES_DIR } from '../shared/board'
 import { MAX_PNG_BYTES } from '../shared/bounded'
 import { type DeviceRect, shotRectFromDevice } from '../shared/coords'
-import type { ImageAttachment, PreviewFrame, ProjectInfo, Rect } from '../shared/types'
+import {
+  type ImageAttachment,
+  isAttachedProject,
+  type PreviewFrame,
+  type ProjectInfo,
+  type Rect,
+} from '../shared/types'
 import { encodeWithin, fitWithin } from './agent-image'
 import { SENSITIVE_PATH } from './auto-approve'
 import { isOutside, projectEditPath } from './chat-paths'
@@ -119,6 +125,7 @@ const NODE_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'corep
  * nothing to install, doesn't.
  */
 export function needsNode(project: ProjectInfo, installs: InstallTarget[]) {
+  if (isAttachedProject(project)) return false
   if (project.staticSite && installs.length === 0) return false
   if (
     !project.custom &&
@@ -128,6 +135,7 @@ export function needsNode(project: ProjectInfo, installs: InstallTarget[]) {
     return false
   }
   if (!project.custom || installs.length > 0) return true
+  if (project.custom.mode === 'attach') return false
   return NODE_TOOLS.has(firstCommandWord(project.custom.command))
 }
 

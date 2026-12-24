@@ -23,7 +23,7 @@ import { CaptureInterrupted } from './errors'
 import { alignGuides, describeAlignment } from './guide-alignment'
 import type { ContrastInfo } from './inspect-details'
 import type { ForcedState, Inspector, InspectorSession } from './inspector'
-import { isLoopback } from './loopback'
+import { isLoopback, sameLoopbackOrigin } from './loopback'
 import { copyShown, drawnAgain, onScreen } from './page-capture'
 import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
 import {
@@ -174,6 +174,12 @@ export interface PageDeps {
    * elsewhere, even on this machine (another project's server, a database UI), isn't theirs.
    */
   origins?: () => string[]
+  /**
+   * `app` only: the user attached this server by address, so `localhost`, 127.0.0.1 and [::1] on
+   * its port are one app. Not for a server Gui started: another project's can hold the same
+   * port on the other address family (DevServer's `pinnedUrl`).
+   */
+  loopbackAliases?: () => boolean
   /** `app` only: approved remote origin when previewing a remote dev server; null/absent for local. */
   remoteOrigin?: () => string | null
   /** `app` only: what to tell the agent when the preview shows none of `origins` */
@@ -695,7 +701,10 @@ export class PageTools {
         : 'The preview is not showing the local dev server')
     if (!isAllowedAppUrl(url, remoteOrigin)) return elsewhere
     const origins = this.page.origins?.()
-    return origins && !origins.includes(new URL(url).origin) ? elsewhere : null
+    if (!origins) return null
+    if (remoteOrigin || !this.page.loopbackAliases?.())
+      return origins.includes(new URL(url).origin) ? null : elsewhere
+    return origins.some((origin) => sameLoopbackOrigin(url, origin)) ? null : elsewhere
   }
 
   /** Runs inside the inspector's lock; must only use `session` for node lookups. */
@@ -1154,7 +1163,11 @@ export class PreviewTools extends PageTools {
    */
   async navigate(input: string): Promise<string> {
     const phone = this.phone()
-    const target = navigationTarget(input, this.deps.devOrigin())
+    const remote = Boolean(this.deps.remoteOrigin?.())
+    const target = navigationTarget(input, this.deps.devOrigin(), {
+      matchLoopbackAliases: !remote && Boolean(this.deps.loopbackAliases?.()),
+      currentUrl: this.deps.currentUrl(),
+    })
     if (target.kind === 'website')
       throw new Error(
         this.deps.openFrame
@@ -1175,7 +1188,6 @@ export class PreviewTools extends PageTools {
       this.assertLive()
       return opened
     }
-    const remote = Boolean(this.deps.remoteOrigin?.())
     const failed = await withTimeout(
       this.deps.navigate(url.toString()).then(() => this.deps.loaded()),
       remote
@@ -1216,7 +1228,10 @@ export class PreviewTools extends PageTools {
     this.assertOnPage()
     if (!/^https?:\/\//i.test(input.trim()))
       throw new Error("Pass a website's full address, starting with https://.")
-    const target = navigationTarget(input, this.deps.devOrigin())
+    const target = navigationTarget(input, this.deps.devOrigin(), {
+      matchLoopbackAliases: !this.deps.remoteOrigin?.() && Boolean(this.deps.loopbackAliases?.()),
+      currentUrl: this.deps.currentUrl(),
+    })
     if (target.kind === 'app')
       throw new Error("That's the user's app. Open its pages with preview_navigate.")
     const opened = await this.deps.website.open(target.url)

@@ -75,6 +75,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.
 - Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
+- Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
 
@@ -92,6 +93,7 @@ Install the `gui` command from **Gui → 'gui' Command → Install 'gui' Command
 
 - `gui` opens the current folder and starts its dev server.
 - `gui path/to/app` opens another folder.
+- `gui --url http://localhost:3000` opens the project you're in and connects to a dev server you already run. Add `--log-file log/development.log` to see its output in Gui.
 - From a source checkout, `GUI_OPEN=/path/to/project bun run dev` opens a folder on launch.
 
 ## Design mode
@@ -260,6 +262,8 @@ You can also ask the agent to screenshot a public website as a reference (`"make
 - Press ⇧⌘E (or right-click a frame) to export as PNG (1×, 2×, or 3×), PDF, or HTML. **Export All Frames…** exports the entire canvas, grouped into folders by section.
 - Right-click any frame and choose **Turn into Project…** to create a standalone Vite project from it and open it in a new tab.
 - A canvas made outside Gui, cloned, or moved to another folder opens without asking. Your first message asks before your agent works in it, and **Settings → Projects** can revoke that.
+- The project menu (the project's name in the toolbar) lists the canvases in the project's folder, including ones that arrive with a `git pull`. For one kept anywhere else, choose **Open Existing Canvas…** there or in a canvas's own menu and pick its `canvas.json`; the project menu lists it from then on. Opening a `canvas.json` with Gui from your file manager works too.
+- If a `git pull` leaves a conflict in `canvas.json`, open the canvas in Gui: it keeps the frames from both versions and saves a clean file. Where both changed the same frame, it keeps the place and name that come first in the file (yours, unless you pull with rebase).
 - You can store a canvas in any folder inside a git repository. When a turn changes that folder, Gui offers **Commit to git** (and an optional **Commit After Each Turn** menu option) that stages and commits only the canvas folder.
 
 ## Connecting other agents

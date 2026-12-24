@@ -11,11 +11,12 @@ set -eu
 
 usage() {
   cat <<'EOF'
-usage: gui [folder]          open a folder in Gui (default: the current one)
-       gui mcp               print Gui's MCP endpoint and setup instructions
-       gui skill             print the skill that teaches coding agents to open projects in Gui
-       gui skill setup       install that skill for Claude Code, Codex and other agents
-       gui skill remove      remove it again
+usage: gui [folder]                                open a folder in Gui (default: the current one)
+       gui --url <url> [--log-file <path>] [dir]   open it and connect to a dev server you already run
+       gui mcp                                     print Gui's MCP endpoint and setup instructions
+       gui skill                                   print the skill that teaches coding agents to open projects in Gui
+       gui skill setup                             install that skill for Claude Code, Codex and other agents
+       gui skill remove                            remove it again
 To preview a dev server on another machine, connect to Gui's MCP server (`gui mcp`) and call `gui_open_url`.
 To open a folder named "skill" or "mcp", run: gui ./skill or gui ./mcp
 EOF
@@ -28,7 +29,7 @@ print_skill() {
 name: open-in-gui
 description: Open the project or dev server you're working on in Gui, the desktop app for building web apps with agents. Use when the user says "open it in Gui", "open this in gui for me", "show me in Gui", "pull it up in Gui", or asks to see the app/project/worktree/URL you just worked on in Gui.
 metadata:
-  gui-skill: "4"
+  gui-skill: "5"
 ---
 <!-- Installed by Gui. Remove it with "gui skill remove" or Gui > Remove Agent Skill. -->
 
@@ -56,7 +57,13 @@ Gui opens a folder as a project, starts its dev server itself, and shows the pre
    ~/.local/bin/gui "/absolute/path/to/folder"
    ```
    If that fails too, Gui isn't installed. Tell the user, and stop.
-3. **Don't start the dev server yourself.** Gui starts it. If you already have one running for this folder, tell the user: Gui will start its own, and a server pinned to one port may say the port is in use. Offer to stop yours.
+3. **Already-running local server (e.g. Phoenix, Rails, Docker):**
+   When the user already runs the dev server on this machine (such as `http://127.0.0.1:4006`), connect Gui to it from anywhere inside the project. Gui never starts or stops that server:
+   ```sh
+   gui --url http://127.0.0.1:4006
+   gui --url http://127.0.0.1:4006/marketplace/funds --log-file log/dev.log
+   ```
+   With `--url`, omitting the folder automatically resolves the current checkout or linked worktree root via `git rev-parse --show-toplevel`.
 4. **Report back in one line:** which folder you opened and which branch it's on (`git branch --show-current`). If the folder is already open in Gui, its tab is brought forward. The command returns right away and can't confirm the app finished loading, so don't claim it did.
 
 ## Remote dev server or URL (another machine, e.g. over Tailscale)
@@ -69,7 +76,7 @@ Do **not** copy the repo to Gui's machine or edit `start-commands.json` to point
 
 ## Notes
 
-- The `gui` CLI opens local folders only (not single files). For URLs or remote dev servers, use Gui's MCP server (`gui mcp` → `gui_open_url`).
+- Use `gui --url <url>` for a dev server already running on this machine. For one on another machine, use Gui's MCP server (`gui mcp` → `gui_open_url`).
 EOF
 }
 
@@ -272,12 +279,138 @@ case "${1:-}" in
     exit 0
     ;;
   http://* | https://*)
-    echo "gui: URLs open through Gui's MCP server, not the folder command. Run 'gui mcp' for the endpoint and call gui_open_url with $1." >&2
+    echo "gui: bare URLs aren't supported. For a dev server running on this computer, run 'gui --url $1'. For a remote server, run 'gui mcp' and call gui_open_url with $1." >&2
     exit 1
     ;;
 esac
 
-dir="${1:-.}"
+is_loopback_url() {
+  raw=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$raw" in
+    http://* | https://*) rest="${raw#*://}" ;;
+    *://*) return 1 ;;
+    *) rest="$raw" ;;
+  esac
+  # Drop path, query, and fragment to inspect only authority.
+  auth="${rest%%/*}"
+  auth="${auth%%\?*}"
+  auth="${auth%%#*}"
+  case "$auth" in
+    *@* | "") return 1 ;;
+  esac
+  case "$auth" in
+    \[::1\]) host="[::1]"; port="" ;;
+    \[::1\]:*) host="[::1]"; port="${auth#\[::1\]:}" ;;
+    *:*) host="${auth%%:*}"; port="${auth#*:}" ;;
+    *) host="$auth"; port="" ;;
+  esac
+  if [ -n "$port" ]; then
+    case "$port" in
+      *[!0-9]*) return 1 ;;
+    esac
+  fi
+  case "$host" in
+    \[::1\] | localhost | 127.0.0.1 | 0.0.0.0) return 0 ;;
+    .localhost | *..localhost) return 1 ;;
+    *.localhost) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+attach_url=""
+log_file=""
+dir_arg=""
+after_dd=false
+
+while [ "$#" -gt 0 ]; do
+  if [ "$after_dd" = true ]; then
+    if [ -n "$dir_arg" ]; then
+      echo "gui: expected at most one folder path" >&2
+      exit 1
+    fi
+    dir_arg="$1"
+    shift
+    continue
+  fi
+  case "$1" in
+    --)
+      after_dd=true
+      shift
+      ;;
+    --url)
+      if [ "${2:-}" = "" ]; then
+        echo "gui: missing value for --url" >&2
+        exit 1
+      fi
+      attach_url="$2"
+      shift 2
+      ;;
+    --url=*)
+      attach_url="${1#--url=}"
+      if [ -z "$attach_url" ]; then
+        echo "gui: missing value for --url" >&2
+        exit 1
+      fi
+      shift
+      ;;
+    --log-file)
+      if [ "${2:-}" = "" ]; then
+        echo "gui: missing value for --log-file" >&2
+        exit 1
+      fi
+      log_file="$2"
+      shift 2
+      ;;
+    --log-file=*)
+      log_file="${1#--log-file=}"
+      if [ -z "$log_file" ]; then
+        echo "gui: missing value for --log-file" >&2
+        exit 1
+      fi
+      shift
+      ;;
+    -*)
+      echo "gui: unknown option $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [ -n "$dir_arg" ]; then
+        echo "gui: expected at most one folder path" >&2
+        exit 1
+      fi
+      dir_arg="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -n "$log_file" ] && [ -z "$attach_url" ]; then
+  echo "gui: --log-file requires --url" >&2
+  exit 1
+fi
+
+if [ -n "$attach_url" ] && ! is_loopback_url "$attach_url"; then
+  echo "gui: --url must be on this computer (like http://localhost:4006). For a remote server, run 'gui mcp' and call gui_open_url." >&2
+  exit 1
+fi
+
+caller_cwd=$(pwd -P)
+if [ -n "$log_file" ]; then
+  case "$log_file" in
+    /*) ;;
+    *) log_file="$caller_cwd/$log_file" ;;
+  esac
+fi
+
+if [ -n "$dir_arg" ]; then
+  dir="$dir_arg"
+elif [ -n "$attach_url" ]; then
+  dir=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)
+else
+  dir="$caller_cwd"
+fi
+
 if [ ! -d "$dir" ]; then
   echo "gui: $dir is not a folder" >&2
   exit 1
@@ -285,7 +418,18 @@ fi
 dir=$(cd "$dir" && pwd -P)
 
 if [ "$(uname)" = Darwin ]; then
-  if ! open -b dev.gui.app "$dir" 2>/dev/null; then
+  if [ -n "$attach_url" ]; then
+    set -- --args "--gui-url=$attach_url"
+    if [ -n "$log_file" ]; then
+      set -- "$@" "--gui-log-file=$log_file"
+    fi
+    set -- "$@" "$dir"
+    # -n: `open` drops --args when Gui is running. The second Gui hands them over and quits.
+    if ! open -n -b dev.gui.app "$@" 2>/dev/null; then
+      echo "gui: Gui isn't installed. From its repo, run: bun run install-app" >&2
+      exit 1
+    fi
+  elif ! open -b dev.gui.app "$dir" 2>/dev/null; then
     echo "gui: Gui isn't installed. From its repo, run: bun run install-app" >&2
     exit 1
   fi
@@ -301,4 +445,12 @@ if [ ! -x "$exe" ]; then
   echo "gui: Gui isn't installed. Install it, then use Gui > 'gui' Command > Install 'gui' Command." >&2
   exit 1
 fi
-nohup "$exe" "$dir" >/dev/null 2>&1 &
+if [ -n "$attach_url" ]; then
+  if [ -n "$log_file" ]; then
+    nohup "$exe" "--gui-url=$attach_url" "--gui-log-file=$log_file" "$dir" >/dev/null 2>&1 &
+  else
+    nohup "$exe" "--gui-url=$attach_url" "$dir" >/dev/null 2>&1 &
+  fi
+else
+  nohup "$exe" "$dir" >/dev/null 2>&1 &
+fi

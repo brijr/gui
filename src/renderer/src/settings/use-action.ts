@@ -21,5 +21,7 @@ export function useAction() {
     pending: state.kind === 'pending',
     error: state.kind === 'error' ? state.message : null,
     run,
+    /** Forgets a failure, once what it was about has changed */
+    clear: () => setState((now) => (now.kind === 'error' ? { kind: 'idle' } : now)),
   }
 }

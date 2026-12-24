@@ -150,13 +150,21 @@ mac:
     NSMicrophoneUsageDescription: Gui hears your voice when you narrate a recording or talk in Voice mode.
     NSSpeechRecognitionUsageDescription: Gui turns your narration and Voice mode comments into text on this Mac for your coding agent.
     # Folders open in Gui (the `gui` command, a folder dropped on the Dock icon) without
-    # Gui becoming the default app for folders.
+    # Gui becoming the default app for folders. Nor for JSON: a canvas's canvas.json dropped
+    # there opens, and every other .json stays with the user's editor. Windows and Linux take
+    # canvas.json as an argument (src/main/open-args.ts) with nothing registered here: files are
+    # associated by extension, so registering it would offer Gui for, or give it, every .json.
     CFBundleDocumentTypes:
       - CFBundleTypeName: Folder
         CFBundleTypeRole: Viewer
         LSHandlerRank: None
         LSItemContentTypes:
           - public.folder
+      - CFBundleTypeName: Canvas
+        CFBundleTypeRole: Editor
+        LSHandlerRank: None
+        LSItemContentTypes:
+          - public.json
 
 # Linux: built and published by .github/workflows/release-linux.yml for x64 and arm64, one
 # runner each (node-pty compiles for the runner's own architecture). `bun run dist:linux` builds

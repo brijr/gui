@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events'
+import { constants as fsConstants } from 'node:fs'
+import { open, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
 import type { DevServerState, ExpoStart } from '../shared/types'
@@ -18,8 +21,9 @@ import { Output } from './output'
 import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
+import { realRelative } from './project'
 import { getShellEnv, loginShellPath } from './shell-env'
-import { validateStartCommandUrl } from './start-commands'
+import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { isRunnerLine, looksLikeError } from './startup'
 import { StaticServer } from './static-server'
 
@@ -32,6 +36,13 @@ const MAX_PRINTED = 10
 const OWNERSHIP_GRACE_MS = 20_000
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
+/** Attached-server health polling cadence (ms). */
+const ATTACH_POLL_STARTING_MS = 400
+const ATTACH_POLL_RUNNING_MS = 1500
+/** Bounded tail window read from an attached server's optional log file (bytes). */
+const ATTACH_LOG_TAIL_BYTES = 64 * 1024
+/** Polling cadence for an attached server's optional log file (ms). */
+const ATTACH_LOG_POLL_MS = 500
 const ESC = '\u001b'
 const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
 const LOCAL_URL =
@@ -83,6 +94,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     errorLine: '',
     slow: false,
     cameUp: false,
+    attached: false,
   }
   /** This run's first line that reads like an error, and its last that isn't the runner's */
   private cause = { first: '', last: '' }
@@ -116,6 +128,16 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private printed: string[] = []
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
+  /** Cuts the attached health-poll wait short on detach/dispose/new run. */
+  private wakeAttach = () => {}
+  /** Timer polling an attached server's optional log file. */
+  private attachLogTimer: NodeJS.Timeout | null = null
+  /** Tracks the attached log file's inode and byte offset for append/truncate/rotate handling. */
+  private attachLogState: { ino: number | null; offset: number; notice: string | null } = {
+    ino: null,
+    offset: 0,
+    notice: null,
+  }
   /** When the starting server last printed anything (or was started) */
   private lastOutput = 0
   /** See `setPathFirst` */
@@ -165,6 +187,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   async start(command: string, url: string | null = null, expo: ExpoStart | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
     if (url && !expo) {
       const checked = validateStartCommandUrl(url)
       if ('error' in checked) {
@@ -210,6 +233,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       errorLine: '',
       slow: false,
       cameUp: false,
+      attached: false,
     })
     if (this.slowTimer) clearTimeout(this.slowTimer)
     this.slowTimer = setTimeout(() => {
@@ -264,6 +288,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    */
   async startStatic(root = this.cwd) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
     const run = ++this.run
     this.fixedUrl = null
     this.pendingLastLine = null
@@ -281,6 +306,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       errorLine: '',
       slow: false,
       cameUp: false,
+      attached: false,
     })
     const pending = (async () => {
       let server: StaticServer
@@ -318,6 +344,58 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   /**
+   * Attaches to an already-running loopback dev server without spawning or owning a process.
+   * Continuously health-polls the exact loopback host/port and optionally tails a log file.
+   */
+  async attach(url: string, logFile: string | null = null) {
+    if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    const checked = validateStartCommandUrl(url)
+    if ('error' in checked) {
+      this.fail(checked.error)
+      return
+    }
+    const targetUrl = checked.url
+    this.stopAttachTimers()
+    const run = ++this.run
+    this.fixedUrl = targetUrl
+    this.pendingLastLine = null
+    this.stopping = false
+    this.partial = ''
+    this.printed = []
+    this.cause = { first: '', last: '' }
+    this.attachLogState = { ino: null, offset: 0, notice: null }
+    this.update({
+      status: 'starting',
+      command: null,
+      url: targetUrl,
+      exitCode: null,
+      lastLine: `Waiting for your app at ${targetUrl}…`,
+      errorLine: '',
+      slow: false,
+      cameUp: false,
+      attached: true,
+    })
+    if (this.slowTimer) clearTimeout(this.slowTimer)
+    this.slowTimer = setTimeout(() => {
+      if (run === this.run && this.state.status === 'starting' && !this.state.cameUp) {
+        this.update({ slow: true })
+      }
+    }, SLOW_START_MS).unref()
+
+    if (!logFile) {
+      this.write(
+        `\r\n${ESC}[2mYou run this dev server yourself. Set its log file to see its output here.${ESC}[0m\r\n`,
+      )
+    } else {
+      const relative = !isAbsolute(logFile)
+      const logPath = relative ? join(this.cwd, logFile) : logFile
+      this.startAttachLogTail(logPath, relative, run)
+    }
+
+    void this.pollAttached(targetUrl, run)
+  }
+
+  /**
    * Runs a one-off command (e.g. `bun install`) in `cwd` while the dev server is stopped,
    * streaming into the same log. Resolves with its exit code; 'timeout' when it ran past
    * `timeoutMs` and was stopped; null if it couldn't start, was stopped, or was superseded.
@@ -327,7 +405,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     cwd: string,
     timeoutMs: number | null = null,
   ): Promise<number | 'timeout' | null> {
-    if (this.proc || this.staticServer || this.staticPending || this.disposed) return null
+    if (
+      this.proc ||
+      this.staticServer ||
+      this.staticPending ||
+      this.disposed ||
+      this.state.attached
+    )
+      return null
     const run = ++this.run
     const env = await getShellEnv()
     if (run !== this.run) return null
@@ -367,6 +452,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /** The server can't start (`message` says why): stopped, with the reason as its last line. */
   fail(message: string) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
     this.run++
     this.write(`${ESC}[31m${message}${ESC}[0m\r\n`)
     this.pendingLastLine = null
@@ -376,6 +462,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       exitCode: null,
       lastLine: message,
       errorLine: message,
+      attached: false,
     })
   }
 
@@ -389,7 +476,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       this.state.status !== 'exited'
     )
       return
-    this.update({ status: 'idle', url: null, exitCode: null })
+    this.update({ status: 'idle', url: null, exitCode: null, attached: false })
   }
 
   /** A message from Gui itself, shown in the log and as the status line. */
@@ -431,7 +518,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       })
     }
     const proc = this.proc
-    if (!proc) return Promise.resolve()
+    if (!proc) {
+      if (this.state.attached) this.detach()
+      return Promise.resolve()
+    }
     this.stopping = true
     return endProcessGroups([proc], 'SIGTERM', STOP_GRACE_MS)
   }
@@ -442,9 +532,41 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       await this.stop()
       return
     }
-    if (!this.proc) return
+    if (!this.proc) {
+      await this.stop()
+      return
+    }
     const exited = this.exited
     await Promise.all([this.stop(), exited])
+  }
+
+  /** Stops attached health polling and log tailing without signaling any external process. */
+  private detach() {
+    this.run++
+    this.stopAttachTimers()
+    if (this.slowTimer) {
+      clearTimeout(this.slowTimer)
+      this.slowTimer = null
+    }
+    this.pendingLastLine = null
+    this.write(`\r\n${ESC}[2mDisconnected${ESC}[0m\r\n`)
+    this.update({
+      status: 'idle',
+      attached: false,
+      url: null,
+      exitCode: null,
+      lastLine: '',
+      errorLine: '',
+    })
+  }
+
+  private stopAttachTimers() {
+    this.wakeAttach()
+    this.wakeAttach = () => {}
+    if (this.attachLogTimer) {
+      clearTimeout(this.attachLogTimer)
+      this.attachLogTimer = null
+    }
   }
 
   resize(cols: number, rows: number) {
@@ -466,6 +588,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.disposed = true
     this.run++
     this.wakeFind()
+    this.stopAttachTimers()
     this.output.dispose()
     if (this.lastLineTimer) clearTimeout(this.lastLineTimer)
     if (this.slowTimer) clearTimeout(this.slowTimer)
@@ -746,6 +869,167 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     // It exited or was found: `findApp` has nothing left to wait for.
     if (wasStarting && this.state.status !== 'starting') this.wakeFind()
     this.emit('change', this.state)
+  }
+
+  private async pollAttached(url: string, run: number) {
+    const live = () => run === this.run && !this.disposed && this.state.attached
+    while (live()) {
+      const reachable = await probeAttachedUrl(url)
+      if (!live()) return
+      if (reachable && this.state.status !== 'running') {
+        this.update({
+          status: 'running',
+          url,
+          attached: true,
+          cameUp: true,
+          errorLine: '',
+          lastLine: '',
+        })
+      } else if (!reachable && this.state.status === 'running') {
+        this.update({
+          status: 'starting',
+          url,
+          attached: true,
+          cameUp: true,
+          errorLine: '',
+          lastLine: `Waiting for your app at ${url}…`,
+        })
+      }
+      const wait =
+        this.state.status === 'running' ? ATTACH_POLL_RUNNING_MS : ATTACH_POLL_STARTING_MS
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait)
+        timer.unref()
+        this.wakeAttach = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+  }
+
+  private startAttachLogTail(logPath: string, relative: boolean, run: number) {
+    const tick = async () => {
+      if (run !== this.run || this.disposed || !this.state.attached) return
+      await this.readAttachLogChunk(logPath, relative, run)
+      if (run !== this.run || this.disposed || !this.state.attached) return
+      this.attachLogTimer = setTimeout(() => void tick(), ATTACH_LOG_POLL_MS)
+      this.attachLogTimer.unref()
+    }
+    void tick()
+  }
+
+  private noteAttachLog(message: string) {
+    if (this.attachLogState.notice === message) return
+    this.attachLogState.notice = message
+    this.write(`\r\n${ESC}[2m${message}${ESC}[0m\r\n`)
+  }
+
+  private async readAttachLogChunk(logPath: string, relative: boolean, run: number) {
+    const live = () => run === this.run && !this.disposed && this.state.attached
+    let handle: Awaited<ReturnType<typeof open>> | null = null
+    try {
+      const realLogPath = await realpath(logPath)
+      if (!live()) return
+      if (relative && (await realRelative(this.cwd, realLogPath)) === null) {
+        if (!live()) return
+        this.noteAttachLog(`Log file isn’t in this project: ${logPath}`)
+        this.attachLogState.ino = null
+        this.attachLogState.offset = 0
+        return
+      }
+      const safe = await assertSafeLogPath(realLogPath, logPath).then(
+        () => true,
+        () => false,
+      )
+      if (!live()) return
+      if (!safe) {
+        this.noteAttachLog(`Log path can’t be read: ${logPath}`)
+        this.attachLogState.ino = null
+        this.attachLogState.offset = 0
+        return
+      }
+      const flags =
+        fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0)
+      handle = await open(realLogPath, flags)
+      if (!live()) return
+      const info = await handle.stat()
+      if (!live()) return
+      // The path may have been swapped since it was checked: read only the file that was.
+      const [realNow, checked] = await Promise.all([realpath(logPath), stat(realLogPath)])
+      if (!live()) return
+      if (realNow !== realLogPath || checked.ino !== info.ino) return
+      if (!info.isFile()) {
+        this.noteAttachLog(`Log path isn’t a regular file: ${logPath}`)
+        return
+      }
+      this.attachLogState.notice = null
+      const firstSeen = this.attachLogState.ino === null
+      const rotated = !firstSeen && this.attachLogState.ino !== info.ino
+      const truncated = info.size < this.attachLogState.offset
+      if (firstSeen || rotated || truncated) {
+        this.attachLogState.ino = info.ino
+        this.attachLogState.offset = Math.max(0, info.size - ATTACH_LOG_TAIL_BYTES)
+        this.partial = ''
+      }
+      if (info.size === this.attachLogState.offset) return
+      const jumped = info.size - this.attachLogState.offset > ATTACH_LOG_TAIL_BYTES
+      const startOffset = jumped ? info.size - ATTACH_LOG_TAIL_BYTES : this.attachLogState.offset
+      const toRead = Math.min(info.size - startOffset, ATTACH_LOG_TAIL_BYTES)
+      if (jumped) this.partial = ''
+      const buffer = Buffer.allocUnsafe(toRead)
+      const { bytesRead } = await handle.read(buffer, 0, toRead, startOffset)
+      if (!live() || bytesRead === 0) return
+      this.attachLogState.offset = startOffset + bytesRead
+      let text = buffer.subarray(0, bytesRead).toString('utf8')
+      // When starting mid-file on a bounded tail, drop the first partial line.
+      if ((firstSeen || rotated || truncated || jumped) && startOffset > 0) {
+        const nl = text.indexOf('\n')
+        if (nl >= 0) text = text.slice(nl + 1)
+      }
+      const normalized = text.replace(/\r?\n/g, '\r\n')
+      this.write(normalized)
+      const parts = (this.partial + normalized).split(/\r\n|\n|\r/)
+      this.partial = (parts.pop() ?? '').slice(-8000)
+      for (const raw of parts) {
+        const line = stripAnsi(raw).trim()
+        if (line) this.emit('line', line)
+      }
+    } catch (error) {
+      if (!live()) return
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        this.noteAttachLog(`Log file not found yet: ${logPath}. Waiting for it…`)
+      } else {
+        this.noteAttachLog(`Couldn’t read log file ${logPath}: ${code ?? String(error)}`)
+      }
+      this.attachLogState.ino = null
+      this.attachLogState.offset = 0
+    } finally {
+      await handle?.close().catch(() => undefined)
+    }
+  }
+}
+
+/**
+ * Probes an attached loopback URL over TCP without assuming child PID ownership.
+ * `localhost` probes dual-stack; explicit IPv4/IPv6 probes that exact family.
+ */
+export async function probeAttachedUrl(url: string): Promise<boolean> {
+  try {
+    const parsed = new URL(url)
+    const port = portOf(url)
+    if (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '0.0.0.0' ||
+      parsed.hostname.endsWith('.localhost')
+    ) {
+      return anyLoopbackOpen(port)
+    }
+    const host = parsed.hostname.replace(/^\[|\]$/g, '')
+    return portOpen(host, port)
+  } catch {
+    return false
   }
 }
 

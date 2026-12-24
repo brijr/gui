@@ -14,7 +14,7 @@ import {
 } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
   BOARD_MANIFEST,
@@ -56,6 +56,7 @@ import { isBoardAsset } from './board-assets'
 import { BoardCaptures } from './board-capture'
 import { OffscreenBoardRenderer } from './board-capture-renderer'
 import { BoardManifestWriter, BoardMutations, openManifest } from './board-persistence'
+import { manifestText } from './canvas-conflict'
 
 /** Changes to a frame's file come in bursts as it's written; look once they've settled. */
 const SETTLE_MS = 250
@@ -211,7 +212,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   open() {
     return this.mutations.run(async () => {
-      this.manifest = await openManifest(this.root)
+      // One of the user's folders that lost its manifest's name is still called something.
+      this.manifest = await openManifest(this.root, this.viewFile ? basename(this.root) : undefined)
       this.writer.observe(this.manifest)
       this.loaded = true
       if (this.viewFile) {
@@ -225,6 +227,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       }
       if (this.disposed) return
       await this.syncFrames()
+      if (this.disposed) return
+      // A manifest put right as it opened is saved now, so what the user commits next is good.
+      await this.repairManifest()
       if (this.disposed) return
       await this.serve()
       if (this.disposed) return
@@ -1009,12 +1014,22 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     this.emit('frameChanged', id)
   }
 
-  /** Whether the manifest on disk is still one: if not, the last save writes a good copy. */
-  private async checkManifestOnClose() {
-    if (!this.loaded) return
+  /** Whether the manifest on disk is still one: if not, the next save writes a good copy. */
+  private async checkManifest() {
+    if (!this.loaded) return true
     await this.writer.idle().catch(() => undefined)
     const text = await readFile(join(this.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-    if (text === null || !isReadableManifest(text)) this.writer.invalidate()
+    if (text !== null && isReadableManifest(text)) return true
+    this.writer.invalidate()
+    return false
+  }
+
+  private async repairManifest() {
+    if (await this.checkManifest()) return
+    // A folder Gui can't write in still opens to look at.
+    await this.save().catch((error: unknown) =>
+      console.error('[gui] could not repair the canvas’s manifest', error),
+    )
   }
 
   /** Someone else wrote the manifest (the agent by hand, or an undone turn): take it as it is. */
@@ -1029,15 +1044,18 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       this.settle('manifest', () => this.onManifestFile())
       return
     }
+    // Pulled into a conflict, both versions go on the board, and the good copy in the file.
+    const good = manifestText(text) ?? text
     // Gone, half-written or broken by a bad hand edit: the board stays as it is, and a good
     // copy goes back, rather than every frame's place, size and name being lost.
-    if (text === null || !isReadableManifest(text)) {
+    if (good === null || !isReadableManifest(good)) {
       this.writer.invalidate()
       await this.save()
       return
     }
-    const next = parseManifest(text, this.manifest.name)
-    if (this.writer.owns(next)) return
+    const next = parseManifest(good, this.manifest.name)
+    const repaired = good !== text
+    if (this.writer.owns(next) && !repaired) return
     const before = new Map(this.manifest.frames.map((frame) => [frame.id, frame]))
     this.manifest = { ...next, camera: this.manifest.camera }
     this.manifestRevision++
@@ -1045,6 +1063,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     this.undoStack = []
     this.redoStack = []
     await this.syncFrames()
+    if (repaired) this.writer.invalidate()
     await this.save()
     for (const frame of this.manifest.frames) {
       const previous = before.get(frame.id)
@@ -1192,7 +1211,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     // A manifest broken just before closing (its check still settling) is put right by the
     // last save, rather than left for the next open to set aside.
     void this.mutations
-      .run(() => this.checkManifestOnClose())
+      .run(() => this.checkManifest())
       .catch((error: unknown) => console.error('[gui] canvas check on close failed', error))
     this.completion = this.mutations.close().then(async () => {
       // Accepted file mutations finish before the last manifest snapshot is acknowledged.

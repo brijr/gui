@@ -197,7 +197,8 @@ export interface ExpoStart {
  * How Gui starts a project when what it detects isn't right: set by the user, or by their
  * agent with the user's approval. Kept in Gui's own data, never in the project.
  */
-export interface StartCommand {
+export interface SpawnStartCommand {
+  mode?: 'spawn'
   /** Run in the user's login shell, like a package.json script */
   command: string
   /** The folder it runs in (POSIX path relative to the root); null for the root */
@@ -206,11 +207,45 @@ export interface StartCommand {
   url: string | null
 }
 
+/**
+ * Attaches a local project's preview to a loopback dev server managed outside Gui.
+ * Kept in Gui's own data, never in the project.
+ */
+export interface AttachStartCommand {
+  mode: 'attach'
+  /** The loopback address where the external server runs */
+  url: string
+  /** Optional log file path to tail for output; null when unconfigured */
+  logFile: string | null
+  /** The start command this took the place of, for the form to offer again */
+  previous?: SpawnStartCommand
+}
+
+export type StartCommand = SpawnStartCommand | AttachStartCommand
+
 /** A start command as the user or agent gives it, before Gui checks it (`validateStartCommand`) */
 export interface StartCommandInput {
-  command: string
+  mode?: 'spawn' | 'attach'
+  command?: string
   dir?: string | null
   url?: string | null
+  logFile?: string | null
+}
+
+export function isAttachStartCommand(
+  start: StartCommand | null | undefined,
+): start is AttachStartCommand {
+  return start?.mode === 'attach'
+}
+
+export function isAttachedProject(
+  project: ProjectInfo | null | undefined,
+): project is ProjectInfo & { custom: AttachStartCommand } {
+  return project?.custom?.mode === 'attach'
+}
+
+export function hasDevServerConfig(project: ProjectInfo | null | undefined): boolean {
+  return Boolean(project?.devCommand) || isAttachedProject(project)
 }
 
 /** An app inside a monorepo that Gui can preview */
@@ -332,6 +367,8 @@ export interface DevServerState {
    * start, whatever its exit code.
    */
   cameUp: boolean
+  /** True while attached to a loopback server managed outside Gui (no child process owned). */
+  attached: boolean
 }
 
 /** One of a project's terminals: the user's own shell, in the drawer under the canvas */

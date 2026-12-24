@@ -13,6 +13,8 @@ import {
   customSize,
   type DeviceViewport,
   frameViewport,
+  hasDevServerConfig,
+  isAttachedProject,
   isCustomViewport,
   isViewport,
   type PreviewAgentState,
@@ -1503,7 +1505,9 @@ function AddressBar({ state }: { state: WindowState }) {
   const value = draft ?? url ?? ''
   const { status, label } = serverStatus(state)
   // Like the canvas: without a dev script (or an app picked), the address is the way in.
-  const noCommand = !project?.devCommand && !project?.staticSite && !setup?.apps
+  const attached = devServer.attached || isAttachedProject(project)
+  const attachedUrl = isAttachedProject(project) ? project.custom.url : devServer.url
+  const noCommand = !hasDevServerConfig(project) && !project?.staticSite && !setup?.apps
   const placeholder = state.remote
     ? state.remote.origin
     : devServer.status === 'idle' && noCommand
@@ -1512,14 +1516,20 @@ function AddressBar({ state }: { state: WindowState }) {
   const running = devServer.status === 'running' || devServer.status === 'starting'
   // Name the dev server and its menu actions clearly so hovering the status button explains
   // how to restart, stop, or inspect logs.
-  const serverActions = running
-    ? 'Restart, stop, logs'
-    : project?.devCommand || project?.staticSite
-      ? 'Start, logs'
-      : 'Show logs'
+  const serverActions = attached
+    ? running
+      ? 'Disconnect, logs'
+      : 'Connect, logs'
+    : running
+      ? 'Restart, stop, logs'
+      : hasDevServerConfig(project) || project?.staticSite
+        ? 'Start, logs'
+        : 'Show logs'
   const tooltip = state.remote
     ? `${label}\n${state.remote.origin}`
-    : `Dev server: ${label}\n${[devServer.command, serverActions].filter(Boolean).join(' · ')}`
+    : attached
+      ? `Dev server: ${label}\n${[attachedUrl, serverActions].filter(Boolean).join(' · ')}`
+      : `Dev server: ${label}\n${[devServer.command, serverActions].filter(Boolean).join(' · ')}`
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()

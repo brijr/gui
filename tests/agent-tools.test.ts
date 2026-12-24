@@ -575,3 +575,83 @@ describe('Outside MCP security guard (#9 #8): *.ts.net requires verified tailnet
     expect(badOpen.text).toContain('gui_list')
   })
 })
+
+describe('loopback origin equivalence', () => {
+  const makeTools = (options: {
+    pageUrl: string
+    remoteOrigin?: string | null
+    attached?: boolean
+  }) => {
+    const navigated: string[] = []
+    const wc = {
+      isDestroyed: () => false,
+      getURL: () => options.pageUrl,
+      getTitle: () => 'App',
+      isLoading: () => false,
+    }
+    const tools = new PreviewTools({
+      wc,
+      inspector: {} as never,
+      live: () => true,
+      origins: () => ['http://127.0.0.1:4006'],
+      loopbackAliases: () => options.attached ?? false,
+      remoteOrigin: () => options.remoteOrigin ?? null,
+      devOrigin: () => 'http://127.0.0.1:4006',
+      currentUrl: () => options.pageUrl,
+      navigate: async (url: string) => {
+        navigated.push(url)
+      },
+      loaded: async () => null,
+      viewScale: () => 1,
+      restoreViewport: async () => {},
+      guide: () => true,
+      pointer: { paced: () => false, move: async () => {}, key: () => {} },
+      website: { shown: () => null, takeClosedNote: () => null, close: () => {} },
+      problems: { list: () => [], recentConsole: () => [] },
+    } as unknown as ConstructorParameters<typeof PreviewTools>[0])
+    return { tools, navigated }
+  }
+
+  test('local attached previews allow localhost when configured on 127.0.0.1 and preserve alias on relative navigate', async () => {
+    const { tools, navigated } = makeTools({
+      pageUrl: 'http://localhost:4006/marketplace/funds',
+      attached: true,
+    })
+    // Passes assertLoaded() (same check preview_screenshot runs).
+    expect(await tools.point(undefined, undefined)).toBe('Shown.')
+    expect(await tools.navigate('/marketplace/funds')).toBe(
+      'http://localhost:4006/marketplace/funds',
+    )
+    expect(await tools.navigate('http://localhost:4006/settings')).toBe(
+      'http://localhost:4006/marketplace/funds',
+    )
+    expect(navigated).toEqual([
+      'http://localhost:4006/marketplace/funds',
+      'http://localhost:4006/settings',
+    ])
+    await expect(tools.navigate('http://localhost:3000/')).rejects.toThrow(
+      "That isn't the user's app",
+    )
+  })
+
+  test('beside a server Gui started, the same port on another loopback address is another app', async () => {
+    const elsewhere = makeTools({ pageUrl: 'http://[::1]:4006/' })
+    await expect(elsewhere.tools.screenshot({})).rejects.toThrow('not showing')
+    const { tools, navigated } = makeTools({ pageUrl: 'http://127.0.0.1:4006/' })
+    await expect(tools.navigate('http://[::1]:4006/')).rejects.toThrow("That isn't the user's app")
+    expect(await tools.navigate('/settings')).toBe('http://127.0.0.1:4006/')
+    expect(navigated).toEqual(['http://127.0.0.1:4006/settings'])
+  })
+
+  test('remote previews keep exact origin matching for loopback origins', async () => {
+    const { tools, navigated } = makeTools({
+      pageUrl: 'http://localhost:4006/marketplace/funds',
+      remoteOrigin: 'http://127.0.0.1:4006',
+    })
+    await expect(tools.screenshot({})).rejects.toThrow('approved remote dev server')
+    await expect(tools.navigate('http://localhost:4006/settings')).rejects.toThrow(
+      "That isn't the user's app",
+    )
+    expect(navigated).toEqual([])
+  })
+})

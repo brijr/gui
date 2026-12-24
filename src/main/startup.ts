@@ -1,4 +1,10 @@
-import type { DevServerState, PreviewState, ProjectInfo, ProjectSetup } from '../shared/types'
+import {
+  type DevServerState,
+  isAttachedProject,
+  type PreviewState,
+  type ProjectInfo,
+  type ProjectSetup,
+} from '../shared/types'
 import { fenceUntrusted } from './prompt'
 
 /** How much of the dev server's output the agent gets with a failed start. */
@@ -76,6 +82,21 @@ export function looksLikeError(line: string) {
 /** Where getting the app running stopped; null while it's on its way or running. */
 export function startupFailure({ project, setup, devServer, preview }: StartupState) {
   if (!project) return null
+  const attached = devServer.attached || isAttachedProject(project)
+  if (attached) {
+    if (devServer.status === 'exited') {
+      return devServer.errorLine
+        ? `Couldn’t connect to the dev server: ${oneLine(devServer.errorLine)}`
+        : 'Couldn’t connect to the dev server.'
+    }
+    if (devServer.status === 'starting' && devServer.slow) {
+      const target =
+        devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the server')
+      return `Nothing answers at ${target} yet. The user runs this dev server themselves; Gui doesn't start it.`
+    }
+    if (preview.error) return `The preview couldn't load the app: ${oneLine(preview.error.detail)}`
+    return null
+  }
   if (setup?.node && setup.node.status === 'failed') return "Gui couldn't set up Node.js."
   if (setup?.dependencies === 'failed') return 'Installing dependencies failed.'
   if (devServer.status === 'exited') {
@@ -108,6 +129,25 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
 export function describeServer(state: StartupState) {
   const { project, setup, devServer, preview } = state
   if (!project) return 'No project is open.'
+  if (devServer.attached || isAttachedProject(project)) {
+    const target =
+      devServer.url ?? (isAttachedProject(project) ? project.custom.url : '(unknown address)')
+    const logFile = isAttachedProject(project) ? project.custom.logFile : null
+    const lines: string[] = []
+    if (devServer.status === 'running') lines.push(`Status: connected to ${target}`)
+    else if (devServer.status === 'starting') lines.push(`Status: waiting for the app at ${target}`)
+    else if (devServer.status === 'exited')
+      lines.push(
+        `Status: couldn’t connect (${devServer.errorLine ? oneLine(devServer.errorLine) : target})`,
+      )
+    else lines.push(`Status: disconnected (${target})`)
+    lines.push('The user runs this dev server themselves: Gui doesn’t start or stop it.')
+    lines.push(`Log file: ${logFile ?? 'none configured'}`)
+    if (preview.url) lines.push(`Preview: ${preview.url}`)
+    if (preview.error) lines.push(`Preview error: ${oneLine(preview.error.detail)}`)
+    if (devServer.lastLine) lines.push(`Last output: ${oneLine(devServer.lastLine)}`)
+    return lines.join('\n')
+  }
   const lines: string[] = []
   if (setup?.apps) lines.push('Status: waiting for the user to pick which app to run')
   else if (setup?.dependencies === 'installing') lines.push('Status: installing dependencies')
@@ -149,7 +189,7 @@ export function startupReport(state: StartupState, logs: string, tools: boolean)
   const fixing = tools
     ? [
         "Don't start the dev server yourself: Gui runs it, and the preview only shows Gui's. Once you've made a fix, call dev_server_restart. It installs dependencies when they're missing or changed, starts the app, waits for it, and returns whether it's running along with its latest output. Repeat until it runs.",
-        'If the app is started some other way than Gui’s start command (another script, another folder, a command outside package.json, a fixed address), call set_start_command; the user is asked to approve it. Fix errors in the project itself rather than working around them with another command.',
+        "If the app is started some other way than Gui’s start command (another script, another folder, a command outside package.json, a fixed address), call set_start_command; the user is asked to approve it. If the dev server is already running outside Gui, call set_start_command with mode: 'attach' and its loopback url (plus optional logFile). Fix errors in the project itself rather than working around them with another command.",
       ]
     : [
         "Don't start the dev server yourself: Gui starts it again when you're done. Say what you changed, and anything the user still has to do.",

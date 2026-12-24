@@ -76,10 +76,10 @@ test("going back to the detected command asks when the project's script changed"
     { name: 'set_start_command', args: { command: 'bun run dev' } },
   ])
   expect(set.isError, text(set)).not.toBe(true)
-  await waitFor(
-    async () => (await session.state()).project?.custom?.command === 'bun run dev',
-    'the start command saved',
-  )
+  await waitFor(async () => {
+    const custom = (await session.state()).project?.custom
+    return custom && custom.mode !== 'attach' && custom.command === 'bun run dev'
+  }, 'the start command saved')
   const agreedToCommand = (await session.consentPrompts()).length
   expect(agreedToCommand).toBe(1)
 

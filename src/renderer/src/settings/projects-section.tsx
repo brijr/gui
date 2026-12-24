@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { THIS_COMPUTER } from '../../../shared/platform'
-import type { SettingsState, StartCommand } from '../../../shared/types'
+import { isAttachStartCommand, type SettingsState, type StartCommand } from '../../../shared/types'
 import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
@@ -143,9 +143,15 @@ function StartCommandRow({
   home: string
 }) {
   const reset = useAction()
-  const where = [start.dir, start.url].filter(Boolean).join(' · ')
   const name = folderName(root)
-  const commandTitle = where ? `${start.command} (${where})` : start.command
+  const attached = isAttachStartCommand(start)
+  const where = attached
+    ? start.logFile
+      ? `Log: ${start.logFile}`
+      : null
+    : [start.dir, start.url].filter(Boolean).join(' · ')
+  const label = attached ? `Connects to ${start.url}` : start.command
+  const commandTitle = where ? `${label} (${where})` : label
   return (
     <ListItem
       heading={
@@ -155,8 +161,15 @@ function StartCommandRow({
       }
       detail={
         <span className="flex min-w-0 flex-col">
-          <span className="truncate select-text font-mono text-caption" title={commandTitle}>
-            {start.command}
+          <span
+            className={
+              attached
+                ? 'truncate select-text text-caption'
+                : 'truncate select-text font-mono text-caption'
+            }
+            title={commandTitle}
+          >
+            {label}
             {where && <span className="text-subtle"> ({where})</span>}
           </span>
           <PathText path={root} home={home} className="select-text text-caption text-subtle" />
