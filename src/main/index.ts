@@ -207,6 +207,7 @@ import {
   watchSettings,
 } from './settings'
 import { getShellEnv, onShellEnvArrived } from './shell-env'
+import { speechModel } from './speech-model'
 import { saveStartCommand, validateStartCommand } from './start-commands'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
@@ -914,7 +915,7 @@ const SECTIONS: readonly SettingsSection[] = [
   'storage',
   'account',
 ]
-const STORAGE_KINDS: readonly StorageKind[] = ['chats', 'checkpoints', 'previewData']
+const STORAGE_KINDS: readonly StorageKind[] = ['chats', 'checkpoints', 'previewData', 'speechModel']
 const isRecordOfStrings = (value: unknown): value is Record<string, string> =>
   !!value &&
   typeof value === 'object' &&
@@ -1052,6 +1053,11 @@ function registerIpc() {
     )
       throw new Error('Preview is unavailable for recording.')
     const store = tab.recordings
+    // Where the system can't hear speech, Gui's own model has to be here first: a sheet offers it.
+    if (narrate === true && speechModel.supported && !(await speechModel.ready())) {
+      win.setSpeechSheetOpen(true)
+      return null
+    }
     // macOS asks once; after a no, only System Settings can turn it on.
     let notice: string | null = null
     let narrated = narrate === true
@@ -1840,6 +1846,21 @@ function registerIpc() {
   })
   onWindow(Send.setViewportSheetOpen, (win, open) => {
     if (typeof open === 'boolean') win.setViewportSheetOpen(open)
+  })
+  ipcMain.on(Send.speechSheet, (event, action: unknown) => {
+    const win = windowFor(event)
+    // It downloads a lot: from the window's own chrome only, where the sheet is.
+    if (win?.win.webContents !== event.sender) return
+    if (action === 'download') void speechModel.download()
+    else if (action === 'record') win.setSpeechSheetOpen(false, () => win.recordPreview(true))
+    else if (action === 'cancel' || action === 'close') win.setSpeechSheetOpen(false)
+    if (action === 'cancel')
+      speechModel
+        .remove()
+        .catch((error: unknown) => console.error('[gui] speech model not removed', error))
+  })
+  speechModel.on('change', () => {
+    for (const win of allWindows()) win.speechModelChanged()
   })
   const windowControlTarget = (event: IpcMainEvent): BrowserWindow | null => {
     if (fromSettings(event)) return BrowserWindow.fromWebContents(event.sender)
@@ -2732,6 +2753,7 @@ function shutdown() {
   stopOutsideAgents()
   agentHealth.dispose()
   nodeRuntime.dispose()
+  speechModel.dispose()
   killStoppedAgents()
 }
 

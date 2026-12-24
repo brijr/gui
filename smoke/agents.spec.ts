@@ -167,8 +167,11 @@ async function smoke(id: AgentId, copy: FixtureCopy, testInfo: TestInfo, result:
     copy,
     {
       fixture: FIXTURE,
-      // Real turns need the developer's own settings and logins; fakes don't.
-      env: { GUI_E2E_MCP_TRACE: '1', ...(fakes ? {} : { GUI_E2E_AGENT_ENV: '' }) },
+      // Real turns need the developer's own agents, settings and logins; fakes don't.
+      env: {
+        GUI_E2E_MCP_TRACE: '1',
+        ...(fakes ? {} : { GUI_E2E_AGENT_ENV: '', GUI_AGENT_STAND_INS: '' }),
+      },
     },
     testInfo,
   )

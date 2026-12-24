@@ -224,7 +224,9 @@ Click the camera button (or press ⇧⌘S) to copy or save a full-resolution scr
 Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
 
 - **Record** captures up to 60 seconds at up to 30 fps.
-- **Record with Voice** (macOS 26+) lets you talk and point for up to 3 minutes at up to 10 fps. Speech is transcribed on your Mac and paired with your pointer position.
+- **Record with Voice** (macOS 26+ and Windows) lets you talk and point for up to 3 minutes at up to 10 fps. What you say is turned into text on your own computer and paired with your pointer position.
+
+On Windows, Gui asks the first time you pick **Record with Voice** whether to download a speech model: 672 MB, once. If you say no, **Record** still works. The model understands English and 24 other European languages, and needs about 2 GB of free memory while it turns a clip into text. Delete it in **Settings → Storage**. It is [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA (CC BY 4.0), run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); see [NOTICE](../NOTICE).
 
 Stopping attaches a playable clip to your next message. Your agent gets timestamped frames, a timeline of page events (clicks, scrolls, animations, layout shifts, slow frames), and any narration, and can inspect exact frames on demand. Agents can also trigger and film an animation themselves, including slowed down or with reduced motion, to verify motion work.
 

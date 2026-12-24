@@ -94,13 +94,17 @@ export function RecordButton({
     }
   }, [shown])
 
-  /** Record's menu chose with your voice or without: remembered for ⌥⌘R. */
-  const choose = (next: boolean) => {
-    if (next === narrate) return
+  const remember = (next: boolean) => {
     setNarrate(next)
     try {
       localStorage.setItem(NARRATE_KEY, String(next))
     } catch {}
+  }
+
+  /** Record's menu chose with your voice or without: remembered for ⌥⌘R. */
+  const choose = (next: boolean) => {
+    if (next === narrate) return
+    remember(next)
     // This Mac's speech model downloads now, if it hasn't yet, while the clip records.
     if (next) void gui.prepareNarration().catch(() => undefined)
   }
@@ -127,6 +131,14 @@ export function RecordButton({
     let failure: string | null = null
     try {
       const armed = await gui.startRecording(narrate)
+      if (!armed) {
+        // The speech model isn't here: a sheet offers it, and "Start recording" there comes back
+        // here. Until then ⌥⌘R records without your voice, rather than asking each time.
+        remember(false)
+        busy.current = false
+        setPhase('idle')
+        return
+      }
       id = armed.id
       if (armed.notice) setVoiceNotice(armed.notice)
       stream = await navigator.mediaDevices.getDisplayMedia({

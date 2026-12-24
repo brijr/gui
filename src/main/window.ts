@@ -28,6 +28,7 @@ import { popupMenu } from './popup-menu'
 import { getPrefs, setPrefs } from './prefs'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
 import { SheetStills } from './sheet-stills'
+import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
@@ -121,10 +122,10 @@ export class ProjectWindow implements TabHost {
   /** Focus mode (WindowState.focusMode). */
   private focus = false
   /**
-   * The chrome's sheet open over the window: Keyboard Shortcuts (WindowState.shortcutsOpen) or
-   * Custom Size… (WindowState.viewportSheetOpen).
+   * The chrome's sheet open over the window: Keyboard Shortcuts (WindowState.shortcutsOpen),
+   * Custom Size… (WindowState.viewportSheetOpen) or the speech model's (WindowState.speechSheet).
    */
-  private sheet: 'shortcuts' | 'viewport' | null = null
+  private sheet: 'shortcuts' | 'viewport' | 'speech' | null = null
   /** A change's before and after are open over the window (WindowState.comparison). */
   private comparison: ComparisonView | null = null
   private comparisons = 0
@@ -278,6 +279,7 @@ export class ProjectWindow implements TabHost {
       drawerHeight: getPrefs().drawerHeight,
       viewportPresets: getPrefs().viewportPresets,
       viewportSheetOpen: this.sheet === 'viewport' && !this.picturing,
+      speechSheet: this.sheet === 'speech' && !this.picturing ? speechModel.state : null,
     }
   }
 
@@ -337,14 +339,27 @@ export class ProjectWindow implements TabHost {
     this.setSheet('viewport', open)
   }
 
+  /**
+   * Record with Voice, without the speech model it needs: the chrome's sheet that offers it,
+   * and shows it download. `closed` runs once the sheet is gone and the preview is back.
+   */
+  setSpeechSheetOpen(open: boolean, closed?: () => void) {
+    this.setSheet('speech', open, closed)
+  }
+
+  /** The speech model's download got further, or ended. */
+  speechModelChanged() {
+    if (this.sheet === 'speech') this.sendState()
+  }
+
   /** Opens `sheet` in place of any other, or closes it when it's the one open. */
-  private setSheet(sheet: 'shortcuts' | 'viewport', open: boolean) {
+  private setSheet(sheet: NonNullable<typeof this.sheet>, open: boolean, closed?: () => void) {
     const next = open ? sheet : this.sheet === sheet ? null : this.sheet
     if (next === this.sheet) return
     this.sheet = next
     // One sheet at a time: this one takes the other's place.
     if (next) this.comparison = null
-    this.sheetChanged(next !== null)
+    this.sheetChanged(next !== null, closed)
   }
 
   /**

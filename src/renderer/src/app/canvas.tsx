@@ -204,7 +204,10 @@ function turnRunning(state: WindowState) {
  */
 /** A sheet of the chrome is open: main hides the preview and the chat under it (pictured). */
 const sheetOver = (state: WindowState) =>
-  state.shortcutsOpen || state.viewportSheetOpen || state.comparison !== null
+  state.shortcutsOpen ||
+  state.viewportSheetOpen ||
+  state.speechSheet !== null ||
+  state.comparison !== null
 
 function intersectRect(a: Rect, b: Rect): Rect {
   const x = Math.max(a.x, b.x)

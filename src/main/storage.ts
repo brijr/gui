@@ -7,6 +7,7 @@ import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
 import { recordingProjectKey } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
+import { speechModel } from './speech-model'
 
 /** Session partition the previewed local apps run in; its cookies and storage persist. */
 export const PREVIEW_PARTITION = 'persist:gui-preview'
@@ -18,6 +19,7 @@ const dirs: Record<StorageKind, () => string> = {
   checkpoints: () => join(app.getPath('userData'), 'checkpoints'),
   previewData: () =>
     join(app.getPath('userData'), 'Partitions', PREVIEW_PARTITION.replace(/^persist:/, '')),
+  speechModel: () => speechModel.folder,
 }
 
 const remotePreviewDir = () =>
@@ -36,14 +38,22 @@ async function sizeOf(path: string): Promise<number> {
 }
 
 export async function measureStorage(): Promise<StorageUsage> {
-  const [chats, checkpoints, previewData, remotePreviewData, recordings] = await Promise.all([
-    sizeOf(dirs.chats()),
-    sizeOf(dirs.checkpoints()),
-    sizeOf(dirs.previewData()),
-    sizeOf(remotePreviewDir()),
-    sizeOf(join(app.getPath('userData'), 'recordings')),
-  ])
-  return { chats: chats + recordings, checkpoints, previewData: previewData + remotePreviewData }
+  const [chats, checkpoints, previewData, remotePreviewData, recordings, model] = await Promise.all(
+    [
+      sizeOf(dirs.chats()),
+      sizeOf(dirs.checkpoints()),
+      sizeOf(dirs.previewData()),
+      sizeOf(remotePreviewDir()),
+      sizeOf(join(app.getPath('userData'), 'recordings')),
+      sizeOf(dirs.speechModel()),
+    ],
+  )
+  return {
+    chats: chats + recordings,
+    checkpoints,
+    previewData: previewData + remotePreviewData,
+    speechModel: model,
+  }
 }
 
 /** Removes everything in `dir` except the named entries. */
@@ -77,6 +87,7 @@ export async function clearRemoteOriginStorage(origin: string) {
  * checkpoints, since their chats are live and still write to them.
  */
 export async function clearStorage(kind: StorageKind, openRoots: string[]) {
+  if (kind === 'speechModel') return speechModel.remove()
   if (kind === 'previewData') {
     const preview = session.fromPartition(PREVIEW_PARTITION)
     const remotePreview = session.fromPartition(REMOTE_PREVIEW_PARTITION)

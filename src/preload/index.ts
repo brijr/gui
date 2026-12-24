@@ -174,6 +174,7 @@ const api: GuiApi = {
   setFocusMode: send(Send.setFocusMode),
   setShortcutsOpen: send(Send.setShortcutsOpen),
   setViewportSheetOpen: send(Send.setViewportSheetOpen),
+  speechSheet: send(Send.speechSheet),
   openComparison: send(Send.openComparison),
   closeComparison: send(Send.closeComparison),
   toggleChat: send(Send.toggleChat),

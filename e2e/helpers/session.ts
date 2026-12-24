@@ -24,7 +24,8 @@ const FLOATING_PREFS = { chatSidebar: false, chatCorner: { x: 'right', y: 'botto
 /**
  * GUI_AGENT_STAND_INS for a run: built-in agents to launch as other commands, so a stand-in
  * gets that agent's own settings. Read fresh each time; nothing is replaced until a test
- * writes it.
+ * writes it. Other agents installed on this Mac are never started, only Claude Code and Codex
+ * (with empty settings folders, agent-homes.ts), unless a run sets it to '' in its `env`.
  */
 export const standInsFile = (copy: FixtureCopy) => join(copy.base, 'agent-stand-ins.json')
 const PREVIEW_URL = /^http:\/\/(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])[:/]/
@@ -652,9 +653,9 @@ export async function launchGui(
       // the test's profile rather than the developer's ~/.local/state.
       AMP_ACP_STATE_DIR: join(copy.userData, 'amp-acp'),
       ...agentHomes(copy.base),
+      GUI_AGENT_STAND_INS: standInsFile(copy),
       ...options.env,
       GUI_OPEN: options.open === 'recent' ? '' : copy.root,
-      GUI_AGENT_STAND_INS: standInsFile(copy),
       GUI_E2E_REDUCED_MOTION: reducedMotion === 'reduce' ? '1' : '0',
     }),
     colorScheme: options.colorScheme ?? 'light',

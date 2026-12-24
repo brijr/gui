@@ -11,6 +11,7 @@ import {
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
 } from '../shared/types'
+import { AgentMissingError } from './agent-binaries'
 import { writeFileAtomic } from './atomic-file'
 import { openPath } from './desktop-open'
 import { type CommandFallback, findAgentCommand } from './executables'
@@ -447,14 +448,22 @@ export async function deleteCustomAgent(name: string) {
   await writeCustomFile(file, next)
 }
 
+/** The CLI of the user's that the agent runs on, or null: Claude Code and Codex, which Gui pins. */
+const requiredCli = (launch: AgentLaunch) =>
+  launch.kind === 'command' ? launch.command : (launch.requires ?? null)
+
+const standInsFile = () => (app.isPackaged ? undefined : process.env.GUI_AGENT_STAND_INS)
+
 /**
  * The built-in agents. Unpackaged builds (dev, e2e) may launch any of them as another
  * command through GUI_AGENT_STAND_INS, a JSON file of `{ "<id>": { "command", "args",
  * "env" } }` read fresh each time, so a stand-in gets that agent's own settings (like
- * `permissions`); packaged builds never do.
+ * `permissions`); packaged builds never do. While it's set, the file there or not, an installed
+ * agent without a stand-in is never started (resolveAgent): a test run would use the
+ * developer's own login.
  */
 async function builtInAgents(): Promise<readonly AgentDefinition[]> {
-  const file = !app.isPackaged ? process.env.GUI_AGENT_STAND_INS : undefined
+  const file = standInsFile()
   const text = file ? await readFile(file, 'utf8').catch(() => null) : null
   if (text === null) return BUILT_IN
   const standIns: unknown = JSON.parse(text)
@@ -471,7 +480,13 @@ async function builtInAgents(): Promise<readonly AgentDefinition[]> {
 /** The agent's full definition; throws a message fit for the user when it can't be found. */
 export async function resolveAgent(id: AgentId): Promise<AgentDefinition> {
   const builtIn = (await builtInAgents()).find((agent) => agent.id === id)
-  if (builtIn) return builtIn
+  if (builtIn) {
+    const standsIn = !BUILT_IN.includes(builtIn)
+    if (standInsFile() && !standsIn && requiredCli(builtIn.launch) !== null) {
+      throw new AgentMissingError(`${builtIn.name} has no stand-in in this test run.`)
+    }
+    return builtIn
+  }
   if (!id.startsWith(CUSTOM_AGENT_PREFIX)) throw new Error(`Unknown agent: ${id}`)
   const { agents, error } = await loadCustomAgents()
   const custom = agents.find((agent) => agent.id === id)
@@ -493,7 +508,7 @@ export async function listAgents(): Promise<AgentListing> {
   ])
   const agents = await Promise.all(
     [...builtIn, ...custom.agents].map(async ({ id, name, launch, installUrl, terminalSignIn }) => {
-      const wanted = launch.kind === 'command' ? launch.command : (launch.requires ?? null)
+      const wanted = requiredCli(launch)
       const fallback = launch.kind === 'command' ? launch.fallback : undefined
       const found = wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH)
       const command = found?.command ?? wanted

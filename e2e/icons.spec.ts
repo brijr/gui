@@ -19,7 +19,8 @@ const test = base.extend<{ app: ElectronApplication; chrome: Page }>({
     }
     Object.assign(env, {
       GUI_OPEN: '',
-      GUI_AGENT_STAND_INS: '',
+      // No such file: no other agent installed on this Mac is started either.
+      GUI_AGENT_STAND_INS: join(profile, 'agent-stand-ins.json'),
       GUI_AGENT_SWEEP: '0',
       ...agentHomes(profile),
       GUI_E2E_BACKGROUND: '1',

@@ -11,8 +11,15 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.53',
+    date: '2026-12-24',
+    changes: [
+      'Record with Voice now works on Windows: talk and point while you record, and your agent gets your words with where you were pointing. The first time, Gui asks whether to download a speech model (672 MB, once). It understands English and 24 other European languages, your voice stays on your computer, and Settings → Storage deletes the model.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.52',
-    date: '2026-12-23',
+    date: '2026-12-24',
     changes: [
       'Open the canvases you already have: the project menu lists the ones in your project’s folder, including any that arrive with a git pull. For a canvas kept somewhere else, choose Open Existing Canvas… and pick its canvas.json, or open that file with Gui.',
       'If a git pull leaves a conflict in a canvas’s canvas.json, the canvas still opens. Gui keeps the frames from both versions and saves a clean file.',

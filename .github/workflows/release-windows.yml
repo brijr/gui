@@ -154,7 +154,12 @@ jobs:
           done
           extra=$(ls "$pty" | grep -vx win32-x64 || true; find "$pty" -name '*.pdb')
           [ -z "$extra" ] || { echo "node-pty's prebuilds has more than its Windows build: $extra" >&2; exit 1; }
-          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build is there."
+          speech=$resources/app.asar.unpacked/node_modules/sherpa-onnx-win-x64
+          for f in index.js sherpa-onnx.node sherpa-onnx-c-api.dll onnxruntime.dll; do
+            [ -f "$speech/$f" ] || { echo "The speech engine is missing $f." >&2; exit 1; }
+          done
+          [ -f "$resources/NOTICE" ] && [ -f "$resources/LICENSE" ] || { echo "NOTICE or LICENSE is missing." >&2; exit 1; }
+          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build and the speech engine are there."
 
       # Verify Authenticode signatures and timestamps on both the unpacked executable and the NSIS
       # installer, and verify the installer through electron-updater's own signature check against

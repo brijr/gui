@@ -161,6 +161,7 @@ function launchEnv(scratch: string, manifest: string, registry: string): Record<
     GUI_E2E_BACKGROUND: '1',
     // As in session.ts: no other agent's CLI started, and Codex's settings folder is empty.
     GUI_AGENT_SWEEP: '0',
+    GUI_AGENT_STAND_INS: join(scratch, 'agent-stand-ins.json'),
     ...agentHomes(scratch),
   }
 }

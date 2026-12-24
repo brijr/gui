@@ -48,7 +48,12 @@ import { allTabs, focusWindow, shareViewportPresets, showWindow } from './window
 let win: BrowserWindow | null = null
 /** Section to show once the Settings page has loaded and asked for its state. */
 let pendingSection: SettingsSection | null = null
-let storage: StorageUsage = { chats: null, checkpoints: null, previewData: null }
+let storage: StorageUsage = {
+  chats: null,
+  checkpoints: null,
+  previewData: null,
+  speechModel: null,
+}
 /** Bumped per refresh, so a slow one can't overwrite a newer state. */
 let generation = 0
 
@@ -338,13 +343,17 @@ const CLEAR_PROMPTS: Record<StorageKind, { message: string; detail: string }> = 
     detail:
       'Cookies, local storage, and cache of the apps you’ve previewed are deleted, which signs you out of them.',
   },
+  speechModel: {
+    message: 'Clear the speech model?',
+    detail: 'Gui asks to download it again the next time you pick Record with Voice.',
+  },
 }
 
 /** Asks first; resolves false when the user cancels. */
 export async function confirmAndClear(kind: StorageKind) {
   const open = openRoots()
   const prompt = CLEAR_PROMPTS[kind]
-  const keepsOpen = kind !== 'previewData' && open.length > 0
+  const keepsOpen = (kind === 'chats' || kind === 'checkpoints') && open.length > 0
   const keepsPhone = kind === 'previewData' && allTabs().some((tab) => tab.showsPhone)
   const kept = keepsOpen
     ? ' Projects open in a tab keep theirs.'

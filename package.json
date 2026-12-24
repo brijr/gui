@@ -2,7 +2,7 @@
   "name": "gui",
   "productName": "Gui",
   "desktopName": "gui.desktop",
-  "version": "0.1.0-alpha.51",
+  "version": "0.1.0-alpha.52",
   "description": "Design real interfaces with your own AI agents",
   "homepage": "https://usegui.com",
   "author": "Bridger Tower <bridgertower@gmail.com>",
@@ -51,7 +51,8 @@
     "zod": "^4.6.7"
   },
   "optionalDependencies": {
-    "@expo/serve-sim": "0.14.6"
+    "@expo/serve-sim": "0.14.6",
+    "sherpa-onnx-win-x64": "2.0.4"
   },
   "devDependencies": {
     "@babel/parser": "7.29.9",

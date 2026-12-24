@@ -7,11 +7,19 @@
 #
 #   gh run download <run id> --name windows-x64
 #
-# Runs by hand (Actions → Windows → Run workflow) and on pushes to windows/** branches.
+# Runs by hand (Actions → Windows → Run workflow) and on pushes to windows/** branches. By hand
+# it can also check the speech engine with its real model (scripts/check-windows-speech.ts):
+#
+#   gh workflow run windows.yml --ref <branch> -f speech=true
 name: Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      speech:
+        description: Also download the speech model (672 MB) and transcribe with the installed Gui
+        type: boolean
+        default: false
   push:
     branches: ['windows/**']
 
@@ -90,7 +98,12 @@ jobs:
           done
           extra=$(ls "$pty" | grep -vx win32-x64 || true; find "$pty" -name '*.pdb')
           [ -z "$extra" ] || { echo "node-pty's prebuilds has more than its Windows build: $extra" >&2; exit 1; }
-          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build is there."
+          speech=$resources/app.asar.unpacked/node_modules/sherpa-onnx-win-x64
+          for f in index.js sherpa-onnx.node sherpa-onnx-c-api.dll onnxruntime.dll; do
+            [ -f "$speech/$f" ] || { echo "The speech engine is missing $f." >&2; exit 1; }
+          done
+          [ -f "$resources/NOTICE" ] && [ -f "$resources/LICENSE" ] || { echo "NOTICE or LICENSE is missing." >&2; exit 1; }
+          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build and the speech engine are there."
 
       - name: Install
         id: install
@@ -136,6 +149,20 @@ jobs:
         if: always()
         run: if (Test-Path out/windows-checks/log.txt) { Get-Content out/windows-checks/log.txt }
 
+      - name: Check speech
+        id: speech
+        if: inputs.speech
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          bun build scripts/check-windows-speech.ts --target=node --format=esm --external electron --external node-pty --outfile out/windows-speech/main.mjs
+          node node_modules/electron/install.js
+          $electron = node -p "require('electron')"
+          & $electron out/windows-speech/main.mjs "${{ steps.install.outputs.exe }}" | Out-Host
+          $code = $LASTEXITCODE
+          if (Test-Path out/windows-speech/log.txt) { Get-Content out/windows-speech/log.txt }
+          if ($code -ne 0) { exit $code }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
@@ -150,6 +177,7 @@ jobs:
           UPDATE: ${{ steps.update.outcome }}
           LAUNCH: ${{ steps.launch.outcome }}
           WINDOWS: ${{ steps.windows.outcome }}
+          SPEECH: ${{ steps.speech.outcome }}
         run: |
-          "bun run check: $env:CHECK; update: $env:UPDATE; launch: $env:LAUNCH; Windows checks: $env:WINDOWS"
-          if ($env:CHECK -ne 'success' -or $env:UPDATE -ne 'success' -or $env:LAUNCH -ne 'success' -or $env:WINDOWS -ne 'success') { exit 1 }
+          "bun run check: $env:CHECK; update: $env:UPDATE; launch: $env:LAUNCH; Windows checks: $env:WINDOWS; speech: $env:SPEECH"
+          if ($env:CHECK -ne 'success' -or $env:UPDATE -ne 'success' -or $env:LAUNCH -ne 'success' -or $env:WINDOWS -ne 'success' -or $env:SPEECH -notin 'success', 'skipped') { exit 1 }

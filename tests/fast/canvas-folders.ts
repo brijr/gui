@@ -15,6 +15,7 @@ mock.module('electron', () => ({
   protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
   nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
   dialog: {},
+  net: {},
 }))
 const { boardIdOf, boardRoot, canvasAt, canvasId, canvasRoot, listBoards } = await import(
   '../../src/main/board'

@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createReadStream, createWriteStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { ReadableStream } from 'node:stream/web'
+import { ReadableStream } from 'node:stream/web'
+import { net } from 'electron'
 import { isLocalName, isPrivateIp } from './public-address'
 
 const DOWNLOAD_STALL_MS = 60_000
@@ -35,6 +37,53 @@ export const mayFetchPublicHttps: MayFetch = (url, from) =>
     !isLocalName(url.hostname) &&
     !isPrivateIp(url.hostname))
 
+/** Asks one address, and doesn't follow where it redirects to. */
+export type Ask = (
+  url: URL,
+  options: { signal: AbortSignal; headers?: Record<string, string> },
+) => Promise<Response>
+
+const askDirectly: Ask = (url, options) => fetch(url, { ...options, redirect: 'manual' })
+
+/**
+ * Asks through the system's proxy, with the certificates the system trusts, which Node's `fetch`
+ * doesn't. Electron's own `net.fetch` can't say where it's redirected to.
+ */
+export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
+  new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const request = net.request({
+      url: url.href,
+      redirect: 'manual',
+      credentials: 'omit',
+      cache: 'no-store',
+    })
+    for (const [name, value] of Object.entries(headers)) request.setHeader(name, value)
+    const stop = () => {
+      request.abort()
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', stop, { once: true })
+    request.on('close', () => signal.removeEventListener('abort', stop))
+    request.on('error', reject)
+    request.on('redirect', (status, _method, location) => {
+      resolve(new Response(null, { status, headers: { location } }))
+      request.abort()
+    })
+    request.on('response', (message) => {
+      const { statusCode: status } = message
+      const answered = new Headers()
+      for (const [name, value] of Object.entries(message.headers))
+        for (const each of [value].flat()) answered.append(name, each)
+      // Electron types it as an event emitter; it's a stream.
+      const body = Readable.toWeb(message as unknown as Readable) as unknown as BodyInit
+      // These can't have a body, and a Response refuses one.
+      const empty = status === 204 || status === 205 || status === 304
+      resolve(new Response(empty ? null : body, { status, headers: answered }))
+    })
+    request.end()
+  })
+
 /** Downloads under way */
 let downloads = 0
 
@@ -46,7 +95,8 @@ export function downloading() {
 /**
  * Downloads `url` to `file` (readable only by the user), reporting progress, and returns
  * the file's `algorithm` digest in `encoding` for the caller to check against its pin.
- * Gives up when no bytes arrive for a minute. `what` names it in errors ("Node.js").
+ * Gives up when no bytes arrive for a minute. `what` names it in errors ("Node.js"). With
+ * `resume`, what `file` has already is kept, and only the rest is asked for.
  */
 export async function download(...args: Parameters<typeof downloadFile>): Promise<string> {
   downloads++
@@ -68,6 +118,8 @@ async function downloadFile(
     signal,
     maxBytes = Number.POSITIVE_INFINITY,
     mayFetch = mayFetchPublicHttps,
+    ask = askDirectly,
+    resume = false,
   }: {
     what: string
     algorithm: 'sha256' | 'sha512'
@@ -77,21 +129,37 @@ async function downloadFile(
     /** A longer file is refused. */
     maxBytes?: number
     mayFetch?: MayFetch
+    ask?: Ask
+    resume?: boolean
   },
 ): Promise<string> {
-  const response = await follow(new URL(url), what, mayFetch, signal)
+  const had = resume
+    ? await stat(file).then(
+        ({ size }) => size,
+        () => 0,
+      )
+    : 0
+  const headers = had ? { Range: `bytes=${had}-` } : undefined
+  const response = await follow(new URL(url), what, mayFetch, signal, ask, headers)
   if (!response.ok || !response.body) {
     throw new Error(`Couldn’t download ${what} (${response.status}).`)
   }
+  // A server may send all of it again.
+  const rest = response.status === 206
+  if (rest && !response.headers.get('content-range')?.startsWith(`bytes ${had}-`)) {
+    await response.body.cancel()
+    throw new Error(`Couldn’t download ${what}: that isn’t the rest of it.`)
+  }
   const length = Number(response.headers.get('content-length'))
-  const total = Number.isFinite(length) && length > 0 ? length : null
+  const total = Number.isFinite(length) && length > 0 ? length + (rest ? had : 0) : null
   const tooLarge = () => new Error(`Couldn’t download ${what}: it’s larger than expected.`)
   if (total !== null && total > maxBytes) {
     await response.body.cancel()
     throw tooLarge()
   }
   const hash = createHash(algorithm)
-  let received = 0
+  if (rest) for await (const chunk of createReadStream(file, { signal })) hash.update(chunk)
+  let received = rest ? had : 0
   let stall: NodeJS.Timeout | undefined
   const stalled = new AbortController()
   const resetStall = () => {
@@ -109,14 +177,8 @@ async function downloadFile(
     },
   })
   resetStall()
-  const body = Readable.fromWeb(response.body as ReadableStream<Uint8Array>)
-  const out = createWriteStream(file, { mode: 0o600 })
-  // One that fails ends the others, with errors of their own.
-  let failed: unknown = null
-  for (const stream of [body, meter, out])
-    stream.once('error', () => {
-      failed ??= stream
-    })
+  const body = arriving(response.body as ReadableStream<Uint8Array>, signal)
+  const out = createWriteStream(file, { mode: 0o600, flags: rest ? 'a' : 'w' })
   try {
     await pipeline(body, meter, out, { signal: AbortSignal.any([signal, stalled.signal]) })
   } catch (error) {
@@ -125,7 +187,7 @@ async function downloadFile(
         'The download stopped responding. Check your connection and try again.',
       )
     }
-    throw failed === body && !signal.aborted ? lost(error) : error
+    throw error
   } finally {
     clearTimeout(stall)
   }
@@ -137,7 +199,8 @@ export async function downloadText(
   url: string,
   { what, signal, maxBytes }: { what: string; signal: AbortSignal; maxBytes: number },
 ): Promise<string> {
-  const response = await follow(new URL(url), what, (_url, from) => from === null, signal)
+  const own: MayFetch = (_url, from) => from === null
+  const response = await follow(new URL(url), what, own, signal, askDirectly)
   if (!response.ok || !response.body) {
     throw new Error(`Couldn’t download ${what} (${response.status}).`)
   }
@@ -157,6 +220,23 @@ export async function downloadText(
   }
 }
 
+/** `body` as a stream that fails with NoConnection when the connection is what failed. */
+function arriving(body: ReadableStream<Uint8Array>, signal: AbortSignal): Readable {
+  const reader = body.getReader()
+  return Readable.fromWeb(
+    new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await reader.read().catch((error: unknown) => {
+          throw signal.aborted ? error : lost(error)
+        })
+        if (done) controller.close()
+        else controller.enqueue(value)
+      },
+      cancel: (reason) => reader.cancel(reason),
+    }),
+  )
+}
+
 const lost = (cause: unknown) =>
   new NoConnection(cause instanceof Error ? cause.message : String(cause), { cause })
 
@@ -168,16 +248,16 @@ async function follow(
   what: string,
   mayFetch: MayFetch,
   signal: AbortSignal,
+  ask: Ask,
+  headers?: Record<string, string>,
 ): Promise<Response> {
   let at = url
   let from: URL | null = null
   for (let hops = 0; hops <= MAX_REDIRECTS; hops++) {
     if (!mayFetch(at, from)) break
-    const response: Response = await fetch(at, { signal, redirect: 'manual' }).catch(
-      (error: unknown) => {
-        throw signal.aborted ? error : lost(error)
-      },
-    )
+    const response = await ask(at, { signal, headers }).catch((error: unknown) => {
+      throw signal.aborted ? error : lost(error)
+    })
     const location = response.headers.get('location')
     if (response.status < 300 || response.status >= 400 || !location) return response
     await response.body?.cancel()

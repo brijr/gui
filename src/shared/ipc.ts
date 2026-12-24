@@ -43,6 +43,7 @@ import type {
   SettingsSection,
   SettingsState,
   SidebarSlide,
+  SpeechSheetAction,
   StartCommandInput,
   StorageKind,
   TerminalId,
@@ -197,6 +198,7 @@ export const Send = {
   setFocusMode: 'layout:focus-mode',
   setShortcutsOpen: 'layout:shortcuts',
   setViewportSheetOpen: 'layout:viewport-sheet',
+  speechSheet: 'layout:speech-sheet',
   openComparison: 'chat:open-comparison',
   closeComparison: 'layout:close-comparison',
   windowMinimize: 'window:minimize',
@@ -749,6 +751,8 @@ export interface GuiApi {
   setShortcutsOpen(open: boolean): void
   /** Shows or closes Custom Size…'s sheet (`WindowState.viewportSheetOpen`) */
   setViewportSheetOpen(open: boolean): void
+  /** A button of the sheet that offers the speech model (`WindowState.speechSheet`) */
+  speechSheet(action: SpeechSheetAction): void
   /**
    * From the chat: a turn's before and after images, over the window, larger, starting with
    * the one clicked (`WindowState.comparison`)
@@ -985,11 +989,12 @@ export interface GuiApi {
    */
   /**
    * Arms a capture of the preview. `narrate` also asks for the microphone; `narrated` says
-   * whether it was given, and `notice` why not.
+   * whether it was given, and `notice` why not. Null when it can't yet: a sheet offers the
+   * speech model it needs instead (`WindowState.speechSheet`).
    */
   startRecording(
     narrate?: boolean,
-  ): Promise<{ id: string; narrated: boolean; notice: string | null }>
+  ): Promise<{ id: string; narrated: boolean; notice: string | null } | null>
   saveRecordingFrame(id: string, timestampMs: number, jpeg: Uint8Array): Promise<boolean>
   /** The clip's next piece of WebM video, in order, as the recorder makes it */
   saveRecordingVideo(id: string, chunk: Uint8Array): Promise<boolean>

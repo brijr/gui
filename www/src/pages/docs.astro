@@ -484,9 +484,13 @@ const shortcuts = [
       timeline of page events (clicks, scrolls, animations, layout shifts, slow frames).
     </li>
     <li>
-      <strong>Record with Voice</strong> (macOS 26+, in the Record menu) lets you talk and point
-      for up to 3 minutes. Your Mac transcribes your voice locally so no audio leaves your device,
-      and pairs your words with where the pointer was.
+      <strong>Record with Voice</strong> (macOS 26+ and Windows, in the Record menu) lets you talk
+      and point for up to 3 minutes. Your own computer turns your voice into text, so no audio
+      leaves it, and pairs your words with where the pointer was. On Windows, Gui asks the first
+      time whether to download the speech model for this: 672 MB, once. It understands English and
+      24 other European languages, and Settings → Storage deletes it. The model is{' '}
+      <a href="https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3">Parakeet</a> by NVIDIA
+      (CC BY 4.0).
     </li>
     <li>
       Your agent can also trigger and film animations itself, slowed down or with reduced motion,

@@ -275,6 +275,23 @@ export interface NodeSetup {
   newer?: { needs: string; has: string } | null
 }
 
+/**
+ * The speech model Record with Voice needs where the system has none (Windows), as the sheet
+ * that offers it shows it (main/speech-model.ts)
+ */
+export interface SpeechModelState {
+  status: 'missing' | 'downloading' | 'failed' | 'ready'
+  /** Bytes here so far, and of the whole model */
+  received: number
+  total: number
+  error: string | null
+  /** The computer's language, by name, when the model doesn't know it */
+  unknownLanguage: string | null
+}
+
+/** What the sheet's buttons do: `record` closes it and starts recording with your voice. */
+export type SpeechSheetAction = 'download' | 'cancel' | 'record' | 'close'
+
 export interface ProjectSetup {
   /** Set when a monorepo has several apps and none is chosen yet (see `chooseApp`) */
   apps: WorkspaceApp[] | null
@@ -886,6 +903,8 @@ export interface WindowState {
   viewportPresets: ViewportPreset[]
   /** Custom Size…'s sheet is open over the window, to add one */
   viewportSheetOpen: boolean
+  /** The sheet that offers Record with Voice's speech model, open over the window; null otherwise */
+  speechSheet: SpeechModelState | null
 }
 
 /** A frame on a canvas, as the board draws it. */
@@ -1846,7 +1865,7 @@ export interface CustomAgentEntry {
   env: Record<string, string>
 }
 
-export type StorageKind = 'chats' | 'checkpoints' | 'previewData'
+export type StorageKind = 'chats' | 'checkpoints' | 'previewData' | 'speechModel'
 
 /** Bytes on disk per kind; null while it's being measured. */
 export type StorageUsage = Record<StorageKind, number | null>

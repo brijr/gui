@@ -325,6 +325,7 @@ async function installQuietAgent(session: GuiSession, agentId: 'pi' | 'muse') {
   const ready = async () =>
     (await session.state()).agents.some((agent) => agent.id === agentId && agent.status === 'ready')
   await waitFor(ready, 'the stand-in agent to be checked')
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
   await session.chrome.evaluate((id) => window.gui.setAgent(id), agentId)
   await waitFor(async () => (await session.chatSnapshot()).meta.agentId === agentId, agentId)
 }

@@ -24,6 +24,8 @@ import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
 import type { TraceEntry } from './recording-trace'
+import { transcribeSpeech } from './speech'
+import { speechModel } from './speech-model'
 import { thumbnail } from './thumbnail'
 import { type Transcript, transcribe } from './transcribe'
 import { durationBytes, type ReservedDuration, reserveDuration } from './webm-duration'
@@ -303,7 +305,8 @@ export class Recordings {
     job.done = (async () => {
       let narration: RecordingNarration = { status: 'failed', error: STOPPED }
       try {
-        const transcript = await transcribe(audio, signal)
+        const hear = speechModel.supported ? transcribeSpeech : transcribe
+        const transcript = await hear(audio, signal)
         const text = transcriptText(transcript)
         if (signal.aborted) return
         if (text) {

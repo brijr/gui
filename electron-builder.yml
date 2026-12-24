@@ -211,10 +211,16 @@ win:
       arch: x64
   # node-pty: its Windows build (the top-level `files` keep it, and mac and linux drop it).
   # electron-builder leaves its .pdb debug symbols out of node_modules by itself.
+  # sherpa-onnx-win-x64, which turns narration into text (src/main/speech-worker.ts), is here
+  # because `bun install` on Windows x64, and nowhere else, installs it. windows.yml checks it.
   files:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     - "!**/node_modules/@expo/serve-sim/**"
+  # Its licenses (Apache-2.0, and MIT for the ONNX Runtime in it) go where it goes.
+  extraResources:
+    - LICENSE
+    - NOTICE
 
 nsis:
   oneClick: true

@@ -6,6 +6,10 @@ import { expect, test } from './helpers/test'
 
 // Exercise the real launch paths and Amp's bundled adapter with local fake CLIs.
 // No credentials, network calls, or paid agent turns are used.
+
+/** The fakes are found on PATH, as a user's own CLI is, rather than set as stand-ins. */
+const FROM_PATH = { GUI_AGENT_STAND_INS: '' }
+
 for (const id of ['amp', 'devin', 'cursor', 'fx'] as const) {
   test(`${id} is selectable and streams a CLI response`, async ({ launch }) => {
     const scratch = mkdtempSync(join(tmpdir(), 'gui-cli-'))
@@ -20,6 +24,7 @@ for (const id of ['amp', 'devin', 'cursor', 'fx'] as const) {
       const session = await launch({
         fixture: 'vite',
         env: {
+          ...FROM_PATH,
           SHELL: shell,
           PATH: `${scratch}:${process.env.PATH}`,
           GUI_CLI_LOG: log,
@@ -117,7 +122,12 @@ test('antigravity is selectable, takes Gui’s tools, starts in its Auto mode, a
   try {
     const session = await launch({
       fixture: 'vite',
-      env: { SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}`, GUI_CLI_LOG: log },
+      env: {
+        ...FROM_PATH,
+        SHELL: fakeShell(scratch),
+        PATH: `${scratch}:${process.env.PATH}`,
+        GUI_CLI_LOG: log,
+      },
     })
     await session.waitForPreview()
     await session.chrome.evaluate(() => window.gui.setAgent('antigravity'))
@@ -188,7 +198,7 @@ for (const [id, command, says] of [
     try {
       const session = await launch({
         fixture: 'vite',
-        env: { SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}` },
+        env: { ...FROM_PATH, SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}` },
       })
       await session.waitForPreview()
       await session.chrome.evaluate((agentId) => window.gui.setAgent(agentId), id)

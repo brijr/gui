@@ -22,7 +22,7 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the codi
 - **Windows** (10/11, x64): download [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe) (installs per-user with no admin prompt)
 - **Linux** (x64 and arm64): run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry, or grab the `.deb` from [usegui.com/download/linux](https://usegui.com/download/linux)
 
-Official builds update themselves automatically. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; voice features need macOS 26+.
+Official builds update themselves automatically. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; Voice mode needs macOS 26+, and recordings with your voice need macOS 26+ or Windows.
 
 ## What it does
 
@@ -32,7 +32,7 @@ Official builds update themselves automatically. iPhone previews need Apple sili
 - Run the coding agent already on your computer with your own login and plan. Gui does not include a model.
 - Undo any message, or roll back to an earlier one. Gui keeps local copies before and after each change without touching `.git`.
 - Preview at Desktop, Laptop, Tablet, Mobile, custom sizes, or a built-in iPhone simulator (macOS) or Android emulator (for web apps in Safari/Chrome and Expo SDK 54+ apps in Expo Go), with snapping rulers and guides (⇧R).
-- Let your agent screenshot, inspect, click, type, and watch animations frame by frame in the same preview you see. You can also record the preview (or narrate while pointing on macOS 26+) and attach the clip to chat.
+- Let your agent screenshot, inspect, click, type, and watch animations frame by frame in the same preview you see. You can also record the preview (or narrate while pointing, on macOS 26+ and Windows) and attach the clip to chat.
 - Start on a freeform canvas without a project folder to compare page designs side by side, or store a canvas folder inside a git repository.
 - Turn on Gui's MCP server in **Settings → Connect → Other agents** (locally or over Tailscale) so Claude Code, Codex, Cursor, or T3 Code in your terminal or editor can inspect your preview and read your design-mode selections.
 

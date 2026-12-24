@@ -30,6 +30,11 @@ const ROWS: readonly StorageInfo[] = [
     title: 'Preview data',
     detail: 'Cookies and storage of the previewed apps',
   },
+  {
+    kind: 'speechModel',
+    title: 'Speech model',
+    detail: 'Turns what you say in Record with Voice into text',
+  },
 ]
 
 /** Decimal units, like Finder. */
@@ -59,7 +64,8 @@ export function StorageSection({ settings }: { settings: SettingsState }) {
       }
     >
       <List>
-        {ROWS.map((row) => (
+        {/* The speech model is only on a computer whose owner downloaded it. */}
+        {ROWS.filter(({ kind }) => kind !== 'speechModel' || storage[kind]).map((row) => (
           <StorageRow key={row.kind} row={row} bytes={storage[row.kind]} />
         ))}
       </List>

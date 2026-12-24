@@ -25,8 +25,9 @@ export interface TranscriptSegment {
 
 /** Times are ms from the clip's start, the frames' and the timeline's clock. */
 export interface Transcript {
-  engine: 'apple'
-  locale: string
+  engine: 'apple' | 'parakeet'
+  /** Apple's transcriber listens for one language; Parakeet (speech.ts) tells them apart itself. */
+  locale?: string
   segments: TranscriptSegment[]
 }
 
@@ -39,21 +40,29 @@ const ms = z
   .min(0)
   .max(24 * 60 * 60 * 1000)
 const word = z.object({ start: ms, end: ms, text: z.string().max(200) })
-const output = z.object({
-  locale: z.string().max(40),
-  segments: z
-    .array(
-      z.object({
-        start: ms,
-        end: ms,
-        text: z.string().max(10_000),
-        words: z.array(word).max(5000).default([]),
-      }),
-    )
-    .max(5000),
-})
+const segments = z
+  .array(
+    z.object({
+      start: ms,
+      end: ms,
+      text: z.string().max(10_000),
+      words: z.array(word).max(5000).default([]),
+    }),
+  )
+  .max(5000)
+const output = z.object({ locale: z.string().max(40), segments: z.unknown() })
 
 export class TranscribeError extends Error {}
+
+/** What a transcriber answered with, checked, in the order it was said. */
+export function transcriptSegments(answer: unknown): TranscriptSegment[] {
+  const parsed = segments.safeParse(answer)
+  if (!parsed.success) throw new TranscribeError('Couldn’t read the transcript.')
+  return parsed.data
+    .map((segment) => ({ ...segment, text: segment.text.trim() }))
+    .filter((segment) => segment.text)
+    .sort((a, b) => a.start - b.start)
+}
 
 export function transcriberPath() {
   return app.isPackaged
@@ -179,9 +188,6 @@ export async function transcribe(
   return {
     engine: 'apple',
     locale: parsed.data.locale,
-    segments: parsed.data.segments
-      .map((segment) => ({ ...segment, text: segment.text.trim() }))
-      .filter((segment) => segment.text)
-      .sort((a, b) => a.start - b.start),
+    segments: transcriptSegments(parsed.data.segments),
   }
 }

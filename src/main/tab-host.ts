@@ -14,6 +14,7 @@ export type TabState = Omit<
   | 'drawerHeight'
   | 'viewportPresets'
   | 'viewportSheetOpen'
+  | 'speechSheet'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */
