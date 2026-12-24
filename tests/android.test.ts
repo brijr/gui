@@ -235,7 +235,9 @@ describe('android SDK and AVD discovery', () => {
 
 describe('Android Annex B H.264 stream parser', () => {
   const FLUSH_MS = 10
-  const idle = (ms = FLUSH_MS * 3) => new Promise((resolve) => setTimeout(resolve, ms))
+  // The parser's own timer is followed by an immediate, and on a busy machine both timers are late.
+  const idle = (ms = FLUSH_MS * 3) =>
+    new Promise<void>((resolve) => setTimeout(() => setImmediate(resolve), ms))
 
   /** A parser, what it sent, and how often it said a delta went out cut short. */
   function parse(flushMs = FLUSH_MS) {
@@ -508,7 +510,7 @@ describe('Android DeviceDriver lifecycle', () => {
       /** How often an app that was stopped is still seen */
       closing?: number
       refreshDebounceMs?: number
-      /** What a stream begins with, by how many came before it, from 1; else a picture and a delta */
+      /** What the nth stream begins with, empty for one that ends at once; else a picture and a delta */
       streams?: (n: number) => Uint8Array | undefined
     } = {},
   ) {
@@ -622,7 +624,8 @@ describe('Android DeviceDriver lifecycle', () => {
         streams.push(controller)
         const first = options.streams?.(streamCount) ?? concat(SPS, PPS, IDR, DELTA)
         queueMicrotask(() => {
-          controller.push(first)
+          if (first.length > 0) controller.push(first)
+          else controller.exit()
         })
         return {
           onData: (fn) => dataListeners.push(fn),
@@ -638,6 +641,7 @@ describe('Android DeviceDriver lifecycle', () => {
       bootTimeoutMs: 5000,
       screenTimeoutMs: 5000,
       refreshDebounceMs: options.refreshDebounceMs ?? 10,
+      streamRetryMs: 5,
       healthPollMs: options.healthPollMs ?? 0,
       healthWindowMs: options.healthWindowMs ?? 5000,
     }
@@ -773,6 +777,30 @@ describe('Android DeviceDriver lifecycle', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(h.streamCount).toBe(2)
     expect(frames[2]).toMatchObject({ kind: 'h264', key: true })
+    await h.driver.dispose()
+  })
+
+  test('a phone that adb loses for a while gets its screen back, and ends only if it stays lost', async () => {
+    let lost = true
+    const h = makeHarness({ streams: (n) => (n > 1 && lost ? new Uint8Array() : undefined) })
+    const states: DeviceState[] = []
+    const frames: DeviceFrame[] = []
+    await h.driver.start({ state: (s) => states.push(s), frame: (frame) => frames.push(frame) })
+    const { length } = frames
+    h.streams[0]?.exit()
+    for (let i = 0; i < 200 && h.streamCount < 12; i++) await new Promise((r) => setTimeout(r, 5))
+    h.driver.refresh()
+    lost = false
+    for (let i = 0; i < 200 && frames.length === length; i++)
+      await new Promise((r) => setTimeout(r, 5))
+    expect(frames[length]).toMatchObject({ kind: 'h264', key: true })
+    expect(states.at(-1)?.status).toBe('running')
+
+    lost = true
+    h.streams.at(-1)?.exit()
+    for (let i = 0; i < 400 && states.at(-1)?.status === 'running'; i++)
+      await new Promise((r) => setTimeout(r, 5))
+    expect(states.at(-1)).toMatchObject({ status: 'failed', reason: 'stream_failed' })
     await h.driver.dispose()
   })
 
@@ -1100,6 +1128,7 @@ describe('Android DeviceDriver lifecycle', () => {
       bootTimeoutMs: 5000,
       screenTimeoutMs: 5000,
       refreshDebounceMs: 10,
+      streamRetryMs: 5,
       healthPollMs: 0,
       healthWindowMs: 0,
     }

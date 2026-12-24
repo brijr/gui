@@ -56,6 +56,7 @@ export interface AndroidDriverTools {
   bootTimeoutMs: number
   screenTimeoutMs: number
   refreshDebounceMs: number
+  streamRetryMs: number
   healthPollMs: number
   healthWindowMs: number
 }
@@ -82,7 +83,9 @@ const HEALTH_POLL_MS = 3000
 /** Soft-reboots of `system_server` only happen shortly after boot; stop polling afterwards. */
 const HEALTH_WINDOW_MS = 90_000
 const STALL_CHECK_MS = 1500
-const MAX_EMPTY_STREAM_EXITS = 4
+/** adb can lose a busy phone for a while: a stream that ends with nothing is tried for 20 s. */
+const STREAM_RETRY_MS = 500
+const MAX_EMPTY_STREAM_EXITS = 40
 const STREAM_BITRATE = '2000000'
 const STREAM_TIME_LIMIT = '180'
 /** Android 14+ (API 34+) accepts `--time-limit 0` for continuous uninterrupted capture. */
@@ -214,6 +217,7 @@ function realTools(): AndroidDriverTools {
     bootTimeoutMs: BOOT_TIMEOUT_MS,
     screenTimeoutMs: SCREEN_TIMEOUT_MS,
     refreshDebounceMs: REFRESH_DEBOUNCE_MS,
+    streamRetryMs: STREAM_RETRY_MS,
     healthPollMs: HEALTH_POLL_MS,
     healthWindowMs: HEALTH_WINDOW_MS,
   }
@@ -741,6 +745,8 @@ export class Android implements DeviceDriver {
           this.fail('stream_failed', STOPPED)
           return
         }
+        setTimeout(() => this.launchStream(), this.tools.streamRetryMs)
+        return
       }
       this.launchStream()
     })
@@ -814,11 +820,12 @@ export class Android implements DeviceDriver {
   }
 
   private forceRestartStream() {
-    if (this.disposed || this.failed || !this.running) return
+    // Without a stream, the next one is on its way.
+    if (this.disposed || this.failed || !this.running || !this.stream) return
     this.clearPendingRefresh()
     this.lastRefreshAt = Date.now()
     this.refreshRestart = true
-    this.stream?.kill()
+    this.stream.kill()
   }
 
   private clearPendingRefresh() {
