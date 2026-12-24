@@ -3465,13 +3465,16 @@ export class ProjectTab implements ChatPanelOwner {
     this.layout()
   }
 
-  /** What the project's preview was last chosen to be; until then, an Expo app is on an iPhone. */
+  /**
+   * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
+   * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
+   */
   private showSavedTarget() {
     const { project, preview } = this.state
     if (!project) return
     const target =
       lookupProjectSetting(getPrefs().previewTargets, project.root) ??
-      (project.expo ? (preview.devices[0] ?? 'iphone') : 'web')
+      (project.expo ? 'iphone' : 'web')
     if (target !== preview.target) this.showTarget(target)
   }
 
