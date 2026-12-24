@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { DevicePoint } from '../../shared/coords'
 import {
-  DEVICE_NAMES,
+  DEVICE_NOUNS,
   type DeviceInput,
   type DeviceKind,
   type DeviceProblem,
@@ -199,7 +199,7 @@ export class DeviceSession {
         this.fail({
           status: 'failed',
           reason: 'stream_failed',
-          message: `Gui couldn’t draw the ${DEVICE_NAMES[this.kind]}’s screen. Try again.`,
+          message: `Gui couldn’t draw the ${DEVICE_NOUNS[this.kind]}’s screen. Try again.`,
         }),
       () => this.lift(),
     )

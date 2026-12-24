@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { DEVICE_NAMES, isDeviceKind } from '../../../shared/device'
+import { DEVICE_NAMES, DEVICE_NOUNS, isDeviceKind } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
   ariaShortcut,
@@ -1203,7 +1203,7 @@ function captureBlocked(
     if (!up) return 'Start your app first'
     return preview.device.status === 'running'
       ? null
-      : `The ${DEVICE_NAMES[preview.target]} isn’t running`
+      : `The ${DEVICE_NOUNS[preview.target]} isn’t running`
   }
   if (preview.website) return 'Only available on your own app'
   if (!preview.visible)

@@ -34,6 +34,11 @@ export type DeviceKind = (typeof DEVICE_KINDS)[number]
 export type PreviewTarget = 'web' | DeviceKind
 
 export const DEVICE_NAMES: Record<DeviceKind, string> = { iphone: 'iPhone', android: 'Android' }
+/** The same after "the": Android alone is no one phone. */
+export const DEVICE_NOUNS: Record<DeviceKind, string> = {
+  iphone: 'iPhone',
+  android: 'Android emulator',
+}
 
 export const isDeviceKind = (value: unknown): value is DeviceKind =>
   DEVICE_KINDS.some((kind) => kind === value)

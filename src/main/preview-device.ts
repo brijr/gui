@@ -1,6 +1,7 @@
 import { deviceRect, pointsFromDevice } from '../shared/coords'
 import {
   DEVICE_NAMES,
+  DEVICE_NOUNS,
   type DeviceKind,
   type PreviewTarget,
   type RunningDevice,
@@ -140,7 +141,7 @@ export async function switchPreviewDevice(
     const serverNote = host.hasPhoneUrl()
       ? ''
       : " Its screen won't be shown until the app's dev server is running (check dev_server_logs)."
-    return `The ${DEVICE_NAMES[target]} is still starting${doing}.${serverNote} Call preview_device again without a target to check.`
+    return `The ${DEVICE_NOUNS[target]} is still starting${doing}.${serverNote} Call preview_device again without a target to check.`
   }
   if (state.status === 'failed' || state.status === 'needs_setup') {
     const current = device.state
@@ -194,7 +195,7 @@ export function describeRunningPhone(
   const appHost = options.expo ? 'Expo Go' : browser
   const appKind = options.expo ? 'the Expo app in Expo Go' : `the web app in ${browser}`
   if (!options.shown) {
-    return `${lead}${sim} The ${DEVICE_NAMES[kind]} is running, but its screen isn't shown until the app's dev server is running (check dev_server_logs).${udidNote}`
+    return `${lead}${sim} The ${DEVICE_NOUNS[kind]} is running, but its screen isn't shown until the app's dev server is running (check dev_server_logs).${udidNote}`
   }
   if (options.openingPage) {
     return `${lead}${sim} Gui is still opening the app in ${appHost} — check with preview_screenshot or preview_device shortly.${udidNote}`

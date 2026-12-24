@@ -8,7 +8,12 @@ import {
   useRef,
   useState,
 } from 'react'
-import { DEVICE_NAMES, type DeviceKind, type DeviceState } from '../../../shared/device'
+import {
+  DEVICE_NAMES,
+  DEVICE_NOUNS,
+  type DeviceKind,
+  type DeviceState,
+} from '../../../shared/device'
 import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
@@ -611,7 +616,7 @@ function PhoneCard({ kind, device }: { kind: DeviceKind; device: DeviceState }) 
     <SetupCard
       icon={failed ? TriangleAlert : Smartphone}
       tone={failed ? 'danger' : 'neutral'}
-      heading={failed ? `Couldn’t show the ${name}` : `${name} needs setting up`}
+      heading={failed ? `Couldn’t show the ${DEVICE_NOUNS[kind]}` : `${name} needs setting up`}
       role={failed ? 'alert' : 'status'}
       detail={device.message}
       actions={
