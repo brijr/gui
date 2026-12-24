@@ -449,7 +449,12 @@ function watch(session: string, canvas: HTMLCanvasElement) {
     if (event.data.session !== session) return
     const opened = event.ports[0]
     if (!opened) return
-    window.removeEventListener('message', onPort)
+    // Stay listening so a newer port replaces an earlier one (e.g. React StrictMode double-effect
+    // sends two watchDevice calls; the first port arrives already closed before the live second one).
+    if (port) {
+      port.onmessage = null
+      port.close()
+    }
     port = opened
     opened.onmessage = ({ data: frame }: MessageEvent<DeviceFrame>) => {
       void painter.draw(frame).finally(() => opened.postMessage(null))
