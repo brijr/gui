@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs'
 import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
@@ -64,8 +64,10 @@ import {
 } from '../shared/tooltip'
 import {
   type CustomAgentEntry,
+  hasDevServerConfig,
   type ImageAttachment,
   isAgentId,
+  isAttachedProject,
   isChatForm,
   isChatGrab,
   isCustomViewport,
@@ -136,6 +138,7 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
+import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -204,6 +207,7 @@ import {
   watchSettings,
 } from './settings'
 import { getShellEnv, onShellEnvArrived } from './shell-env'
+import { saveStartCommand, validateStartCommand } from './start-commands'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
 import { systemName } from './system-name'
@@ -805,6 +809,48 @@ function bringForward({ win }: ProjectWindow) {
 const openedWith = (argv: readonly string[], cwd: string) =>
   IS_MAC || !app.isPackaged ? null : pathFromArgs(argv, cwd)
 
+const isDirectorySync = (path: string) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** `gui --url`: the address of a dev server the user runs, for the folder named with it. */
+const connectArgs = (argv: readonly string[], cwd: string) =>
+  parseLaunchArgs(argv, cwd, isDirectorySync)
+
+async function connectFromArgs(
+  target: ProjectWindow | undefined,
+  { folder, attach, error }: ParsedLaunchArgs,
+) {
+  const refuse = (message: string) => {
+    console.error('[gui] can’t connect to the dev server:', message)
+    dialog.showErrorBox('Couldn’t connect to the dev server', message)
+  }
+  if (error) return refuse(error)
+  if (!attach || !folder) return refuse('Pass a project folder with --gui-url.')
+  if (await canvasAt(folder)) return refuse('Canvases don’t have a dev server to connect to.')
+  const member = await findWorkspaceRoot(folder)
+  const root = member?.root ?? (await canonical(folder))
+  let start: Awaited<ReturnType<typeof validateStartCommand>>
+  try {
+    start = await validateStartCommand(root, { mode: 'attach', ...attach })
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error))
+  }
+  if (start.mode !== 'attach') return
+  await saveStartCommand(root, start)
+  const tab = allTabs().find((each) => each.projectRoot === root)
+  const win = tab && allWindows().find((each) => each.tabs.includes(tab))
+  if (!tab || !win) return openSafely(target ?? focusedWindow(), root)
+  win.showTab(tab)
+  if (win.win.isMinimized()) win.win.restore()
+  focusWindow(win.win, { steal: true })
+  tab.attachFromCli(start.url)
+}
+
 /** From the menu bar: the focused window, or the last one, or a new one. */
 function startForm(form: StartForm) {
   ;(focusedWindow() ?? lastFocusedWindow() ?? createWindow()).showStartForm(form)
@@ -826,9 +872,18 @@ function tabFor(event: IpcMainEvent | IpcMainInvokeEvent) {
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isStartCommandInput = (value: unknown): value is StartCommandInput => {
   if (!value || typeof value !== 'object') return false
-  const { command, dir, url } = value as Record<string, unknown>
+  const { mode, command, dir, url, logFile } = value as Record<string, unknown>
   const optional = (field: unknown) => field === undefined || field === null || isString(field)
-  return isString(command) && optional(dir) && optional(url)
+  if (mode === 'attach') {
+    return (
+      isString(url) &&
+      (command === undefined || isString(command)) &&
+      optional(dir) &&
+      optional(logFile)
+    )
+  }
+  if (mode !== undefined && mode !== 'spawn') return false
+  return isString(command) && optional(dir) && optional(url) && optional(logFile)
 }
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -2107,6 +2162,8 @@ const HIDE_TERMINAL_ITEM = 'hide-terminal'
 const START_SERVER_ITEM = 'start-dev-server'
 const RESTART_SERVER_ITEM = 'restart-dev-server'
 const STOP_SERVER_ITEM = 'stop-dev-server'
+const ATTACH_SERVER_ITEM = 'attach-dev-server'
+const DETACH_SERVER_ITEM = 'detach-dev-server'
 
 type SyncedItem = Pick<MenuItemConstructorOptions, 'checked' | 'enabled' | 'visible'>
 
@@ -2130,6 +2187,8 @@ function syncedItemStates(): Record<string, SyncedItem> {
     chatWillHide({ chatVisible: tab.state.chatVisible, poppedOut: !!tab.popoutWindow, focusMode })
   const hideTerminal = !!tab && terminalWillHide({ drawerOpen: tab.state.drawer.open, focusMode })
   const localProject = !!tab?.state.project && !tab.state.remote
+  const isAttached =
+    localProject && (tab.state.devServer.attached || isAttachedProject(tab.state.project))
   const serverRunning =
     localProject &&
     (tab.state.devServer.status === 'running' || tab.state.devServer.status === 'starting')
@@ -2138,12 +2197,19 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [HIDE_CHAT_ITEM]: { visible: hideChat },
     [SHOW_TERMINAL_ITEM]: { visible: !hideTerminal },
     [HIDE_TERMINAL_ITEM]: { visible: hideTerminal },
-    [RESTART_SERVER_ITEM]: { visible: serverRunning, enabled: serverRunning },
+    [RESTART_SERVER_ITEM]: { visible: !isAttached && serverRunning, enabled: serverRunning },
     [START_SERVER_ITEM]: {
-      visible: !serverRunning,
-      enabled: localProject && !!(tab?.state.project?.devCommand || tab?.state.project?.staticSite),
+      visible: !isAttached && !serverRunning,
+      enabled:
+        localProject &&
+        (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
-    [STOP_SERVER_ITEM]: { enabled: serverRunning },
+    [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
+    [ATTACH_SERVER_ITEM]: {
+      visible: isAttached && !serverRunning,
+      enabled: localProject && hasDevServerConfig(tab?.state.project),
+    },
+    [DETACH_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
@@ -2478,6 +2544,18 @@ function buildMenu() {
           ...synced[STOP_SERVER_ITEM],
           click: withWindow((w) => w.stopDevServer()),
         },
+        {
+          id: ATTACH_SERVER_ITEM,
+          label: 'Connect to Dev Server',
+          ...synced[ATTACH_SERVER_ITEM],
+          click: withWindow((w) => w.startDevServer()),
+        },
+        {
+          id: DETACH_SERVER_ITEM,
+          label: 'Disconnect from Dev Server',
+          ...synced[DETACH_SERVER_ITEM],
+          click: withWindow((w) => w.stopDevServer()),
+        },
         { type: 'separator' },
         ...item('nextPane', { click: withWindow((w) => w.focusPane(1)) }),
         ...item('previousPane', { click: withWindow((w) => w.focusPane(-1)) }),
@@ -2680,8 +2758,11 @@ if (!app.requestSingleInstanceLock()) {
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
   app.on('second-instance', (_event, argv, cwd) => {
+    const connect = connectArgs(argv, cwd)
     const path = openedWith(argv, cwd)
-    if (path) void app.whenReady().then(() => openOrShow(path))
+    if (connect.error || connect.attach)
+      void app.whenReady().then(() => connectFromArgs(focusedWindow(), connect))
+    else if (path) void app.whenReady().then(() => openOrShow(path))
     else focusExistingWindow()
   })
 
@@ -2743,8 +2824,10 @@ if (!app.requestSingleInstanceLock()) {
     const launchChecks = agentHealth.checkOnLaunch(getPrefs().agentId)
     const initial = !app.isPackaged ? process.env.GUI_OPEN : undefined
     if (initial) openSafely(win, resolve(initial))
+    const connect = connectArgs(process.argv, process.cwd())
     const path = openedWith(process.argv, process.cwd())
-    if (path) openSafely(win, path)
+    if (connect.error || connect.attach) void connectFromArgs(win, connect)
+    else if (path) openSafely(win, path)
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())

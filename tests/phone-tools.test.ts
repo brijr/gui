@@ -243,6 +243,7 @@ function registered() {
     pointer: untouchable,
     viewScale: () => 1,
     devOrigin: () => 'http://localhost:5173',
+    currentUrl: () => '',
     phone: on.host,
     device: async (target?: string) => {
       deviceCalls.push(target)

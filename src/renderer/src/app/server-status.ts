@@ -1,4 +1,4 @@
-import type { WindowState } from '../../../shared/types'
+import { isAttachedProject, type WindowState } from '../../../shared/types'
 import type { Status } from '../lib/status'
 
 /**
@@ -8,8 +8,14 @@ import type { Status } from '../lib/status'
 const STOPPED_OUTSIDE = [130, 143]
 
 /** The dev server was stopped from outside Gui: not a crash, but the preview won't update. */
-export function stoppedOutside({ devServer }: WindowState) {
-  return devServer.status === 'exited' && STOPPED_OUTSIDE.includes(devServer.exitCode ?? -1)
+export function stoppedOutside(state: WindowState) {
+  const { devServer } = state
+  return (
+    !devServer.attached &&
+    !isAttachedProject(state.project) &&
+    devServer.status === 'exited' &&
+    STOPPED_OUTSIDE.includes(devServer.exitCode ?? -1)
+  )
 }
 
 /** There's an app to show on a phone: its server runs, a remote preview is open, or its page came up. */
@@ -28,6 +34,7 @@ export function appUp({ devServer, preview, remote }: WindowState) {
  */
 export function crashed(state: WindowState) {
   const { devServer } = state
+  if (devServer.attached) return false
   if (devServer.status !== 'exited' || stoppedOutside(state)) return false
   return devServer.exitCode !== 0 || !devServer.cameUp
 }
@@ -38,12 +45,24 @@ export function crashed(state: WindowState) {
  * install runs before the dev server, in the same terminal, so it's reported here too.
  */
 export function serverStatus(state: WindowState): { status: Status; label: string } {
-  const { setup, devServer, remote, preview } = state
+  const { setup, devServer, remote, preview, project } = state
   if (remote) {
     if (preview.error) return { status: 'error', label: 'Couldn’t load remote preview' }
     if (preview.loading) return { status: 'busy', label: 'Connecting…' }
     if (preview.visible) return { status: 'ready', label: 'Remote preview' }
     return { status: 'idle', label: 'Remote preview' }
+  }
+  if (devServer.attached || isAttachedProject(project)) {
+    switch (devServer.status) {
+      case 'running':
+        return { status: 'ready', label: 'Connected' }
+      case 'starting':
+        return { status: 'busy', label: 'Waiting for your app…' }
+      case 'exited':
+        return { status: 'error', label: 'Couldn’t connect' }
+      default:
+        return { status: 'idle', label: 'Disconnected' }
+    }
   }
   if (setup?.dependencies === 'installing') {
     return { status: 'busy', label: 'Installing dependencies…' }

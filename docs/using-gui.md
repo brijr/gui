@@ -75,6 +75,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.
 - Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
+- Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
 
@@ -92,6 +93,7 @@ Install the `gui` command from **Gui → 'gui' Command → Install 'gui' Command
 
 - `gui` opens the current folder and starts its dev server.
 - `gui path/to/app` opens another folder.
+- `gui --url http://localhost:3000` opens the project you're in and connects to a dev server you already run. Add `--log-file log/development.log` to see its output in Gui.
 - From a source checkout, `GUI_OPEN=/path/to/project bun run dev` opens a folder on launch.
 
 ## Design mode

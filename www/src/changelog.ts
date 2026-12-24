@@ -16,6 +16,7 @@ export const releases: Release[] = [
     changes: [
       'Open the canvases you already have: the project menu lists the ones in your project’s folder, including any that arrive with a git pull. For a canvas kept somewhere else, choose Open Existing Canvas… and pick its canvas.json, or open that file with Gui.',
       'If a git pull leaves a conflict in a canvas’s canvas.json, the canvas still opens. Gui keeps the frames from both versions and saves a clean file.',
+      'Use Gui with a dev server you already run, such as Rails, Django or Docker: click Set or Change next to Dev server command, choose Already running and enter its address, or run gui --url <address> in the project’s folder. Gui doesn’t start or stop that server.',
       'Draw on an area you selected: click its pencil button and mark it up in red. Your agent gets the area’s screenshot with your drawing on it.',
       'Turn on Codex Fast mode in the model menu, on models that offer it. It runs at 1.5x speed and uses more of your plan.',
       'With new Expo versions, picking something in the iPhone preview finds its component and source file again, instead of only marking an area.',

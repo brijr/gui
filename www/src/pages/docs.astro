@@ -183,6 +183,12 @@ const shortcuts = [
       element back to its source file and line.
     </li>
     <li>
+      Already run your dev server yourself (Rails, Django, Docker)? Click <strong>Set</strong> or{' '}
+      <strong>Change</strong> next to <strong>Dev server command</strong>, choose{' '}
+      <strong>Already running</strong>, and enter its address. If Gui is running your app, stop it
+      first to see the card. Gui never starts or stops your server.
+    </li>
+    <li>
       To start fresh, click <strong>New project…</strong> (⇧⌘N) and choose Website, Dashboard,
       Mobile app (Expo on Mac), or Blank.
     </li>
@@ -205,6 +211,11 @@ const shortcuts = [
     <strong>Settings&nbsp;→ Connect&nbsp;→ Command line</strong>) to install the <code>gui</code>{' '}
     command and the <code>open-in-gui</code> agent skill. Then run <code>gui</code> to open the
     current folder, or <code>gui path/to/app</code> for another one.
+  </p>
+  <p>
+    <code>gui --url http://localhost:3000</code> opens the project you’re in and connects to a dev
+    server you already run. Add <code>--log-file log/development.log</code> to see its output in
+    Gui.
   </p>
   <p>
     Reopening an open project via <code>gui</code>, the Dock, or{' '}

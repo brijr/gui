@@ -976,7 +976,7 @@ export function registerPreviewTools(
       {
         title: T.dev_server_logs,
         description:
-          "Read the app's dev server status, start command, directory, package manager, and tail of output. Never start another dev server.",
+          "Read the app's dev server status, mode (managed command or attached external server), directory/log file, and tail of output. Never start another dev server.",
         inputSchema: {
           lines: z
             .number()
@@ -1006,7 +1006,7 @@ export function registerPreviewTools(
       {
         title: T.dev_server_restart,
         description:
-          "Restart Gui's dev server (re-reads package.json, installs missing deps, waits up to 60s; asks user if dev script changed). Use after config/dep/env changes or startup fixes. Never start a server yourself.",
+          "Restart Gui's dev server (re-reads package.json, installs missing deps, waits up to 60s; asks user if dev script changed). When attached to an external server, re-probes and reloads without restarting the external process. Never start a server yourself.",
         inputSchema: {},
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
@@ -1024,9 +1024,13 @@ export function registerPreviewTools(
       {
         title: T.set_start_command,
         description:
-          'Override how Gui starts the app when auto-detection is wrong (custom script, subdir, or silent-URL server). Asks user approval, then persists and starts it. Pass `reset: true` to restore auto-detection.',
+          "Override how Gui starts or attaches to the app: pass `command` (spawn mode) when auto-detection is wrong, or `mode: 'attach'` with a loopback `url` (and optional `logFile`) to preview an already-running external dev server. Asks user approval, then persists and applies it. Pass `reset: true` to restore auto-detection.",
         inputSchema: {
-          command: z.string().max(2000).optional().describe('One-line shell command'),
+          mode: z
+            .enum(['spawn', 'attach'])
+            .optional()
+            .describe("Mode: 'spawn' (default) to run a command, or 'attach' for an external URL"),
+          command: z.string().max(2000).optional().describe('One-line shell command (spawn mode)'),
           dir: z
             .string()
             .max(500)
@@ -1036,18 +1040,37 @@ export function registerPreviewTools(
             .string()
             .max(500)
             .optional()
-            .describe('Local URL, only when server does not print its address'),
+            .describe(
+              'Loopback URL: required for attach mode; optional in spawn mode when server does not print its address',
+            ),
+          logFile: z
+            .string()
+            .max(1000)
+            .optional()
+            .describe('Optional log file path to tail (attach mode only)'),
           reset: z.boolean().optional().describe('Restore Gui auto-detected command'),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
       },
-      async ({ command, dir, url, reset }) => {
+      async ({ mode, command, dir, url, logFile, reset }) => {
         try {
           if (reset) return untrusted('set_start_command', await tools.setStartCommand(null))
+          if (mode === 'attach') {
+            if (!url) return failure(new Error("Pass `url` when `mode` is 'attach'."))
+            return untrusted(
+              'set_start_command',
+              await tools.setStartCommand({ mode: 'attach', url, logFile: logFile ?? null }),
+            )
+          }
           if (!command) return failure(new Error('Pass `command`, or `reset` to go back.'))
           return untrusted(
             'set_start_command',
-            await tools.setStartCommand({ command, dir: dir ?? null, url: url ?? null }),
+            await tools.setStartCommand({
+              mode: mode ?? 'spawn',
+              command,
+              dir: dir ?? null,
+              url: url ?? null,
+            }),
           )
         } catch (error) {
           return failure(error)

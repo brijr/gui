@@ -14,6 +14,9 @@ import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   type ConsentLine,
   frameLabel,
+  hasDevServerConfig,
+  isAttachedProject,
+  isAttachStartCommand,
   type ProjectInfo,
   type ProjectSetup,
   type ProjectTemplate,
@@ -425,6 +428,10 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
+  // A server the user runs has output here only from its log file.
+  const connected = isAttachedProject(project) ? project.custom : null
+  const hasLogs = !connected || connected.logFile !== null
+
   if (preview.error) {
     return (
       <SetupCard
@@ -439,11 +446,55 @@ function CanvasMessage({ state }: { state: WindowState }) {
               Try again
             </Button>
             <FixStartupButton agentId={state.agentId} variant="secondary" />
-            <LogsToggle open={logsOpen} />
+            {hasLogs && <LogsToggle open={logsOpen} />}
           </>
         }
         env={env}
         start={project}
+      />
+    )
+  }
+
+  if (connected && devServer.status === 'starting') {
+    return (
+      <SetupCard
+        icon="loading"
+        heading="Waiting for your app…"
+        detail={
+          <span>
+            Gui shows it once it answers at <span className={ADDRESS}>{connected.url}</span>
+          </span>
+        }
+        start={project}
+        actions={(change) => (
+          <>
+            <Button {...change} variant="ghost" bleed="start">
+              Change
+            </Button>
+            {hasLogs && <LogsToggle open={logsOpen} />}
+          </>
+        )}
+      />
+    )
+  }
+
+  if (connected && devServer.status === 'idle' && !preview.visible) {
+    return (
+      <SetupCard
+        icon={Info}
+        heading="Disconnected"
+        detail={<span className={ADDRESS}>{connected.url}</span>}
+        start={project}
+        actions={(change) => (
+          <>
+            <Button variant="primary" onClick={() => gui.startDevServer()}>
+              Connect
+            </Button>
+            <Button {...change} variant="ghost">
+              Change
+            </Button>
+          </>
+        )}
       />
     )
   }
@@ -481,7 +532,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (!project.devCommand && !project.staticSite && !preview.url) {
+  if (!hasDevServerConfig(project) && !project.staticSite && !preview.url) {
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript
@@ -711,6 +762,12 @@ function Cause({ line, fallback }: { line: string; fallback?: string }) {
 /** An address or a folder said in a message: whole, in mono, selectable to copy. */
 const ADDRESS = 'select-text font-mono text-small text-fg wrap-anywhere'
 
+/** What a button that opens the start command's form takes; the form gives focus back to it. */
+interface ChangeButton {
+  ref: RefObject<HTMLButtonElement | null>
+  onClick: () => void
+}
+
 interface SetupCardProps {
   icon: IconComponent | 'loading'
   tone?: 'neutral' | 'danger'
@@ -724,7 +781,8 @@ interface SetupCardProps {
   note?: string
   /** What agreeing runs (main/tab.ts `confirmScripts`), behind its own toggle */
   whatRuns?: ConsentLine[]
-  actions?: ReactNode
+  /** A function gets what its own button needs to change `start`, which then has no line */
+  actions?: ReactNode | ((change: ChangeButton) => ReactNode)
   /** What there is to choose from, as a List under the message */
   children?: ReactNode
   /** The env file to offer, as a line of its own */
@@ -755,13 +813,16 @@ function SetupCard({
   role,
 }: SetupCardProps) {
   const [editing, setEditing] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const change = { ref: trigger, onClick: () => setEditing(true) }
+  const inActions = typeof actions === 'function'
   const content = (
     <>
       <Message
         icon={icon}
         tone={tone}
         heading={heading}
-        actions={editing && start ? undefined : actions}
+        actions={editing && start ? undefined : inActions ? actions(change) : actions}
         role={role}
       >
         {detail}
@@ -770,8 +831,13 @@ function SetupCard({
       <SetupLines
         env={env ?? null}
         start={start ?? null}
+        line={!inActions}
+        change={change}
         editing={editing}
-        onEditing={setEditing}
+        onDone={() => {
+          setEditing(false)
+          requestAnimationFrame(() => trigger.current?.focus())
+        }}
       />
       {whatRuns && <WhatRuns lines={whatRuns} />}
       {note && <TechnicalDetails text={note} />}
@@ -840,22 +906,22 @@ function WhatRuns({ lines }: { lines: ConsentLine[] }) {
 function SetupLines({
   env,
   start,
+  line,
+  change,
   editing,
-  onEditing,
+  onDone,
 }: {
   env: EnvSetup | null
   start: ProjectInfo | null
+  /** The start command has a line here, rather than a button among the card's own */
+  line: boolean
+  change: ChangeButton
   /** Whether the start command is being changed */
   editing: boolean
-  onEditing: (editing: boolean) => void
+  onDone: () => void
 }) {
-  const trigger = useRef<HTMLButtonElement>(null)
-  const finish = () => {
-    onEditing(false)
-    requestAnimationFrame(() => trigger.current?.focus())
-  }
-  if (editing && start) return <StartCommandForm project={start} onDone={finish} />
-  if (!env && !start) return null
+  if (editing && start) return <StartCommandForm project={start} onDone={onDone} />
+  if (!env && !(start && line)) return null
   return (
     <div className="flex flex-col">
       {env && (
@@ -865,22 +931,25 @@ function SetupLines({
           </span>
         </SetupLine>
       )}
-      {start && (
+      {start && line && (
         <SetupLine
           action={
-            <Button
-              ref={trigger}
-              variant="ghost"
-              size="sm"
-              bleed="end"
-              onClick={() => onEditing(true)}
-            >
-              {start.devCommand || start.staticSite ? 'Change' : 'Set'}
+            <Button {...change} variant="ghost" size="sm" bleed="end">
+              {hasDevServerConfig(start) || start.staticSite ? 'Change' : 'Set'}
             </Button>
           }
         >
-          <span className="shrink-0 text-muted">Dev server command</span>
-          {start.devCommand ? (
+          <span className="shrink-0 text-muted">
+            {isAttachedProject(start) ? 'Dev server' : 'Dev server command'}
+          </span>
+          {isAttachedProject(start) ? (
+            <span
+              className="min-w-0 truncate font-mono text-small text-fg"
+              title={start.custom.url}
+            >
+              {start.custom.url}
+            </span>
+          ) : start.devCommand ? (
             <span
               className="min-w-0 truncate font-mono text-small text-fg"
               title={start.custom ? `${start.devCommand} (set in Gui)` : start.devCommand}
@@ -908,17 +977,31 @@ function SetupLine({ action, children }: { action: ReactNode; children: ReactNod
   )
 }
 
-const START_FIELDS = { command: 'start-command', dir: 'start-dir', url: 'start-url' }
+const START_FIELDS = {
+  command: 'start-command',
+  dir: 'start-dir',
+  url: 'start-url',
+  attachUrl: 'attach-url',
+  logFile: 'attach-log-file',
+}
 
 /**
  * How Gui starts the app, when what it found isn't right: a command (any, not only a
- * package.json script), the folder it runs in, and the address for a server that doesn't
- * print one. Saving starts the app with it, and Gui uses it whenever the project opens.
+ * package.json script), or the address of a dev server the user already runs.
  */
 function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
-  const [command, setCommand] = useState(project.devCommand ?? '')
-  const [dir, setDir] = useState(project.appDir ?? '')
-  const [url, setUrl] = useState(project.custom?.url ?? '')
+  const initialMode = isAttachedProject(project) ? 'attach' : 'spawn'
+  const [mode, setMode] = useState<'spawn' | 'attach'>(initialMode)
+  // Connected to a running server: the command set before it, to go back to.
+  const own = isAttachedProject(project) ? project.custom.previous : project.custom
+  const spawn = isAttachStartCommand(own) ? null : own
+  const [command, setCommand] = useState(project.devCommand ?? spawn?.command ?? '')
+  const [dir, setDir] = useState(project.appDir ?? spawn?.dir ?? '')
+  const [attachUrl, setAttachUrl] = useState(isAttachedProject(project) ? project.custom.url : '')
+  const [spawnUrl, setSpawnUrl] = useState(spawn?.url ?? '')
+  const [logFile, setLogFile] = useState(
+    isAttachedProject(project) ? (project.custom.logFile ?? '') : '',
+  )
   const save = useAction()
   const apply = (start: Parameters<typeof gui.setStartCommand>[0]) =>
     save.run(async () => {
@@ -932,65 +1015,144 @@ function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: (
     autoCorrect: 'off',
     readOnly: save.pending,
   } as const
+  const pick = (next: 'spawn' | 'attach') => {
+    save.clear()
+    setMode(next)
+  }
+  const canSubmit = mode === 'attach' ? Boolean(attachUrl.trim()) : Boolean(command.trim())
   return (
     <form
       className="flex flex-col gap-3"
       onSubmit={(event) => {
         event.preventDefault()
-        if (command.trim() && !save.pending) void apply({ command, dir, url })
+        if (!canSubmit || save.pending) return
+        if (mode === 'attach') {
+          void apply({ mode: 'attach', url: attachUrl, logFile: logFile.trim() || null })
+        } else {
+          void apply({ mode: 'spawn', command, dir, url: spawnUrl })
+        }
       }}
+      // What was wrong may not be any more: it's checked again on saving.
+      onChange={save.clear}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && !save.pending) onDone()
       }}
     >
-      <Field
-        label="Dev server command"
-        htmlFor={START_FIELDS.command}
-        hint="Runs in your shell, like a script in package.json."
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.command}
-          autoFocus
-          placeholder="npm run dev"
-          value={command}
-          onChange={(event) => setCommand(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Folder"
-        htmlFor={START_FIELDS.dir}
-        hint="In the project. Empty for its root."
-        error={save.error?.includes('isn’t a folder') ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.dir}
-          placeholder="apps/web"
-          value={dir}
-          onChange={(event) => setDir(event.target.value)}
-        />
-      </Field>
-      <Field
-        label="Address"
-        htmlFor={START_FIELDS.url}
-        hint="Only if your app doesn’t print its address."
-        error={save.error?.includes('address must') ? save.error : undefined}
-      >
-        <Input
-          {...field}
-          id={START_FIELDS.url}
-          placeholder="http://localhost:3000"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-        />
-      </Field>
-      {save.error && !/isn’t a folder|address must/.test(save.error) && (
-        <InlineError>{save.error}</InlineError>
+      <div className="flex gap-1" role="tablist" aria-label="Dev server mode">
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={mode === 'spawn'}
+          variant={mode === 'spawn' ? 'secondary' : 'ghost'}
+          disabled={save.pending}
+          onClick={() => pick('spawn')}
+        >
+          Start command
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          role="tab"
+          aria-selected={mode === 'attach'}
+          variant={mode === 'attach' ? 'secondary' : 'ghost'}
+          disabled={save.pending}
+          onClick={() => pick('attach')}
+        >
+          Already running
+        </Button>
+      </div>
+      {mode === 'attach' ? (
+        <>
+          <Field
+            label="Address"
+            htmlFor={START_FIELDS.attachUrl}
+            hint={`An address on ${THIS_COMPUTER}, like http://localhost:3000.`}
+            error={save.error?.includes('address') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.attachUrl}
+              autoFocus
+              placeholder="http://localhost:3000"
+              value={attachUrl}
+              onChange={(event) => setAttachUrl(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Log file"
+            htmlFor={START_FIELDS.logFile}
+            hint="Optional. Shows its output in Logs."
+            error={
+              save.error && /log file|in this project|one line/.test(save.error)
+                ? save.error
+                : undefined
+            }
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.logFile}
+              placeholder="log/dev.log"
+              value={logFile}
+              onChange={(event) => setLogFile(event.target.value)}
+            />
+          </Field>
+          {save.error && !/address|log file|in this project|one line/.test(save.error) && (
+            <InlineError>{save.error}</InlineError>
+          )}
+        </>
+      ) : (
+        <>
+          <Field
+            label="Dev server command"
+            htmlFor={START_FIELDS.command}
+            hint="Runs in your shell, like a script in package.json."
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.command}
+              autoFocus
+              placeholder="npm run dev"
+              value={command}
+              onChange={(event) => setCommand(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Folder"
+            htmlFor={START_FIELDS.dir}
+            hint="In the project. Empty for its root."
+            error={save.error?.includes('isn’t a folder') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.dir}
+              placeholder="apps/web"
+              value={dir}
+              onChange={(event) => setDir(event.target.value)}
+            />
+          </Field>
+          <Field
+            label="Address"
+            htmlFor={START_FIELDS.url}
+            hint="Only if your app doesn’t print its address."
+            error={save.error?.includes('address must') ? save.error : undefined}
+          >
+            <Input
+              {...field}
+              id={START_FIELDS.url}
+              placeholder="http://localhost:3000"
+              value={spawnUrl}
+              onChange={(event) => setSpawnUrl(event.target.value)}
+            />
+          </Field>
+          {save.error && !/isn’t a folder|address must/.test(save.error) && (
+            <InlineError>{save.error}</InlineError>
+          )}
+        </>
       )}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" variant="primary" loading={save.pending} disabled={!command.trim()}>
-          Save and start
+        <Button type="submit" variant="primary" loading={save.pending} disabled={!canSubmit}>
+          {mode === 'attach' ? 'Connect' : 'Save and start'}
         </Button>
         <Button variant="ghost" disabled={save.pending} onClick={onDone}>
           Cancel

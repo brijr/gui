@@ -34,6 +34,7 @@ One word per concept across every user-facing string. Internal code names can di
 | Undo / Undo to here | — | message result (`turn-view.tsx`) | `"Undo to here"` undoes later messages too and asks first. `⌘Z` undoes the agent's change only while chat is visible |
 | Stop / Stopped | Cancel, Cancelled (as a status) | composer, turn view (`turn-view.tsx`), dev server (`server-status.ts`) | Interrupted questions read `"Stopped"`; timed-out ones read `"Expired"` |
 | Restart | Start again | dev server, terminal (`canvas.tsx`, `drawer.tsx`) | Use `"Start"` if never started; `"Try again"` for failed one-off steps (install, sign-in, load) |
+| Connect / Disconnect, Already running | Attach, Detach, external server, loopback | setup form, drawer, dev server menus, `gui --url` | A dev server the user runs themselves. Internal names (`attach`, `attached`) stay |
 | Show chat / Hide chat | Toggle chat | toolbar tooltip (`toolbar.tsx`) | Menu: `"Show Chat"` / `"Hide Chat"`; Shortcuts: `"Show or Hide Chat"`. Same pattern for Terminal |
 | logs | output | dev server and install errors (`LogsToggle` in `canvas.tsx`, `drawer.tsx`) | `"Show logs"` / `"Hide logs"` |
 | chat | conversation, thread, session | chat UI, errors (`chat/store.ts`) | Menus: `"New Chat"`, `"Archived Chats"` |

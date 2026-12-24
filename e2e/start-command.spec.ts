@@ -1,4 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { waitFor } from './helpers/env'
 import { expect, test } from './helpers/test'
@@ -71,4 +73,85 @@ test('a failed start offers the agent, and a start command set in Gui starts the
   const saved = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
   expect(saved[root]).toEqual({ command: 'bun run dev:real', dir: null, url: null })
   expect(JSON.parse(readFileSync(file, 'utf8')).scripts.dev).toContain('exit 1')
+})
+
+test('connecting to a server you already run previews it, disconnects without stopping it, and resets in Settings', async ({
+  launch,
+}) => {
+  const external = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<!doctype html><title>External Phoenix</title><h1>External Server OK</h1>')
+  })
+  await new Promise<void>((resolve) => external.listen(0, '127.0.0.1', () => resolve()))
+  const { port } = external.address() as AddressInfo
+  const url = `http://127.0.0.1:${port}/`
+
+  try {
+    const session = await launch({ fixture: 'vite', open: 'recent' })
+    const { root, userData } = session.fixture
+    await session.chrome.evaluate((target) => window.gui.openRecent(target), root)
+    await session.waitForPreview()
+
+    const { chrome } = session
+    const own = { command: 'bun run dev --clearScreen false', dir: null, url: null }
+    await chrome.evaluate((start) => window.gui.setStartCommand(start), own)
+    await waitFor(async () => {
+      const { devServer } = await session.state()
+      return devServer.status === 'running' && devServer.command === own.command
+    }, 'own command running')
+    await chrome.evaluate(() => window.gui.stopDevServer())
+
+    // The form's error is about the address it was given: it goes once that changes.
+    const change = chrome.getByRole('button', { name: 'Change', exact: true })
+    await change.click()
+    await chrome.getByRole('tab', { name: 'Already running' }).click()
+    const address = chrome.locator('#attach-url')
+    const connect = chrome.getByRole('button', { name: 'Connect', exact: true })
+    const refused = chrome.getByText('The address must be on')
+    await address.fill('http://example.com:3000')
+    await connect.click()
+    await expect(refused).toBeVisible()
+    await address.fill(url)
+    await expect(refused).toHaveCount(0)
+    await connect.click()
+    const attached = await waitFor(async () => {
+      const state = await session.state()
+      return state.devServer.attached && state.devServer.status === 'running' ? state : null
+    }, 'attached external server running')
+    expect(attached.project?.custom).toEqual({ mode: 'attach', url, logFile: null, previous: own })
+    expect(attached.devServer.url).toBe(url)
+    const previewed = await session.waitForPreview()
+    expect(previewed.preview.url).toBe(url)
+    const previewPage = await session.previewPage()
+    expect(await previewPage.textContent('h1')).toContain('External Server OK')
+
+    const saved = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
+    expect(saved[root]).toEqual({ mode: 'attach', url, logFile: null, previous: own })
+
+    // Disconnecting stops polling without shutting down the external server.
+    await session.chrome.evaluate(() => window.gui.stopDevServer())
+    await waitFor(async () => {
+      const state = await session.state()
+      return !state.devServer.attached && state.devServer.status === 'idle' ? state : null
+    }, 'disconnected state')
+    const stillUp = await fetch(url)
+    expect(stillUp.ok).toBe(true)
+    expect(await stillUp.text()).toContain('External Server OK')
+
+    // Going back offers the command that connecting took the place of.
+    await change.click()
+    await chrome.getByRole('tab', { name: 'Start command' }).click()
+    await expect(chrome.locator('#start-command')).toHaveValue(own.command)
+
+    // Resetting clears the attach config from start-commands.json.
+    await session.chrome.evaluate(() => window.gui.setStartCommand(null))
+    await waitFor(async () => {
+      const state = await session.state()
+      return state.project?.custom === null ? state : null
+    }, 'attach config cleared')
+    const afterReset = JSON.parse(readFileSync(join(userData, 'start-commands.json'), 'utf8'))
+    expect(afterReset[root]).toBeUndefined()
+  } finally {
+    await new Promise<void>((resolve) => external.close(() => resolve()))
+  }
 })

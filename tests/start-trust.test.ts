@@ -75,6 +75,14 @@ describe('asking again when start scripts change', () => {
       custom: { command: 'python app.py', dir: null, url: null },
     })
     expect(startChanged(custom, await scriptsOf(custom), saved, false)).toBe(false)
+
+    // An attached external server was also explicitly configured/approved by the user.
+    const attached = info(root, {
+      devCommand: null,
+      devScript: null,
+      custom: { mode: 'attach', url: 'http://127.0.0.1:4006/', logFile: null },
+    })
+    expect(startChanged(attached, await scriptsOf(attached), saved, false)).toBe(false)
   })
 
   test("install scripts ask only once they're about to run, and only what's new", async () => {
