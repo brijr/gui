@@ -19,7 +19,7 @@ export async function pageSignature(path: string) {
 }
 
 /** A path's parts as any disk would match them: upper/lower case and accents' encoding aside. */
-const partsOf = (path: string) => path.normalize('NFKD').toUpperCase().split(/[/\\]/)
+const partsOf = (path: string) => path.normalize('NFD').toUpperCase().split(/[/\\]/).filter(Boolean)
 
 /** More files than a page of a canvas plausibly uses; one that asks for more counts as using all. */
 const MAX_USED = 500
@@ -39,7 +39,7 @@ export class UsedAssets {
   add(path: string) {
     if (this.all) return
     for (const part of partsOf(path)) {
-      if (part) this.names.add(part)
+      this.names.add(part)
       if (this.names.size > MAX_USED || part.length > MAX_NAME) this.all = true
     }
     if (this.all) this.names.clear()

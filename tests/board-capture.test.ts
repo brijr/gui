@@ -347,11 +347,15 @@ test.skipIf(!CAN_SYMLINK_FILES)('files reached through links count as used', asy
 
 test('a page that may have used anything is captured again whatever changed', async () => {
   const many = Array.from({ length: 600 }, (_, i): [string] => [`assets/${i}.png`])
-  const b = await using({ many, none: [] })
+  const b = await using({
+    many,
+    none: [['frames/none.html', 'document']],
+    embeds: [['frames/none.html', 'iframe']],
+  })
   await b.open()
   await b.captured()
   await b.put('assets/attached.jpg')
-  expect(await b.change()).toEqual(['many'])
+  expect(await b.change()).toEqual(['embeds', 'many'])
   await b.owner().dispose()
   // An entry from before the lists: once more, and then it has one.
   const cachePath = join(b.thumbs, 'cache.json')
@@ -363,7 +367,7 @@ test('a page that may have used anything is captured again whatever changed', as
   await b.open()
   expect(await b.captured()).toEqual(['none'])
   await b.put('assets/another.jpg')
-  expect(await b.change()).toEqual(['many'])
+  expect(await b.change()).toEqual(['embeds', 'many'])
 })
 
 test('what a page may have stored for later still counts when it is not asked for again', async () => {

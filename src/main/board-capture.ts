@@ -17,7 +17,7 @@ import {
   thumbWidthOf,
 } from '../shared/board'
 import { replaceFile, writeFileAtomic } from './atomic-file'
-import { boardAssetSignature, pageSignature, UsedAssets } from './board-assets'
+import { boardAssetSignature, isBoardAsset, pageSignature, UsedAssets } from './board-assets'
 import {
   type BoardCaptureQueue,
   boardCaptureQueue,
@@ -139,7 +139,7 @@ export class BoardCaptures {
    */
   private readonly kept = new UsedAssets()
   /** Captures under way, each with its frame's `uses` */
-  private rendering = new Set<{ uses: UsedAssets }>()
+  private rendering = new Set<{ id: string; uses: UsedAssets }>()
   /** Frames whose thumbnail was asked for and isn't in: waiting, being made, or failed */
   private due = new Set<string>()
   private cache: Record<string, CachedThumbnail> = {}
@@ -221,7 +221,12 @@ export class BoardCaptures {
    * one asking. `dest` is what for (Sec-Fetch-Dest).
    */
   served(path: string, dest: string | undefined) {
-    for (const { uses } of this.rendering) uses.add(path)
+    for (const { id, uses } of this.rendering) {
+      uses.add(path)
+      // Another frame's page (in an iframe, say) isn't among the shared files looked at.
+      if (!isBoardAsset(path) && path.replaceAll('\\', '/') !== `${FRAMES_DIR}/${id}.html`)
+        uses.all = true
+    }
     // A service worker can answer for the server from here on.
     if (dest === 'serviceworker') this.kept.all = true
     else if (!dest || dest === 'empty' || dest.endsWith('worker')) this.kept.add(path)
@@ -483,7 +488,7 @@ export class BoardCaptures {
     // Added to, never started over: a page can store a file and not ask for it the next time.
     const uses = this.uses.get(id) ?? new UsedAssets()
     this.uses.set(id, uses)
-    const rendering = { uses }
+    const rendering = { id, uses }
     this.rendering.add(rendering)
     let image: NativeImage | null
     try {

@@ -189,6 +189,7 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 ### Serving frames and WebGL2 board
 
 - Frames serve from a per-canvas loopback server at `http://<canvas id>.localhost:<port>` (random port, token path, confined to the folder, symlinks outside and hidden files/manifest refused, strict `Host` check). Giving each canvas its own `.localhost` origin isolates cookies from `localhost`/`127.0.0.1` apps.
+- The page server notes which files each page asks for while it's captured (`BoardCaptures.served`), so a changed shared file redraws only the thumbnails of pages that may use it; when that can't be known, every change does.
 - Offscreen captures write thumbnails loaded via `gui-thumb:` (inaccessible to previews; CORS-enabled for WebGL texture `fetch`).
 - The board (`src/renderer/src/board/`) pairs a WebGL2 canvas with a DOM overlay ([webgl-board/README.md](webgl-board/README.md)):
   - `surface.tsx` draws on demand (at most once per frame); `scene.ts` emits quads and overlay culling/name-fit state; `gl/renderer.ts` renders via `backend.ts`; `draw-plan.ts`, `textures.ts`, and `sharp-textures.ts` manage per-width textures (decoded from a 360 px copy for small widths, under a byte budget, swapped 120 ms after zoom rests, never blank); `theme.ts` reads CSS variables. Missing WebGL2 or a context lost for >5 s shows an unavailable message (no DOM fallback).
