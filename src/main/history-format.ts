@@ -1,5 +1,5 @@
 import { MAX_HISTORY_VERSIONS } from '../shared/bounded'
-import type { FileChange, Version } from '../shared/types'
+import type { FileChange, Turn, Version } from '../shared/types'
 import type { SavedChat } from './history'
 import type { LastMessage } from './history-summary'
 
@@ -13,17 +13,24 @@ function withoutQuery(url: string) {
   }
 }
 
-export function serializeHistory(chat: SavedChat) {
-  // Before/after images and transient stop flags are for the live session only; history stays small.
-  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
+/** Before/after images and transient stop flags are for the live session only; history stays small. */
+function savedTurn({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }: Turn): Turn {
+  return {
     ...turn,
     context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
-  }))
-  return JSON.stringify({ ...chat, turns })
+  }
+}
+
+export function serializeHistory(chat: SavedChat) {
+  return JSON.stringify({ ...chat, turns: chat.turns.map(savedTurn) })
+}
+
+export function snapshotHistory(chat: SavedChat): SavedChat {
+  return copyContainers({ ...chat, turns: chat.turns.map(savedTurn) })
 }
 
 /** Copy mutable containers without copying immutable (potentially very large) strings. */
-export function snapshotHistory(chat: SavedChat): SavedChat {
+export function copyContainers<T>(source: T): T {
   const seen = new WeakMap<object, unknown>()
   const copy = (value: unknown): unknown => {
     if (!value || typeof value !== 'object') return value
@@ -40,15 +47,49 @@ export function snapshotHistory(chat: SavedChat): SavedChat {
     for (const [key, item] of Object.entries(value)) result[key] = copy(item)
     return result
   }
-  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
-    ...turn,
-    context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
-  }))
-  return copy({ ...chat, turns }) as SavedChat
+  return copy(source) as T
+}
+
+/** Whether two values save the same; what can't be told apart cheaply counts as different. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a)) {
+    return (
+      Array.isArray(b) && a.length === b.length && a.every((item, index) => same(item, b[index]))
+    )
+  }
+  if (Array.isArray(b)) return false
+  const [one, other] = [a as Record<string, unknown>, b as Record<string, unknown>]
+  const keys = Object.keys(one)
+  return (
+    keys.length === Object.keys(other).length &&
+    keys.every((key) => Object.hasOwn(other, key) && same(one[key], other[key]))
+  )
+}
+
+/**
+ * The turn under way, when its items are all that sets `chat` apart from `base` (an earlier
+ * snapshot of it): what a streaming reply changes. Null when anything else differs too. Found
+ * by comparing the two, so a change nobody announced still counts.
+ */
+export function streamingTurn(chat: SavedChat, base: SavedChat): Turn | null {
+  const { turns, ...rest } = chat
+  const { turns: baseTurns, ...baseRest } = base
+  const running = turns.find((turn) => turn.status === 'running')
+  if (!running || turns.length !== baseTurns.length || !same(rest, baseRest)) return null
+  const unchanged = turns.every((turn, index) => {
+    const before = baseTurns[index]
+    if (!before) return false
+    return turn === running
+      ? same({ ...savedTurn(turn), items: null }, { ...before, items: null })
+      : same(savedTurn(turn), before)
+  })
+  return unchanged ? running : null
 }
 
 /** Bound string escaping and IPC payloads; yield between chunks so input remains responsive. */
-export async function* historyChunks(chat: SavedChat, chunkBytes = 128 * 1024) {
+export async function* historyChunks(chat: object, chunkBytes = 128 * 1024) {
   const ancestors = new Set<object>()
   function* encode(value: unknown): Generator<string> {
     if (typeof value === 'string') {

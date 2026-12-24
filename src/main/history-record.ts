@@ -59,6 +59,37 @@ export function settleHistory(value: unknown): SavedChat {
   }
 }
 
+/**
+ * A chat's `tailFile`. The chat's file names the one tail that goes with it (its own `tail`
+ * field), and names a new one, or none, each time it's written: a tail left over from an
+ * earlier version of the file, or beside another chat's, never matches.
+ */
+export interface HistoryTail {
+  version: 1
+  tail: string
+  turnId: string
+  items: TurnItem[]
+}
+
+/** A chat as its file and tail have it together; just the file's, when the tail isn't its own. */
+export function settleWithTail(value: unknown, text: string | null): SavedChat {
+  const saved = value as (Partial<SavedChat> & { tail?: unknown }) | null
+  if (text && typeof saved?.tail === 'string' && Array.isArray(saved.turns)) {
+    try {
+      const { version, tail, turnId, items }: Partial<HistoryTail> = JSON.parse(text)
+      if (version === 1 && tail === saved.tail && Array.isArray(items)) {
+        const turns = saved.turns.map((turn) =>
+          turn.id === turnId && turn.status === 'running' ? { ...turn, items } : turn,
+        )
+        return settleHistory({ ...saved, turns })
+      }
+    } catch {
+      // A damaged tail must not cost the chat its own, whole file.
+    }
+  }
+  return settleHistory(value)
+}
+
 /** An unreadable transcript must not be treated as having no retained resources. */
 export function historyReferences(value: unknown) {
   const saved = value as Partial<SavedChat> | null

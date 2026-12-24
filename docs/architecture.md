@@ -218,6 +218,8 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 
 Transcripts store display state rather than agent memory: tool steps keep only their title and paths (never output, diffs, or raw input). Caps live in `src/shared/bounded.ts`: titles past 16 KB keep start and end with an omission line, and steps keep the first 100 paths plus a count of the rest (older saved chats cap on load). User messages, agent replies, and thinking stay whole.
 
+While a reply streams, a save writes only the running turn's items, to `<chat>.tail.json` beside the chat's file. `HistoryWriter` compares the chat with the last whole save each time: if anything else differs, it writes the whole file, so nothing depends on callers saying what changed. The file names the one tail that goes with it by a random id, so a tail left by a crash is never merged into another version of the file. The whole file is still written when a turn starts and ends, and about once a minute during a long one (less often past 5 MB); closing and quitting leave no tail.
+
 ## Settings
 
 `src/main/settings.ts`, `src/renderer/src/settings/`

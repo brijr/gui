@@ -33,6 +33,12 @@ export const sameHistoryStamp = (a: HistoryStamp, b: HistoryStamp) =>
 
 export const summaryFile = (file: string) => `${file.replace(/\.json$/, '')}.summary.json`
 
+/**
+ * The items of the turn under way, newer than the chat's own file has them (`HistoryTail`):
+ * what a streaming reply saves instead of writing the whole chat again.
+ */
+export const tailFile = (file: string) => `${file.replace(/\.json$/, '')}.tail.json`
+
 export interface LiveSummary {
   version: 1
   source: HistoryStamp
