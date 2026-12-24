@@ -125,10 +125,12 @@ describe('android SDK and AVD discovery', () => {
       platform: 'darwin' as const,
       exists: (path: string) => files.includes(path),
     })
-    const sdk = '/Users/me/Library/Android/sdk'
+    const sdk = join('/Users/me', 'Library', 'Android', 'sdk')
     expect(androidUnavailable(machine())).toContain('Android Studio')
-    expect(androidUnavailable(machine(`${sdk}/platform-tools/adb`))).toContain('Android Studio')
-    expect(androidUnavailable(machine(`${sdk}/emulator/emulator`))).toBeNull()
+    expect(androidUnavailable(machine(join(sdk, 'platform-tools', 'adb')))).toContain(
+      'Android Studio',
+    )
+    expect(androidUnavailable(machine(join(sdk, 'emulator', 'emulator')))).toBeNull()
   })
 
   test('parses AVD lists, ignores log lines, and prefers phone AVDs', () => {
