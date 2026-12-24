@@ -255,17 +255,6 @@ test('gone for a moment mid-update, as npm swaps it: still updating, not “isn�
   }
 })
 
-test('switched off, it isn’t looked at', async () => {
-  await store.check('opencode')
-  setPrefs({ disabledAgents: ['opencode'], agentId: 'claude' })
-  const before = reads()
-  installed('opencode v2.6.7')
-  const seen = watch()
-  await store.onAppFocus()
-  expect(reads()).toBe(before)
-  expect(seen).toEqual([])
-})
-
 test('where Gui can’t open a terminal (Windows), it copies the command, and still looks again', async () => {
   store.dispose()
   store = new AgentHealthStore(Date.now, false)
@@ -378,4 +367,17 @@ test('a message that finds it too old brings the setup card up, and Retry waits 
   await agentHealth.onAppFocus()
   expect(started).toEqual(['Make it red'])
   await tab.close()
+})
+
+// Last: switched on again for the next test, Gui's own store (`agentHealth`, the chats') would check
+// it on the side, and read whichever version that test had just installed.
+test('switched off, it isn’t looked at', async () => {
+  await store.check('opencode')
+  setPrefs({ disabledAgents: ['opencode'], agentId: 'claude' })
+  const before = reads()
+  installed('opencode v2.6.7')
+  const seen = watch()
+  await store.onAppFocus()
+  expect(reads()).toBe(before)
+  expect(seen).toEqual([])
 })
