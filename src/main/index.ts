@@ -771,21 +771,14 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
  * second dev server.
  */
 async function openOrShow(root: string, target = focusedWindow()) {
-  // Where a new tab goes. It comes forward before the tab opens, so opening a file while Gui is
-  // minimized or behind another app shows something happen. One still starting shows by itself.
-  const inFront = () => {
-    const win = target ?? lastFocusedWindow()
-    if (win && (win.win.isVisible() || win.win.isMinimized())) bringForward(win)
-    return win
-  }
   // It opens once Gui has an account or goes without.
-  if (mustSignIn()) return openSafely(inFront(), root)
+  if (mustSignIn()) return openSafely(windowInFront(target), root)
   const canvas = await canvasAt(root)
   if (canvas) {
     const open = allTabs().some((tab) => tab.projectRoot === canvas)
-    return openCanvasAt(open ? target : inFront(), canvas)
+    return openCanvasAt(open ? target : windowInFront(target), canvas)
   }
-  if (!(await isDirectory(root))) return openSafely(inFront(), root)
+  if (!(await isDirectory(root))) return openSafely(windowInFront(target), root)
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
   const tab = allTabs().find((tab) => {
@@ -794,9 +787,20 @@ async function openOrShow(root: string, target = focusedWindow()) {
     return !member || appDir === member.appDir
   })
   const win = tab && allWindows().find((win) => win.tabs.includes(tab))
-  if (!tab || !win) return openSafely(inFront(), root)
+  if (!tab || !win) return openSafely(windowInFront(target), root)
   win.showTab(tab)
   bringForward(win)
+}
+
+/**
+ * Where a new tab asked for from outside Gui goes. It comes forward before the tab opens, so
+ * opening a file while Gui is minimized or behind another app shows something happen. A window
+ * still starting shows by itself.
+ */
+function windowInFront(target = focusedWindow()) {
+  const win = target ?? lastFocusedWindow()
+  if (win && (win.win.isVisible() || win.win.isMinimized())) bringForward(win)
+  return win
 }
 
 /** Shows a window the user asked for from outside Gui: out of the Dock or taskbar, and in front. */
@@ -844,10 +848,9 @@ async function connectFromArgs(
   await saveStartCommand(root, start)
   const tab = allTabs().find((each) => each.projectRoot === root)
   const win = tab && allWindows().find((each) => each.tabs.includes(tab))
-  if (!tab || !win) return openSafely(target ?? focusedWindow(), root)
+  if (!tab || !win) return openSafely(windowInFront(target), root)
   win.showTab(tab)
-  if (win.win.isMinimized()) win.win.restore()
-  focusWindow(win.win, { steal: true })
+  bringForward(win)
   tab.attachFromCli(start.url)
 }
 
