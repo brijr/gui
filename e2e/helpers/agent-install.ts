@@ -18,6 +18,7 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import type { AgentHealth, AgentId } from '../../src/shared/types'
+import { agentHomes } from './agent-homes'
 import { electronExecutable, REPO_ROOT, waitFor } from './env'
 import { killAll, pidsInDirectory } from './processes'
 import { closeApp } from './session'
@@ -143,7 +144,7 @@ async function startRegistry(tarball: Buffer | null): Promise<Registry> {
   }
 }
 
-function launchEnv(manifest: string, registry: string): Record<string, string> {
+function launchEnv(scratch: string, manifest: string, registry: string): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value
@@ -158,6 +159,9 @@ function launchEnv(manifest: string, registry: string): Record<string, string> {
     GUI_AGENT_REGISTRY: registry,
     // Windows show without taking the keyboard from the app the user is in.
     GUI_E2E_BACKGROUND: '1',
+    // As in session.ts: no other agent's CLI started, and Codex's settings folder is empty.
+    GUI_AGENT_SWEEP: '0',
+    ...agentHomes(scratch),
   }
 }
 
@@ -237,7 +241,7 @@ export const test = base.extend<Fixtures>({
       const app = await electron.launch({
         executablePath: electronExecutable(),
         args: [REPO_ROOT, `--user-data-dir=${userData}`],
-        env: launchEnv(manifestPath, registry.url),
+        env: launchEnv(scratch, manifestPath, registry.url),
         timeout: 60_000,
       })
       const output: string[] = []

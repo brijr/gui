@@ -21,6 +21,7 @@ export const releases: Release[] = [
       'Turn on Codex Fast mode in the model menu, on models that offer it. It runs at 1.5x speed and uses more of your plan.',
       'With new Expo versions, picking something in the iPhone preview finds its component and source file again, instead of only marking an area.',
       'When a folder has no package.json and no index.html, Gui says so, instead of saying package.json has no script to start the app.',
+      'When you open a folder or a canvas.json with Gui while it’s already running, its window comes to the front, even if it was minimized.',
       'The Mac download opens to a new window that shows where to drag Gui to install it.',
     ],
   },

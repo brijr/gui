@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import type { ImageAttachment, PanelEdge } from '../src/shared/types'
 import { waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
+import { useStartingAgent } from './helpers/starting-agent'
 import { expect, test } from './helpers/test'
 
 /** What Playwright passes to `app.evaluate` callbacks. */
@@ -140,6 +141,7 @@ function pngSize(file: Buffer): Size {
 test('screenshots copy, save and attach the preview at full resolution', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingAgent(session)
   const preview = await session.previewPage()
   await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
   await session.app.evaluate(recordClipboard)

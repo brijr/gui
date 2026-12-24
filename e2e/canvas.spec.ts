@@ -64,6 +64,15 @@ async function openCanvas(session: GuiSession) {
   return board(session)
 }
 
+/**
+ * A fit keeps clear of the floating chat, which grows once its agent reads as signed out: hidden,
+ * every fit in a test comes out the same.
+ */
+async function hideChat(session: GuiSession) {
+  await session.chrome.evaluate(() => window.gui.toggleChat())
+  await waitFor(async () => !(await session.state()).chatVisible, 'the chat hidden')
+}
+
 /** Closing the last tab closes its window; leave a start-screen tab for reopen tests. */
 async function keepWindowOnClose(session: GuiSession) {
   const id = (await session.state()).activeTab
@@ -681,6 +690,7 @@ test("Figma's zoom keys: ⇧0 is 100%, ⇧1 fits, ⇧2 the selection, + and − 
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { chrome } = session
   await openCanvas(session)
+  await hideChat(session)
   await chrome.evaluate(() => {
     window.gui.boardAddFrame('desktop', null)
     window.gui.boardAddFrame('mobile', null)
@@ -772,6 +782,7 @@ test("Figma's Z: held, a click zooms in there, ⌥-click out, a drag to its area
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { chrome } = session
   await openCanvas(session)
+  await hideChat(session)
   await chrome.evaluate(() => {
     window.gui.boardAddFrame('desktop', null)
     window.gui.boardAddFrame('mobile', null)

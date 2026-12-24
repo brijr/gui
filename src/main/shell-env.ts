@@ -116,6 +116,17 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
   }
 }
 
+/**
+ * Unpackaged builds (e2e) can add to the env of everything Gui starts (GUI_E2E_AGENT_ENV, a
+ * JSON object), over the profile's and past the scrub of a parent agent's variables: that's how
+ * a test's agents get empty settings folders (CODEX_HOME) rather than the developer's own.
+ * Packaged builds never do.
+ */
+function testEnv(): Record<string, string> {
+  const text = !app.isPackaged ? process.env.GUI_E2E_AGENT_ENV : undefined
+  return text ? (JSON.parse(text) as Record<string, string>) : {}
+}
+
 /** `$SHELL -ilc`: an interactive login shell, as Terminal opens, printing its env. */
 function readLoginShell(timeoutMs: number): Promise<string | null> {
   const shell = process.env.SHELL || DEFAULT_SHELL
@@ -127,7 +138,7 @@ function readLoginShell(timeoutMs: number): Promise<string | null> {
       {
         timeout: timeoutMs,
         maxBuffer: 8 * 1024 * 1024,
-        env: { ...base, DISABLE_AUTO_UPDATE: 'true' },
+        env: { ...base, ...testEnv(), DISABLE_AUTO_UPDATE: 'true' },
       },
       (error, stdout) => resolve(error ? null : stdout),
     )
@@ -163,6 +174,7 @@ function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
       if (eq > 0) env[entry.slice(0, eq)] = entry.slice(eq + 1)
     }
   }
+  Object.assign(env, testEnv())
 
   // Unpackaged builds (dev, e2e) can stand in for a Mac without some tool (GUI_PATH, used
   // as the whole PATH, with no fallbacks); packaged builds never do.

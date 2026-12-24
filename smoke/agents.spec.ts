@@ -165,7 +165,11 @@ async function smoke(id: AgentId, copy: FixtureCopy, testInfo: TestInfo, result:
   if (fakes) writeFakeStandIns(standInsFile(copy), copy.base, fakes, TITLE)
   const session = await launchGui(
     copy,
-    { fixture: FIXTURE, env: { GUI_E2E_MCP_TRACE: '1' } },
+    {
+      fixture: FIXTURE,
+      // Real turns need the developer's own settings and logins; fakes don't.
+      env: { GUI_E2E_MCP_TRACE: '1', ...(fakes ? {} : { GUI_E2E_AGENT_ENV: '' }) },
+    },
     testInfo,
   )
   try {

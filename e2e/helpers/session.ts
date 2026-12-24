@@ -11,6 +11,7 @@ import {
   type SetupConsent,
   type WindowState,
 } from '../../src/shared/types'
+import { agentHomes } from './agent-homes'
 import { electronExecutable, REPO_ROOT, sleep, waitFor } from './env'
 import type { FixtureCopy, FixtureName } from './fixtures'
 
@@ -650,6 +651,7 @@ export async function launchGui(
       // amp-acp records every session it starts, a health check's included. Keep those in
       // the test's profile rather than the developer's ~/.local/state.
       AMP_ACP_STATE_DIR: join(copy.userData, 'amp-acp'),
+      ...agentHomes(copy.base),
       ...options.env,
       GUI_OPEN: options.open === 'recent' ? '' : copy.root,
       GUI_AGENT_STAND_INS: standInsFile(copy),

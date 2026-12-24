@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { type AgentId, CUSTOM_AGENT_PREFIX } from '../src/shared/types'
 import { electronExecutable, sleep, TAKES_FOCUS, takesFocus, waitFor } from './helpers/env'
 import { gitStatus } from './helpers/fixtures'
+import { useStartingAgent } from './helpers/starting-agent'
 import { expect, test } from './helpers/test'
 
 /** Runs in the chat page: two sends back to back, so the first is still starting. */
@@ -12,11 +13,11 @@ function sendTwice() {
   return Promise.all([first, second])
 }
 
-// No agent login is needed: both cancels land while the agent process is still starting,
-// so no prompt ever reaches an agent and no real usage is spent.
+// No agent login is needed: both cancels land while the agent, a stand-in, is still starting.
 test('busy chat queues sends and a cancelled start leaves no trace', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingAgent(session)
   // The project is trusted, so no agent trust prompt may appear; one would be declined here.
   await session.declineConsentDialogs()
   const { root } = session.fixture
