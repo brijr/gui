@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cu130
+
+# CUDA build for Windows x64 (RTX 20-series and newer; falls back to CPU if no GPU is found).
+torch==2.11.0+cu130
+torchaudio==2.11.0+cu130
+# Cohere ASR v2 (Cohere Transcribe 2) and its word-timestamp alignment heads.
+transformers[audio]>=5.27.0
+soundfile

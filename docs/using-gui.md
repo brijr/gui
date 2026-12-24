@@ -219,7 +219,7 @@ Click the camera button (or press ⇧⌘S) to copy or save a full-resolution scr
 Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
 
 - **Record** captures up to 60 seconds at up to 30 fps.
-- **Record with Voice** (macOS 26+) lets you talk and point for up to 3 minutes at up to 10 fps. Speech is transcribed on your Mac and paired with your pointer position.
+- **Record with Voice** (macOS 26+, or Windows with the Cohere Transcribe 2 helper in `native/transcribe-win`) lets you talk and point for up to 3 minutes at up to 10 fps. Speech is transcribed on your computer and paired with your pointer position.
 
 Stopping attaches a playable clip to your next message. Your agent gets timestamped frames, a timeline of page events (clicks, scrolls, animations, layout shifts, slow frames), and any narration, and can inspect exact frames on demand. Agents can also trigger and film an animation themselves, including slowed down or with reduced motion, to verify motion work.
 

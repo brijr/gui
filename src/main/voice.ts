@@ -21,7 +21,7 @@ import {
   TRANSCRIBER_MISSING,
   transcriberExitMessage,
   transcriberPath,
-  transcriptionUnavailable,
+  voiceTranscriptionUnavailable,
 } from './transcribe'
 
 /**
@@ -89,7 +89,8 @@ const availability = new Set<() => void>()
 /** Why Voice mode can't be used, in words for its button, or null when it can. */
 export function voiceUnavailable(): string | null {
   if (underTest()) return testHelper() && testAudio() ? refused : OFF_IN_TESTS
-  const system = transcriptionUnavailable()
+  // Voice mode streams through the Apple helper's --listen mode, so it stays macOS-only.
+  const system = voiceTranscriptionUnavailable()
   if (system) return system
   if (refused) return refused
   helperFound ??= existsSync(transcriberPath())

@@ -14,6 +14,7 @@
     "dev": "bun scripts/build-native.ts && electron-vite dev -w",
     "build": "bun scripts/build-native.ts && electron-vite build",
     "build:native": "bun scripts/build-native.ts",
+    "transcribe:setup": "powershell -NoProfile -ExecutionPolicy Bypass -File native/transcribe-win/setup.ps1",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tests/tsconfig.json && tsc --noEmit -p e2e/tsconfig.json",
     "lint": "biome check .",

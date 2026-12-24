@@ -22,7 +22,20 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the codi
 - **Windows** (10/11, x64): download [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe) (installs per-user with no admin prompt)
 - **Linux** (x64 and arm64): run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry, or grab the `.deb` from [usegui.com/download/linux](https://usegui.com/download/linux)
 
-Official builds update themselves automatically. iPhone and Expo previews need Apple silicon (macOS 14+); voice features need macOS 26+.
+Official builds update themselves automatically. iPhone and Expo previews need Apple silicon (macOS 14+); Voice mode needs macOS 26+. Narrated recordings are transcribed on-device on macOS 26+ (Apple SpeechAnalyzer) and, in this Windows fork, on Windows with Cohere Transcribe 2 — see [Windows narration](#windows-narration-cohere-transcribe-2).
+
+### Windows narration (Cohere Transcribe 2)
+
+This fork gives Windows the same "Record with Voice" narration the Mac has: your spoken words are transcribed locally with word-level timestamps, then paired with where the pointer was while you said them ("this", "here") and with frames picked at those moments. It uses [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (`CohereLabs/cohere-transcribe-2.0`, Apache 2.0) on the GPU when CUDA is available, otherwise on the CPU.
+
+One-time setup (needs Python 3.11+ on PATH; an NVIDIA GPU is optional):
+
+```powershell
+bun run transcribe:setup
+# or: powershell -NoProfile -ExecutionPolicy Bypass -File native\transcribe-win\setup.ps1
+```
+
+This makes a Python venv at `%APPDATA%\Gui\transcribe\venv` with PyTorch (CUDA 13.0 wheels), torchaudio and Transformers. The ~4 GB model downloads into the Hugging Face cache the first time you choose **Record with Voice**. See [native/transcribe-win/README.md](native/transcribe-win/README.md) for details. Voice mode (the live microphone beside Design mode) stays macOS-only.
 
 ## What it does
 
@@ -32,7 +45,7 @@ Official builds update themselves automatically. iPhone and Expo previews need A
 - Run the coding agent already on your computer with your own login and plan. Gui does not include a model.
 - Undo any message, or roll back to an earlier one. Gui keeps local copies before and after each change without touching `.git`.
 - Preview at Desktop, Laptop, Tablet, Mobile, custom sizes, or a built-in iPhone simulator on macOS (for web apps in Safari and Expo SDK 54+ apps in Expo Go), with snapping rulers and guides (⇧R).
-- Let your agent screenshot, inspect, click, type, and watch animations frame by frame in the same preview you see. You can also record the preview (or narrate while pointing on macOS 26+) and attach the clip to chat.
+- Let your agent screenshot, inspect, click, type, and watch animations frame by frame in the same preview you see. You can also record the preview (or narrate while pointing on macOS 26+, or on Windows with the Cohere Transcribe 2 helper) and attach the clip to chat.
 - Start on a freeform canvas without a project folder to compare page designs side by side, or store a canvas folder inside a git repository.
 - Turn on Gui's MCP server in **Settings → Connect → Other agents** (locally or over Tailscale) so Claude Code, Codex, Cursor, or T3 Code in your terminal or editor can inspect your preview and read your design-mode selections.
 

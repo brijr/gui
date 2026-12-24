@@ -7,7 +7,7 @@ import { execFileSync } from '../src/main/process'
 
 const root = resolve(import.meta.dirname, '..')
 mock.module('electron', () => ({
-  app: { isPackaged: false, getAppPath: () => root },
+  app: { isPackaged: false, getAppPath: () => root, getPath: () => join(root, '.test-user-data') },
   protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
   nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
 }))
@@ -17,9 +17,8 @@ system.getSystemVersion ??= () =>
   process.platform === 'darwin'
     ? execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim()
     : '0'
-const { transcribe, transcriberPath, transcriptionUnavailable } = await import(
-  '../src/main/transcribe'
-)
+const { parseTranscriptOutput, transcribe, transcriberPath, transcriptionUnavailable } =
+  await import('../src/main/transcribe')
 
 const dir = await mkdtemp(join(tmpdir(), 'gui-transcribe-'))
 afterAll(() => rm(dir, { recursive: true, force: true }))
@@ -31,9 +30,34 @@ async function helper(name: string, script: string) {
   return file
 }
 
-const available = transcriptionUnavailable() === null
+describe('parseTranscriptOutput', () => {
+  test("reads the helper's segments, in order and trimmed", () => {
+    const stdout =
+      '{"locale":"en-US","segments":[{"start":900,"end":1500,"text":" second ","words":[]},{"start":0,"end":800,"text":"first","words":[{"start":0,"end":400,"text":"first"}]},{"start":1600,"end":1700,"text":"  "}]}'
+    expect(parseTranscriptOutput(stdout, 'cohere')).toEqual({
+      engine: 'cohere',
+      locale: 'en-US',
+      segments: [
+        { start: 0, end: 800, text: 'first', words: [{ start: 0, end: 400, text: 'first' }] },
+        { start: 900, end: 1500, text: 'second', words: [] },
+      ],
+    })
+  })
 
-describe.skipIf(!available)('transcribe', () => {
+  test('rejects output that is not a transcript', () => {
+    expect(() => parseTranscriptOutput('{"segments":"no"}', 'apple')).toThrow(
+      'Couldn’t read the transcript.',
+    )
+    expect(() => parseTranscriptOutput('not json', 'apple')).toThrow(
+      'Couldn’t read the transcript.',
+    )
+  })
+})
+
+// The Apple helper is a shell script only macOS runs (the fake helpers are /bin/sh scripts).
+const apple = process.platform === 'darwin' && transcriptionUnavailable() === null
+
+describe.skipIf(!apple)('transcribe with the Apple helper', () => {
   test("reads the helper's segments, in order and trimmed", async () => {
     const fake = await helper(
       'ok',
@@ -92,5 +116,28 @@ describe.skipIf(!available)('transcribe', () => {
       for (const word of words) expect(word.end).toBeGreaterThanOrEqual(word.start)
     },
     30_000,
+  )
+})
+
+// Windows: Cohere Transcribe 2 through native/transcribe-win, once setup.ps1 has run and
+// GUI_TEST_WINDOWS_TRANSCRIBE=1 opts in (it downloads/loads the 4 GB model on first use).
+const windows = process.platform === 'win32' && transcriptionUnavailable() === null
+
+describe.skipIf(!windows)('transcribe with the Windows helper', () => {
+  test.skipIf(process.env.GUI_TEST_WINDOWS_TRANSCRIBE !== '1')(
+    'transcribes speech with word times',
+    async () => {
+      const wav = join(dir, 'speech.wav')
+      const script = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('${wav.replace(/'/g, "''")}'); $s.Speak('Make this button bigger.'); $s.Dispose()`
+      execFileSync('powershell', ['-NoProfile', '-Command', script])
+      const result = await transcribe(wav, new AbortController().signal)
+      expect(result.engine).toBe('cohere')
+      const said = result.segments.map((segment) => segment.text).join(' ')
+      expect(said.toLowerCase()).toContain('button')
+      const words = result.segments.flatMap((segment) => segment.words)
+      expect(words.length).toBeGreaterThan(2)
+      for (const word of words) expect(word.end).toBeGreaterThanOrEqual(word.start)
+    },
+    300_000,
   )
 })

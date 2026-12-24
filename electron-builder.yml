@@ -207,6 +207,15 @@ win:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     - "!**/node_modules/@expo/serve-sim/**"
+  # Narration transcription on Windows: gui_transcribe.py runs Cohere Transcribe 2 locally
+  # with the Python venv native/transcribe-win/setup.ps1 creates in Gui's app data folder
+  # (src/main/transcribe.ts). The venv and model weights are not packaged.
+  extraResources:
+    - from: native/transcribe-win
+      to: bin/gui-transcribe
+      filter:
+        - gui_transcribe.py
+        - requirements.txt
 
 nsis:
   oneClick: true

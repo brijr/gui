@@ -41,7 +41,7 @@ export async function recordingBlocks(
   if (spoken?.status === 'done' && transcript) {
     blocks.push({
       type: 'text',
-      text: `The user talked through this recording out loud while pointing with the mouse; it was transcribed on their Mac. Treat what they said as part of their request. Words like "this" and "here" mean what the pointer was on as they said them. Speech recognition can mishear names and technical terms: when the words and the frames disagree, trust the frames.${tools ? ' Use recording_narration to read it for a time range.' : ''}\n\nWhat the user said: "${spoken.text ?? ''}"`,
+      text: `The user talked through this recording out loud while pointing with the mouse; it was transcribed on their computer. Treat what they said as part of their request. Words like "this" and "here" mean what the pointer was on as they said them. Speech recognition can mishear names and technical terms: when the words and the frames disagree, trust the frames.${tools ? ' Use recording_narration to read it for a time range.' : ''}\n\nWhat the user said: "${spoken.text ?? ''}"`,
     })
   } else if (spoken?.status === 'failed') {
     blocks.push({
