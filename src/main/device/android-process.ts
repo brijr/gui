@@ -218,8 +218,8 @@ function startOnPty(
  * Boots `avdId` headless (`-no-window`) on `port`, so that it ends when Gui does, crashed or not,
  * instead of leaving QEMU orphaned. Defaults to `-gpu host` and `-cores 2` to use host GPU
  * acceleration and avoid saturating CPU cores with software SwiftShader rendering. The phone is
- * the user's own: `-read-only` keeps nothing of what's done to it, and lets others run from it at
- * the same time.
+ * the user's own: `-read-only` keeps nothing of what's done to it, and lets Gui's other windows
+ * run it too. Android Studio's emulator can't meanwhile, nor Gui while that one runs.
  */
 export function keepEmulator(
   binaries: AndroidBinaries,
