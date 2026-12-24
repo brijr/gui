@@ -20,9 +20,11 @@ import {
   androidUntypeable,
   type ConsoleConnection,
   connectEmulatorConsole,
+  inputArgsForText,
   keyCommandsForText,
   linuxKeyFor,
   mapTouchPoint,
+  parseHasKeyboard,
   parseTouchBounds,
 } from '../src/main/device/android-input'
 import {
@@ -56,6 +58,17 @@ const SPS = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x32, 0x8d, 0x68])
 const PPS = new Uint8Array([0, 0, 0, 1, 0x68, 0xce, 0x01, 0xa8, 0x35])
 const IDR = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21])
 const DELTA = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 0x22, 0x11])
+/** The start of `getevent -pl` on a phone made with and without a keyboard */
+const OWN_KEYS = `add device 1: /dev/input/event1
+  name:     "AT Translated Set 2 keyboard"
+  events:
+    KEY (0001): KEY_ESC               KEY_Q                 KEY_W
+`
+const KEYBOARD = `add device 14: /dev/input/event13
+  name:     "qwerty2"
+  events:
+    KEY (0001): KEY_ESC               KEY_Q                 KEY_W
+`
 const node = await findExecutable('node', process.env.PATH)
 
 /** Streams that stop within a picture */
@@ -429,6 +442,19 @@ describe('Android input translation and metadata parsing', () => {
     ])
   })
 
+  test('knows a phone without a keyboard, and what to have Android type on it', () => {
+    expect(parseHasKeyboard(OWN_KEYS + KEYBOARD)).toBe(true)
+    expect(parseHasKeyboard(OWN_KEYS)).toBe(false)
+    expect(inputArgsForText('Say "hi", é\n100%sure\b')).toEqual([
+      ['text', 'Say "hi", '],
+      ['keyevent', 'KEYCODE_ENTER'],
+      ['text', '100%'],
+      ['text', 'sure'],
+      ['keyevent', 'KEYCODE_DEL'],
+    ])
+    expect(inputArgsForText('é')).toEqual([])
+  })
+
   test('parses wm size, density, adb devices, device name, URLs, and ports', async () => {
     expect(parseWmSize('Physical size: 1080x2400\n')).toEqual({ width: 1080, height: 2400 })
     expect(parseWmSize('Physical size: 1080x2400\nOverride size: 720x1600\n')).toEqual({
@@ -478,6 +504,9 @@ describe('Android DeviceDriver lifecycle', () => {
       healthWindowMs?: number
       systemServerPid?: () => string
       sdk?: string
+      keyboard?: boolean
+      /** How often an app that was stopped is still seen */
+      closing?: number
       refreshDebounceMs?: number
       /** What a stream begins with, by how many came before it, from 1; else a picture and a delta */
       streams?: (n: number) => Uint8Array | undefined
@@ -487,6 +516,7 @@ describe('Android DeviceDriver lifecycle', () => {
     const consoleCommands: string[] = []
     const streamTimeLimits: string[] = []
     let installedVersion = options.installedVersion ?? null
+    let closing = options.closing ?? 0
     let released = false
     let portReleased = false
     let consoleAlive = true
@@ -531,7 +561,10 @@ describe('Android DeviceDriver lifecycle', () => {
         if (joined.includes('ro.build.version.release')) return '15\n'
         if (joined.includes('ro.build.version.sdk')) return `${options.sdk ?? '35'}\n`
         if (joined.includes('getevent -pl')) {
-          return 'add device 3: /dev/input/event2\n  ABS_MT_POSITION_X : min 0, max 32767\n  ABS_MT_POSITION_Y : min 0, max 32767\n'
+          return `${OWN_KEYS}add device 3: /dev/input/event2\n  ABS_MT_POSITION_X : min 0, max 32767\n  ABS_MT_POSITION_Y : min 0, max 32767\n${options.keyboard === false ? '' : KEYBOARD}`
+        }
+        if (joined.includes('am stack list')) {
+          return closing-- > 0 ? 'taskId=9: host.exp.exponent/.experience.ExperienceActivity\n' : ''
         }
         if (joined.includes('dumpsys package')) {
           return installedVersion ? `  versionName=${installedVersion}\n` : ''
@@ -857,6 +890,40 @@ describe('Android DeviceDriver lifecycle', () => {
     expect(sent.length).toBeGreaterThan(0)
     expect(sent[0]).toMatchObject({ kind: 'h264', key: true })
     await resources.dispose()
+  })
+
+  test('has Android type on a phone without a keyboard, in order', async () => {
+    const h = makeHarness({ keyboard: false })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    h.driver.input({ kind: 'text', text: "it’s it's\n" })
+    h.driver.input({ kind: 'text', text: 'x' })
+    h.driver.input({ kind: 'key', key: 'home' })
+    await h.driver.settled()
+    expect(h.consoleCommands).toEqual([])
+    expect(
+      h.adbCalls.filter((call) => call.includes('input')).map((call) => call.slice(4)),
+    ).toEqual([
+      ['text', "'its it'\\''s'"],
+      ['keyevent', 'KEYCODE_ENTER'],
+      ['text', "'x'"],
+      ['keyevent', 'KEYCODE_HOME'],
+    ])
+    await h.driver.dispose()
+  })
+
+  test('opens Expo Go again only once the one before is gone', async () => {
+    const h = makeHarness({ installedVersion: '58.0.7', closing: 2 })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    const apk = { id: 'host.exp.exponent', version: '58.0.7', path: '/go.apk', refused: '' }
+    await h.driver.launch(apk, expoGoArgs('http://localhost:8081/'))
+    expect(h.adbCalls.filter((call) => call[3] === 'am').map((call) => call[4])).toEqual([
+      'force-stop',
+      'stack',
+      'stack',
+      'stack',
+      'start',
+    ])
+    await h.driver.dispose()
   })
 
   test('installs and launches Expo Go APK with adb reverse, skipping reinstall when version matches', async () => {

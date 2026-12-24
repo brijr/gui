@@ -7,7 +7,9 @@ import {
   androidUntypeable,
   type ConsoleConnection,
   connectEmulatorConsole,
+  inputArgsForText,
   keyCommandsForText,
+  parseHasKeyboard,
   parseTouchBounds,
   type TouchBounds,
 } from './android-input'
@@ -72,6 +74,8 @@ const SCREEN_TIMEOUT_MS = 45_000
 const OPEN_TIMEOUT_MS = 60_000
 const OPEN_RETRY_MS = 1000
 const INSTALL_TIMEOUT_MS = 120_000
+const CLOSE_TIMEOUT_MS = 5000
+const CLOSE_POLL_MS = 100
 const KEY_TIMEOUT_MS = 15_000
 const REFRESH_DEBOUNCE_MS = 350
 const HEALTH_POLL_MS = 3000
@@ -267,6 +271,7 @@ export class Android implements DeviceDriver {
   private screen: { width: number; height: number } = DEFAULT_SCREEN
   private streamSize: { width: number; height: number } = streamSizeFor(DEFAULT_SCREEN)
   private apiLevel = 0
+  private hasKeyboard = false
   private scale = DEFAULT_DENSITY / 160
   private deviceName: string | null = null
   private consolePort: number | null = null
@@ -288,7 +293,7 @@ export class Android implements DeviceDriver {
   private running = false
   private failed = false
   private disposed: Promise<void> | null = null
-  private home: Promise<boolean> = Promise.resolve(true)
+  private inputs: Promise<boolean> = Promise.resolve(true)
   private consoleRecovery: Promise<boolean> = Promise.resolve(true)
   private readonly ended = new AbortController()
   private broke!: (error: DeviceError) => void
@@ -387,11 +392,12 @@ export class Android implements DeviceDriver {
       this.fail('boot_failed', ENDED)
     })
 
-    const { screen, scale, apiLevel, deviceName, touchBounds, systemServerPid } =
+    const { screen, scale, apiLevel, deviceName, touchBounds, hasKeyboard, systemServerPid } =
       await this.unlessBroken(this.readMetadata(binaries.adb, keeper.serial, avd.name))
     this.screen = screen
     this.streamSize = streamSizeFor(screen)
     this.apiLevel = apiLevel
+    this.hasKeyboard = hasKeyboard
     this.scale = scale
     this.deviceName = deviceName
     this.consolePort = port
@@ -484,6 +490,7 @@ export class Android implements DeviceDriver {
           timeout: 15_000,
         })
         .catch(() => undefined)
+      await this.untilClosed(adb, serial, id, signal)
       if (prepared) {
         const out = await this.tools.run(
           adb,
@@ -528,22 +535,7 @@ export class Android implements DeviceDriver {
   input(event: DeviceInput) {
     if (!this.running || this.disposed) return
     if (event.kind === 'key' && event.key === 'home') {
-      const adb = this.binaries?.adb
-      const serial = this.keeper?.serial
-      if (!adb || !serial) return
-      const { signal } = this.ended
-      this.home = this.tools
-        .run(adb, ['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_HOME'], {
-          signal,
-          timeout: KEY_TIMEOUT_MS,
-        })
-        .then(
-          () => true,
-          (error: unknown) => {
-            console.error('[gui] Android didn’t go home', error)
-            return false
-          },
-        )
+      this.sendInput('keyevent', 'KEYCODE_HOME')
       return
     }
     if (event.kind === 'touch') {
@@ -552,21 +544,21 @@ export class Android implements DeviceDriver {
       return
     }
     if (event.kind === 'text') {
-      const commands = keyCommandsForText(event.text)
-      if (commands.length > 0) this.sendConsole(commands)
+      if (this.hasKeyboard) this.sendConsole(keyCommandsForText(event.text))
+      else for (const args of inputArgsForText(event.text)) this.sendInput(...args)
     }
   }
 
   async settled() {
-    const { home, consoleRecovery } = this
-    this.home = Promise.resolve(true)
+    const { inputs, consoleRecovery } = this
+    this.inputs = Promise.resolve(true)
     this.consoleRecovery = Promise.resolve(true)
-    const [homeOk, consoleOk, recoveryOk] = await Promise.all([
-      home,
+    const [inputsOk, consoleOk, recoveryOk] = await Promise.all([
+      inputs,
       this.console ? this.console.settled() : Promise.resolve(true),
       consoleRecovery,
     ])
-    if (!homeOk || !consoleOk || !recoveryOk) {
+    if (!inputsOk || !consoleOk || !recoveryOk) {
       throw new DeviceError('other', 'The Android emulator may not have taken all of that.')
     }
   }
@@ -677,6 +669,7 @@ export class Android implements DeviceDriver {
     apiLevel: number
     deviceName: string
     touchBounds: TouchBounds
+    hasKeyboard: boolean
     systemServerPid: string | null
   }> {
     const { signal } = this.ended
@@ -711,6 +704,7 @@ export class Android implements DeviceDriver {
       apiLevel,
       deviceName: friendlyAndroidName(model, release, sdk, fallbackName),
       touchBounds: parseTouchBounds(eventsOut),
+      hasKeyboard: parseHasKeyboard(eventsOut),
       systemServerPid,
     }
   }
@@ -873,6 +867,21 @@ export class Android implements DeviceDriver {
     }
   }
 
+  /**
+   * Until nothing of the app `id` is left on the phone. What it had open stays a moment after
+   * it's stopped, and Expo Go, started meanwhile, goes back to that, which then closes.
+   */
+  private async untilClosed(adb: string, serial: string, id: string, signal: AbortSignal) {
+    const until = Date.now() + CLOSE_TIMEOUT_MS
+    while (!signal.aborted && Date.now() < until) {
+      const open = await this.tools
+        .run(adb, ['-s', serial, 'shell', 'am', 'stack', 'list'], { signal, timeout: 5000 })
+        .catch(() => '')
+      if (!open.includes(`${id}/`)) return
+      await sleep(CLOSE_POLL_MS)
+    }
+  }
+
   private stopHealthPolling() {
     if (this.healthTimer) {
       clearInterval(this.healthTimer)
@@ -886,7 +895,26 @@ export class Android implements DeviceDriver {
     release?.()
   }
 
+  /** Android's own `input`, for what the console can't do: slower, one after the other. */
+  private sendInput(kind: 'keyevent' | 'text', what: string) {
+    const { binaries, keeper } = this
+    if (!binaries || !keeper) return
+    const { signal } = this.ended
+    const said = kind === 'text' ? adbShellQuote(what) : what
+    const args = ['-s', keeper.serial, 'shell', 'input', kind, said]
+    this.inputs = this.inputs.then(async (before) => {
+      try {
+        await this.tools.run(binaries.adb, args, { signal, timeout: KEY_TIMEOUT_MS })
+        return before
+      } catch (error) {
+        if (!signal.aborted) console.error('[gui] Android didn’t take the input', error)
+        return false
+      }
+    })
+  }
+
   private sendConsole(commands: readonly string[]) {
+    if (commands.length === 0) return
     if (this.console?.alive()) {
       for (const command of commands) void this.console.send(command)
       return

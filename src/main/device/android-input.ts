@@ -245,6 +245,32 @@ export function keyCommandsForText(text: string): string[] {
   return commands
 }
 
+/**
+ * Whether the phone has the keyboard the console's keys go to. A virtual phone can be made
+ * without one ("Enable keyboard input", off for those made with `avdmanager`).
+ */
+export const parseHasKeyboard = (output: string) =>
+  output
+    .split(/add device \d+:/)
+    .some((device) => device.includes('"qwerty2"') && /\bKEY_Q\b/.test(device))
+
+const INPUT_KEYS = new Map([
+  ['\b', 'KEYCODE_DEL'],
+  ['\t', 'KEYCODE_TAB'],
+  ['\n', 'KEYCODE_ENTER'],
+])
+
+/** What to give Android's own `input` to type `text` on a phone without a keyboard. */
+export function inputArgsForText(text: string): ['keyevent' | 'text', string][] {
+  const typeable = [...text].filter(linuxKeyFor).join('')
+  // Apart after each %, as `input` reads %s as a space.
+  const parts = typeable.match(/[\b\t\n]|[^\b\t\n%]*%|[^\b\t\n%]+/g) ?? []
+  return parts.map((part) => {
+    const key = INPUT_KEYS.get(part)
+    return key ? ['keyevent', key] : ['text', part]
+  })
+}
+
 /** Persistent connection to the Android emulator's authenticated local console. */
 export interface ConsoleConnection {
   send(command: string): Promise<boolean>
