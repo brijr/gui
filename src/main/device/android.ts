@@ -76,7 +76,6 @@ const HEALTH_POLL_MS = 3000
 /** Soft-reboots of `system_server` only happen shortly after boot; stop polling afterwards. */
 const HEALTH_WINDOW_MS = 90_000
 const STALL_CHECK_MS = 1500
-const KEY_REPLAY_WINDOW_MS = 500
 const MAX_EMPTY_STREAM_EXITS = 4
 const STREAM_BITRATE = '2000000'
 const STREAM_TIME_LIMIT = '180'
@@ -253,10 +252,8 @@ export class Android implements DeviceDriver {
   private releasePort: (() => void) | null = null
   private reconnectingConsole: Promise<ConsoleConnection | null> | null = null
   private readonly reversedPorts = new Set<number>()
-  private lastKeyFrame: DeviceFrame | null = null
   private lastKeyFrameAt = 0
   private lastFrameAt = 0
-  private deltasSinceKey = false
   private lastRefreshAt = 0
   private refreshRestart = false
   private pendingRefreshTimer: NodeJS.Timeout | null = null
@@ -382,7 +379,11 @@ export class Android implements DeviceDriver {
     this.fingers = new AndroidFingers(screen, touchBounds)
     this.console = await this.unlessBroken(this.tools.connectConsole(port, signal))
 
-    this.parser = new H264StreamParser(this.streamSize, (frame) => this.handleFrame(frame))
+    this.parser = new H264StreamParser(
+      this.streamSize,
+      (frame) => this.handleFrame(frame),
+      () => this.refresh(),
+    )
     this.launchStream()
     await this.unlessBroken(this.drawn, this.tools.screenTimeoutMs, 'stream_failed')
     if (this.tools.healthPollMs > 0 && this.tools.healthWindowMs > 0) {
@@ -570,38 +571,22 @@ export class Android implements DeviceDriver {
     }
   }
 
+  /**
+   * Only a new stream starts with a key frame. Right after one, the next may already be coming:
+   * the picture that couldn't be drawn was cut short, and its whole self follows it.
+   */
   refresh() {
-    if (this.disposed || this.failed || !this.running) return
-    const now = Date.now()
-    if (
-      !this.deltasSinceKey &&
-      this.lastKeyFrame &&
-      now - this.lastKeyFrameAt <= KEY_REPLAY_WINDOW_MS
-    ) {
-      // Deliver on a microtask so `DeviceSession.watch()` finishes assigning `this.pipe`
-      // before the replayed key frame arrives (`FramePipe`'s constructor calls `refresh()`
-      // synchronously).
-      const replay = this.lastKeyFrame
-      queueMicrotask(() => {
-        if (!this.disposed && !this.failed && this.running) this.on?.frame(replay)
-      })
-      return
-    }
-    if (this.refreshRestart) return
-    const waitMs = this.tools.refreshDebounceMs - (now - this.lastRefreshAt)
+    if (this.disposed || this.failed || !this.running || this.refreshRestart) return
+    const since = Date.now() - Math.max(this.lastRefreshAt, this.lastKeyFrameAt)
+    const waitMs = this.tools.refreshDebounceMs - since
     if (waitMs > 0) {
-      if (!this.pendingRefreshTimer) {
-        this.pendingRefreshTimer = setTimeout(() => {
-          this.pendingRefreshTimer = null
-          this.refresh()
-        }, waitMs)
-      }
+      this.pendingRefreshTimer ??= setTimeout(() => {
+        this.pendingRefreshTimer = null
+        this.refresh()
+      }, waitMs)
       return
     }
-    this.clearPendingRefresh()
-    this.lastRefreshAt = now
-    this.refreshRestart = true
-    this.stream?.kill()
+    this.forceRestartStream()
   }
 
   identity() {
@@ -734,8 +719,6 @@ export class Android implements DeviceDriver {
       this.stream = null
       const intentional = this.refreshRestart
       this.refreshRestart = false
-      // Never flush a pipe we just SIGKILL'd mid-write: a truncated NAL trips VideoDecoder.
-      if (!intentional) this.parser?.flush()
       this.parser?.reset()
       if (this.disposed || this.failed || !this.keeper?.alive()) return
       if (!intentional && !receivedFrames) {
@@ -752,14 +735,9 @@ export class Android implements DeviceDriver {
   private handleFrame(frame: DeviceFrame) {
     if (this.failed || this.disposed) return
     this.lastFrameAt = Date.now()
-    if (frame.kind === 'h264') {
-      if (frame.key) {
-        this.lastKeyFrame = frame
-        this.lastKeyFrameAt = this.lastFrameAt
-        this.deltasSinceKey = false
-      } else {
-        this.deltasSinceKey = true
-      }
+    if (frame.kind === 'h264' && frame.key) {
+      this.lastKeyFrameAt = this.lastFrameAt
+      this.clearPendingRefresh()
     }
     if (!this.running && this.avd) {
       this.running = true

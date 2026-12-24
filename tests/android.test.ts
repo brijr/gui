@@ -2,6 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { transformWithEsbuild } from 'vite'
 import {
   Android,
   type AndroidDriverTools,
@@ -43,7 +44,8 @@ import { DeviceError } from '../src/main/device/driver'
 import { expoGoArgs } from '../src/main/device/expo'
 import type { FramePort } from '../src/main/device/frames'
 import { showDevice } from '../src/main/device/session'
-import { RunError } from '../src/main/device/simulators'
+import { RunError, run } from '../src/main/device/simulators'
+import { findExecutable } from '../src/main/executables'
 import { ProjectResources } from '../src/main/project-resources'
 import { devicePoint } from '../src/shared/coords'
 import type { DeviceFrame, DeviceState } from '../src/shared/device'
@@ -52,6 +54,11 @@ const SPS = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x32, 0x8d, 0x68])
 const PPS = new Uint8Array([0, 0, 0, 1, 0x68, 0xce, 0x01, 0xa8, 0x35])
 const IDR = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21])
 const DELTA = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 0x22, 0x11])
+const node = await findExecutable('node', process.env.PATH)
+
+/** Streams that stop within a picture */
+const SPLIT_KEY = concat(SPS, PPS, IDR.subarray(0, 6))
+const SPLIT_DELTA = concat(SPS, PPS, IDR, DELTA.subarray(0, 6))
 const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
 
 function concat(...parts: Uint8Array[]): Uint8Array {
@@ -212,17 +219,32 @@ describe('android SDK and AVD discovery', () => {
 })
 
 describe('Android Annex B H.264 stream parser', () => {
-  test('extracts codec from SPS and emits SPS+PPS-prefixed key frames followed by deltas', () => {
+  const FLUSH_MS = 10
+  const idle = (ms = FLUSH_MS * 3) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  /** A parser, what it sent, and how often it said a delta went out cut short. */
+  function parse(flushMs = FLUSH_MS) {
+    const frames: DeviceFrame[] = []
+    const told = { cut: 0 }
+    const parser = new H264StreamParser(
+      { width: 1080, height: 2400 },
+      (frame) => frames.push(frame),
+      () => told.cut++,
+      flushMs,
+    )
+    return { parser, frames, told, sent: () => frames.map((frame) => frame.data) }
+  }
+
+  test('extracts codec from SPS and emits SPS+PPS-prefixed key frames followed by deltas', async () => {
     expect(codecFromSps(SPS.subarray(4))).toBe('avc1.42c032')
     expect(findStartCode(new Uint8Array([0, 0, 1, 0x65]))).toEqual({ index: 0, length: 3 })
     expect(findStartCode(SPS)).toEqual({ index: 0, length: 4 })
 
-    const frames: DeviceFrame[] = []
-    const parser = new H264StreamParser({ width: 1080, height: 2400 }, (f) => frames.push(f), 0)
+    const { parser, frames } = parse()
 
     // Delta before any key frame is ignored.
     parser.push(DELTA)
-    parser.flush()
+    await idle()
     expect(frames).toHaveLength(0)
 
     // Feed SPS + PPS + IDR + DELTA split across arbitrary chunk boundaries.
@@ -230,7 +252,7 @@ describe('Android Annex B H.264 stream parser', () => {
     parser.push(stream.subarray(0, 11))
     parser.push(stream.subarray(11, 21))
     parser.push(stream.subarray(21))
-    parser.flush()
+    await idle()
 
     expect(frames).toHaveLength(2)
     expect(frames[0]).toMatchObject({
@@ -245,15 +267,89 @@ describe('Android Annex B H.264 stream parser', () => {
     parser.dispose()
   })
 
-  test('flushes trailing frame after idle timer so still screens never lag behind', async () => {
-    const frames: DeviceFrame[] = []
-    const parser = new H264StreamParser({ width: 1080, height: 2400 }, (f) => frames.push(f), 10)
+  test('a still screen’s last picture is sent, once', async () => {
+    const { parser, sent, told } = parse()
     parser.push(concat(SPS, PPS, IDR))
-    expect(frames).toHaveLength(0)
-    await new Promise((resolve) => setTimeout(resolve, 35))
-    expect(frames).toHaveLength(1)
-    expect(frames[0]).toMatchObject({ kind: 'h264', key: true })
+    expect(sent()).toEqual([])
+    await idle()
+    expect(sent()).toEqual([concat(SPS, PPS, IDR)])
+    // It was whole: what comes after is all there is to send.
+    parser.push(DELTA)
+    await idle()
+    expect(sent()).toEqual([concat(SPS, PPS, IDR), DELTA])
+    // The same with the next start code in two pieces.
+    parser.push(DELTA.subarray(0, 2))
+    await idle()
+    parser.push(DELTA.subarray(2))
+    await idle()
+    expect(sent()).toEqual([concat(SPS, PPS, IDR), DELTA, DELTA])
+    expect(told.cut).toBe(0)
     parser.dispose()
+  })
+
+  test('a key frame that comes in pieces is sent again once it’s whole', async () => {
+    const { parser, frames, sent, told } = parse()
+    parser.push(concat(SPS, PPS, IDR.subarray(0, 6)))
+    await idle()
+    parser.push(IDR.subarray(6))
+    await idle()
+    expect(sent()).toEqual([concat(SPS, PPS, IDR.subarray(0, 6)), concat(SPS, PPS, IDR)])
+    expect(frames[1]).toMatchObject({ key: true, config: { codec: 'avc1.42c032' } })
+    parser.push(concat(DELTA, DELTA))
+    await idle()
+    expect(sent().slice(2)).toEqual([DELTA, DELTA])
+    expect(told.cut).toBe(0)
+    parser.dispose()
+  })
+
+  test('after a delta that went out in pieces, nothing comes before the next key frame', async () => {
+    const { parser, sent, told } = parse()
+    parser.push(concat(SPS, PPS, IDR, DELTA.subarray(0, 6)))
+    await idle()
+    expect(sent()).toEqual([concat(SPS, PPS, IDR), DELTA.subarray(0, 6)])
+    parser.push(concat(DELTA.subarray(6), DELTA))
+    await idle()
+    expect(told.cut).toBe(1)
+    expect(sent()).toHaveLength(2)
+    parser.push(concat(IDR, DELTA))
+    await idle()
+    expect(sent().slice(2)).toEqual([concat(SPS, PPS, IDR), DELTA])
+    parser.dispose()
+  })
+
+  test('a stream that pauses within a picture is waited for longer the next time', async () => {
+    const { parser, sent } = parse(50)
+    parser.push(concat(SPS, PPS, IDR.subarray(0, 6)))
+    await idle(80)
+    parser.push(concat(IDR.subarray(6), DELTA.subarray(0, 6)))
+    await idle(60)
+    parser.push(concat(DELTA.subarray(6), DELTA))
+    expect(sent()).toEqual([concat(SPS, PPS, IDR.subarray(0, 6)), concat(SPS, PPS, IDR), DELTA])
+    parser.dispose()
+  })
+
+  // In Node, which Gui is: Bun reads what has come in before its timers go off.
+  test.skipIf(!node)('a picture whose rest came in while Gui was busy isn’t cut', async () => {
+    const file = join(import.meta.dirname, '../src/main/device/android-h264.ts')
+    const { code } = await transformWithEsbuild(await readFile(file, 'utf8'), file)
+    const pieces = [concat(SPS, PPS, IDR.subarray(0, 6)), IDR.subarray(6)].map((p) => [...p])
+    const script = `${code}
+      import { spawn } from 'node:child_process'
+      const sent = []
+      const parser = new H264StreamParser({ width: 2, height: 2 }, (f) => sent.push(f.data.length))
+      const adb = spawn(process.execPath, ['-e', \`
+        const [first, rest] = ${JSON.stringify(pieces)}
+        process.stdout.write(Buffer.from(first))
+        setTimeout(() => process.stdout.write(Buffer.from(rest)), 10)
+      \`])
+      adb.stdout.on('data', (chunk) => parser.push(chunk))
+      adb.stdout.once('data', () => {
+        const until = Date.now() + 200
+        while (Date.now() < until);
+      })
+      adb.once('close', () => setTimeout(() => console.log(JSON.stringify(sent)), 100))`
+    const out = await run(node ?? 'node', ['--input-type=module', '-e', script])
+    expect(JSON.parse(out)).toEqual([concat(SPS, PPS, IDR).length])
   })
 })
 
@@ -357,6 +453,9 @@ describe('Android DeviceDriver lifecycle', () => {
       healthWindowMs?: number
       systemServerPid?: () => string
       sdk?: string
+      refreshDebounceMs?: number
+      /** What a stream begins with, by how many came before it, from 1; else a picture and a delta */
+      streams?: (n: number) => Uint8Array | undefined
     } = {},
   ) {
     const adbCalls: string[][] = []
@@ -462,9 +561,9 @@ describe('Android DeviceDriver lifecycle', () => {
           },
         }
         streams.push(controller)
-        // Emit an initial key frame right after stream starts.
+        const first = options.streams?.(streamCount) ?? concat(SPS, PPS, IDR, DELTA)
         queueMicrotask(() => {
-          controller.push(concat(SPS, PPS, IDR, DELTA))
+          controller.push(first)
         })
         return {
           onData: (fn) => dataListeners.push(fn),
@@ -479,7 +578,7 @@ describe('Android DeviceDriver lifecycle', () => {
       bootPollMs: 5,
       bootTimeoutMs: 5000,
       screenTimeoutMs: 5000,
-      refreshDebounceMs: 10,
+      refreshDebounceMs: options.refreshDebounceMs ?? 10,
       healthPollMs: options.healthPollMs ?? 0,
       healthWindowMs: options.healthWindowMs ?? 5000,
     }
@@ -570,15 +669,8 @@ describe('Android DeviceDriver lifecycle', () => {
     // Screenshot returns validated PNG bytes.
     expect(await h.driver.screenshot()).toEqual(VALID_PNG)
 
-    // Refresh right after key frame (before any delta) replays asynchronously so FramePipe receives it.
-    const countBefore = frames.length
+    // Asked for a key frame, it starts the stream again, once however often it's asked.
     h.driver.refresh()
-    await Promise.resolve()
-    expect(h.streamCount).toBe(1)
-    expect(frames.length).toBe(countBefore + 1)
-
-    // Once a delta frame has arrived since the last key frame, refresh() restarts screenrecord.
-    h.streams[0]?.push(concat(DELTA, DELTA))
     h.driver.refresh()
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(h.streamCount).toBe(2)
@@ -591,6 +683,38 @@ describe('Android DeviceDriver lifecycle', () => {
     await h.driver.dispose()
     expect(h.released).toBe(true)
     expect(h.portReleased).toBe(true)
+  })
+
+  test('a key frame that couldn’t be drawn is asked for again unless its rest is on the way', async () => {
+    const h = makeHarness({ refreshDebounceMs: 100, streams: () => SPLIT_KEY })
+    const frames: DeviceFrame[] = []
+    await h.driver.start({ state: () => {}, frame: (frame) => frames.push(frame) })
+    expect(frames).toHaveLength(1)
+
+    // The renderer couldn't decode the piece; its rest comes a moment later.
+    h.driver.refresh()
+    h.streams[0]?.push(concat(IDR.subarray(6), DELTA))
+    expect(frames[1]?.data).toEqual(concat(SPS, PPS, IDR))
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(h.streamCount).toBe(1)
+
+    // Nothing else came: a new stream.
+    h.driver.refresh()
+    expect(h.streamCount).toBe(2)
+    await h.driver.dispose()
+  })
+
+  test('a delta that went out in pieces starts the stream again', async () => {
+    const h = makeHarness({ streams: (n) => (n === 1 ? SPLIT_DELTA : undefined) })
+    const frames: DeviceFrame[] = []
+    await h.driver.start({ state: () => {}, frame: (frame) => frames.push(frame) })
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(frames.map((frame) => frame.kind === 'h264' && frame.key)).toEqual([true, false])
+    h.streams[0]?.push(DELTA.subarray(6))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.streamCount).toBe(2)
+    expect(frames[2]).toMatchObject({ kind: 'h264', key: true })
+    await h.driver.dispose()
   })
 
   test('uses 180s screenrecord time limit on API 33 and reconnects console after drop', async () => {

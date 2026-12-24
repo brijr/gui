@@ -6,11 +6,15 @@ const START_CODE = new Uint8Array([0, 0, 0, 1])
 /** Cap on buffered bytes between start codes so a broken stream can't grow without bound. */
 const MAX_BUFFER_BYTES = 4 * 1024 * 1024
 /**
- * How long to wait before emitting the final trailing NAL when the screen goes still.
- * During motion, the next start code flushes immediately with zero delay. 40 ms avoids
- * splitting large (~130 KB) frames across pipe chunks while staying imperceptible at rest.
+ * A picture's end is only known once the next one starts, and on a still screen none does: after
+ * this long without more, what's there goes out as it is. A stream that turns out to pause within
+ * a picture is given twice as long each time, up to MAX_FLUSH_MS.
  */
 const DEFAULT_FLUSH_MS = 40
+const MAX_FLUSH_MS = 640
+
+const DELTA_SLICE = 1
+const KEY_SLICE = 5
 
 const hex = (byte: number) => byte.toString(16).padStart(2, '0')
 
@@ -63,12 +67,20 @@ export class H264StreamParser {
   private codec: string | null = null
   private hasKey = false
   private flushTimer: NodeJS.Timeout | null = null
+  private flushing: NodeJS.Immediate | null = null
+  /** How much of the buffer went out before its end was known. */
+  private early = 0
   private closed = false
 
+  /**
+   * `onCut` hears that a delta went out cut short, which breaks what follows it: nothing more
+   * comes before the next key frame. A key frame that was cut short comes again, whole.
+   */
   constructor(
     private readonly screen: { width: number; height: number },
     private readonly onFrame: (frame: DeviceFrame) => void,
-    private readonly flushMs = DEFAULT_FLUSH_MS,
+    private readonly onCut: () => void = () => {},
+    private flushMs = DEFAULT_FLUSH_MS,
   ) {}
 
   /** Feeds a raw stdout chunk from `screenrecord`. */
@@ -78,39 +90,42 @@ export class H264StreamParser {
     this.buffer = this.buffer.length === 0 ? new Uint8Array(chunk) : concat(this.buffer, chunk)
     if (this.buffer.length > MAX_BUFFER_BYTES) {
       // Drop oversized unframed garbage and wait for the next key frame.
-      this.buffer = new Uint8Array(0)
-      this.hasKey = false
+      this.reset()
       return
     }
+    if (this.early > 0 && !this.checkEarly()) return
     this.drainComplete()
     this.scheduleTailFlush()
   }
 
-  /** Flushes any complete trailing NAL sitting in the buffer (at EOF or after idle timeout). */
-  flush() {
-    this.clearFlushTimer()
-    if (this.closed || this.buffer.length === 0) return
-    const first = findStartCode(this.buffer, 0)
-    if (!first) {
-      this.buffer = new Uint8Array(0)
-      return
-    }
-    const body = this.buffer.subarray(first.index + first.length)
-    this.buffer = new Uint8Array(0)
-    if (body.length > 0) this.handleNal(body)
-  }
-
-  /** Resets buffering between stream restarts while keeping the parser usable if desired. */
+  /** Resets buffering between stream restarts. */
   reset() {
     this.clearFlushTimer()
     this.buffer = new Uint8Array(0)
+    this.early = 0
     this.hasKey = false
   }
 
   dispose() {
     this.closed = true
-    this.clearFlushTimer()
-    this.buffer = new Uint8Array(0)
+    this.reset()
+  }
+
+  /** Whether what went out early was whole, now more came. False while that can't be told yet. */
+  private checkEarly() {
+    const rest = this.buffer.subarray(this.early)
+    if (rest.length < 4 && rest.every((byte) => byte === 0)) return false
+    if (findStartCode(rest)?.index === 0) {
+      this.buffer = this.buffer.slice(this.early)
+    } else {
+      this.flushMs = Math.min(this.flushMs * 2, MAX_FLUSH_MS)
+      if (this.tailType() === DELTA_SLICE) {
+        this.hasKey = false
+        this.onCut()
+      }
+    }
+    this.early = 0
+    return true
   }
 
   private drainComplete() {
@@ -135,15 +150,27 @@ export class H264StreamParser {
   }
 
   private scheduleTailFlush() {
-    if (this.closed || this.flushMs <= 0 || this.buffer.length === 0) return
-    const first = findStartCode(this.buffer, 0)
-    if (!first || first.index + first.length >= this.buffer.length) return
-    const nalType = this.buffer[first.index + first.length] & 0x1f
-    if (nalType !== 1 && nalType !== 5) return
+    const type = this.tailType()
+    if (type !== DELTA_SLICE && type !== KEY_SLICE) return
     this.flushTimer = setTimeout(() => {
-      this.flushTimer = null
-      this.flush()
+      // Timers run before what has come in is read: after a busy moment, the rest may be there.
+      this.flushing = setImmediate(() => this.flush())
     }, this.flushMs)
+  }
+
+  /** Sends the last picture while nothing follows it, keeping its bytes in case more do. */
+  private flush() {
+    const first = findStartCode(this.buffer)
+    if (!first) return
+    this.early = this.buffer.length
+    this.handleNal(this.buffer.subarray(first.index + first.length))
+  }
+
+  /** The type of the NAL the buffer ends in: whole ones are out of it by now. */
+  private tailType() {
+    const first = findStartCode(this.buffer)
+    const header = first && this.buffer[first.index + first.length]
+    return header == null ? null : header & 0x1f
   }
 
   private handleNal(body: Uint8Array) {
@@ -160,7 +187,7 @@ export class H264StreamParser {
       this.pps = concat(START_CODE, body)
       return
     }
-    if (nalType === 5) {
+    if (nalType === KEY_SLICE) {
       if (!this.sps || !this.pps || !this.codec) return
       const data = concat(this.sps, this.pps, START_CODE, body)
       this.hasKey = true
@@ -176,7 +203,7 @@ export class H264StreamParser {
       })
       return
     }
-    if (nalType === 1 && this.hasKey) {
+    if (nalType === DELTA_SLICE && this.hasKey) {
       this.onFrame({
         kind: 'h264',
         key: false,
@@ -186,9 +213,9 @@ export class H264StreamParser {
   }
 
   private clearFlushTimer() {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer)
-      this.flushTimer = null
-    }
+    if (this.flushTimer) clearTimeout(this.flushTimer)
+    if (this.flushing) clearImmediate(this.flushing)
+    this.flushTimer = null
+    this.flushing = null
   }
 }
