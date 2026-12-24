@@ -61,11 +61,10 @@ kill -KILL "$watch_pid" >/dev/null 2>&1 || true
 wait "$watch_pid" >/dev/null 2>&1 || true
 exit "$code"`
 
-/** What stopped the emulator, out of all it printed: its last fatal error, or else its first. */
+/** What stopped the emulator, out of all it printed: its last error. Earlier ones it got past. */
 export function emulatorProblem(output: string): string | null {
-  const said = [...output.matchAll(/^(ERROR|FATAL)\s*\|\s*(.+)$/gm)]
-  const [, , problem] = said.findLast(([, level]) => level === 'FATAL') ?? said[0] ?? []
-  return problem?.trim().slice(0, MAX_PROBLEM) ?? null
+  const said = [...output.matchAll(/^(?:ERROR|FATAL)\s*\|\s*(.+)$/gm)]
+  return said.at(-1)?.[1].trim().slice(0, MAX_PROBLEM) ?? null
 }
 
 /** Ports currently claimed by Gui sessions in this process. */

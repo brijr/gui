@@ -65,7 +65,7 @@ export interface StreamHandle {
   kill(): void
 }
 
-/** Nothing is kept from one start to the next, so each can be a cold one: minutes on a slow PC. */
+/** A phone without a saved state starts cold each time, as nothing is kept: minutes on a slow PC. */
 const BOOT_TIMEOUT_MS = 300_000
 const BOOT_POLL_MS = 500
 const SCREEN_TIMEOUT_MS = 45_000
@@ -92,9 +92,17 @@ const INCOMPATIBLE_APK =
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
 
 const ENDED = 'The Android emulator stopped.'
+const IN_USE =
+  'Your virtual phone is already open in another emulator. Close it there and try again.'
 const STOPPED = 'The Android emulator’s screen stopped coming. Try again.'
 const SLOW_SCREEN = 'The Android emulator took too long to show its screen. Try again.'
 const SLOW_BOOT = 'The Android emulator took too long to boot. Try again.'
+
+/** For an emulator that ended while it started. Android Studio's own can't share the phone. */
+function whyItEnded(problem: string | null): string {
+  if (!problem) return ENDED
+  return /another emulator instance/i.test(problem) ? IN_USE : `${ENDED} It said: ${problem}`
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -340,8 +348,7 @@ export class Android implements DeviceDriver {
       const candidate = this.tools.keep(binaries, avd.id, port, { gpu, cores: 2 })
       this.keeper = candidate
       const exitedEarly = candidate.over.then(() => {
-        const problem = candidate.problem()
-        throw new DeviceError('boot_failed', problem ? `${ENDED} It said: ${problem}` : ENDED)
+        throw new DeviceError('boot_failed', whyItEnded(candidate.problem()))
       })
       exitedEarly.catch(() => undefined)
       try {

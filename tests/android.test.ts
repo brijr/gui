@@ -758,7 +758,14 @@ describe('Android DeviceDriver lifecycle', () => {
     await h.driver.dispose()
   })
 
-  test('says why the emulator stopped as it started, when it knows', async () => {
+  test.each([
+    ['There’s no room.', 'The Android emulator stopped. It said: There’s no room.'],
+    [
+      'Another emulator instance is running. Please close it or run all emulators with -read-only flag.',
+      'Your virtual phone is already open in another emulator. Close it there and try again.',
+    ],
+    [null, 'The Android emulator stopped.'],
+  ])('says why the emulator stopped as it started, when it knows: %p', async (said, shown) => {
     const h = makeHarness()
     const tried: (string | undefined)[] = []
     const phone = new Android({
@@ -776,13 +783,13 @@ describe('Android DeviceDriver lifecycle', () => {
           serial: `emulator-${port}`,
           over: Promise.resolve(),
           alive: () => false,
-          problem: () => 'There’s no room.',
+          problem: () => said,
           release: () => {},
         }
       },
     })
     await expect(phone.start({ state: () => {}, frame: () => {} })).rejects.toThrow(
-      'The Android emulator stopped. It said: There’s no room.',
+      new Error(shown),
     )
     expect(tried).toEqual(['host', 'swiftshader_indirect'])
     await phone.dispose()
@@ -1085,7 +1092,7 @@ describe('Android DeviceDriver lifecycle', () => {
         const failingEmu = join(dir, 'failing-emulator')
         await writeFile(
           failingEmu,
-          '#!/bin/sh\necho "INFO         | Android emulator"\necho "ERROR        | No such phone"\nexit 1\n',
+          '#!/bin/sh\necho "ERROR        | No GPU"\necho "ERROR        | No such phone"\nexit 1\n',
         )
         await chmod(failingEmu, 0o755)
         const failed = keepEmulator({ adb: fakeAdb, emulator: failingEmu }, 'Test_AVD', 5584)
