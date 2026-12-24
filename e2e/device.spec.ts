@@ -1025,8 +1025,19 @@ test.describe('an Expo project', () => {
     const lookAfresh = async () => {
       const launched = await launches()
       writeFileSync(card, `${readFileSync(card, 'utf8')}// ${Math.random()}\n`)
-      await click()
-      await expect.poll(launches).toBe((launched ?? 0) + 1)
+      // Retry clicking until the previous pick's `phonePicks.busy` patch has reached the renderer.
+      await expect
+        .poll(
+          async () => {
+            const current = await launches()
+            if (current === launched && !(await session.state()).preview.phonePicks.busy) {
+              await click()
+            }
+            return launches()
+          },
+          { intervals: [500], timeout: 20_000 },
+        )
+        .toBe((launched ?? 0) + 1)
     }
     const { length: had } = await picked()
     await lookAfresh()
