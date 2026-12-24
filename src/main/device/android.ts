@@ -73,6 +73,17 @@ export interface StreamHandle {
 const BOOT_TIMEOUT_MS = 300_000
 const BOOT_POLL_MS = 500
 const SCREEN_TIMEOUT_MS = 45_000
+/**
+ * Awake, unlocked, and so it stays: a saved state can be of a phone asleep, whose screen shows
+ * nothing. And as the emulator's screen says it takes a stylus too, a tap on a text field can
+ * bring up "Try out your stylus" over the app, which then gets what's typed. None of it is kept.
+ */
+const GET_READY = [
+  'input keyevent KEYCODE_WAKEUP',
+  'wm dismiss-keyguard',
+  'svc power stayon true',
+  'settings put secure stylus_handwriting_enabled 0',
+].join('; ')
 const OPEN_TIMEOUT_MS = 60_000
 const OPEN_RETRY_MS = 1000
 const INSTALL_TIMEOUT_MS = 120_000
@@ -263,8 +274,7 @@ function isPng(data: Uint8Array): boolean {
 
 /**
  * Headless Android Emulator driver (`-no-window`): streams H.264 via `adb exec-out screenrecord`,
- * forwards low-latency multi-touch and keyboard input over the authenticated local emulator
- * console, and tunnels loopback dev servers into the emulator via `adb reverse`.
+ * forwards low-latency multi-touch over the authenticated local emulator console, and tunnels loopback dev servers into the emulator via `adb reverse`.
  */
 export class Android implements DeviceDriver {
   private on: DeviceEvents | null = null
@@ -297,6 +307,7 @@ export class Android implements DeviceDriver {
   private lastOpenedUrl: string | null = null
   private lastLaunched: { app: PhoneApp; args: readonly string[] } | null = null
   private emptyStreamExits = 0
+  private streamLost = false
   private running = false
   private failed = false
   private disposed: Promise<void> | null = null
@@ -402,7 +413,6 @@ export class Android implements DeviceDriver {
       this.fail('boot_failed', ENDED)
     })
 
-    await this.unlessBroken(this.noStylus(binaries.adb, keeper.serial))
     const { screen, scale, apiLevel, deviceName, touchBounds, systemServerPid } =
       await this.unlessBroken(this.readMetadata(binaries.adb, keeper.serial, avd.name))
     this.screen = screen
@@ -672,25 +682,13 @@ export class Android implements DeviceDriver {
           .catch(() => ''),
       ])
       if (booted.trim() === '1' && bootanim.trim() !== 'running') {
-        // Ensure the display is awake and unlocked before starting screen capture.
         await this.tools
-          .run(adb, ['-s', serial, 'shell', 'wm', 'dismiss-keyguard'], { signal, timeout: 5000 })
-          .catch(() => undefined)
+          .run(adb, ['-s', serial, 'shell', GET_READY], { signal, timeout: 15_000 })
+          .catch((error) => console.error('[gui] Android wasn’t made ready', error))
         return
       }
       await sleep(this.tools.bootPollMs)
     }
-  }
-
-  /**
-   * The emulator's screen says it takes a stylus too, so a tap on a text field can bring up "Try
-   * out your stylus" over the app, which gets what's typed. Like all else, this isn't kept.
-   */
-  private async noStylus(adb: string, serial: string) {
-    const setting = ['settings', 'put', 'secure', 'stylus_handwriting_enabled', '0']
-    await this.tools
-      .run(adb, ['-s', serial, 'shell', ...setting], { signal: this.ended.signal, timeout: 10_000 })
-      .catch((error) => console.error('[gui] Android kept its stylus setting', error))
   }
 
   private async readMetadata(
@@ -755,6 +753,10 @@ export class Android implements DeviceDriver {
 
     handle.onData((chunk) => {
       if (this.stream !== handle || this.disposed || this.failed) return
+      if (this.streamLost) {
+        this.streamLost = false
+        this.restoreReversed()
+      }
       receivedFrames = true
       this.emptyStreamExits = 0
       this.parser?.push(chunk)
@@ -767,6 +769,7 @@ export class Android implements DeviceDriver {
       this.refreshRestart = false
       this.parser?.reset()
       if (this.disposed || this.failed || !this.keeper?.alive()) return
+      if (!intentional) this.streamLost = true
       if (!intentional && !receivedFrames) {
         this.emptyStreamExits++
         if (this.emptyStreamExits >= MAX_EMPTY_STREAM_EXITS) {
@@ -892,12 +895,25 @@ export class Android implements DeviceDriver {
       to = this.relays.get(port) ?? (await this.tools.relayToSix(port, signal))
       this.relays.set(port, to)
     }
-    if (this.reversedPorts.get(port) === to) return
-    await this.tools.run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${to}`], {
-      signal,
-      timeout: 15_000,
-    })
+    await this.reverse(adb, serial, port, to, signal)
     this.reversedPorts.set(port, to)
+  }
+
+  private reverse(adb: string, serial: string, port: number, to: number, signal: AbortSignal) {
+    const args = ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${to}`]
+    return this.tools.run(adb, args, { signal, timeout: 15_000 })
+  }
+
+  /** adb forgets where the phone's ports lead when it loses the phone, if only for a moment. */
+  private restoreReversed() {
+    const { binaries, keeper } = this
+    if (!binaries || !keeper) return
+    const { signal } = this.ended
+    for (const [port, to] of this.reversedPorts) {
+      this.reverse(binaries.adb, keeper.serial, port, to, signal).catch((error) => {
+        if (!signal.aborted) console.error('[gui] Android lost its way to the server', error)
+      })
+    }
   }
 
   private async untilTaken(

@@ -686,13 +686,10 @@ describe('Android DeviceDriver lifecycle', () => {
     ])
     expect(adbShellQuote("a'b&$(id)")).toBe("'a'\\''b&$(id)'")
 
-    // A tap on a field mustn't bring up Android's own "Try out your stylus".
-    expect(h.adbCalls).toContainEqual([
-      '-s',
-      'emulator-5560',
-      'shell',
-      ...'settings put secure stylus_handwriting_enabled 0'.split(' '),
-    ])
+    // A saved state can be of a phone asleep; and a tap on a field mustn't bring up "Try out
+    // your stylus".
+    const ready = h.adbCalls.find((call) => call[3]?.includes('KEYCODE_WAKEUP'))?.[3]
+    expect(ready).toContain('settings put secure stylus_handwriting_enabled 0')
 
     // Touch, text, and Home input.
     h.driver.input({ kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(540, 1200) })
@@ -960,11 +957,27 @@ describe('Android DeviceDriver lifecycle', () => {
       return h.adbCalls.filter((call) => call[2] === 'reverse').map((call) => call[4])
     }
     expect(await led('http://localhost:5173/')).toEqual(['tcp:40001'])
-    expect(await led('http://localhost:5173/two')).toEqual([])
     expect(await led('http://127.0.0.1:5173/')).toEqual(['tcp:5173'])
     expect(await led('http://[::1]:5173/')).toEqual(['tcp:40001'])
     at = ['127.0.0.1']
     expect(await led('http://localhost:5173/')).toEqual(['tcp:5173'])
+    await h.driver.dispose()
+  })
+
+  test('the server is reached again after adb lost the phone for a moment', async () => {
+    const h = makeHarness()
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    await h.driver.open('http://localhost:5173/')
+    h.adbCalls.length = 0
+    h.driver.refresh()
+    for (let i = 0; i < 200 && h.streamCount < 2; i++) await new Promise((r) => setTimeout(r, 5))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(h.adbCalls.filter((call) => call[2] === 'reverse')).toEqual([])
+    h.streams.at(-1)?.exit()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(h.adbCalls.filter((call) => call[2] === 'reverse')).toEqual([
+      ['-s', 'emulator-5560', 'reverse', 'tcp:5173', 'tcp:5173'],
+    ])
     await h.driver.dispose()
   })
 
