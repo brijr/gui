@@ -24,21 +24,29 @@ const react = (fiber: Fiber, key = '__reactFiber$x1') => ({ [key]: fiber })
 
 /**
  * Runs REACT_INFO on the element as the page would, on a Next.js page unless `page` says
- * otherwise. `waits` counts its 100 ms waits, and `onWait` is what the page does in one.
+ * otherwise, loaded `loaded` ms ago (null: still loading). `waits` counts its 100 ms waits, and `onWait` is what the page does in one.
  */
 async function run(
   el: Fake,
-  { wait = true, page = { __NEXT_DATA__: {} }, readyState = 'complete', onWait = () => {} } = {},
+  {
+    wait = true,
+    page = { __NEXT_DATA__: {} },
+    loaded = 60_000 as number | null,
+    onWait = () => {},
+  } = {},
 ) {
   let waits = 0
+  let now = 90_000
+  const loadEventEnd = loaded === null ? 0 : now - loaded
   const setTimeout = (done: () => void) => {
     waits++
+    now += 100
     onWait()
     done()
   }
-  const script = new Function('self', 'document', 'setTimeout', `return ${REACT_INFO}`)(
+  const script = new Function('self', 'performance', 'setTimeout', `return ${REACT_INFO}`)(
     page,
-    { readyState },
+    { now: () => now, getEntriesByType: () => [{ loadEventEnd }] },
     setTimeout,
   ) as (this: Fake, wait: boolean) => Promise<{ componentStack: string[] }>
   const { componentStack } = await script.call(el, wait)
@@ -90,9 +98,13 @@ describe("REACT_INFO's wait for hydration", () => {
     expect((await run(nested(stale, {}))).waits).toBe(FULL)
     // No React around it yet.
     expect((await run(nested({}, {}))).waits).toBe(FULL)
-    // The page is still loading, with scripts to come.
-    const loading = { readyState: 'interactive' }
-    expect((await run(nested(react({ child: null }), {}), loading)).waits).toBe(FULL)
+  })
+
+  test('kept until the page has been loaded for 3 s: a script may start another root', async () => {
+    const childless = react({ child: null })
+    expect((await run(nested(childless, {}), { loaded: null })).waits).toBe(FULL)
+    expect((await run(nested(childless, {}), { loaded: 0 })).waits).toBe(FULL)
+    expect((await run(nested(childless, {}), { loaded: 2000 })).waits).toBe(10)
   })
 
   test('kept in another root that is still hydrating inside HTML React was handed', async () => {

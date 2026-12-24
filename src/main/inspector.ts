@@ -187,10 +187,11 @@ export const REACT_INFO = `async function (wait) {
   // Whether the element is in HTML React was handed (dangerouslySetInnerHTML) or that a script
   // drew, so no fiber will come. React gives an element its fiber after everything inside it,
   // and a boundary still to hydrate is a child, so an element with a fiber and no child holds
-  // nothing of React's. Another root in between may still be hydrating, or start as the page
-  // loads.
+  // nothing of React's. Another root in between may still be hydrating, or be started soon
+  // after the page loads, with nothing to show for it until then.
   const foreign = () => {
-    if (document.readyState !== 'complete') return false
+    const page = performance.getEntriesByType('navigation')[0]
+    if (!page || !page.loadEventEnd || performance.now() - page.loadEventEnd < 3000) return false
     for (let node = el.parentElement; node; node = node.parentElement) {
       if (node._reactRootContainer || Object.keys(node).some((k) => k.startsWith('__reactContainer'))) return false
       const fiber = node[keyOf(node)]
