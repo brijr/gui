@@ -65,7 +65,8 @@ export interface StreamHandle {
   kill(): void
 }
 
-const BOOT_TIMEOUT_MS = 120_000
+/** Nothing is kept from one start to the next, so each can be a cold one: minutes on a slow PC. */
+const BOOT_TIMEOUT_MS = 300_000
 const BOOT_POLL_MS = 500
 const SCREEN_TIMEOUT_MS = 45_000
 const OPEN_TIMEOUT_MS = 60_000

@@ -1,5 +1,8 @@
+import { stripVTControlCharacters } from 'node:util'
+import { IS_WINDOWS } from '../../shared/platform'
 import { portOpen } from '../ports'
-import { endInput, killProcessGroup, spawnProcess } from '../process'
+import { endInput, killProcessGroup, spawnProcess, spawnPty } from '../process'
+import { endProcessGroups } from '../process-groups'
 import type { AndroidBinaries } from './android-setup'
 import { DeviceError } from './driver'
 
@@ -13,7 +16,7 @@ export interface EmulatorKeeper {
   alive(): boolean
   /** What the emulator said was wrong, in its own words; null if it said nothing. */
   problem(): string | null
-  /** Stops the emulator cleanly, falling back to killing its process group. */
+  /** Stops the emulator, finishing the job even if Gui quits right after. */
   release(): void
 }
 
@@ -22,7 +25,6 @@ const PREFERRED_PORTS = [
   5560, 5562, 5564, 5566, 5568, 5570, 5572, 5574, 5576, 5578, 5580, 5582, 5584, 5554, 5556, 5558,
 ] as const
 
-const SHUTDOWN_GRACE_MS = 6000
 const KILL_GRACE_MS = 10_000
 /** How much of what the emulator prints as it starts is kept, and of one error shown. */
 const MAX_OUTPUT = 16_000
@@ -147,13 +149,67 @@ export interface EmulatorOptions {
   cores?: number
 }
 
+/** A started emulator: `stop` ends it. */
+interface Started {
+  onOutput(listener: (text: string) => void): void
+  onOver(listener: () => void): void
+  stop(): void
+}
+
+/** Under KEEP_ANDROID, which sees to it that the emulator ends when Gui does. */
+function startGuarded(
+  { adb, emulator }: AndroidBinaries,
+  serial: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Started {
+  const child = spawnProcess(
+    '/bin/sh',
+    ['-c', KEEP_ANDROID, 'gui-android', adb, serial, emulator, ...args],
+    { cwd: '/', detached: true, env, stdio: ['pipe', 'ignore', 'pipe'] },
+  )
+  child.stdin?.on('error', () => undefined)
+  return {
+    onOutput: (listener) =>
+      child.stderr?.on('data', (chunk: Buffer) => listener(chunk.toString('utf8'))),
+    onOver: (listener) => {
+      child.once('error', listener)
+      // Once what it printed last has been read too, as it's there by now.
+      child.once('exit', () => setImmediate(listener))
+    },
+    stop: () => {
+      // Closing stdin wakes KEEP_ANDROID to run `adb emu kill` → SIGTERM → SIGKILL.
+      endInput(child)
+      const { pid } = child
+      if (pid === undefined) return
+      const timer = setTimeout(() => killProcessGroup(pid, 'SIGKILL', true), KILL_GRACE_MS)
+      timer.unref()
+      child.once('exit', () => clearTimeout(timer))
+    },
+  }
+}
+
 /**
- * Boots `avdId` headless (`-no-window`) on `port` under a stdin-EOF guardian on POSIX so a crash
- * or SIGKILL of Gui shuts the emulator down cleanly instead of leaving QEMU orphaned.
- * Uses `src/main/process.ts` exclusively so env scrubbing and process-tree cleanup apply.
- * Defaults to `-gpu host` and `-cores 2` to use host GPU acceleration and avoid saturating
- * CPU cores with software SwiftShader rendering. The phone is the user's own: `-read-only` keeps
- * nothing of what's done to it, and lets others run from it at the same time.
+ * On Windows, `emulator.exe` runs the phone in a process of its own, which would outlive it and
+ * Gui. On a PTY, like the terminals and dev servers, it goes with Gui, quit or crashed. Ended at
+ * once, as nothing of the phone is kept.
+ */
+function startOnPty(emulator: string, args: string[], env?: NodeJS.ProcessEnv): Started {
+  // Wide, so that what it says isn't broken over lines.
+  const pty = spawnPty(emulator, args, { cols: 1000, rows: 30, env })
+  return {
+    onOutput: (listener) => pty.onData((text) => listener(stripVTControlCharacters(text))),
+    onOver: (listener) => pty.onExit(listener),
+    stop: () => void endProcessGroups([pty], 'SIGKILL', 0),
+  }
+}
+
+/**
+ * Boots `avdId` headless (`-no-window`) on `port`, so that it ends when Gui does, crashed or not,
+ * instead of leaving QEMU orphaned. Defaults to `-gpu host` and `-cores 2` to use host GPU
+ * acceleration and avoid saturating CPU cores with software SwiftShader rendering. The phone is
+ * the user's own: `-read-only` keeps nothing of what's done to it, and lets others run from it at
+ * the same time.
  */
 export function keepEmulator(
   binaries: AndroidBinaries,
@@ -163,7 +219,7 @@ export function keepEmulator(
 ): EmulatorKeeper {
   const { env, gpu = 'host', cores = 2 } = options
   const serial = `emulator-${port}`
-  const emuArgs = [
+  const args = [
     '-avd',
     avdId,
     '-port',
@@ -178,86 +234,38 @@ export function keepEmulator(
     '-cores',
     String(cores),
   ]
-
-  const posix = process.platform !== 'win32'
-  const child = posix
-    ? spawnProcess(
-        '/bin/sh',
-        ['-c', KEEP_ANDROID, 'gui-android', binaries.adb, serial, binaries.emulator, ...emuArgs],
-        { cwd: '/', detached: true, env, stdio: ['pipe', 'ignore', 'pipe'] },
-      )
-    : spawnProcess(binaries.emulator, emuArgs, {
-        detached: false,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
+  const started = IS_WINDOWS
+    ? startOnPty(binaries.emulator, args, env)
+    : startGuarded(binaries, serial, args, env)
 
   let output = ''
   let exited = false
   let released = false
-  let killTimer: NodeJS.Timeout | undefined
-
   // Its errors are on stdout, along with everything else it says. What it says as it starts is
   // what can stop it.
-  const heard = (chunk: Buffer) => {
-    if (output.length < MAX_OUTPUT) output += chunk.toString('utf8')
-  }
-  child.stdout?.on('data', heard)
-  child.stderr?.on('data', heard)
-  child.stdin?.on('error', () => undefined)
-
+  started.onOutput((text) => {
+    if (output.length < MAX_OUTPUT) output += text
+  })
   const over = new Promise<void>((resolve) => {
-    const finish = () => {
+    started.onOver(() => {
       if (exited) return
       exited = true
-      clearTimeout(killTimer)
       if (!released) console.error('[gui] android emulator exited', serial, output.trim())
       resolve()
-    }
-    child.once('error', finish)
-    // Once what it printed last has been read too, as it's there by now.
-    child.once('exit', () => setImmediate(finish))
-  })
-
-  const release = () => {
-    if (released) return
-    released = true
-    if (exited) return
-    const { pid } = child
-    if (posix) {
-      // Closing stdin wakes KEEP_ANDROID to run `adb emu kill` → SIGTERM → SIGKILL.
-      endInput(child)
-      if (pid !== undefined) {
-        killTimer = setTimeout(() => {
-          if (!exited) killProcessGroup(pid, 'SIGKILL', true)
-        }, KILL_GRACE_MS)
-        killTimer.unref()
-      }
-      return
-    }
-    // Windows: ask emulator to quit via adb, then terminate its process tree if it lingers.
-    const killer = spawnProcess(binaries.adb, ['-s', serial, 'emu', 'kill'], {
-      env,
-      stdio: 'ignore',
-      timeout: SHUTDOWN_GRACE_MS,
-      killSignal: 'SIGKILL',
     })
-    killer.once('error', () => undefined)
-    if (pid !== undefined) {
-      killTimer = setTimeout(() => {
-        if (!exited) killProcessGroup(pid, 'SIGKILL', true)
-      }, SHUTDOWN_GRACE_MS)
-      killTimer.unref()
-    }
-  }
+  })
 
   return {
     port,
     serial,
     over,
-    alive: () => !exited && child.exitCode === null && child.signalCode === null,
+    alive: () => !exited,
     problem: () => emulatorProblem(output),
-    release,
+    release: () => {
+      if (released) return
+      released = true
+      if (!exited) started.stop()
+    },
   }
 }
 
