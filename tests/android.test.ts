@@ -561,6 +561,7 @@ describe('Android DeviceDriver lifecycle', () => {
         serial: `emulator-${port}`,
         over: keeperOver,
         alive: () => !released,
+        problem: () => null,
         release: () => {
           released = true
           exitKeeper()
@@ -755,6 +756,36 @@ describe('Android DeviceDriver lifecycle', () => {
     expect(h.consoleConnects).toBe(2)
     expect(h.consoleCommands).toContain('event send 1:30:1 0:0:0')
     await h.driver.dispose()
+  })
+
+  test('says why the emulator stopped as it started, when it knows', async () => {
+    const h = makeHarness()
+    const tried: (string | undefined)[] = []
+    const phone = new Android({
+      ...h.tools,
+      run: async (file, args, options) => {
+        if (!args.includes('wait-for-device')) return h.tools.run(file, args, options)
+        return new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => reject(new Error('Stopped')))
+        })
+      },
+      keep: (_binaries, _avdId, port, options) => {
+        tried.push(options?.gpu)
+        return {
+          port,
+          serial: `emulator-${port}`,
+          over: Promise.resolve(),
+          alive: () => false,
+          problem: () => 'There’s no room.',
+          release: () => {},
+        }
+      },
+    })
+    await expect(phone.start({ state: () => {}, frame: () => {} })).rejects.toThrow(
+      'The Android emulator stopped. It said: There’s no room.',
+    )
+    expect(tried).toEqual(['host', 'swiftshader_indirect'])
+    await phone.dispose()
   })
 
   test('closed while it looks for a port, gives the port back', async () => {
@@ -962,6 +993,7 @@ describe('Android DeviceDriver lifecycle', () => {
             serial: `emulator-${port}`,
             over: new Promise((resolve) => setTimeout(resolve, 10)),
             alive: () => false,
+            problem: () => null,
             release: () => {},
           }
         }
@@ -970,6 +1002,7 @@ describe('Android DeviceDriver lifecycle', () => {
           serial: `emulator-${port}`,
           over: secondOver,
           alive: () => secondAlive,
+          problem: () => null,
           release: () => {
             secondAlive = false
             releaseSecond()
@@ -1050,11 +1083,15 @@ describe('Android DeviceDriver lifecycle', () => {
 
         // Early emulator failure exits the guardian immediately without calling adb emu kill.
         const failingEmu = join(dir, 'failing-emulator')
-        await writeFile(failingEmu, '#!/bin/sh\nexit 1\n')
+        await writeFile(
+          failingEmu,
+          '#!/bin/sh\necho "INFO         | Android emulator"\necho "ERROR        | No such phone"\nexit 1\n',
+        )
         await chmod(failingEmu, 0o755)
         const failed = keepEmulator({ adb: fakeAdb, emulator: failingEmu }, 'Test_AVD', 5584)
         await failed.over
         expect(failed.alive()).toBe(false)
+        expect(failed.problem()).toBe('No such phone')
         expect((await readFile(logFile, 'utf8')).trim()).toBe('-s emulator-5584 emu kill')
       } finally {
         await rm(dir, { recursive: true, force: true })

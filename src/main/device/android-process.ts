@@ -11,6 +11,8 @@ export interface EmulatorKeeper {
   readonly over: Promise<void>
   /** True while the emulator process has not yet exited. */
   alive(): boolean
+  /** What the emulator said was wrong, in its own words; null if it said nothing. */
+  problem(): string | null
   /** Stops the emulator cleanly, falling back to killing its process group. */
   release(): void
 }
@@ -22,6 +24,9 @@ const PREFERRED_PORTS = [
 
 const SHUTDOWN_GRACE_MS = 6000
 const KILL_GRACE_MS = 10_000
+/** How much of what the emulator prints as it starts is kept, and of one error shown. */
+const MAX_OUTPUT = 16_000
+const MAX_PROBLEM = 300
 const MAX_EXEC_OUT_BYTES = 32 * 1024 * 1024
 
 /**
@@ -31,7 +36,7 @@ const MAX_EXEC_OUT_BYTES = 32 * 1024 * 1024
  */
 const KEEP_ANDROID = `adb="$1"; serial="$2"; emu="$3"; shift 3
 exec 3<&0
-"$emu" "$@" </dev/null >/dev/null 3<&- &
+"$emu" "$@" </dev/null >&2 3<&- &
 emu_pid=$!
 trap '' PIPE HUP INT TERM
 (
@@ -53,6 +58,13 @@ code=$?
 kill -KILL "$watch_pid" >/dev/null 2>&1 || true
 wait "$watch_pid" >/dev/null 2>&1 || true
 exit "$code"`
+
+/** What stopped the emulator, out of all it printed: its last fatal error, or else its first. */
+export function emulatorProblem(output: string): string | null {
+  const said = [...output.matchAll(/^(ERROR|FATAL)\s*\|\s*(.+)$/gm)]
+  const [, , problem] = said.findLast(([, level]) => level === 'FATAL') ?? said[0] ?? []
+  return problem?.trim().slice(0, MAX_PROBLEM) ?? null
+}
 
 /** Ports currently claimed by Gui sessions in this process. */
 const claimedPorts = new Set<number>()
@@ -177,17 +189,21 @@ export function keepEmulator(
     : spawnProcess(binaries.emulator, emuArgs, {
         detached: false,
         env,
-        stdio: ['ignore', 'ignore', 'pipe'],
+        stdio: ['ignore', 'pipe', 'pipe'],
       })
 
-  let stderr = ''
+  let output = ''
   let exited = false
   let released = false
   let killTimer: NodeJS.Timeout | undefined
 
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr = (stderr + chunk.toString('utf8')).slice(-2000)
-  })
+  // Its errors are on stdout, along with everything else it says. What it says as it starts is
+  // what can stop it.
+  const heard = (chunk: Buffer) => {
+    if (output.length < MAX_OUTPUT) output += chunk.toString('utf8')
+  }
+  child.stdout?.on('data', heard)
+  child.stderr?.on('data', heard)
   child.stdin?.on('error', () => undefined)
 
   const over = new Promise<void>((resolve) => {
@@ -195,13 +211,12 @@ export function keepEmulator(
       if (exited) return
       exited = true
       clearTimeout(killTimer)
-      if (!released && stderr.trim()) {
-        console.error('[gui] android emulator exited', serial, stderr.trim())
-      }
+      if (!released) console.error('[gui] android emulator exited', serial, output.trim())
       resolve()
     }
     child.once('error', finish)
-    child.once('exit', finish)
+    // Once what it printed last has been read too, as it's there by now.
+    child.once('exit', () => setImmediate(finish))
   })
 
   const release = () => {
@@ -241,6 +256,7 @@ export function keepEmulator(
     serial,
     over,
     alive: () => !exited && child.exitCode === null && child.signalCode === null,
+    problem: () => emulatorProblem(output),
     release,
   }
 }

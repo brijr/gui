@@ -90,6 +90,7 @@ const INCOMPATIBLE_APK =
   /INSTALL_FAILED_(?:OLDER|NEWER)_SDK|INSTALL_FAILED_NO_MATCHING_ABIS|requires newer sdk/i
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
 
+const ENDED = 'The Android emulator stopped.'
 const STOPPED = 'The Android emulator’s screen stopped coming. Try again.'
 const SLOW_SCREEN = 'The Android emulator took too long to show its screen. Try again.'
 const SLOW_BOOT = 'The Android emulator took too long to boot. Try again.'
@@ -338,7 +339,8 @@ export class Android implements DeviceDriver {
       const candidate = this.tools.keep(binaries, avd.id, port, { gpu, cores: 2 })
       this.keeper = candidate
       const exitedEarly = candidate.over.then(() => {
-        throw new DeviceError('boot_failed', 'The Android emulator stopped.')
+        const problem = candidate.problem()
+        throw new DeviceError('boot_failed', problem ? `${ENDED} It said: ${problem}` : ENDED)
       })
       exitedEarly.catch(() => undefined)
       try {
@@ -374,7 +376,7 @@ export class Android implements DeviceDriver {
 
     void keeper.over.then(() => {
       this.releaseClaimedPort()
-      this.fail('boot_failed', 'The Android emulator stopped.')
+      this.fail('boot_failed', ENDED)
     })
 
     const { screen, scale, apiLevel, deviceName, touchBounds, systemServerPid } =
