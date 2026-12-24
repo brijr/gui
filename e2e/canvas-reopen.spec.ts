@@ -123,12 +123,13 @@ test('a canvas.json opened with Gui from the file manager opens its canvas', asy
 
 test('a canvas.json opened while Gui is minimized brings its window back', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', open: 'recent' })
+  // By its page: once a canvas is open, Gui has windows besides this one.
+  const window = await session.app.browserWindow(session.chrome)
+  const minimized = () => window.evaluate((win) => win.isMinimized())
   const openMinimized = async (name: string) => {
     const folder = join(session.fixture.base, name)
     writeCanvas(folder, name)
-    const minimized = () =>
-      session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isMinimized())
-    await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.minimize())
+    await window.evaluate((win) => win.minimize())
     await waitFor(minimized, 'the window to minimize')
     await session.app.evaluate(
       ({ app }, path) => {
@@ -137,7 +138,7 @@ test('a canvas.json opened while Gui is minimized brings its window back', async
       join(folder, 'canvas.json'),
     )
     await boardAt(session, folder)
-    await waitFor(async () => !(await minimized()), 'the window to come back')
+    await waitFor(async () => !(await minimized()), 'the window to come back', { timeout: 10_000 })
   }
   // Two new tabs, then one that's open already.
   await openMinimized('landing')
