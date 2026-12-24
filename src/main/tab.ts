@@ -7837,16 +7837,14 @@ export class ProjectTab implements ChatPanelOwner {
         ? [
             { type: 'separator' } as const,
             { label: 'Canvases', enabled: false },
-            ...canvases.map((canvas): MenuItemConstructorOptions => {
-              const folder = canvasFolderLabel(root, canvas.root)
-              // Windows shows no second line: two canvases called the same name their folders.
-              const twin = canvases.some((each) => each !== canvas && each.name === canvas.name)
-              return {
-                label: menuLabel(promptName(twin ? `${canvas.name} (${folder})` : canvas.name)),
-                sublabel: promptName(folder),
+            ...canvases.map(
+              (canvas): MenuItemConstructorOptions => ({
+                label: menuLabel(promptName(canvas.name)),
+                // Tells apart two canvases called the same.
+                sublabel: promptName(canvasFolderLabel(root, canvas.root)),
                 click: () => open.canvas(canvas.root),
-              }
-            }),
+              }),
+            ),
           ]
         : []),
       ...(recent.length

@@ -62,14 +62,17 @@ test('the project’s menu finds its canvases on disk, a git conflict and all, a
   writeCanvas(landing, 'Landing', conflicted('Landing'))
   for (const id of ['mine', 'theirs'])
     writeFileSync(join(landing, 'frames', `${id}.html`), `<!doctype html><h1>${id}</h1>`)
+  // Another of the same name: each goes by its name alone, with its folder on the line under it.
+  writeCanvas(join(root, 'design', 'old'), 'Landing')
   const offered = await chooseFromButtonMenu(session.app, projectMenu(session), 'Landing')
-  expect(offered.slice(0, 7)).toEqual([
+  expect(offered.slice(0, 8)).toEqual([
     'Open Project…',
     'New Project…',
     'New Canvas…',
     'Open Existing Canvas…',
     'Clone…',
     'Canvases',
+    'Landing',
     'Landing',
   ])
   const board = await boardAt(session, landing)
