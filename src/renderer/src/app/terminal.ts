@@ -25,6 +25,11 @@ guardGhosttyWrites()
  */
 const MAX_TERMINAL_MEMORY = 128 * 1024 * 1024
 
+/** How long a terminal draws every frame after something changed what it shows, in ms. */
+const AWAKE_MS = 500
+/** How often a terminal at rest still looks for a change nothing told it of, in ms. */
+const GLANCE_MS = 1000
+
 /** How often a terminal still resizing tells its program its new size (`resize`), in ms. */
 const REPORT_MS = 100
 /** How long after the element last resized a terminal fits it once more, in ms (`resize`). */
@@ -154,15 +159,54 @@ export function mountTerminal(
   const start = loop.startRenderLoop.bind(term)
   let paused = false
   let disposed = false
-  loop.startRenderLoop = () => {
-    if (!paused && !disposed && loop.animationFrameId === null) start()
-  }
-  const pause = () => {
-    paused = true
+  // Ghostty's own loop draws every frame for as long as the terminal is open, changed or not.
+  // This one rests AWAKE_MS after the last change, and only ever right after drawing: in a
+  // covered window, where frames don't come, it waits for one. At rest it draws a frame every
+  // GLANCE_MS, so a change that didn't wake it still shows.
+  let awakeUntil = 0
+  let glance: ReturnType<typeof setTimeout> | undefined
+  const cancelFrame = () => {
     if (loop.animationFrameId !== null) cancelAnimationFrame(loop.animationFrameId)
     loop.animationFrameId = null
   }
-  hosts.set(el, { rendering: () => loop.animationFrameId !== null, text: () => screenText(term) })
+  const askForFrame = () => {
+    if (!paused && !disposed) loop.animationFrameId ??= requestAnimationFrame(frame)
+  }
+  const frame = () => {
+    loop.animationFrameId = null
+    // Draws, and asks for Ghostty's next frame, in place of which this asks for its own.
+    start()
+    cancelFrame()
+    clearTimeout(glance)
+    if (performance.now() < awakeUntil) askForFrame()
+    else glance = setTimeout(askForFrame, GLANCE_MS)
+  }
+  const wake = () => {
+    awakeUntil = performance.now() + AWAKE_MS
+    askForFrame()
+  }
+  loop.startRenderLoop = () => {
+    if (paused || disposed || loop.animationFrameId !== null) return
+    awakeUntil = performance.now() + AWAKE_MS
+    frame()
+  }
+  const pause = () => {
+    paused = true
+    clearTimeout(glance)
+    cancelFrame()
+  }
+  // All that Ghostty draws from. The scrollbar's fade isn't here: it draws its own frames.
+  const parts = term as unknown as Record<'wasmTerm' | 'renderer' | 'selectionManager', object>
+  onCall(parts.wasmTerm, 'write', wake)
+  onCall(parts.renderer, 'setHoveredHyperlinkId', wake)
+  onCall(parts.renderer, 'setHoveredLinkRange', wake)
+  onCall(parts.selectionManager, 'requestRender', wake)
+  term.onScroll(wake)
+  term.onResize(wake)
+  // In place of the loop Ghostty started as it opened.
+  cancelFrame()
+  wake()
+  hosts.set(el, { rendering: () => !paused, text: () => screenText(term) })
   Object.defineProperties(el, HOST_PROPERTIES)
 
   // ⌘ keys are the app's, as in Terminal. Ghostty would type them and keep them from the menu,
@@ -267,6 +311,17 @@ export function mountTerminal(
   }
 }
 
+/** Calls `heard` each time `target`'s method `name` is called. */
+function onCall(target: object, name: string, heard: () => void) {
+  const methods = target as Record<string, ((...args: unknown[]) => unknown) | undefined>
+  const method = methods[name]
+  if (!method) throw new Error(`ghostty-web: no ${name} to listen to`)
+  methods[name] = (...args) => {
+    heard()
+    return method.apply(target, args)
+  }
+}
+
 type Listener = Parameters<EventTarget['addEventListener']>
 
 /**
@@ -313,6 +368,7 @@ interface Selection {
   selectionStart: { col: number; absoluteRow: number } | null
   selectionEnd: { col: number; absoluteRow: number } | null
   markCurrentSelectionDirty(): void
+  requestRender(): void
 }
 
 function selectionOf(term: Terminal) {
@@ -338,6 +394,7 @@ export function showMatch(term: Terminal, { row, col, length }: TextMatch) {
   selection.markCurrentSelectionDirty()
   selection.selectionStart = { col, absoluteRow: absolute }
   selection.selectionEnd = { col: col + length - 1, absoluteRow: absolute }
+  selection.requestRender()
 }
 
 /** The bottom screen of `term`'s lines, trimmed. */
