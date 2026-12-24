@@ -253,12 +253,12 @@ export interface ConsoleConnection {
   close(): void
 }
 
-async function readConsoleToken(home = homedir()): Promise<string | null> {
+async function readConsoleToken(env: NodeJS.ProcessEnv): Promise<string | null> {
   const candidates = [
-    process.env.ANDROID_EMULATOR_HOME
-      ? join(process.env.ANDROID_EMULATOR_HOME, '.emulator_console_auth_token')
+    env.ANDROID_EMULATOR_HOME
+      ? join(env.ANDROID_EMULATOR_HOME, '.emulator_console_auth_token')
       : null,
-    join(home, '.emulator_console_auth_token'),
+    join(homedir(), '.emulator_console_auth_token'),
   ].filter((value): value is string => Boolean(value))
 
   for (const path of candidates) {
@@ -279,9 +279,10 @@ async function readConsoleToken(home = homedir()): Promise<string | null> {
  */
 export async function connectEmulatorConsole(
   port: number,
+  env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<ConsoleConnection | null> {
-  const token = await readConsoleToken()
+  const token = await readConsoleToken(env)
   if (signal?.aborted) return null
 
   return new Promise((resolve) => {

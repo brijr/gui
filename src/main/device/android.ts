@@ -1,5 +1,6 @@
 import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
 import { type ChildProcess, spawnProcess } from '../process'
+import { getShellEnv } from '../shell-env'
 import { H264StreamParser } from './android-h264'
 import {
   AndroidFingers,
@@ -124,6 +125,7 @@ function spawnScreenrecord(
   serial: string,
   size: { width: number; height: number },
   timeLimit: string,
+  env: NodeJS.ProcessEnv,
 ): StreamHandle {
   const child: ChildProcess = spawnProcess(
     adb,
@@ -141,7 +143,7 @@ function spawnScreenrecord(
       timeLimit,
       '-',
     ],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
+    { env, stdio: ['ignore', 'pipe', 'pipe'] },
   )
   // Drain stderr so screenrecord never blocks on pipe buffers.
   child.stderr?.on('data', () => undefined)
@@ -173,17 +175,27 @@ function spawnScreenrecord(
   }
 }
 
-let real: AndroidDriverTools | null = null
+/**
+ * The Android tools, with the login shell's environment, which is where people say where the
+ * SDK and its virtual phones are. It's read as the setup is looked for, before anything runs.
+ */
 function realTools(): AndroidDriverTools {
-  real ??= {
-    run,
-    resolveSetup: (signal) => resolveAndroidSetup(run, signal),
+  let env = process.env
+  const runTool: Run = (file, args, options) => run(file, args, { ...options, env })
+  return {
+    run: runTool,
+    resolveSetup: async (signal) => {
+      env = await getShellEnv()
+      return resolveAndroidSetup(runTool, signal, { env })
+    },
     claimPort: (attached) => claimEmulatorPort(attached),
-    keep: keepEmulator,
-    connectConsole: connectEmulatorConsole,
-    startStream: spawnScreenrecord,
+    keep: (binaries, avdId, port, options) =>
+      keepEmulator(binaries, avdId, port, { ...options, env }),
+    connectConsole: (port, signal) => connectEmulatorConsole(port, env, signal),
+    startStream: (adb, serial, size, timeLimit) =>
+      spawnScreenrecord(adb, serial, size, timeLimit, env),
     screenshot: (adb, serial, signal) =>
-      execOutBinary(adb, serial, ['screencap', '-p'], { signal }),
+      execOutBinary(adb, serial, ['screencap', '-p'], { env, signal }),
     bootPollMs: BOOT_POLL_MS,
     bootTimeoutMs: BOOT_TIMEOUT_MS,
     screenTimeoutMs: SCREEN_TIMEOUT_MS,
@@ -191,7 +203,6 @@ function realTools(): AndroidDriverTools {
     healthPollMs: HEALTH_POLL_MS,
     healthWindowMs: HEALTH_WINDOW_MS,
   }
-  return real
 }
 
 /** Single-quotes an argument for `adb shell`, which concatenates args into Android's `sh -c`. */
@@ -321,11 +332,10 @@ export class Android implements DeviceDriver {
       return
     }
 
-    const readOnly = [...attached].some((serial) => serial.startsWith('emulator-'))
     const bootWithGpu = async (gpu: 'host' | 'swiftshader_indirect') => {
       const attempt = new AbortController()
       const attemptSignal = AbortSignal.any([signal, attempt.signal])
-      const candidate = this.tools.keep(binaries, avd.id, port, { readOnly, gpu, cores: 2 })
+      const candidate = this.tools.keep(binaries, avd.id, port, { gpu, cores: 2 })
       this.keeper = candidate
       const exitedEarly = candidate.over.then(() => {
         throw new DeviceError('boot_failed', 'The Android emulator stopped.')

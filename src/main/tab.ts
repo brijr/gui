@@ -416,6 +416,9 @@ const sameRect = (a: Rect, b: Rect) =>
 class NotPicked extends Error {}
 
 /** The app's address, once its server is up and until it isn't. */
+/** The phones this machine can show. */
+const availableDevices = () => DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind))
+
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
 const idleDevServer = (): DevServerState => ({
@@ -947,7 +950,7 @@ export class ProjectTab implements ChatPanelOwner {
         canGoForward: false,
         error: null,
         ...WEB_TARGET,
-        devices: DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)),
+        devices: availableDevices(),
         viewport: 'desktop',
         frame: null,
         zoom: 1,
@@ -5896,6 +5899,14 @@ export class ProjectTab implements ChatPanelOwner {
     if (devServer.status === 'running' || devServer.status === 'starting') return
     this.missingCommand = false
     void this.retryStartup()
+  }
+
+  /** The login shell's environment is known, and may have Android's tools: a phone to preview on. */
+  devicesFound() {
+    const devices = availableDevices()
+    if (this.disposed || devices.length === this.state.preview.devices.length) return
+    this.patchPreview({ devices })
+    if (!this.state.remote) this.showSavedTarget()
   }
 
   /** What to install before starting: after a failed install, all of it again. */

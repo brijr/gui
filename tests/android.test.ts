@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { transformWithEsbuild } from 'vite'
@@ -18,6 +19,7 @@ import {
   AndroidFingers,
   androidUntypeable,
   type ConsoleConnection,
+  connectEmulatorConsole,
   keyCommandsForText,
   linuxKeyFor,
   mapTouchPoint,
@@ -384,6 +386,29 @@ describe('Android input translation and metadata parsing', () => {
       fingers.touch({ kind: 'touch', phase: 'up', pointer: 0, at: devicePoint(540, 600) }),
     ).toBe('event send 3:47:0 3:57:-1 0:0:0')
     expect(fingers.releaseAll()).toEqual(['event send 3:47:1 3:57:-1 0:0:0'])
+  })
+
+  test('signs in to the emulator’s console with the token of the environment it’s given', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gui-android-console-'))
+    await writeFile(join(dir, '.emulator_console_auth_token'), 'a-token\n')
+    const said: string[] = []
+    const server = createServer((socket) => {
+      socket.write('Android Console: Authentication required\r\nOK\r\n')
+      socket.on('data', (data) => {
+        said.push(data.toString().trim())
+        socket.write('OK\r\n')
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const { port } = server.address() as AddressInfo
+      const conn = await connectEmulatorConsole(port, { ANDROID_EMULATOR_HOME: dir })
+      expect(said).toEqual(['auth a-token'])
+      conn?.close()
+    } finally {
+      server.close()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   test('maps US ASCII keys and reports untypeable graphemes once', () => {
@@ -989,7 +1014,11 @@ describe('Android DeviceDriver lifecycle', () => {
         const logFile = join(dir, 'adb.log')
         const fakeEmu = join(dir, 'emulator')
         const fakeAdb = join(dir, 'adb')
-        await writeFile(fakeEmu, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`)
+        const argsFile = join(dir, 'emu.args')
+        await writeFile(
+          fakeEmu,
+          `#!/bin/sh\necho "$ANDROID_AVD_HOME $*" > "${argsFile}"\necho $$ > "${pidFile}"\nexec sleep 30\n`,
+        )
         await writeFile(
           fakeAdb,
           `#!/bin/sh\necho "$*" >> "${logFile}"\nif [ -f "${pidFile}" ]; then kill -TERM "$(cat "${pidFile}")" 2>/dev/null || true; fi\n`,
@@ -997,12 +1026,17 @@ describe('Android DeviceDriver lifecycle', () => {
         await chmod(fakeEmu, 0o755)
         await chmod(fakeAdb, 0o755)
 
-        const keeper = keepEmulator({ adb: fakeAdb, emulator: fakeEmu }, 'Test_AVD', 5584)
+        const env = { ...process.env, ANDROID_AVD_HOME: '/phones' }
+        const keeper = keepEmulator({ adb: fakeAdb, emulator: fakeEmu }, 'Test_AVD', 5584, { env })
         for (let i = 0; i < 100; i++) {
           const started = await readFile(pidFile, 'utf8').catch(() => '')
           if (started.trim()) break
           await new Promise((resolve) => setTimeout(resolve, 10))
         }
+        // The user's own phone, where their environment says it is, and nothing of this is kept.
+        const args = await readFile(argsFile, 'utf8')
+        expect(args).toStartWith('/phones -avd Test_AVD ')
+        expect(args.split(/\s+/)).toContain('-read-only')
         // Must stay alive while stdin stays open (adb emu kill must NOT fire prematurely).
         await new Promise((resolve) => setTimeout(resolve, 100))
         expect(keeper.alive()).toBe(true)

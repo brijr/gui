@@ -127,7 +127,7 @@ import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
-import { deviceUnavailable } from './device/registry'
+import { deviceUnavailable, lookForDevices } from './device/registry'
 import { cloneGitHub } from './github'
 import { flushHistorySync } from './history'
 import {
@@ -2779,11 +2779,18 @@ if (!app.requestSingleInstanceLock()) {
     app.on('browser-window-focus', () => void agentHealth.onAppFocus())
     // The login shell answered late (shell-env.ts): agents shown as not installed, git, and
     // projects that couldn't find Node.js or their package manager look again on its PATH.
+    const devicesFound = () => {
+      for (const tab of allTabs()) tab.devicesFound()
+      buildMenu()
+    }
     onShellEnvArrived(() => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
       for (const tab of allTabs()) tab.shellEnvArrived()
+      devicesFound()
     })
+    // The phones there are to preview on: Android's tools may be on the login shell's PATH only.
+    void lookForDevices().then(devicesFound)
     app.on('browser-window-focus', () => void developerTools.recheck())
     // Auto Mode and Move Tab follow the window and project the menu acts on.
     app.on('browser-window-focus', syncMenuItems)

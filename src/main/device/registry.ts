@@ -1,5 +1,6 @@
 import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
+import { getShellEnv } from '../shell-env'
 import { Android } from './android'
 import { androidUnavailable } from './android-setup'
 import type { DeviceDriver } from './driver'
@@ -24,9 +25,20 @@ export function createDriver(kind: DeviceKind): DeviceDriver {
   return device
 }
 
-/** Erases what Gui's phones that aren't in use keep: Safari's cookies and storage. */
+/**
+ * Erases what Gui's phones that aren't in use keep: Safari's cookies and storage. An Android
+ * emulator keeps nothing (`keepEmulator`).
+ */
 export async function erasePhones() {
   if (!fake) await eraseIPhones()
+}
+
+/** What can say where Android's tools are: Gui's own environment until the login shell's is read. */
+let env = process.env
+
+/** Reads the login shell's environment, which `deviceUnavailable` goes by from then on. */
+export async function lookForDevices() {
+  env = await getShellEnv()
 }
 
 /**
@@ -35,7 +47,7 @@ export async function erasePhones() {
  */
 export function deviceUnavailable(kind: DeviceKind): string | null {
   if (fake) return null
-  if (kind === 'android') return androidUnavailable()
+  if (kind === 'android') return androidUnavailable({ env })
   if (process.platform === 'darwin') return null
   return 'iPhone previews need macOS.'
 }

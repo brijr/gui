@@ -128,9 +128,9 @@ export async function claimEmulatorPort(
   )
 }
 
-/** Options controlling emulator launch performance and multi-instance isolation. */
+/** How the emulator runs, and what with: its environment can say where the virtual phones are. */
 export interface EmulatorOptions {
-  readOnly?: boolean
+  env?: NodeJS.ProcessEnv
   gpu?: 'host' | 'swiftshader_indirect' | 'auto'
   cores?: number
 }
@@ -140,7 +140,8 @@ export interface EmulatorOptions {
  * or SIGKILL of Gui shuts the emulator down cleanly instead of leaving QEMU orphaned.
  * Uses `src/main/process.ts` exclusively so env scrubbing and process-tree cleanup apply.
  * Defaults to `-gpu host` and `-cores 2` to use host GPU acceleration and avoid saturating
- * CPU cores with software SwiftShader rendering.
+ * CPU cores with software SwiftShader rendering. The phone is the user's own: `-read-only` keeps
+ * nothing of what's done to it, and lets others run from it at the same time.
  */
 export function keepEmulator(
   binaries: AndroidBinaries,
@@ -148,7 +149,7 @@ export function keepEmulator(
   port: number,
   options: EmulatorOptions = {},
 ): EmulatorKeeper {
-  const { readOnly = false, gpu = 'host', cores = 2 } = options
+  const { env, gpu = 'host', cores = 2 } = options
   const serial = `emulator-${port}`
   const emuArgs = [
     '-avd',
@@ -159,22 +160,23 @@ export function keepEmulator(
     '-no-audio',
     '-no-boot-anim',
     '-no-snapshot-save',
+    '-read-only',
     '-gpu',
     gpu,
     '-cores',
     String(cores),
   ]
-  if (readOnly) emuArgs.push('-read-only')
 
   const posix = process.platform !== 'win32'
   const child = posix
     ? spawnProcess(
         '/bin/sh',
         ['-c', KEEP_ANDROID, 'gui-android', binaries.adb, serial, binaries.emulator, ...emuArgs],
-        { cwd: '/', detached: true, stdio: ['pipe', 'ignore', 'pipe'] },
+        { cwd: '/', detached: true, env, stdio: ['pipe', 'ignore', 'pipe'] },
       )
     : spawnProcess(binaries.emulator, emuArgs, {
         detached: false,
+        env,
         stdio: ['ignore', 'ignore', 'pipe'],
       })
 
@@ -220,6 +222,7 @@ export function keepEmulator(
     }
     // Windows: ask emulator to quit via adb, then terminate its process tree if it lingers.
     const killer = spawnProcess(binaries.adb, ['-s', serial, 'emu', 'kill'], {
+      env,
       stdio: 'ignore',
       timeout: SHUTDOWN_GRACE_MS,
       killSignal: 'SIGKILL',
@@ -247,15 +250,21 @@ export function execOutBinary(
   adb: string,
   serial: string,
   args: readonly string[],
-  options: { signal?: AbortSignal; timeout?: number; maxBytes?: number } = {},
+  options: {
+    env?: NodeJS.ProcessEnv
+    signal?: AbortSignal
+    timeout?: number
+    maxBytes?: number
+  } = {},
 ): Promise<Uint8Array> {
-  const { signal, timeout = 15_000, maxBytes = MAX_EXEC_OUT_BYTES } = options
+  const { env, signal, timeout = 15_000, maxBytes = MAX_EXEC_OUT_BYTES } = options
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(new DeviceError('other', 'The Android emulator was closed.'))
       return
     }
     const child = spawnProcess(adb, ['-s', serial, 'exec-out', ...args], {
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const chunks: Buffer[] = []
