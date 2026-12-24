@@ -6,10 +6,15 @@ type VideoPacket = Extract<DeviceFrame, { kind: 'h264' }>
 const HELD_MS = 100
 /** Minimum gap between key-frame requests so a flaky delta can't loop refreshes at frame rate. */
 const NEED_KEY_MS = 250
+/**
+ * An Android phone's key frame can come in pieces while the computer is busy, and `H264StreamParser`
+ * waits twice as long for the next one's rest: this many until it waits its longest.
+ */
+export const ANDROID_TRIES = 5
 
 /**
  * Draws a phone's frames on a canvas, newest only. An H.264 stream that can't be decoded is
- * tried once more from its next key frame, requested right away; failing again before
+ * tried once more (`tries`) from its next key frame, requested right away; failing again before
  * anything is drawn, it's given up.
  */
 export class FramePainter {
@@ -23,10 +28,11 @@ export class FramePainter {
   private setUp = ''
   /** Frames being decoded, and how to say each is done with */
   private readonly decoding = new Map<number, () => void>()
-  /** It couldn't be decoded, and nothing was since. */
-  private failed = false
+  /** How often it couldn't be decoded since something last was. */
+  private failures = 0
   /** When `needKey` was last called, to throttle repeated recovery requests. */
   private lastNeedKey = -Infinity
+  private asking: ReturnType<typeof setTimeout> | null = null
   private closed = false
 
   /** `gaveUp` is called once, and nothing is drawn after it. `needKey` asks for a key frame. */
@@ -35,6 +41,7 @@ export class FramePainter {
     private readonly gaveUp: () => void,
     private readonly needKey: () => void = () => {},
     private readonly now: () => number = Date.now,
+    private readonly tries = 1,
   ) {
     this.context = canvas.getContext('2d', { alpha: false })
   }
@@ -55,6 +62,7 @@ export class FramePainter {
 
   close() {
     this.closed = true
+    if (this.asking) clearTimeout(this.asking)
     this.drop()
   }
 
@@ -97,7 +105,7 @@ export class FramePainter {
     this.drop()
     const decoder: VideoDecoder = new VideoDecoder({
       output: (frame) => {
-        this.failed = false
+        this.failures = 0
         this.paint(frame, frame.displayWidth, frame.displayHeight, frame.timestamp)
         frame.close()
         this.settle(frame.timestamp)
@@ -132,18 +140,27 @@ export class FramePainter {
   private fail(error: unknown) {
     if (this.closed) return
     console.error('[gui] a phone’s video couldn’t be decoded', error)
-    if (this.failed) {
+    if (++this.failures > this.tries) {
       this.close()
       this.gaveUp()
     } else {
-      this.failed = true
       this.drop()
-      const now = this.now()
-      if (now - this.lastNeedKey >= NEED_KEY_MS) {
-        this.lastNeedKey = now
-        this.needKey()
-      }
+      this.askForKey()
     }
+  }
+
+  /** At once, or if it just did, later if there's still nothing drawn. */
+  private askForKey() {
+    const wait = this.lastNeedKey + NEED_KEY_MS - this.now()
+    if (wait <= 0) {
+      this.lastNeedKey = this.now()
+      this.needKey()
+      return
+    }
+    this.asking ??= setTimeout(() => {
+      this.asking = null
+      if (this.failures > 0) this.askForKey()
+    }, wait)
   }
 
   private drop() {

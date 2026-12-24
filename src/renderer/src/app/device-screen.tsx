@@ -30,7 +30,7 @@ import { Button } from '../lib/ui'
 import { DRAG_THRESHOLD, DraggedArea, isArea, PickedOutline, rectBetween } from '../pick/area'
 import { fieldHasWords, PickNoteField } from '../pick/note-field'
 import { DeviceFrame as FrameEdge } from './device-frame'
-import { FramePainter } from './device-frames'
+import { ANDROID_TRIES, FramePainter } from './device-frames'
 import {
   devicePixelAt,
   POINTER,
@@ -82,7 +82,10 @@ export function DeviceScreen({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => (canvas.current ? watch(session, canvas.current) : undefined), [session])
+  useEffect(
+    () => (canvas.current ? watch(session, canvas.current, kind) : undefined),
+    [session, kind],
+  )
 
   const placed = placeDevice(device, { x: 0, y: 0, ...size }, kind)
   const { bounds, radius } = placed
@@ -440,12 +443,14 @@ const within = (at: Point, rect: Rect) =>
   at.x >= rect.x && at.y >= rect.y && at.x <= rect.x + rect.width && at.y <= rect.y + rect.height
 
 /** Draws a phone's frames on `canvas` until told to stop (shared/device.ts). */
-function watch(session: string, canvas: HTMLCanvasElement) {
+function watch(session: string, canvas: HTMLCanvasElement, kind: DeviceKind) {
   let port: MessagePort | null = null
   const painter = new FramePainter(
     canvas,
     () => port?.postMessage(DEVICE_UNDRAWN),
     () => port?.postMessage(DEVICE_NEED_KEY),
+    Date.now,
+    kind === 'android' ? ANDROID_TRIES : 1,
   )
   const onPort = (event: MessageEvent) => {
     if (event.source !== window || event.data?.type !== DEVICE_PORT) return
