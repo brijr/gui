@@ -1,3 +1,5 @@
+import type { DeviceKind } from '../../shared/device'
+
 /**
  * What Gui runs in an Expo app, and all it ever runs there: it reads what's under a point and
  * changes nothing. Its answers come from the app, so they're data to check (expo-answer.ts).
@@ -18,7 +20,7 @@ export const RUN_SCRIPT = String.raw`(() => {
   return '{}'
 })()`
 
-const VIEW_SCRIPT = String.raw`(x, y) => {
+const VIEW_SCRIPT = String.raw`(x, y, android) => {
   const FIBERS = 60, FRAMES = 20, FILES = 60, TEXT = 300
   const HOST = 5, HOST_TEXT = 6
   const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__
@@ -136,7 +138,7 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
       if (!data || !data.closestInstance) continue
       // Android edge-to-edge roots can report negative viewport offsets (subtracted system-bar
       // insets) from getBoundingClientRect while findNodeAtPoint stays in screen coordinates.
-      const rootBox = rectOf(host)
+      const rootBox = android && rectOf(host)
       const ox = rootBox && rootBox[0] < 0 ? -rootBox[0] : 0
       const oy = rootBox && rootBox[1] < 0 ? -rootBox[1] : 0
       const fibers = []
@@ -161,5 +163,5 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
 }`
 
 /** Asks what's at a point of the screen, in points. */
-export const viewScript = ({ x, y }: { x: number; y: number }) =>
-  `(${VIEW_SCRIPT})(${Number(x)}, ${Number(y)})`
+export const viewScript = ({ x, y }: { x: number; y: number }, kind: DeviceKind) =>
+  `(${VIEW_SCRIPT})(${Number(x)}, ${Number(y)}, ${kind === 'android'})`

@@ -3,6 +3,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { MAX_EXPO_ANSWER, MAX_EXPO_SOURCE } from '../../shared/bounded'
 import type { ViewPoint } from '../../shared/coords'
+import type { DeviceKind } from '../../shared/device'
 import type { Rect, SourceLocation } from '../../shared/types'
 import { BackgroundWorker } from '../background-worker'
 import { readCapped } from '../capped-body'
@@ -184,6 +185,7 @@ const TIMING: Timing = {
 export class ExpoViews {
   private app: ExpoDebugger | null = null
   private timer: NodeJS.Timeout | null = null
+  private kind: DeviceKind = 'iphone'
   private map: ReturnType<typeof mapWorker> | null = null
   private loaded: Loaded | null = null
   /** The newest file when Gui last started the app afresh to be sure */
@@ -204,7 +206,8 @@ export class ExpoViews {
   ) {}
 
   /** The app was opened on `device`, from its server at `port`: its code is what it starts with. */
-  open(port: number, device: string) {
+  open(port: number, device: string, kind: DeviceKind) {
+    this.kind = kind
     if (this.app?.port !== port || this.app.device !== device) {
       this.close()
       this.app = new ExpoDebugger(port, device)
@@ -352,7 +355,7 @@ export class ExpoViews {
   private async look(at: ViewPoint, signal: AbortSignal): Promise<Look> {
     const none = (): Look => ({ kind: 'none', taken: this.app?.taken ?? false })
     const loaded = await this.current().catch(() => null)
-    const answer = loaded && readView(await this.app?.evaluate(viewScript(at), signal))
+    const answer = loaded && readView(await this.app?.evaluate(viewScript(at, this.kind), signal))
     if (!answer || answer.run !== loaded.run.id || signal.aborted) return none()
     this.real = await realpath(this.root).catch(() => this.root)
     const sites = await this.sites(answer.found.flat(), loaded.run, signal)

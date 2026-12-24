@@ -3517,7 +3517,7 @@ export class ProjectTab implements ChatPanelOwner {
         phone.signal.addEventListener('abort', () => opened.close(), { once: true })
         resources.expoViews = views = opened
       }
-      views.open(Number(new URL(url).port) || 80, device)
+      views.open(Number(new URL(url).port) || 80, device, target)
     }
     showDevice(resources, target, createDriver(target), changed, track, open)
   }
