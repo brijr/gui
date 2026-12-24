@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util'
 import { IS_WINDOWS } from '../../shared/platform'
 import { portOpen } from '../ports'
-import { endInput, killProcessGroup, spawnProcess, spawnPty } from '../process'
+import { endInput, execFile, killProcessGroup, spawnProcess, spawnPty } from '../process'
 import { endProcessGroups } from '../process-groups'
 import type { AndroidBinaries } from './android-setup'
 import { DeviceError } from './driver'
@@ -190,16 +190,27 @@ function startGuarded(
 
 /**
  * On Windows, `emulator.exe` runs the phone in a process of its own, which would outlive it and
- * Gui. On a PTY, like the terminals and dev servers, it goes with Gui, quit or crashed. Ended at
- * once, as nothing of the phone is kept.
+ * Gui. On a PTY, like the terminals and dev servers, it goes with Gui, quit or crashed.
  */
-function startOnPty(emulator: string, args: string[], env?: NodeJS.ProcessEnv): Started {
+function startOnPty(
+  { adb, emulator }: AndroidBinaries,
+  serial: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+): Started {
   // Wide, so that what it says isn't broken over lines.
   const pty = spawnPty(emulator, args, { cols: 1000, rows: 30, env })
   return {
     onOutput: (listener) => pty.onData((text) => listener(stripVTControlCharacters(text))),
     onOver: (listener) => pty.onExit(listener),
-    stop: () => void endProcessGroups([pty], 'SIGKILL', 0),
+    stop: () => {
+      // Asked to, it takes its copy of the phone along, near a gigabyte in the temp folder;
+      // killed, it leaves it there. Its console closing with Gui is asking too.
+      execFile(adb, ['-s', serial, 'emu', 'kill'], { env }, () => undefined)
+      const timer = setTimeout(() => void endProcessGroups([pty], 'SIGKILL', 0), KILL_GRACE_MS)
+      timer.unref()
+      pty.onExit(() => clearTimeout(timer))
+    },
   }
 }
 
@@ -234,7 +245,7 @@ export function keepEmulator(
     String(cores),
   ]
   const started = IS_WINDOWS
-    ? startOnPty(binaries.emulator, args, env)
+    ? startOnPty(binaries, serial, args, env)
     : startGuarded(binaries, serial, args, env)
 
   let output = ''
@@ -249,7 +260,7 @@ export function keepEmulator(
     started.onOver(() => {
       if (exited) return
       exited = true
-      if (!released) console.error('[gui] android emulator exited', serial, output.trim())
+      if (!released) console.error('[gui] android emulator exited', serial, emulatorProblem(output))
       resolve()
     })
   })
