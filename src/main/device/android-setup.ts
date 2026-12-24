@@ -133,6 +133,10 @@ export function findAndroidBinaries({
   return { adb, emulator }
 }
 
+/** Why Android isn't offered on this machine; null once Android's emulator is installed. */
+export const androidUnavailable = (options: Omit<AndroidSetupEnv, 'readText'> = {}) =>
+  findAndroidBinaries(options).emulator ? null : NO_EMULATOR
+
 /** Parses `emulator -list-avds`, skipping diagnostic lines and blanks. */
 export function parseAvdList(output: string): string[] {
   const avds: string[] = []

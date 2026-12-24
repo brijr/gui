@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
 import { Android } from './android'
+import { androidUnavailable } from './android-setup'
 import type { DeviceDriver } from './driver'
 import { FakeDevice, type FakeStage } from './fake'
 import { eraseIPhones, IPhone } from './iphone'
@@ -28,10 +29,13 @@ export async function erasePhones() {
   if (!fake) await eraseIPhones()
 }
 
-/** Why this machine can't show that phone, whatever is installed on it; null when it can. */
+/**
+ * Why this machine can't show that phone; null when it can. An iPhone is offered on every Mac,
+ * Android only where its emulator is installed.
+ */
 export function deviceUnavailable(kind: DeviceKind): string | null {
-  if (kind === 'android') return null
-  if (fake && kind === 'iphone') return null
+  if (fake) return null
+  if (kind === 'android') return androidUnavailable()
   if (process.platform === 'darwin') return null
   return 'iPhone previews need macOS.'
 }

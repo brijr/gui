@@ -32,6 +32,7 @@ import {
   parseWmSize,
 } from '../src/main/device/android-process'
 import {
+  androidUnavailable,
   findAndroidBinaries,
   parseAvdList,
   pickAvd,
@@ -105,6 +106,19 @@ describe('android SDK and AVD discovery', () => {
         exists: (p) => winFiles.has(p),
       }),
     ).toEqual({ adb: winAdb, emulator: winEmu })
+  })
+
+  test('is offered only where the emulator is installed', () => {
+    const machine = (...files: string[]) => ({
+      env: {},
+      home: '/Users/me',
+      platform: 'darwin' as const,
+      exists: (path: string) => files.includes(path),
+    })
+    const sdk = '/Users/me/Library/Android/sdk'
+    expect(androidUnavailable(machine())).toContain('Android Studio')
+    expect(androidUnavailable(machine(`${sdk}/platform-tools/adb`))).toContain('Android Studio')
+    expect(androidUnavailable(machine(`${sdk}/emulator/emulator`))).toBeNull()
   })
 
   test('parses AVD lists, ignores log lines, and prefers phone AVDs', () => {
