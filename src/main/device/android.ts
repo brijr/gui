@@ -312,7 +312,12 @@ export class Android implements DeviceDriver {
       .run(binaries.adb, ['devices'], { signal, timeout: 10_000 })
       .catch(() => '')
     const attached = parseAdbDevices(devicesOutput)
-    const { port, release } = await this.unlessBroken(this.tools.claimPort(attached))
+    const claim = this.tools.claimPort(attached).then((claimed) => {
+      // Closed while it was looked for, nobody else gives the port back.
+      if (signal.aborted) claimed.release()
+      return claimed
+    })
+    const { port, release } = await this.unlessBroken(claim)
     this.releasePort = release
     if (signal.aborted) {
       this.releaseClaimedPort()

@@ -471,6 +471,7 @@ describe('Android DeviceDriver lifecycle', () => {
     }
 
     return {
+      tools,
       driver: new Android(tools),
       adbCalls,
       consoleCommands,
@@ -591,6 +592,25 @@ describe('Android DeviceDriver lifecycle', () => {
     expect(h.consoleConnects).toBe(2)
     expect(h.consoleCommands).toContain('event send 1:30:1 0:0:0')
     await h.driver.dispose()
+  })
+
+  test('closed while it looks for a port, gives the port back', async () => {
+    const h = makeHarness()
+    let given = 0
+    const phone = new Android({
+      ...h.tools,
+      claimPort: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return { port: 5560, release: () => void given++ }
+      },
+    })
+    await phone.check()
+    const started = phone.start({ state: () => {}, frame: () => {} }).catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    await phone.dispose()
+    await started
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(given).toBe(1)
   })
 
   test('stops system_server health polling once the post-boot window expires', async () => {
