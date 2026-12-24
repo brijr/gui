@@ -37,6 +37,7 @@ test('board messages only act from their owning chrome and validate before chang
   registerBoardIpc(onWindow, {
     create: async () => {},
     open: async () => {},
+    openExisting: async () => {},
     recentMenu: () => {},
     promote: async () => {},
     addPreset: (preset) => {

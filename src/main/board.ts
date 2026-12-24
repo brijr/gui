@@ -1,19 +1,19 @@
 import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { app, protocol } from 'electron'
 import {
   BOARD_MANIFEST,
   type BoardManifest,
   FRAMES_DIR,
   isBoardId,
-  isCanvasManifest,
   isFrameId,
   parseManifest,
 } from '../shared/board'
 import type { RecentBoard } from '../shared/types'
 import { writeFileAtomic } from './atomic-file'
+import { manifestText } from './canvas-conflict'
 import { forgetCanvasFolder, loadCanvasFolders, rememberCanvasFolder } from './canvas-folders'
 import { shadowRepoName } from './checkpoints'
 import { claimedHistoryFiles, historyFile } from './history'
@@ -71,7 +71,7 @@ export function inBoardsDir(path: string) {
 
 export async function readManifest(root: string, fallbackName = 'Untitled canvas') {
   const text = await readFile(join(root, BOARD_MANIFEST), 'utf8').catch(() => null)
-  return parseManifest(text, fallbackName)
+  return parseManifest(manifestText(text), fallbackName)
 }
 
 /** Writes the manifest as Gui keeps it; where the board was looking is left out until there is one. */
@@ -83,16 +83,34 @@ export function writeManifest(root: string, manifest: BoardManifest) {
   )
 }
 
-/** Whether `path` is a canvas's folder: one holding Gui's manifest. */
+/**
+ * Whether `path` is a canvas's folder: one holding Gui's manifest. One git left a conflict in
+ * still is, and so is a damaged one (no JSON at all) beside its frames: the canvas opens and
+ * puts it right (`openManifest`), where taking it for gone would leave no way back to it.
+ */
 export async function isCanvasFolder(path: string) {
-  return isCanvasManifest(await readFile(join(path, BOARD_MANIFEST), 'utf8').catch(() => null))
+  const text = await readFile(join(path, BOARD_MANIFEST), 'utf8').catch(() => null)
+  if (text === null) return false
+  if (manifestText(text) !== null) return true
+  try {
+    JSON.parse(text)
+    return false
+  } catch {
+    const files = await readdir(join(path, FRAMES_DIR)).catch(() => [] as string[])
+    return files.some((file) => file.endsWith('.html') && isFrameId(file.slice(0, -5)))
+  }
 }
 
+/** Whether `path` names a canvas's manifest: what the user opens when they open its file. */
+export const isManifestPath = (path: string) => basename(path).toLowerCase() === BOARD_MANIFEST
+
 /**
- * The folder a canvas opens at, when `path` is one: Gui's own as `boardRoot` names it, any
- * other by its real path (as a project's is). Null for a folder that isn't a canvas.
+ * The folder a canvas opens at, when `path` is one, or is its `canvas.json`: Gui's own as
+ * `boardRoot` names it, any other by its real path (as a project's is). Null for a folder that
+ * isn't a canvas.
  */
 export async function canvasAt(path: string): Promise<string | null> {
+  if (isManifestPath(path) && !(await isDirectory(path))) path = dirname(path)
   const own = boardIdOf(path)
   if (own) return (await isDirectory(boardRoot(own))) ? boardRoot(own) : null
   if (!(await isCanvasFolder(path))) return null
@@ -193,15 +211,18 @@ export async function createCanvasFolder(path: string, name: string): Promise<st
 }
 
 /** A canvas as Recent canvases lists it; null when its manifest can't be read. */
-async function recentBoard(id: string, root: string, folder: string | null, requireValid = false) {
+async function recentBoard(id: string, root: string, folder: string | null) {
   try {
     const manifestPath = join(root, BOARD_MANIFEST)
     const [text, info] = await Promise.all([
       readFile(manifestPath, 'utf8').catch(() => null),
       stat(manifestPath),
     ])
-    if (requireValid && !isCanvasManifest(text)) return null
-    const manifest = parseManifest(text, 'Untitled canvas')
+    if (folder && !(await isCanvasFolder(folder))) return null
+    const manifest = parseManifest(
+      manifestText(text) ?? text,
+      folder ? basename(folder) : 'Untitled canvas',
+    )
     const frames = await readdir(join(root, FRAMES_DIR)).catch(() => [] as string[])
     const newest = await Promise.all(
       frames.map((file) =>
@@ -236,7 +257,7 @@ export async function listBoards(): Promise<RecentBoard[]> {
     ...ids.map((id) => recentBoard(id, boardRoot(id), null)),
     ...folders.map(
       async ({ id, root, openedAt }): Promise<RecentBoard> =>
-        (await recentBoard(id, root, root, true)) || {
+        (await recentBoard(id, root, root)) || {
           id,
           name: basename(root),
           frames: 0,

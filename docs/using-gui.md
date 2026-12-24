@@ -257,6 +257,8 @@ You can also ask the agent to screenshot a public website as a reference (`"make
 - Press ⇧⌘E (or right-click a frame) to export as PNG (1×, 2×, or 3×), PDF, or HTML. **Export All Frames…** exports the entire canvas, grouped into folders by section.
 - Right-click any frame and choose **Turn into Project…** to create a standalone Vite project from it and open it in a new tab.
 - A canvas made outside Gui, cloned, or moved to another folder opens without asking. Your first message asks before your agent works in it, and **Settings → Projects** can revoke that.
+- The project menu (the project's name in the toolbar) lists the canvases in the project's folder, including ones that arrive with a `git pull`. For one kept anywhere else, choose **Open Existing Canvas…** there or in a canvas's own menu and pick its `canvas.json`; the project menu lists it from then on. Opening a `canvas.json` with Gui from your file manager works too.
+- If a `git pull` leaves a conflict in `canvas.json`, open the canvas in Gui: it keeps the frames from both versions and saves a clean file. Where both changed the same frame, it keeps the place and name that come first in the file (yours, unless you pull with rebase).
 - You can store a canvas in any folder inside a git repository. When a turn changes that folder, Gui offers **Commit to git** (and an optional **Commit After Each Turn** menu option) that stages and commits only the canvas folder.
 
 ## Connecting other agents

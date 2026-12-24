@@ -69,6 +69,7 @@ export function registerBoardIpc(
   actions: {
     create: (win: ProjectWindow) => Promise<void>
     open: (win: ProjectWindow, id: string) => Promise<void>
+    openExisting: (win: ProjectWindow) => Promise<void>
     recentMenu: (win: ProjectWindow, id: string, at?: Point) => void
     promote: (win: ProjectWindow, tab: ProjectTab, id: string) => Promise<void>
     /**
@@ -85,7 +86,11 @@ export function registerBoardIpc(
     (win, id, at) => string(id) && actions.recentMenu(win, id, place(at)),
   )
   onWindow(Send.showBoardMenu, (win, at) =>
-    win.activeTab.showBoardMenu(() => void actions.create(win), place(at)),
+    win.activeTab.showBoardMenu(
+      () => void actions.create(win),
+      () => void actions.openExisting(win),
+      place(at),
+    ),
   )
   onWindow(Send.showFrameMenu, (win, id, at) => {
     const tab = win.activeTab

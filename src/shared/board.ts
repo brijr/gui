@@ -284,7 +284,7 @@ interface Box {
   height: number
 }
 
-const overlaps = (a: Box, b: Box, gap: number) =>
+export const overlaps = (a: Box, b: Box, gap: number) =>
   a.x < b.x + b.width + gap &&
   b.x < a.x + a.width + gap &&
   a.y < b.y + b.height + gap &&

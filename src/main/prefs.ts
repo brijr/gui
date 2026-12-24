@@ -86,6 +86,11 @@ export interface Prefs {
   trustedRemoteOrigins: string[]
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
   canvasFolder: string | null
+  /**
+   * Canvases opened from a project's menu that are kept outside the project, by project root,
+   * newest first; its menu lists them with the ones in its folder (project-canvases.ts)
+   */
+  projectCanvases: Record<string, string[]>
   /** Canvases (their folders) committed to their git repo after each turn, without asking */
   commitAfterTurn: string[]
   /** A system notification when a card waits on the user away from its chat (waiting-notice.ts) */
@@ -133,6 +138,7 @@ const DEFAULTS: Prefs = {
   outsideAgentsTailscaleTrustSelf: false,
   trustedRemoteOrigins: [],
   canvasFolder: null,
+  projectCanvases: {},
   commitAfterTurn: [],
   notifyWhenWaiting: true,
   notifyWhenDone: true,
@@ -143,6 +149,8 @@ const DEFAULTS: Prefs = {
 }
 /** More guides than anyone draws; keeps a damaged file from making thousands of views. */
 export const MAX_GUIDES = 50
+/** The canvases kept outside a project that its menu goes on listing. */
+const MAX_KEPT_CANVASES = 10
 /** Anything outside this isn't a size a window could have set. */
 const MAX_LENGTH = 10_000
 const file = () => join(app.getPath('userData'), 'prefs.json')
@@ -223,6 +231,15 @@ function guides(value: unknown): Prefs['guides'] {
           .slice(0, MAX_GUIDES)
           .map(({ axis, at }) => ({ axis, at })),
       ]),
+  )
+}
+
+function projectCanvases(value: unknown): Prefs['projectCanvases'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([root]) => isAbsolute(root))
+      .map(([root, list]) => [root, roots(list).slice(0, MAX_KEPT_CANVASES)]),
   )
 }
 
@@ -321,6 +338,7 @@ export function getPrefs(): Prefs {
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)
           ? parsed.canvasFolder
           : null,
+      projectCanvases: projectCanvases(parsed.projectCanvases),
       commitAfterTurn: roots(parsed.commitAfterTurn),
       notifyWhenWaiting:
         typeof parsed.notifyWhenWaiting === 'boolean'
@@ -360,6 +378,7 @@ export function getPrefs(): Prefs {
       viewportPresets: [],
       guides: {},
       previewTargets: {},
+      projectCanvases: {},
       trustedRemoteOrigins: [],
     }
   }
@@ -425,6 +444,15 @@ export function recordRecentModel(entry: RecentModel) {
 
 export function savePreviewTarget(root: string, target: PreviewTarget) {
   setPrefs({ previewTargets: { ...getPrefs().previewTargets, [root]: target } })
+}
+
+/** The project's menu lists `canvas`, a canvas kept outside its folder, from now on. */
+export function keepProjectCanvas(project: string, canvas: string) {
+  const all = getPrefs().projectCanvases
+  const rest = (all[project] ?? []).filter((root) => root !== canvas)
+  setPrefs({
+    projectCanvases: { ...all, [project]: [canvas, ...rest].slice(0, MAX_KEPT_CANVASES) },
+  })
 }
 
 export function isTrustedRemoteOrigin(origin: string): boolean {

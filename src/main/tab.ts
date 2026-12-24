@@ -188,6 +188,7 @@ import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { detectProject, startFramework } from './project'
+import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './project-canvases'
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
 import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
@@ -812,6 +813,8 @@ export class ProjectTab implements ChatPanelOwner {
   private branchReads = 0
   /** The worktree menu is on its way: a second click waits for that one */
   private listingWorktrees = false
+  /** The project's menu is on its way, once its canvases are found. */
+  private listingCanvases = false
   /**
    * The preview's current page isn't the app's: it's Chromium's error page for a load that
    * failed, which fires dom-ready like any page and must not take the failure back; or it came
@@ -7754,12 +7757,13 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The canvas's menu, under its name in the toolbar. */
-  showBoardMenu(newBoard: () => void, at?: Point) {
+  showBoardMenu(newBoard: () => void, openExisting: () => void, at?: Point) {
     const board = this.resources.board
     if (!board) return
     const template: MenuItemConstructorOptions[] = [
       { label: 'Rename Canvas', click: () => this.send(Events.board, { type: 'renameBoard' }) },
       { label: 'New Canvas…', click: newBoard },
+      { label: 'Open Existing Canvas…', click: openExisting },
       { type: 'separator' },
       {
         label: 'Export All Frames as PNG…',
@@ -7787,21 +7791,64 @@ export class ProjectTab implements ChatPanelOwner {
     })
   }
 
-  showProjectMenu(
-    openPicker: () => void,
-    openNew: () => void,
-    openCanvas: () => void,
-    openClone: () => void,
-    openRecent: (root: string) => void,
+  /**
+   * The project's menu, under its name in the toolbar. Its canvases are looked for as it opens
+   * (project-canvases.ts), so they're the ones on disk now, whatever git or the user moved.
+   */
+  async showProjectMenu(
+    open: {
+      picker: () => void
+      newProject: () => void
+      newCanvas: () => void
+      existingCanvas: () => void
+      clone: () => void
+      recent: (root: string) => void
+      canvas: (root: string) => void
+    },
     at?: Point,
   ) {
+    if (this.listingCanvases) return
+    const { resources } = this
+    const generation = resources.generation
+    const root = this.state.remote ? null : (this.state.project?.root ?? null)
+    let canvases: ProjectCanvas[] = []
+    if (root) {
+      this.listingCanvases = true
+      canvases = await projectCanvases(root, getPrefs().projectCanvases[root] ?? [])
+        .catch((error: unknown) => {
+          console.error('[gui] failed to list the project’s canvases', error)
+          return []
+        })
+        .finally(() => {
+          this.listingCanvases = false
+        })
+      // Another tab or project showed meanwhile.
+      if (this.disposed || !resources.stillCurrent(generation) || !this.host.isActive(this)) return
+    }
     const recent = (this.state.recent ?? []).filter((p) => p.root !== this.state.project?.root)
     const template: MenuItemConstructorOptions[] = [
-      { label: 'Open Project…', click: openPicker },
-      { label: 'New Project…', click: openNew },
+      { label: 'Open Project…', click: open.picker },
+      { label: 'New Project…', click: open.newProject },
       // Asks where it goes, as in the File menu.
-      { label: 'New Canvas…', click: openCanvas },
-      { label: 'Clone…', click: openClone },
+      { label: 'New Canvas…', click: open.newCanvas },
+      { label: 'Open Existing Canvas…', click: open.existingCanvas },
+      { label: 'Clone…', click: open.clone },
+      ...(root && canvases.length
+        ? [
+            { type: 'separator' } as const,
+            { label: 'Canvases', enabled: false },
+            ...canvases.map((canvas): MenuItemConstructorOptions => {
+              const folder = canvasFolderLabel(root, canvas.root)
+              // Windows shows no second line: two canvases called the same name their folders.
+              const twin = canvases.some((each) => each !== canvas && each.name === canvas.name)
+              return {
+                label: menuLabel(promptName(twin ? `${canvas.name} (${folder})` : canvas.name)),
+                sublabel: promptName(folder),
+                click: () => open.canvas(canvas.root),
+              }
+            }),
+          ]
+        : []),
       ...(recent.length
         ? [
             { type: 'separator' } as const,
@@ -7809,7 +7856,7 @@ export class ProjectTab implements ChatPanelOwner {
               (p): MenuItemConstructorOptions => ({
                 label: p.name,
                 sublabel: p.root,
-                click: () => openRecent(p.root),
+                click: () => open.recent(p.root),
               }),
             ),
           ]
