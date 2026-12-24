@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,6 +48,7 @@ import type { FramePort } from '../src/main/device/frames'
 import { showDevice } from '../src/main/device/session'
 import { RunError, run } from '../src/main/device/simulators'
 import { findExecutable } from '../src/main/executables'
+import { relayToSix } from '../src/main/ports'
 import { ProjectResources } from '../src/main/project-resources'
 import { devicePoint } from '../src/shared/coords'
 import type { DeviceFrame, DeviceState } from '../src/shared/device'
@@ -473,6 +475,7 @@ describe('Android DeviceDriver lifecycle', () => {
       healthWindowMs?: number
       systemServerPid?: () => string
       sdk?: string
+      open?: (host: string, port: number) => boolean
       /** How often an app that was stopped is still seen */
       closing?: number
       refreshDebounceMs?: number
@@ -603,6 +606,8 @@ describe('Android DeviceDriver lifecycle', () => {
         }
       },
       screenshot: async () => VALID_PNG,
+      portOpen: async (host, port) => options.open?.(host, port) ?? false,
+      relayToSix: async () => 40_001,
       bootPollMs: 5,
       bootTimeoutMs: 5000,
       screenTimeoutMs: 5000,
@@ -937,6 +942,41 @@ describe('Android DeviceDriver lifecycle', () => {
     await h.driver.dispose()
   })
 
+  test('leads the phone to where the server is, on 127.0.0.1 or only on ::1', async () => {
+    let at = ['::1']
+    const h = makeHarness({ open: (host, port) => port === 5173 && at.includes(host) })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    const led = async (url: string) => {
+      h.adbCalls.length = 0
+      await h.driver.open(url)
+      return h.adbCalls.filter((call) => call[2] === 'reverse').map((call) => call[4])
+    }
+    expect(await led('http://localhost:5173/')).toEqual(['tcp:40001'])
+    expect(await led('http://localhost:5173/two')).toEqual([])
+    expect(await led('http://127.0.0.1:5173/')).toEqual(['tcp:5173'])
+    expect(await led('http://[::1]:5173/')).toEqual(['tcp:40001'])
+    at = ['127.0.0.1']
+    expect(await led('http://localhost:5173/')).toEqual(['tcp:5173'])
+    await h.driver.dispose()
+  })
+
+  test('a server on ::1 is reached by way of 127.0.0.1, until it’s over', async () => {
+    const server = createHttpServer((_request, response) => response.end('hello from ::1'))
+    await new Promise<void>((resolve) => server.listen(0, '::1', resolve))
+    const over = new AbortController()
+    try {
+      const port = await relayToSix((server.address() as AddressInfo).port, over.signal)
+      const get = () => fetch(`http://127.0.0.1:${port}/`).then((response) => response.text())
+      expect(await Promise.all([get(), get()])).toEqual(['hello from ::1', 'hello from ::1'])
+      over.abort()
+      expect(await get().catch(() => 'nothing')).toBe('nothing')
+    } finally {
+      over.abort()
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+
   test('opens Expo Go again only once the one before is gone', async () => {
     const h = makeHarness({ installedVersion: '58.0.7', closing: 2 })
     await h.driver.start({ state: () => {}, frame: () => {} })
@@ -1122,6 +1162,8 @@ describe('Android DeviceDriver lifecycle', () => {
         }
       },
       screenshot: async () => VALID_PNG,
+      portOpen: async () => false,
+      relayToSix: async (port) => port,
       bootPollMs: 5,
       bootTimeoutMs: 5000,
       screenTimeoutMs: 5000,

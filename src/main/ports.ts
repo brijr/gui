@@ -1,5 +1,6 @@
 import { readdir, readFile, readlink } from 'node:fs/promises'
-import { connect } from 'node:net'
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
+import { pipeline } from 'node:stream'
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { execFile } from './process'
 import { windowsGroups, windowsListeners, windowsListenersOf } from './windows-processes'
@@ -242,5 +243,30 @@ export function portOpen(host: string, port: number) {
     socket.setTimeout(1000, () => done(false))
     socket.once('connect', () => done(true))
     socket.once('error', () => done(false))
+  })
+}
+
+/** A port on 127.0.0.1 that leads to `port` on ::1, until `signal`. */
+export function relayToSix(port: number, signal: AbortSignal) {
+  return new Promise<number>((resolve, reject) => {
+    const open = new Set<Socket>()
+    const server = createServer((from) => {
+      const to = connect({ host: '::1', port })
+      for (const socket of [from, to]) {
+        open.add(socket)
+        socket.once('close', () => open.delete(socket))
+      }
+      pipeline(from, to, from, () => {})
+    })
+    const close = () => {
+      server.close()
+      for (const socket of open) socket.destroy()
+    }
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      if (signal.aborted) close()
+      else signal.addEventListener('abort', close, { once: true })
+      resolve((server.address() as AddressInfo).port)
+    })
   })
 }

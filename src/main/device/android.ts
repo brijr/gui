@@ -1,4 +1,5 @@
 import type { DeviceFrame, DeviceInput, DeviceReason } from '../../shared/device'
+import { portOpen, relayToSix } from '../ports'
 import { type ChildProcess, spawnProcess } from '../process'
 import { getShellEnv } from '../shell-env'
 import { H264StreamParser } from './android-h264'
@@ -50,6 +51,8 @@ export interface AndroidDriverTools {
     timeLimit: string,
   ): StreamHandle
   screenshot(adb: string, serial: string, signal?: AbortSignal): Promise<Uint8Array>
+  portOpen(host: string, port: number): Promise<boolean>
+  relayToSix(port: number, signal: AbortSignal): Promise<number>
   bootPollMs: number
   bootTimeoutMs: number
   screenTimeoutMs: number
@@ -211,6 +214,8 @@ function realTools(): AndroidDriverTools {
       spawnScreenrecord(adb, serial, size, timeLimit, env),
     screenshot: (adb, serial, signal) =>
       execOutBinary(adb, serial, ['screencap', '-p'], { env, signal }),
+    portOpen,
+    relayToSix,
     bootPollMs: BOOT_POLL_MS,
     bootTimeoutMs: BOOT_TIMEOUT_MS,
     screenTimeoutMs: SCREEN_TIMEOUT_MS,
@@ -278,7 +283,8 @@ export class Android implements DeviceDriver {
   private consolePort: number | null = null
   private releasePort: (() => void) | null = null
   private reconnectingConsole: Promise<ConsoleConnection | null> | null = null
-  private readonly reversedPorts = new Set<number>()
+  private readonly reversedPorts = new Map<number, number>()
+  private readonly relays = new Map<number, number>()
   private lastKeyFrameAt = 0
   private lastFrameAt = 0
   private lastRefreshAt = 0
@@ -432,7 +438,7 @@ export class Android implements DeviceDriver {
     const { targetUrl, reversePort } = prepareAndroidUrl(url)
     const beforeFrameAt = this.lastFrameAt
     await this.untilTaken(async (adb, serial, signal) => {
-      if (reversePort !== null) await this.ensureReverse(adb, serial, reversePort, signal)
+      if (reversePort !== null) await this.ensureReverse(adb, serial, url, reversePort, signal)
       const out = await this.tools.run(
         adb,
         [
@@ -488,8 +494,8 @@ export class Android implements DeviceDriver {
             throw error
           })
       }
-      if (prepared?.reversePort !== null && prepared) {
-        await this.ensureReverse(adb, serial, prepared.reversePort, signal)
+      if (expUrl && prepared?.reversePort) {
+        await this.ensureReverse(adb, serial, expUrl, prepared.reversePort, signal)
       }
       await this.tools
         .run(adb, ['-s', serial, 'shell', 'am', 'force-stop', quotedId], {
@@ -852,13 +858,34 @@ export class Android implements DeviceDriver {
     }
   }
 
-  private async ensureReverse(adb: string, serial: string, port: number, signal: AbortSignal) {
-    if (this.reversedPorts.has(port)) return
-    await this.tools.run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${port}`], {
+  /**
+   * Has the phone's own `port` lead to this computer's. adb goes to 127.0.0.1, and on Windows
+   * nowhere else; a server on `localhost` is often only at ::1, as Vite's is.
+   */
+  private async ensureReverse(
+    adb: string,
+    serial: string,
+    url: string,
+    port: number,
+    signal: AbortSignal,
+  ) {
+    const { hostname } = new URL(url)
+    const six =
+      hostname === '[::1]' ||
+      (hostname === 'localhost' &&
+        (this.relays.has(port) || !(await this.tools.portOpen('127.0.0.1', port))) &&
+        (await this.tools.portOpen('::1', port)))
+    let to = port
+    if (six) {
+      to = this.relays.get(port) ?? (await this.tools.relayToSix(port, signal))
+      this.relays.set(port, to)
+    }
+    if (this.reversedPorts.get(port) === to) return
+    await this.tools.run(adb, ['-s', serial, 'reverse', `tcp:${port}`, `tcp:${to}`], {
       signal,
       timeout: 15_000,
     })
-    this.reversedPorts.add(port)
+    this.reversedPorts.set(port, to)
   }
 
   private async untilTaken(
