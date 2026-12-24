@@ -14,6 +14,7 @@ export const releases: Release[] = [
     version: '0.1.0-alpha.53',
     date: '2026-12-24',
     changes: [
+      'Preview on Android: with Android Studio’s emulator installed, pick Android in the viewport menu. Web apps open in Chrome on your own virtual phone and Expo apps open in Expo Go, and you can tap, type and pick components in either. Gui never saves anything to that virtual phone.',
       'Record with Voice now works on Windows: talk and point while you record, and your agent gets your words with where you were pointing. The first time, Gui asks whether to download a speech model (672 MB, once). It understands English and 24 other European languages, your voice stays on your computer, and Settings → Storage deletes the model.',
     ],
   },
