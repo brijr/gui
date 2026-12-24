@@ -415,10 +415,10 @@ const sameRect = (a: Rect, b: Rect) =>
 /** Why nothing was picked, as the chat says it. */
 class NotPicked extends Error {}
 
-/** The app's address, once its server is up and until it isn't. */
 /** The phones this machine can show. */
 const availableDevices = () => DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind))
 
+/** The app's address, once its server is up and until it isn't. */
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
 const idleDevServer = (): DevServerState => ({
