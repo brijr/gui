@@ -9,7 +9,6 @@ type Touch = Extract<DeviceInput, { kind: 'touch' }>
 
 /** Linux input event types and codes (`<linux/input-event-codes.h>`). */
 const EV_SYN = 0
-const EV_KEY = 1
 const EV_ABS = 3
 const SYN_REPORT = 0
 const ABS_MT_SLOT = 47
@@ -18,7 +17,6 @@ const ABS_MT_POSITION_X = 53
 const ABS_MT_POSITION_Y = 54
 const ABS_MT_TRACKING_ID = 57
 const ABS_MT_PRESSURE = 58
-const KEY_LEFTSHIFT = 42
 
 const DEFAULT_TOUCH_MAX = 32767
 const MAX_CONSOLE_REPLY_BYTES = 64 * 1024
@@ -112,147 +110,16 @@ export class AndroidFingers {
   }
 }
 
-/** Linux `EV_KEY` codes on a standard US keyboard layout, matching `iphone-input.ts`'s set. */
-const LINUX_KEYS = new Map<string, { code: number; shift: boolean }>([
-  ['1', { code: 2, shift: false }],
-  ['!', { code: 2, shift: true }],
-  ['2', { code: 3, shift: false }],
-  ['@', { code: 3, shift: true }],
-  ['3', { code: 4, shift: false }],
-  ['#', { code: 4, shift: true }],
-  ['4', { code: 5, shift: false }],
-  ['$', { code: 5, shift: true }],
-  ['5', { code: 6, shift: false }],
-  ['%', { code: 6, shift: true }],
-  ['6', { code: 7, shift: false }],
-  ['^', { code: 7, shift: true }],
-  ['7', { code: 8, shift: false }],
-  ['&', { code: 8, shift: true }],
-  ['8', { code: 9, shift: false }],
-  ['*', { code: 9, shift: true }],
-  ['9', { code: 10, shift: false }],
-  ['(', { code: 10, shift: true }],
-  ['0', { code: 11, shift: false }],
-  [')', { code: 11, shift: true }],
-  ['-', { code: 12, shift: false }],
-  ['_', { code: 12, shift: true }],
-  ['=', { code: 13, shift: false }],
-  ['+', { code: 13, shift: true }],
-  ['\b', { code: 14, shift: false }],
-  ['\t', { code: 15, shift: false }],
-  ['q', { code: 16, shift: false }],
-  ['Q', { code: 16, shift: true }],
-  ['w', { code: 17, shift: false }],
-  ['W', { code: 17, shift: true }],
-  ['e', { code: 18, shift: false }],
-  ['E', { code: 18, shift: true }],
-  ['r', { code: 19, shift: false }],
-  ['R', { code: 19, shift: true }],
-  ['t', { code: 20, shift: false }],
-  ['T', { code: 20, shift: true }],
-  ['y', { code: 21, shift: false }],
-  ['Y', { code: 21, shift: true }],
-  ['u', { code: 22, shift: false }],
-  ['U', { code: 22, shift: true }],
-  ['i', { code: 23, shift: false }],
-  ['I', { code: 23, shift: true }],
-  ['o', { code: 24, shift: false }],
-  ['O', { code: 24, shift: true }],
-  ['p', { code: 25, shift: false }],
-  ['P', { code: 25, shift: true }],
-  ['[', { code: 26, shift: false }],
-  ['{', { code: 26, shift: true }],
-  [']', { code: 27, shift: false }],
-  ['}', { code: 27, shift: true }],
-  ['\n', { code: 28, shift: false }],
-  ['a', { code: 30, shift: false }],
-  ['A', { code: 30, shift: true }],
-  ['s', { code: 31, shift: false }],
-  ['S', { code: 31, shift: true }],
-  ['d', { code: 32, shift: false }],
-  ['D', { code: 32, shift: true }],
-  ['f', { code: 33, shift: false }],
-  ['F', { code: 33, shift: true }],
-  ['g', { code: 34, shift: false }],
-  ['G', { code: 34, shift: true }],
-  ['h', { code: 35, shift: false }],
-  ['H', { code: 35, shift: true }],
-  ['j', { code: 36, shift: false }],
-  ['J', { code: 36, shift: true }],
-  ['k', { code: 37, shift: false }],
-  ['K', { code: 37, shift: true }],
-  ['l', { code: 38, shift: false }],
-  ['L', { code: 38, shift: true }],
-  [';', { code: 39, shift: false }],
-  [':', { code: 39, shift: true }],
-  ["'", { code: 40, shift: false }],
-  ['"', { code: 40, shift: true }],
-  ['`', { code: 41, shift: false }],
-  ['~', { code: 41, shift: true }],
-  ['\\', { code: 43, shift: false }],
-  ['|', { code: 43, shift: true }],
-  ['z', { code: 44, shift: false }],
-  ['Z', { code: 44, shift: true }],
-  ['x', { code: 45, shift: false }],
-  ['X', { code: 45, shift: true }],
-  ['c', { code: 46, shift: false }],
-  ['C', { code: 46, shift: true }],
-  ['v', { code: 47, shift: false }],
-  ['V', { code: 47, shift: true }],
-  ['b', { code: 48, shift: false }],
-  ['B', { code: 48, shift: true }],
-  ['n', { code: 49, shift: false }],
-  ['N', { code: 49, shift: true }],
-  ['m', { code: 50, shift: false }],
-  ['M', { code: 50, shift: true }],
-  [',', { code: 51, shift: false }],
-  ['<', { code: 51, shift: true }],
-  ['.', { code: 52, shift: false }],
-  ['>', { code: 52, shift: true }],
-  ['/', { code: 53, shift: false }],
-  ['?', { code: 53, shift: true }],
-  [' ', { code: 57, shift: false }],
-])
+const TYPEABLE = /^[ -~\b\t\n]+$/
 
-/** The Linux key event for `char`; undefined when the US keyboard has no direct key for it. */
-export const linuxKeyFor = (char: string) => LINUX_KEYS.get(char)
-
-/** What in `text` has no key, each grapheme once; `input` leaves it out. */
+/** What in `text` can't be typed, each grapheme once; `input` leaves it out. */
 export const androidUntypeable = (text: string) => [
   ...new Set(
     [...new Intl.Segmenter().segment(text)]
       .map(({ segment }) => segment)
-      .filter((shown) => [...shown].some((char) => !linuxKeyFor(char))),
+      .filter((shown) => !TYPEABLE.test(shown)),
   ),
 ]
-
-/** Builds emulator console `event send` commands to type `text`, skipping untypeable chars. */
-export function keyCommandsForText(text: string): string[] {
-  const commands: string[] = []
-  for (const char of text) {
-    const key = linuxKeyFor(char)
-    if (!key) continue
-    if (key.shift) {
-      commands.push(`event send ${EV_KEY}:${KEY_LEFTSHIFT}:1 ${EV_SYN}:${SYN_REPORT}:0`)
-      commands.push(`event send ${EV_KEY}:${key.code}:1 ${EV_SYN}:${SYN_REPORT}:0`)
-      commands.push(`event send ${EV_KEY}:${key.code}:0 ${EV_SYN}:${SYN_REPORT}:0`)
-      commands.push(`event send ${EV_KEY}:${KEY_LEFTSHIFT}:0 ${EV_SYN}:${SYN_REPORT}:0`)
-    } else {
-      commands.push(`event send ${EV_KEY}:${key.code}:1 ${EV_SYN}:${SYN_REPORT}:0`)
-      commands.push(`event send ${EV_KEY}:${key.code}:0 ${EV_SYN}:${SYN_REPORT}:0`)
-    }
-  }
-  return commands
-}
-
-/**
- * Whether the phone has the keyboard the console's keys go to. A virtual phone can be made
- * without one ("Enable keyboard input", off for those made with `avdmanager`).
- */
-export const parseHasKeyboard = (output: string) =>
-  output
-    .split(/add device \d+:/)
-    .some((device) => device.includes('"qwerty2"') && /\bKEY_Q\b/.test(device))
 
 const INPUT_KEYS = new Map([
   ['\b', 'KEYCODE_DEL'],
@@ -260,14 +127,17 @@ const INPUT_KEYS = new Map([
   ['\n', 'KEYCODE_ENTER'],
 ])
 
-/** What to give Android's own `input` to type `text` on a phone without a keyboard. */
-export function inputArgsForText(text: string): ['keyevent' | 'text', string][] {
-  const typeable = [...text].filter(linuxKeyFor).join('')
+/**
+ * What to give Android's own `input` to type `text`. The console's keys reach no app, not even
+ * on a phone made with "Enable keyboard input".
+ */
+export function inputArgsForText(text: string): string[][] {
+  const typeable = [...text].filter((char) => TYPEABLE.test(char)).join('')
   // Apart after each %, as `input` reads %s as a space.
-  const parts = typeable.match(/[\b\t\n]|[^\b\t\n%]*%|[^\b\t\n%]+/g) ?? []
+  const parts = typeable.match(/[\b\t\n]+|[^\b\t\n%]*%|[^\b\t\n%]+/g) ?? []
   return parts.map((part) => {
-    const key = INPUT_KEYS.get(part)
-    return key ? ['keyevent', key] : ['text', part]
+    const keys = [...part].flatMap((char) => INPUT_KEYS.get(char) ?? [])
+    return keys.length > 0 ? ['keyevent', ...keys] : ['text', part]
   })
 }
 

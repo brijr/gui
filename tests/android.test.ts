@@ -21,10 +21,7 @@ import {
   type ConsoleConnection,
   connectEmulatorConsole,
   inputArgsForText,
-  keyCommandsForText,
-  linuxKeyFor,
   mapTouchPoint,
-  parseHasKeyboard,
   parseTouchBounds,
 } from '../src/main/device/android-input'
 import {
@@ -58,17 +55,6 @@ const SPS = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x32, 0x8d, 0x68])
 const PPS = new Uint8Array([0, 0, 0, 1, 0x68, 0xce, 0x01, 0xa8, 0x35])
 const IDR = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21])
 const DELTA = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 0x22, 0x11])
-/** The start of `getevent -pl` on a phone made with and without a keyboard */
-const OWN_KEYS = `add device 1: /dev/input/event1
-  name:     "AT Translated Set 2 keyboard"
-  events:
-    KEY (0001): KEY_ESC               KEY_Q                 KEY_W
-`
-const KEYBOARD = `add device 14: /dev/input/event13
-  name:     "qwerty2"
-  events:
-    KEY (0001): KEY_ESC               KEY_Q                 KEY_W
-`
 const node = await findExecutable('node', process.env.PATH)
 
 /** Streams that stop within a picture */
@@ -426,33 +412,14 @@ describe('Android input translation and metadata parsing', () => {
     }
   })
 
-  test('maps US ASCII keys and reports untypeable graphemes once', () => {
-    expect(linuxKeyFor('a')).toEqual({ code: 30, shift: false })
-    expect(linuxKeyFor('A')).toEqual({ code: 30, shift: true })
-    expect(linuxKeyFor('\n')).toEqual({ code: 28, shift: false })
-    expect(linuxKeyFor('\b')).toEqual({ code: 14, shift: false })
-    expect(androidUntypeable('Hi! café 🚀🚀')).toEqual(['é', '🚀'])
-    expect(keyCommandsForText('aA\n')).toEqual([
-      'event send 1:30:1 0:0:0',
-      'event send 1:30:0 0:0:0',
-      'event send 1:42:1 0:0:0',
-      'event send 1:30:1 0:0:0',
-      'event send 1:30:0 0:0:0',
-      'event send 1:42:0 0:0:0',
-      'event send 1:28:1 0:0:0',
-      'event send 1:28:0 0:0:0',
-    ])
-  })
-
-  test('knows a phone without a keyboard, and what to have Android type on it', () => {
-    expect(parseHasKeyboard(OWN_KEYS + KEYBOARD)).toBe(true)
-    expect(parseHasKeyboard(OWN_KEYS)).toBe(false)
-    expect(inputArgsForText('Say "hi", é\n100%sure\b')).toEqual([
+  test('knows what to have Android type, and what it can’t', () => {
+    expect(androidUntypeable('Hi! café 🚀🚀\n')).toEqual(['é', '🚀'])
+    expect(inputArgsForText('Say "hi", é\n100%sure\b\b\t')).toEqual([
       ['text', 'Say "hi", '],
       ['keyevent', 'KEYCODE_ENTER'],
       ['text', '100%'],
       ['text', 'sure'],
-      ['keyevent', 'KEYCODE_DEL'],
+      ['keyevent', 'KEYCODE_DEL', 'KEYCODE_DEL', 'KEYCODE_TAB'],
     ])
     expect(inputArgsForText('é')).toEqual([])
   })
@@ -506,7 +473,6 @@ describe('Android DeviceDriver lifecycle', () => {
       healthWindowMs?: number
       systemServerPid?: () => string
       sdk?: string
-      keyboard?: boolean
       /** How often an app that was stopped is still seen */
       closing?: number
       refreshDebounceMs?: number
@@ -563,7 +529,7 @@ describe('Android DeviceDriver lifecycle', () => {
         if (joined.includes('ro.build.version.release')) return '15\n'
         if (joined.includes('ro.build.version.sdk')) return `${options.sdk ?? '35'}\n`
         if (joined.includes('getevent -pl')) {
-          return `${OWN_KEYS}add device 3: /dev/input/event2\n  ABS_MT_POSITION_X : min 0, max 32767\n  ABS_MT_POSITION_Y : min 0, max 32767\n${options.keyboard === false ? '' : KEYBOARD}`
+          return `add device 3: /dev/input/event2\n  ABS_MT_POSITION_X : min 0, max 32767\n  ABS_MT_POSITION_Y : min 0, max 32767\n`
         }
         if (joined.includes('am stack list')) {
           return closing-- > 0 ? 'taskId=9: host.exp.exponent/.experience.ExperienceActivity\n' : ''
@@ -719,14 +685,9 @@ describe('Android DeviceDriver lifecycle', () => {
     h.driver.input({ kind: 'key', key: 'home' })
     await h.driver.settled()
     expect(h.consoleCommands[0]).toContain('event send 3:47:0 3:57:1')
-    expect(h.consoleCommands).toContain('event send 1:35:1 0:0:0')
-    expect(h.adbCalls).toContainEqual([
-      '-s',
-      'emulator-5560',
-      'shell',
-      'input',
-      'keyevent',
-      'KEYCODE_HOME',
+    expect(h.adbCalls.filter((call) => call[3] === 'input').map((call) => call.slice(4))).toEqual([
+      ["'text'", "'hi'"],
+      ["'keyevent'", "'KEYCODE_HOME'"],
     ])
 
     // Screenshot returns validated PNG bytes.
@@ -812,10 +773,10 @@ describe('Android DeviceDriver lifecycle', () => {
 
     // Drop the console connection mid-session; next input reconnects and delivers.
     h.dropConsole()
-    h.driver.input({ kind: 'text', text: 'a' })
+    h.driver.input({ kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(540, 1200) })
     await h.driver.settled()
     expect(h.consoleConnects).toBe(2)
-    expect(h.consoleCommands).toContain('event send 1:30:1 0:0:0')
+    expect(h.consoleCommands).toHaveLength(1)
     await h.driver.dispose()
   })
 
@@ -920,22 +881,56 @@ describe('Android DeviceDriver lifecycle', () => {
     await resources.dispose()
   })
 
-  test('has Android type on a phone without a keyboard, in order', async () => {
-    const h = makeHarness({ keyboard: false })
+  test('types in order with taps and Home, together what comes while Android is busy', async () => {
+    const h = makeHarness()
+    const { run, connectConsole } = h.tools
+    const done: string[] = []
+    h.tools.run = async (file, args, options) => {
+      if (args[3] === 'input') {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        done.push(args.slice(4).join(' '))
+      }
+      return run(file, args, options)
+    }
+    h.tools.connectConsole = async (port, signal) => {
+      const conn = await connectConsole(port, signal)
+      return (
+        conn && {
+          ...conn,
+          send: (command) => {
+            done.push('touch')
+            return conn.send(command)
+          },
+        }
+      )
+    }
     await h.driver.start({ state: () => {}, frame: () => {} })
-    h.driver.input({ kind: 'text', text: "it’s it's\n" })
-    h.driver.input({ kind: 'text', text: 'x' })
+    const type = (text: string) => {
+      for (const char of text) h.driver.input({ kind: 'text', text: char })
+    }
+    const tap = (phase: 'down' | 'up') =>
+      h.driver.input({ kind: 'touch', phase, pointer: 0, at: devicePoint(540, 1200) })
+    type('a')
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    type("t’s it's\n\b")
+    tap('down')
+    tap('up')
+    type('xy')
     h.driver.input({ kind: 'key', key: 'home' })
+    type('z')
     await h.driver.settled()
-    expect(h.consoleCommands).toEqual([])
-    expect(
-      h.adbCalls.filter((call) => call.includes('input')).map((call) => call.slice(4)),
-    ).toEqual([
-      ['text', "'its it'\\''s'"],
-      ['keyevent', 'KEYCODE_ENTER'],
-      ['text', "'x'"],
-      ['keyevent', 'KEYCODE_HOME'],
+    expect(done).toEqual([
+      "'text' 'a'",
+      "'text' 'ts it'\\''s'",
+      "'keyevent' 'KEYCODE_ENTER' 'KEYCODE_DEL'",
+      'touch',
+      'touch',
+      "'text' 'xy'",
+      "'keyevent' 'KEYCODE_HOME'",
+      "'text' 'z'",
     ])
+    tap('down')
+    expect(done.at(-1)).toBe('touch')
     await h.driver.dispose()
   })
 

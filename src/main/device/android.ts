@@ -8,8 +8,6 @@ import {
   type ConsoleConnection,
   connectEmulatorConsole,
   inputArgsForText,
-  keyCommandsForText,
-  parseHasKeyboard,
   parseTouchBounds,
   type TouchBounds,
 } from './android-input'
@@ -275,7 +273,6 @@ export class Android implements DeviceDriver {
   private screen: { width: number; height: number } = DEFAULT_SCREEN
   private streamSize: { width: number; height: number } = streamSizeFor(DEFAULT_SCREEN)
   private apiLevel = 0
-  private hasKeyboard = false
   private scale = DEFAULT_DENSITY / 160
   private deviceName: string | null = null
   private consolePort: number | null = null
@@ -298,6 +295,9 @@ export class Android implements DeviceDriver {
   private failed = false
   private disposed: Promise<void> | null = null
   private inputs: Promise<boolean> = Promise.resolve(true)
+  private inputsWaiting = 0
+  /** Typed while an earlier input was still being carried out; more joins it until its turn. */
+  private typed: { text: string } | null = null
   private consoleRecovery: Promise<boolean> = Promise.resolve(true)
   private readonly ended = new AbortController()
   private broke!: (error: DeviceError) => void
@@ -396,12 +396,11 @@ export class Android implements DeviceDriver {
       this.fail('boot_failed', ENDED)
     })
 
-    const { screen, scale, apiLevel, deviceName, touchBounds, hasKeyboard, systemServerPid } =
+    const { screen, scale, apiLevel, deviceName, touchBounds, systemServerPid } =
       await this.unlessBroken(this.readMetadata(binaries.adb, keeper.serial, avd.name))
     this.screen = screen
     this.streamSize = streamSizeFor(screen)
     this.apiLevel = apiLevel
-    this.hasKeyboard = hasKeyboard
     this.scale = scale
     this.deviceName = deviceName
     this.consolePort = port
@@ -539,26 +538,35 @@ export class Android implements DeviceDriver {
   input(event: DeviceInput) {
     if (!this.running || this.disposed) return
     if (event.kind === 'key' && event.key === 'home') {
-      this.sendInput('keyevent', 'KEYCODE_HOME')
+      this.typed = null
+      this.queueInput(() => this.androidInput([['keyevent', 'KEYCODE_HOME']]))
       return
     }
     if (event.kind === 'touch') {
       const command = this.fingers?.touch(event)
-      if (command) this.sendConsole([command])
+      if (!command) return
+      if (this.inputsWaiting === 0) {
+        this.sendConsole([command])
+        return
+      }
+      // After the typing before it, which else ends up in the field that's tapped next.
+      this.typed = null
+      this.queueInput(async () => {
+        this.sendConsole([command])
+        return true
+      })
       return
     }
-    if (event.kind === 'text') {
-      if (this.hasKeyboard) this.sendConsole(keyCommandsForText(event.text))
-      else for (const args of inputArgsForText(event.text)) this.sendInput(...args)
-    }
+    if (event.kind === 'text') this.type(event.text)
   }
 
   async settled() {
-    const { inputs, consoleRecovery } = this
-    this.inputs = Promise.resolve(true)
+    const { inputs } = this
+    this.inputs = inputs.then(() => true)
+    const inputsOk = await inputs
+    const { consoleRecovery } = this
     this.consoleRecovery = Promise.resolve(true)
-    const [inputsOk, consoleOk, recoveryOk] = await Promise.all([
-      inputs,
+    const [consoleOk, recoveryOk] = await Promise.all([
       this.console ? this.console.settled() : Promise.resolve(true),
       consoleRecovery,
     ])
@@ -673,7 +681,6 @@ export class Android implements DeviceDriver {
     apiLevel: number
     deviceName: string
     touchBounds: TouchBounds
-    hasKeyboard: boolean
     systemServerPid: string | null
   }> {
     const { signal } = this.ended
@@ -708,7 +715,6 @@ export class Android implements DeviceDriver {
       apiLevel,
       deviceName: friendlyAndroidName(model, release, sdk, fallbackName),
       touchBounds: parseTouchBounds(eventsOut),
-      hasKeyboard: parseHasKeyboard(eventsOut),
       systemServerPid,
     }
   }
@@ -902,22 +908,44 @@ export class Android implements DeviceDriver {
     release?.()
   }
 
-  /** Android's own `input`, for what the console can't do: slower, one after the other. */
-  private sendInput(kind: 'keyevent' | 'text', what: string) {
-    const { binaries, keeper } = this
-    if (!binaries || !keeper) return
-    const { signal } = this.ended
-    const said = kind === 'text' ? adbShellQuote(what) : what
-    const args = ['-s', keeper.serial, 'shell', 'input', kind, said]
-    this.inputs = this.inputs.then(async (before) => {
-      try {
-        await this.tools.run(binaries.adb, args, { signal, timeout: KEY_TIMEOUT_MS })
-        return before
-      } catch (error) {
-        if (!signal.aborted) console.error('[gui] Android didn’t take the input', error)
-        return false
-      }
+  private type(text: string) {
+    if (this.typed) {
+      this.typed.text += text
+      return
+    }
+    const typed = { text }
+    this.typed = typed
+    this.queueInput(() => {
+      if (this.typed === typed) this.typed = null
+      return this.androidInput(inputArgsForText(typed.text))
     })
+  }
+
+  /** Does `act`, which says if it worked, once the inputs before it are done. */
+  private queueInput(act: () => Promise<boolean>) {
+    this.inputsWaiting++
+    this.inputs = this.inputs.then(async (before) => {
+      const ok = await act()
+      this.inputsWaiting--
+      return before && ok
+    })
+  }
+
+  /** Android's own `input`, for what the console can't do. */
+  private async androidInput(commands: readonly string[][]) {
+    const { binaries, keeper } = this
+    if (!binaries || !keeper) return false
+    const { signal } = this.ended
+    try {
+      for (const command of commands) {
+        const args = ['-s', keeper.serial, 'shell', 'input', ...command.map(adbShellQuote)]
+        await this.tools.run(binaries.adb, args, { signal, timeout: KEY_TIMEOUT_MS })
+      }
+      return true
+    } catch (error) {
+      if (!signal.aborted) console.error('[gui] Android didn’t take the input', error)
+      return false
+    }
   }
 
   private sendConsole(commands: readonly string[]) {
