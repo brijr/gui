@@ -686,6 +686,14 @@ describe('Android DeviceDriver lifecycle', () => {
     ])
     expect(adbShellQuote("a'b&$(id)")).toBe("'a'\\''b&$(id)'")
 
+    // A tap on a field mustn't bring up Android's own "Try out your stylus".
+    expect(h.adbCalls).toContainEqual([
+      '-s',
+      'emulator-5560',
+      'shell',
+      ...'settings put secure stylus_handwriting_enabled 0'.split(' '),
+    ])
+
     // Touch, text, and Home input.
     h.driver.input({ kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(540, 1200) })
     h.driver.input({ kind: 'touch', phase: 'up', pointer: 0, at: devicePoint(540, 1200) })

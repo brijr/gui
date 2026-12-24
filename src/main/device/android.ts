@@ -402,6 +402,7 @@ export class Android implements DeviceDriver {
       this.fail('boot_failed', ENDED)
     })
 
+    await this.unlessBroken(this.noStylus(binaries.adb, keeper.serial))
     const { screen, scale, apiLevel, deviceName, touchBounds, systemServerPid } =
       await this.unlessBroken(this.readMetadata(binaries.adb, keeper.serial, avd.name))
     this.screen = screen
@@ -679,6 +680,17 @@ export class Android implements DeviceDriver {
       }
       await sleep(this.tools.bootPollMs)
     }
+  }
+
+  /**
+   * The emulator's screen says it takes a stylus too, so a tap on a text field can bring up "Try
+   * out your stylus" over the app, which gets what's typed. Like all else, this isn't kept.
+   */
+  private async noStylus(adb: string, serial: string) {
+    const setting = ['settings', 'put', 'secure', 'stylus_handwriting_enabled', '0']
+    await this.tools
+      .run(adb, ['-s', serial, 'shell', ...setting], { signal: this.ended.signal, timeout: 10_000 })
+      .catch((error) => console.error('[gui] Android kept its stylus setting', error))
   }
 
   private async readMetadata(
