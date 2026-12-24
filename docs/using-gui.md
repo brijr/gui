@@ -199,11 +199,11 @@ Use ⌘+ and ⌘− to zoom the preview from 5% to 200%, or Ctrl/⌘+scroll (or 
 ### iPhone, Android, and Expo
 
 - **iPhone (macOS):** On an Apple silicon Mac running macOS 14+ with Xcode and an iOS Simulator runtime installed (from Xcode's **Settings → Components**), choose **iPhone** in the viewport menu to open your web app in a headless iPhone simulator's Safari.
-- **Android (macOS, Linux, Windows):** With Android Studio's emulator, `adb`, and at least one phone AVD installed, choose **Android** in the viewport menu to open your web app in a headless Android emulator's Chrome (`adb reverse` forwards your local dev server).
+- **Android (macOS, Linux, Windows):** With Android Studio's emulator, `adb`, and at least one phone AVD installed, choose **Android** in the viewport menu to open your web app in a headless Android emulator's Chrome (`adb reverse` forwards your local dev server). It starts as you last left the phone in Android Studio, and nothing done in Gui is kept in it. Close it in Android Studio first: only one can have it open.
 
 Click to tap, drag to swipe, scroll, and type directly on the phone.
 
-Expo projects (SDK 54+) open on a phone automatically. Gui starts the server, downloads Expo Go once per SDK version, and lets you click native views in design mode to jump to their component and source line. Projects with custom native code need a development build, which Gui does not build.
+Expo projects (SDK 54+) open on an iPhone automatically, and on Android once you choose it. Gui starts the server, downloads Expo Go once per SDK version, and lets you click native views in design mode to jump to their component and source line. Projects with custom native code need a development build, which Gui does not build.
 
 Agents can switch to iPhone or Android, see its screen, tap, swipe, and type. Rulers and video recording work on web previews only.
 

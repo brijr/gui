@@ -60,7 +60,7 @@ External agent access (**Settings → Connect → Other agents**) is off by defa
 
 The iPhone simulator's screen and touch helper runs in an isolated utility process that communicates over a parent port rather than opening a network port.
 
-The Android emulator driver streams H.264 over `adb exec-out`, tunnels loopback dev servers with `adb reverse`, single-quotes `adb shell` arguments, and sends touch and keyboard events over the emulator's authenticated local console (`127.0.0.1`) using the user's `~/.emulator_console_auth_token`.
+The Android emulator driver streams H.264 over `adb exec-out`, tunnels loopback dev servers with `adb reverse`, single-quotes `adb shell` arguments, types with Android's own `input`, and sends touches over the emulator's authenticated local console (`127.0.0.1`) using the user's `~/.emulator_console_auth_token`. A dev server that listens on `::1` only is reached through a relay on a free `127.0.0.1` port while the preview is open. The emulator runs with `-read-only`: nothing done in it is kept in the user's virtual phone.
 
 Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts, with no user or project data sent, and are verified for size and format (archive entries and bundle ID on iOS, ZIP header on Android) before installing.
 
