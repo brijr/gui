@@ -446,6 +446,10 @@ export class Android implements DeviceDriver {
           'android.intent.action.VIEW',
           '-d',
           adbShellQuote(targetUrl),
+          // Chrome opens it in the tab it last did for Gui, not one more.
+          '--es',
+          'com.android.browser.application_id',
+          'dev.gui.app',
         ],
         { signal, timeout: OPEN_TIMEOUT_MS },
       )

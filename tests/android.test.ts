@@ -675,6 +675,9 @@ describe('Android DeviceDriver lifecycle', () => {
       'android.intent.action.VIEW',
       '-d',
       "'http://localhost:5173/dashboard?a=1&b=2'",
+      '--es',
+      'com.android.browser.application_id',
+      'dev.gui.app',
     ])
     expect(adbShellQuote("a'b&$(id)")).toBe("'a'\\''b&$(id)'")
 
