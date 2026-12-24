@@ -5584,7 +5584,10 @@ export class ProjectTab implements ChatPanelOwner {
         source: { ...element.source, file: posix.join(appDir, element.source.file) },
       }
     }
-    const { source } = await this.inspector.inspect(nodeId, root, origin, { screenshot: false })
+    const { source } = await this.inspector.inspect(nodeId, root, origin, {
+      screenshot: false,
+      waitForReact: false,
+    })
     return { ...element, source }
   }
 
