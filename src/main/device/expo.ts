@@ -12,6 +12,7 @@ import {
   MAX_EXPO_GO_UNPACKED,
   MAX_EXPO_VERSIONS,
 } from '../../shared/bounded'
+import type { DeviceKind } from '../../shared/device'
 import type { ProjectInfo } from '../../shared/types'
 import { replaceFile } from '../atomic-file'
 import { download, downloadText, type MayFetch, NoConnection } from '../download'
@@ -26,6 +27,10 @@ import { bundleOf, type Run, RunError, run } from './simulators'
  */
 
 const EXPO_GO = 'host.exp.Exponent'
+const EXPO_GO_ANDROID = 'host.exp.exponent'
+const APK_MAGIC = [0x50, 0x4b, 0x03, 0x04] as const
+const androidRefused = (sdk: number) =>
+  `This Android emulator can’t run Expo Go for Expo SDK ${sdk}: update the project’s Expo version and try again.`
 const VERSIONS = 'https://api.expo.dev/v2/versions/latest'
 const TAR = '/usr/bin/tar'
 /** Files and folders alone, with nothing on them that could keep Gui from deleting them */
@@ -183,19 +188,39 @@ interface Build {
   version: string
 }
 
-/** What Expo's API says is Expo Go for `sdk`. */
-export function buildFor(sdk: number, answer: unknown): Build {
+/** What Expo's API says is Expo Go for `sdk` on `kind`. */
+export function buildFor(sdk: number, answer: unknown, kind: DeviceKind = 'iphone'): Build {
   const { data } = (answer ?? {}) as { data?: { sdkVersions?: Record<string, unknown> } }
   if (!data?.sdkVersions) throw problem(UNEXPECTED)
   const found = data.sdkVersions[`${sdk}.0.0`] as Record<string, unknown> | undefined
-  const { iosClientUrl, iosClientVersion: version } = found ?? {}
-  if (!iosClientUrl)
+  const rawUrl = kind === 'android' ? found?.androidClientUrl : found?.iosClientUrl
+  const version = kind === 'android' ? found?.androidClientVersion : found?.iosClientVersion
+  if (!rawUrl)
     throw problem(
       `Expo Go has no version for Expo SDK ${sdk}: update the project’s Expo version and try again.`,
     )
-  if (typeof iosClientUrl !== 'string' || typeof version !== 'string') throw problem(UNEXPECTED)
-  if (!URL.canParse(iosClientUrl) || !/^\d+(?:\.\d+){1,3}$/.test(version)) throw problem(UNEXPECTED)
-  return { url: new URL(iosClientUrl), version }
+  if (typeof rawUrl !== 'string' || typeof version !== 'string') throw problem(UNEXPECTED)
+  if (!URL.canParse(rawUrl) || !/^\d+(?:\.\d+){1,3}$/.test(version)) throw problem(UNEXPECTED)
+  return { url: new URL(rawUrl), version }
+}
+
+/** Whether `path` is a non-empty ZIP archive (an Android APK) within Gui's size limit. */
+export async function isApkFile(path: string): Promise<boolean> {
+  let file: Awaited<ReturnType<typeof open>> | null = null
+  try {
+    file = await open(path, 'r')
+    const info = await file.stat()
+    if (!info.isFile() || info.size < APK_MAGIC.length || info.size > MAX_EXPO_GO_ARCHIVE) {
+      return false
+    }
+    const header = Buffer.alloc(APK_MAGIC.length)
+    const { bytesRead } = await file.read(header, 0, APK_MAGIC.length, 0)
+    return bytesRead === APK_MAGIC.length && APK_MAGIC.every((byte, i) => header[i] === byte)
+  } catch {
+    return false
+  } finally {
+    await file?.close().catch(() => undefined)
+  }
 }
 
 /** What Expo Go's copies need; the tests give their own. */
@@ -222,9 +247,9 @@ interface Queue {
 const used = (path: string) => utimes(path, new Date(), new Date()).catch(logged)
 const logged = (error: unknown) => console.error('[gui] Expo Go’s copies', error)
 
-/** Expo Go, one for each SDK in use, kept as `<sdk>-<version>.app`. */
+/** Expo Go, one for each SDK in use, kept as `<sdk>-<version>.app` (iOS) or `.apk` (Android). */
 export class ExpoGo {
-  private readonly queues = new Map<number, Queue>()
+  private readonly queues = new Map<string, Queue>()
   private answer: { at: number; value: unknown } | null = null
   private swept: Promise<void> | null = null
   /** Being installed on a phone: how often */
@@ -235,17 +260,22 @@ export class ExpoGo {
   constructor(private readonly tools: ExpoGoTools) {}
 
   /** Expo Go for `sdk`, until `done`. */
-  get(sdk: number, asked: Asked): Promise<{ app: PhoneApp; done: () => void }> {
-    const queue = this.queues.get(sdk) ?? { turn: Promise.resolve(), asking: new Set(), doing: '' }
-    this.queues.set(sdk, queue)
+  get(
+    sdk: number,
+    asked: Asked,
+    kind: DeviceKind = 'iphone',
+  ): Promise<{ app: PhoneApp; done: () => void }> {
+    const key = `${kind}:${sdk}`
+    const queue = this.queues.get(key) ?? { turn: Promise.resolve(), asking: new Set(), doing: '' }
+    this.queues.set(key, queue)
     queue.asking.add(asked)
     if (queue.doing) asked.busy(queue.doing)
     const mine = queue.turn.then(async () => {
       try {
         asked.signal.throwIfAborted()
-        const app = await this.find(sdk, queue, asked.signal)
+        const app = await this.find(sdk, kind, queue, asked.signal)
         const { path } = app
-        await this.prune(sdk)
+        await this.prune(sdk, kind)
         this.inUse.set(path, (this.inUse.get(path) ?? 0) + 1)
         return { app, done: () => void this.inUse.set(path, (this.inUse.get(path) ?? 1) - 1) }
       } finally {
@@ -257,23 +287,34 @@ export class ExpoGo {
     return mine
   }
 
-  private async find(sdk: number, queue: Queue, signal: AbortSignal): Promise<PhoneApp> {
+  private async find(
+    sdk: number,
+    kind: DeviceKind,
+    queue: Queue,
+    signal: AbortSignal,
+  ): Promise<PhoneApp> {
     const { folder } = this.tools
+    const ext = kind === 'android' ? 'apk' : 'app'
     try {
       await mkdir(folder, { recursive: true })
       this.swept ??= this.sweep()
       await this.swept
-      const build = buildFor(sdk, await this.versions(signal))
-      const path = join(folder, `${sdk}-${build.version}.app`)
-      const kept = await this.kept(path, sdk)
+      const build = buildFor(sdk, await this.versions(signal), kind)
+      const path = join(folder, `${sdk}-${build.version}.${ext}`)
+      const kept = await this.kept(path, sdk, kind, build.version)
       if (kept) return kept
       const failed = Date.now() - (this.bad.get(path) ?? 0) < FRESH_MS
-      const other = failed ? await this.newest(sdk) : null
-      return other ?? (await this.fetch(sdk, path, build.url, queue, signal))
+      const other = failed ? await this.newest(sdk, kind) : null
+      return (
+        other ??
+        (kind === 'android'
+          ? await this.fetchApk(sdk, build.version, path, build.url, queue, signal)
+          : await this.fetch(sdk, path, build.url, queue, signal))
+      )
     } catch (error) {
       signal.throwIfAborted()
       console.error('[gui] no newest Expo Go', error)
-      const other = await this.newest(sdk)
+      const other = await this.newest(sdk, kind)
       if (!other) throw error instanceof DeviceError ? error : problem(whyNot(error))
       if (queue.doing) this.show(queue, OPENING)
       return other
@@ -281,18 +322,25 @@ export class ExpoGo {
   }
 
   /** The newest version that's kept for `sdk`. */
-  private async newest(sdk: number): Promise<PhoneApp | null> {
-    const names = await this.named(new RegExp(`^${sdk}-.*\\.app$`))
+  private async newest(sdk: number, kind: DeviceKind): Promise<PhoneApp | null> {
+    const ext = kind === 'android' ? 'apk' : 'app'
+    const names = await this.named(new RegExp(`^${sdk}-.*\\.${ext}$`))
     const order = new Intl.Collator('en', { numeric: true })
     for (const name of names.sort((a, b) => order.compare(b, a))) {
-      const app = await this.kept(join(this.tools.folder, name), sdk)
+      const version = name.slice(`${sdk}-`.length, -`.${ext}`.length)
+      const app = await this.kept(join(this.tools.folder, name), sdk, kind, version)
       if (app) return app
     }
     return null
   }
 
-  private async kept(path: string, sdk: number): Promise<PhoneApp | null> {
-    const app = await this.appAt(path, sdk)
+  private async kept(
+    path: string,
+    sdk: number,
+    kind: DeviceKind,
+    version?: string,
+  ): Promise<PhoneApp | null> {
+    const app = await this.appAt(path, sdk, kind, version)
     if (app) await used(path)
     return app
   }
@@ -323,7 +371,7 @@ export class ExpoGo {
       if (!safeArchive(await run(TAR, ['--numeric-owner', '-tvf', tar], options)))
         throw new Error('Not an archive Gui unpacks')
       await run(TAR, [...UNPACK, '-xf', tar, '-C', unpacked], options)
-      const app = await this.appAt(unpacked, sdk)
+      const app = await this.appAt(unpacked, sdk, 'iphone')
       if (!app) throw new Error('Not Expo Go')
       await this.remove(path)
       await replaceFile(unpacked, path)
@@ -340,13 +388,62 @@ export class ExpoGo {
     }
   }
 
+  private async fetchApk(
+    sdk: number,
+    version: string,
+    path: string,
+    url: URL,
+    queue: Queue,
+    signal: AbortSignal,
+  ): Promise<PhoneApp> {
+    const { folder } = this.tools
+    const part = join(folder, `.part-${randomUUID()}`)
+    const archive = join(part, 'expo-go.apk')
+    this.show(queue, GETTING)
+    try {
+      await mkdir(part, { recursive: true })
+      await this.tools.download(url.toString(), archive, {
+        what: 'Expo Go',
+        algorithm: 'sha256',
+        encoding: 'hex',
+        signal,
+        maxBytes: MAX_EXPO_GO_ARCHIVE,
+        mayFetch: this.tools.mayFetch,
+        onProgress: ({ received, total }) => {
+          if (total) this.show(queue, `${GETTING} ${Math.floor((received / total) * 100)}%`)
+        },
+      })
+      if (!(await isApkFile(archive))) throw new Error('Not Expo Go APK')
+      await this.remove(path)
+      await replaceFile(archive, path)
+      this.show(queue, OPENING)
+      await used(path)
+      return { id: EXPO_GO_ANDROID, version, path, refused: androidRefused(sdk) }
+    } catch (error) {
+      if (!signal.aborted && !(error instanceof NoConnection)) this.bad.set(path, Date.now())
+      throw error
+    } finally {
+      await rm(archive, { force: true }).catch(logged)
+      await this.remove(part)
+    }
+  }
+
   private show(queue: Queue, doing: string) {
     if (doing === queue.doing) return
     queue.doing = doing
     for (const each of queue.asking) each.busy(doing)
   }
 
-  private async appAt(path: string, sdk: number): Promise<PhoneApp | null> {
+  private async appAt(
+    path: string,
+    sdk: number,
+    kind: DeviceKind,
+    version?: string,
+  ): Promise<PhoneApp | null> {
+    if (kind === 'android') {
+      if (!version || !(await isApkFile(path))) return null
+      return { id: EXPO_GO_ANDROID, version, path, refused: androidRefused(sdk) }
+    }
     const bundle = await bundleOf(this.tools.run, path)
     if (bundle?.id !== EXPO_GO) return null
     const refused = `This iPhone can’t run Expo Go for Expo SDK ${sdk}: update the project’s Expo version and try again.`
@@ -375,12 +472,13 @@ export class ExpoGo {
   }
 
   /** Those last used stay, any a phone is being given, and any of an SDK just asked for. */
-  private async prune(sdk: number) {
-    const kept = await this.named(/\.app$/)
+  private async prune(sdk: number, kind: DeviceKind) {
+    const pattern = kind === 'android' ? /\.apk$/ : /\.app$/
+    const kept = await this.named(pattern)
     for (const name of kept.slice(MAX_EXPO_GO_KEPT)) {
       const path = join(this.tools.folder, name)
       const other = Number.parseInt(name, 10)
-      const asked = other !== sdk && this.queues.get(other)?.asking.size
+      const asked = other !== sdk && this.queues.get(`${kind}:${other}`)?.asking.size
       if (!asked && !this.inUse.get(path)) await this.remove(path)
     }
   }
@@ -441,11 +539,12 @@ export async function openExpoApp(
   phone: Opening,
   project: ProjectInfo,
   copies = expoGo(),
+  kind: DeviceKind = 'iphone',
 ): Promise<DeviceDriver | null> {
   phone.busy()
   const sdk = await expoSdk(project.root, appRoot(project))
   if (!sdk) throw problem(NO_SDK)
-  const { app: go, done } = await copies.get(sdk, phone)
+  const { app: go, done } = await copies.get(sdk, phone, kind)
   try {
     const driver = await phone.ready()
     await driver?.launch(go, expoGoArgs(url))

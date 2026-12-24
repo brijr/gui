@@ -22,7 +22,7 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the codi
 - **Windows** (10/11, x64): download [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe) (installs per-user with no admin prompt)
 - **Linux** (x64 and arm64): run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry, or grab the `.deb` from [usegui.com/download/linux](https://usegui.com/download/linux)
 
-Official builds update themselves automatically. iPhone and Expo previews need Apple silicon (macOS 14+); voice features need macOS 26+.
+Official builds update themselves automatically. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; voice features need macOS 26+.
 
 ## What it does
 
@@ -31,7 +31,7 @@ Official builds update themselves automatically. iPhone and Expo previews need A
 - Click a selected badge to attach an inline note, click the pencil on a selected area to draw directly on it, hold Option/Alt to measure spacing, double-click text to edit it in place, or ask for variations to flip through live code options.
 - Run the coding agent already on your computer with your own login and plan. Gui does not include a model.
 - Undo any message, or roll back to an earlier one. Gui keeps local copies before and after each change without touching `.git`.
-- Preview at Desktop, Laptop, Tablet, Mobile, custom sizes, or a built-in iPhone simulator on macOS (for web apps in Safari and Expo SDK 54+ apps in Expo Go), with snapping rulers and guides (⇧R).
+- Preview at Desktop, Laptop, Tablet, Mobile, custom sizes, or a built-in iPhone simulator (macOS) or Android emulator (for web apps in Safari/Chrome and Expo SDK 54+ apps in Expo Go), with snapping rulers and guides (⇧R).
 - Let your agent screenshot, inspect, click, type, and watch animations frame by frame in the same preview you see. You can also record the preview (or narrate while pointing on macOS 26+) and attach the clip to chat.
 - Start on a freeform canvas without a project folder to compare page designs side by side, or store a canvas folder inside a git repository.
 - Turn on Gui's MCP server in **Settings → Connect → Other agents** (locally or over Tailscale) so Claude Code, Codex, Cursor, or T3 Code in your terminal or editor can inspect your preview and read your design-mode selections.
@@ -100,7 +100,6 @@ The code has four layers: Electron main (`src/main`), preloads (`src/preload`), 
 
 ## Not yet
 
-- Android emulator
 - Quick direct-manipulation style tweaks
 - Vue and Svelte source mapping, and exact Next.js webpack mapping
 - Parallel variations

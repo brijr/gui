@@ -56,11 +56,13 @@ External agent access (**Settings → Connect → Other agents**) is off by defa
 - The external server exposes an explicit allow-list of preview, remote-tab, canvas, and selection tools. It omits shell-command, dev-server-control, website-opening, and chat tools.
 - Opening a project folder Gui has not opened before asks you in Gui first. A canvas opens without asking, but no agent of Gui's starts in one Gui did not create until you agree in a dialog, which outside agents cannot answer.
 
-## iPhone simulator and Expo Go (macOS)
+## Phone previews and Expo Go
 
 The iPhone simulator's screen and touch helper runs in an isolated utility process that communicates over a parent port rather than opening a network port.
 
-Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts, with no user or project data sent, and are verified for size, archive entries, and bundle ID before unpacking.
+The Android emulator driver streams H.264 over `adb exec-out`, tunnels loopback dev servers with `adb reverse`, single-quotes `adb shell` arguments, and sends touch and keyboard events over the emulator's authenticated local console (`127.0.0.1`) using the user's `~/.emulator_console_auth_token`.
+
+Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts, with no user or project data sent, and are verified for size and format (archive entries and bundle ID on iOS, ZIP header on Android) before installing.
 
 ## Permissions: Auto and Ask
 

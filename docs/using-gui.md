@@ -194,13 +194,16 @@ When a device frame is larger than your window, Gui scales it down to fit while 
 
 Use ⌘+ and ⌘− to zoom the preview from 5% to 200%, or Ctrl/⌘+scroll (or a trackpad pinch) to zoom around the pointer. Drag with the middle mouse button to pan around (including in Design mode). Press ⌘0 for 100%, or click the zoom pill in the address bar to fit the viewport again. The page keeps its layout size (Desktop at the canvas size, device frames at their own), and selection and screenshots work at any zoom level. Press ⌘\ for Focus mode to hide everything except the preview, and ⌘\ or Esc to exit.
 
-### iPhone and Expo (macOS)
+### iPhone, Android, and Expo
 
-On an Apple silicon Mac running macOS 14+ with Xcode and an iOS Simulator runtime installed (from Xcode's **Settings → Components**), choose **iPhone** in the viewport menu to open your web app in a headless iPhone simulator's Safari. Click to tap, drag to swipe, scroll, and type directly on the phone.
+- **iPhone (macOS):** On an Apple silicon Mac running macOS 14+ with Xcode and an iOS Simulator runtime installed (from Xcode's **Settings → Components**), choose **iPhone** in the viewport menu to open your web app in a headless iPhone simulator's Safari.
+- **Android (macOS, Linux, Windows):** With Android Studio's emulator, `adb`, and at least one phone AVD installed, choose **Android** in the viewport menu to open your web app in a headless Android emulator's Chrome (`adb reverse` forwards your local dev server).
 
-Expo projects (SDK 54+) open on the iPhone automatically. Gui starts the server, downloads Expo Go once per SDK version, and lets you click native views in design mode to jump to their component and source line. Projects with custom native code need a development build, which Gui does not build.
+Click to tap, drag to swipe, scroll, and type directly on the phone.
 
-Agents can switch to the iPhone, see its screen, tap, swipe, and type. Rulers and video recording work on web previews only.
+Expo projects (SDK 54+) open on a phone automatically. Gui starts the server, downloads Expo Go once per SDK version, and lets you click native views in design mode to jump to their component and source line. Projects with custom native code need a development build, which Gui does not build.
+
+Agents can switch to iPhone or Android, see its screen, tap, swipe, and type. Rulers and video recording work on web previews only.
 
 ## Rulers and guides
 

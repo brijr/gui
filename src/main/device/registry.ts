@@ -1,31 +1,13 @@
 import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
-import { type DeviceDriver, DeviceError } from './driver'
+import { Android } from './android'
+import type { DeviceDriver } from './driver'
 import { FakeDevice, type FakeStage } from './fake'
 import { eraseIPhones, IPhone } from './iphone'
 
-/** A phone with no driver yet. */
-const missing = (): DeviceDriver => ({
-  check: async () => ({
-    status: 'needs_setup',
-    reason: 'helper_missing',
-    message: 'This version of Gui can’t show this phone yet.',
-  }),
-  start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
-  named: () => null,
-  open: async () => {},
-  launch: async () => {},
-  input: () => {},
-  settled: async () => {},
-  untypeable: () => [],
-  screenshot: () => Promise.reject(new DeviceError('helper_missing', 'There’s no screen.')),
-  refresh: () => {},
-  dispose: async () => {},
-})
-
 const drivers: Record<DeviceKind, () => DeviceDriver> = {
   iphone: () => new IPhone(),
-  android: missing,
+  android: () => new Android(),
 }
 
 /**
@@ -48,8 +30,8 @@ export async function erasePhones() {
 
 /** Why this machine can't show that phone, whatever is installed on it; null when it can. */
 export function deviceUnavailable(kind: DeviceKind): string | null {
+  if (kind === 'android') return null
   if (fake && kind === 'iphone') return null
-  if (kind === 'android') return 'Gui can’t show an Android phone yet.'
   if (process.platform === 'darwin') return null
   return 'iPhone previews need macOS.'
 }

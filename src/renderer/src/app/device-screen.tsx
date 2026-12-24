@@ -21,6 +21,7 @@ import {
   DEVICE_UNDRAWN,
   type DeviceFrame,
   type DeviceInput,
+  type DeviceKind,
   type RunningDevice,
 } from '../../../shared/device'
 import { noteFieldMode, type PhonePicks, type Point, type Rect } from '../../../shared/types'
@@ -48,6 +49,7 @@ const LINE = 16
  */
 export function DeviceScreen({
   device,
+  kind = 'iphone',
   session,
   selecting,
   agentActive = false,
@@ -55,6 +57,7 @@ export function DeviceScreen({
   views,
 }: {
   device: RunningDevice
+  kind?: DeviceKind
   session: string
   /** Design mode is on: a drag picks an area, and the phone gets none of it */
   selecting: boolean
@@ -81,7 +84,7 @@ export function DeviceScreen({
 
   useEffect(() => (canvas.current ? watch(session, canvas.current) : undefined), [session])
 
-  const placed = placeDevice(device, { x: 0, y: 0, ...size })
+  const placed = placeDevice(device, { x: 0, y: 0, ...size }, kind)
   const { bounds, radius } = placed
   // As they are now, for the wheel's listener and a press that outlasts a render.
   const now = useRef({ placed, device, session })

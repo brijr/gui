@@ -197,6 +197,7 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
     'Tablet',
     'Mobile',
     'iPhone',
+    'Android',
     'Custom Size…',
   ])
   await expect(viewportButton(chrome)).toHaveAccessibleName('Viewport: iPhone')

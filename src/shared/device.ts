@@ -47,6 +47,8 @@ export const isPreviewTarget = (value: unknown): value is PreviewTarget =>
 export const DEVICE_REASONS = [
   'no_xcode',
   'no_runtime',
+  'no_android_sdk',
+  'no_avd',
   'licence',
   'helper_missing',
   'unsupported_os',

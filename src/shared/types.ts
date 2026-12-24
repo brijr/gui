@@ -149,9 +149,9 @@ export const PROJECT_TEMPLATES: readonly { id: ProjectTemplate; name: string }[]
   { id: 'blank', name: 'Blank' },
 ]
 
-/** The ones to offer on a machine that can show these phones: a mobile app needs an iPhone. */
+/** The ones to offer on a machine that can show these phones: a mobile app needs a phone preview. */
 export function projectTemplates(devices: readonly DeviceKind[]) {
-  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.includes('iphone'))
+  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.length > 0)
 }
 
 export function isProjectTemplate(value: unknown): value is ProjectTemplate {

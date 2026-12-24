@@ -120,10 +120,10 @@ describe('what the app and its server say', () => {
     ).toBe('http://127.0.0.1:8081/node_modules/expo-router/entry.map?platform=ios')
     expect(
       mapUrl(
-        'http://127.0.0.1:8081/index.bundle//&platform=ios&dev=true&sourcePaths=url-server&hot=false',
+        'http://127.0.0.1:8081/index.bundle//&platform=android&dev=true&sourcePaths=url-server&hot=false',
         8081,
       ),
-    ).toBe('http://127.0.0.1:8081/index.map?platform=ios&dev=true&hot=false')
+    ).toBe('http://127.0.0.1:8081/index.map?platform=android&dev=true&hot=false')
     expect(mapUrl('http://127.0.0.1:8081/index.bundle?sourcePaths=url-server', 8081)).toBe(
       'http://127.0.0.1:8081/index.map',
     )
@@ -187,6 +187,72 @@ describe('what the app and its server say', () => {
     expect(script).toEndWith('(1.5, NaN)')
     for (const text of [RUN_SCRIPT, viewScript({ x: 1, y: 2 })])
       expect(() => new Function(`return ${text}`)).not.toThrow()
+  })
+
+  test('viewScript shifts negative root viewport offsets back into screen points', () => {
+    const g = globalThis as Record<string, unknown>
+    const prev = {
+      began: g.__BUNDLE_START_TIME__,
+      hook: g.__REACT_DEVTOOLS_GLOBAL_HOOK__,
+      fabric: g.nativeFabricUIManager,
+    }
+    const evalBox = (rootRect: number[], childRect: number[]) => {
+      const rootNode = { id: 'root' }
+      const childNode = { id: 'child' }
+      const childHost = {
+        tag: 5,
+        type: 'Text',
+        stateNode: { node: childNode },
+        _debugStack: { stack: 'Error\n    at http://127.0.0.1:8081/index.bundle?dev=true:10:5' },
+        return: null,
+        child: null,
+        sibling: null,
+      }
+      const rootHost = {
+        tag: 5,
+        type: 'RCTView',
+        stateNode: { node: rootNode, canonical: { publicInstance: {} } },
+        child: childHost,
+        sibling: null,
+      }
+      g.__BUNDLE_START_TIME__ = 123
+      g.nativeFabricUIManager = {
+        getBoundingClientRect: (node: unknown) => (node === rootNode ? rootRect : childRect),
+      }
+      g.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        renderers: new Map([
+          [
+            1,
+            {
+              rendererConfig: {
+                getInspectorDataForViewAtPoint: (
+                  _view: unknown,
+                  _x: number,
+                  _y: number,
+                  cb: (got: { closestInstance: unknown }) => void,
+                ) => cb({ closestInstance: childHost }),
+              },
+            },
+          ],
+        ]),
+        getFiberRoots: () => [{ current: { tag: 3, child: rootHost } }],
+      }
+      const raw = JSON.parse(new Function(`return ${viewScript({ x: 50, y: 180 })}`)() as string)
+      return raw.found[0][0].box
+    }
+    try {
+      // Android edge-to-edge with negative status-bar inset (-24dp) shifts back to screen dp.
+      expect(evalBox([0, -24, 411, 914], [24, 122, 363, 76])).toEqual([24, 146, 363, 76])
+      // Landscape display cutout on left (-32dp) shifts horizontally too.
+      expect(evalBox([-32, 0, 914, 411], [10, 40, 100, 30])).toEqual([42, 40, 100, 30])
+      // iOS or edge-to-edge root at (0, 0) — and positive-offset roots — remain untouched.
+      expect(evalBox([0, 0, 402, 874], [24, 146, 363, 76])).toEqual([24, 146, 363, 76])
+      expect(evalBox([0, 50, 402, 824], [24, 146, 363, 76])).toEqual([24, 146, 363, 76])
+    } finally {
+      g.__BUNDLE_START_TIME__ = prev.began
+      g.__REACT_DEVTOOLS_GLOBAL_HOOK__ = prev.hook
+      g.nativeFabricUIManager = prev.fabric
+    }
   })
 
   test('a path is the project’s', () => {

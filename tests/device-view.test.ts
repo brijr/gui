@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { placePreview } from '../src/main/viewport'
 import { FramePainter } from '../src/renderer/src/app/device-frames'
 import {
+  ANDROID_CORNER_RADIUS_DP,
   devicePixelAt,
   IPHONE_CORNER_RADIUS_PT,
   pastedText,
@@ -23,6 +24,9 @@ describe('where the phone’s screen goes', () => {
     expect(bounds).toMatchObject({ width: 390, height: 844 })
     expect(scale).toBeCloseTo(1 / 3)
     expect(radius).toBeCloseTo(IPHONE_CORNER_RADIUS_PT)
+    expect(placeDevice(phone, area(2000, 2000), 'android').radius).toBeCloseTo(
+      ANDROID_CORNER_RADIUS_DP,
+    )
     expect(bounds).toEqual(placePreview('mobile', area(2000, 2000)).bounds)
   })
 

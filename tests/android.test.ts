@@ -1,0 +1,872 @@
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  Android,
+  type AndroidDriverTools,
+  adbShellQuote,
+  initialUrlFromArgs,
+  installedVersionOf,
+  prepareAndroidUrl,
+  type StreamHandle,
+  streamSizeFor,
+} from '../src/main/device/android'
+import { codecFromSps, findStartCode, H264StreamParser } from '../src/main/device/android-h264'
+import {
+  AndroidFingers,
+  androidUntypeable,
+  type ConsoleConnection,
+  keyCommandsForText,
+  linuxKeyFor,
+  mapTouchPoint,
+  parseTouchBounds,
+} from '../src/main/device/android-input'
+import {
+  claimEmulatorPort,
+  type EmulatorKeeper,
+  friendlyAndroidName,
+  keepEmulator,
+  parseAdbDevices,
+  parseWmDensity,
+  parseWmSize,
+} from '../src/main/device/android-process'
+import {
+  findAndroidBinaries,
+  parseAvdList,
+  pickAvd,
+  readAvdDisplayName,
+  resolveAndroidSetup,
+} from '../src/main/device/android-setup'
+import { DeviceError } from '../src/main/device/driver'
+import { expoGoArgs } from '../src/main/device/expo'
+import type { FramePort } from '../src/main/device/frames'
+import { showDevice } from '../src/main/device/session'
+import { RunError } from '../src/main/device/simulators'
+import { ProjectResources } from '../src/main/project-resources'
+import { devicePoint } from '../src/shared/coords'
+import type { DeviceFrame, DeviceState } from '../src/shared/device'
+
+const SPS = new Uint8Array([0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x32, 0x8d, 0x68])
+const PPS = new Uint8Array([0, 0, 0, 1, 0x68, 0xce, 0x01, 0xa8, 0x35])
+const IDR = new Uint8Array([0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21])
+const DELTA = new Uint8Array([0, 0, 0, 1, 0x41, 0x9a, 0x22, 0x11])
+const VALID_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, p) => sum + p.length, 0))
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.length
+  }
+  return out
+}
+
+const spies: ReturnType<typeof spyOn>[] = []
+afterEach(() => {
+  for (const spy of spies.splice(0)) spy.mockRestore()
+})
+
+describe('android SDK and AVD discovery', () => {
+  test('prefers ANDROID_HOME over PATH on Linux, macOS, and Windows', () => {
+    const linuxAdb = join('/custom/sdk', 'platform-tools', 'adb')
+    const linuxEmu = join('/custom/sdk', 'emulator', 'emulator')
+    const linuxFiles = new Set([linuxAdb, linuxEmu, join('/usr/bin', 'adb')])
+    expect(
+      findAndroidBinaries({
+        env: { ANDROID_HOME: '/custom/sdk', PATH: '/usr/bin' },
+        home: '/home/dev',
+        platform: 'linux',
+        exists: (p) => linuxFiles.has(p),
+      }),
+    ).toEqual({ adb: linuxAdb, emulator: linuxEmu })
+
+    const macAdb = join('/Users/dev', 'Library', 'Android', 'sdk', 'platform-tools', 'adb')
+    const macEmu = join('/Users/dev', 'Library', 'Android', 'sdk', 'emulator', 'emulator')
+    const macFiles = new Set([macAdb, macEmu])
+    expect(
+      findAndroidBinaries({
+        env: {},
+        home: '/Users/dev',
+        platform: 'darwin',
+        exists: (p) => macFiles.has(p),
+      }),
+    ).toEqual({ adb: macAdb, emulator: macEmu })
+
+    const winAdb = join('/win/local', 'Android', 'Sdk', 'platform-tools', 'adb.exe')
+    const winEmu = join('/win/local', 'Android', 'Sdk', 'emulator', 'emulator.exe')
+    const winFiles = new Set([winAdb, winEmu])
+    expect(
+      findAndroidBinaries({
+        env: { LOCALAPPDATA: '/win/local', PATH: '/win/bin' },
+        home: '/win',
+        platform: 'win32',
+        exists: (p) => winFiles.has(p),
+      }),
+    ).toEqual({ adb: winAdb, emulator: winEmu })
+  })
+
+  test('parses AVD lists, ignores log lines, and prefers phone AVDs', () => {
+    const raw = [
+      'INFO    | Storing crashdata in: /tmp/emu',
+      'Android_TV_1080p',
+      'Wear_OS_Large_Round',
+      'Pixel_9_Pro',
+      'Medium_Phone',
+      '',
+    ].join('\n')
+    const avds = parseAvdList(raw)
+    expect(avds).toEqual(['Android_TV_1080p', 'Wear_OS_Large_Round', 'Pixel_9_Pro', 'Medium_Phone'])
+    expect(pickAvd(avds)).toBe('Pixel_9_Pro')
+    expect(pickAvd(['Android_TV_1080p'])).toBe('Android_TV_1080p')
+    expect(pickAvd([])).toBeNull()
+  })
+
+  test('reads display name from AVD config.ini and falls back to id', () => {
+    const configPath = join('/home/dev', '.android', 'avd', 'Medium_Phone.avd', 'config.ini')
+    expect(
+      readAvdDisplayName('Medium_Phone', {
+        env: {},
+        home: '/home/dev',
+        readText: (p) =>
+          p === configPath ? 'AvdId=Medium_Phone\navd.ini.displayname=Medium Phone API 35\n' : null,
+      }),
+    ).toBe('Medium Phone API 35')
+    expect(
+      readAvdDisplayName('Pixel_8_API_35', {
+        env: {},
+        home: '/home/dev',
+        readText: () => null,
+      }),
+    ).toBe('Pixel 8 API 35')
+  })
+
+  test('reports clear needs_setup reasons when emulator, adb, or AVDs are missing', async () => {
+    const { signal } = new AbortController()
+    const sdkEmu = join('/sdk', 'emulator', 'emulator')
+    const sdkAdb = join('/sdk', 'platform-tools', 'adb')
+
+    const noEmu = await resolveAndroidSetup(async () => '', signal, {
+      env: {},
+      home: '/empty',
+      platform: 'linux',
+      exists: () => false,
+    })
+    expect(noEmu).toMatchObject({
+      ok: false,
+      problem: { status: 'needs_setup', reason: 'no_android_sdk' },
+    })
+
+    const noAdb = await resolveAndroidSetup(async () => '', signal, {
+      env: { ANDROID_HOME: '/sdk' },
+      home: '/empty',
+      platform: 'linux',
+      exists: (p) => p === sdkEmu,
+    })
+    expect(noAdb).toMatchObject({
+      ok: false,
+      problem: { status: 'needs_setup', reason: 'no_android_sdk' },
+    })
+
+    const noAvd = await resolveAndroidSetup(async () => '\n', signal, {
+      env: { ANDROID_HOME: '/sdk' },
+      home: '/empty',
+      platform: 'linux',
+      exists: (p) => p === sdkEmu || p === sdkAdb,
+    })
+    expect(noAvd).toMatchObject({
+      ok: false,
+      problem: { status: 'needs_setup', reason: 'no_avd' },
+    })
+
+    const ok = await resolveAndroidSetup(async () => 'Medium_Phone\n', signal, {
+      env: { ANDROID_HOME: '/sdk' },
+      home: '/home/dev',
+      platform: 'linux',
+      exists: (p) => p === sdkEmu || p === sdkAdb,
+      readText: () => 'avd.ini.displayname=Medium Phone\n',
+    })
+    expect(ok).toEqual({
+      ok: true,
+      setup: {
+        binaries: { adb: sdkAdb, emulator: sdkEmu },
+        avd: { id: 'Medium_Phone', name: 'Medium Phone' },
+      },
+    })
+  })
+})
+
+describe('Android Annex B H.264 stream parser', () => {
+  test('extracts codec from SPS and emits SPS+PPS-prefixed key frames followed by deltas', () => {
+    expect(codecFromSps(SPS.subarray(4))).toBe('avc1.42c032')
+    expect(findStartCode(new Uint8Array([0, 0, 1, 0x65]))).toEqual({ index: 0, length: 3 })
+    expect(findStartCode(SPS)).toEqual({ index: 0, length: 4 })
+
+    const frames: DeviceFrame[] = []
+    const parser = new H264StreamParser({ width: 1080, height: 2400 }, (f) => frames.push(f), 0)
+
+    // Delta before any key frame is ignored.
+    parser.push(DELTA)
+    parser.flush()
+    expect(frames).toHaveLength(0)
+
+    // Feed SPS + PPS + IDR + DELTA split across arbitrary chunk boundaries.
+    const stream = concat(SPS, PPS, IDR, DELTA)
+    parser.push(stream.subarray(0, 11))
+    parser.push(stream.subarray(11, 21))
+    parser.push(stream.subarray(21))
+    parser.flush()
+
+    expect(frames).toHaveLength(2)
+    expect(frames[0]).toMatchObject({
+      kind: 'h264',
+      key: true,
+      config: { codec: 'avc1.42c032', width: 1080, height: 2400 },
+    })
+    if (frames[0]?.kind === 'h264') {
+      expect(frames[0].data).toEqual(concat(SPS, PPS, IDR))
+    }
+    expect(frames[1]).toEqual({ kind: 'h264', key: false, data: DELTA })
+    parser.dispose()
+  })
+
+  test('flushes trailing frame after idle timer so still screens never lag behind', async () => {
+    const frames: DeviceFrame[] = []
+    const parser = new H264StreamParser({ width: 1080, height: 2400 }, (f) => frames.push(f), 10)
+    parser.push(concat(SPS, PPS, IDR))
+    expect(frames).toHaveLength(0)
+    await new Promise((resolve) => setTimeout(resolve, 35))
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({ kind: 'h264', key: true })
+    parser.dispose()
+  })
+})
+
+describe('Android input translation and metadata parsing', () => {
+  test('parses touch bounds, maps coordinates, and tracks multi-touch slots', () => {
+    const getevent = [
+      'add device 3: /dev/input/event2',
+      '  name: "virtio_input_multi_touch_1"',
+      '  ABS (0003): ABS_MT_POSITION_X : value 0, min 0, max 32767, fuzz 0',
+      '              ABS_MT_POSITION_Y : value 0, min 0, max 32767, fuzz 0',
+    ].join('\n')
+    const bounds = parseTouchBounds(getevent)
+    expect(bounds).toEqual({ x: 32767, y: 32767 })
+    expect(parseTouchBounds('nothing')).toEqual({ x: 32767, y: 32767 })
+
+    expect(mapTouchPoint(devicePoint(540, 1200), { width: 1080, height: 2400 }, bounds)).toEqual({
+      x: 16384,
+      y: 16384,
+    })
+
+    const fingers = new AndroidFingers({ width: 1080, height: 2400 }, bounds)
+    expect(
+      fingers.touch({ kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(540, 1200) }),
+    ).toBe('event send 3:47:0 3:57:1 3:53:16384 3:54:16384 3:48:5 3:58:50 0:0:0')
+    expect(fingers.touch({ kind: 'touch', phase: 'down', pointer: 1, at: devicePoint(0, 0) })).toBe(
+      'event send 3:47:1 3:57:2 3:53:0 3:54:0 3:48:5 3:58:50 0:0:0',
+    )
+    expect(
+      fingers.touch({ kind: 'touch', phase: 'move', pointer: 0, at: devicePoint(540, 600) }),
+    ).toBe('event send 3:47:0 3:53:16384 3:54:8192 0:0:0')
+    expect(
+      fingers.touch({ kind: 'touch', phase: 'up', pointer: 0, at: devicePoint(540, 600) }),
+    ).toBe('event send 3:47:0 3:57:-1 0:0:0')
+    expect(fingers.releaseAll()).toEqual(['event send 3:47:1 3:57:-1 0:0:0'])
+  })
+
+  test('maps US ASCII keys and reports untypeable graphemes once', () => {
+    expect(linuxKeyFor('a')).toEqual({ code: 30, shift: false })
+    expect(linuxKeyFor('A')).toEqual({ code: 30, shift: true })
+    expect(linuxKeyFor('\n')).toEqual({ code: 28, shift: false })
+    expect(linuxKeyFor('\b')).toEqual({ code: 14, shift: false })
+    expect(androidUntypeable('Hi! café 🚀🚀')).toEqual(['é', '🚀'])
+    expect(keyCommandsForText('aA\n')).toEqual([
+      'event send 1:30:1 0:0:0',
+      'event send 1:30:0 0:0:0',
+      'event send 1:42:1 0:0:0',
+      'event send 1:30:1 0:0:0',
+      'event send 1:30:0 0:0:0',
+      'event send 1:42:0 0:0:0',
+      'event send 1:28:1 0:0:0',
+      'event send 1:28:0 0:0:0',
+    ])
+  })
+
+  test('parses wm size, density, adb devices, device name, URLs, and ports', async () => {
+    expect(parseWmSize('Physical size: 1080x2400\n')).toEqual({ width: 1080, height: 2400 })
+    expect(parseWmSize('Physical size: 1080x2400\nOverride size: 720x1600\n')).toEqual({
+      width: 720,
+      height: 1600,
+    })
+    expect(parseWmDensity('Physical density: 420\n')).toBe(420)
+    expect(parseWmDensity('Physical density: 420\nOverride density: 320\n')).toBe(320)
+    expect(parseAdbDevices('List of devices attached\nemulator-5554\tdevice\n')).toEqual(
+      new Set(['emulator-5554']),
+    )
+    expect(friendlyAndroidName('sdk_gphone64_x86_64', '15', '35', 'Medium Phone')).toBe(
+      'sdk_gphone64_x86_64 - 15 - API 35',
+    )
+    expect(prepareAndroidUrl('http://127.0.0.1:5173/hello?a=1')).toEqual({
+      targetUrl: 'http://localhost:5173/hello?a=1',
+      reversePort: 5173,
+    })
+    expect(prepareAndroidUrl('exp://127.0.0.1:8081/--/tabs')).toEqual({
+      targetUrl: 'exp://127.0.0.1:8081/--/tabs',
+      reversePort: 8081,
+    })
+    expect(prepareAndroidUrl('https://example.com/page')).toEqual({
+      targetUrl: 'https://example.com/page',
+      reversePort: null,
+    })
+    expect(initialUrlFromArgs(expoGoArgs('http://localhost:8081/'))).toBe('exp://127.0.0.1:8081')
+    expect(installedVersionOf('  versionCode=123\n  versionName=58.0.7\n')).toBe('58.0.7')
+    expect(streamSizeFor({ width: 1080, height: 2400 })).toEqual({ width: 576, height: 1280 })
+    expect(streamSizeFor({ width: 720, height: 1280 })).toEqual({ width: 720, height: 1280 })
+
+    const first = await claimEmulatorPort(
+      new Set(['emulator-5560']),
+      async (_host, port) => port === 5562 || port === 5563,
+    )
+    expect(first.port).toBe(5564)
+    first.release()
+  })
+})
+
+describe('Android DeviceDriver lifecycle', () => {
+  function makeHarness(
+    options: {
+      installedVersion?: string | null
+      installError?: string
+      healthPollMs?: number
+      healthWindowMs?: number
+      systemServerPid?: () => string
+      sdk?: string
+    } = {},
+  ) {
+    const adbCalls: string[][] = []
+    const consoleCommands: string[] = []
+    const streamTimeLimits: string[] = []
+    let installedVersion = options.installedVersion ?? null
+    let released = false
+    let portReleased = false
+    let consoleAlive = true
+    let consoleConnects = 0
+    let exitKeeper!: () => void
+    const keeperOver = new Promise<void>((resolve) => {
+      exitKeeper = resolve
+    })
+    let streamCount = 0
+    const streams: Array<{
+      push: (chunk: Uint8Array) => void
+      exit: () => void
+      killed: boolean
+    }> = []
+
+    const makeConsole = (): ConsoleConnection => ({
+      send: async (command) => {
+        if (!consoleAlive) return false
+        consoleCommands.push(command)
+        return true
+      },
+      settled: async () => true,
+      alive: () => consoleAlive,
+      close: () => {
+        consoleAlive = false
+      },
+    })
+
+    const tools: AndroidDriverTools = {
+      run: async (_file, args) => {
+        adbCalls.push(args)
+        const joined = args.join(' ')
+        if (args[0] === 'devices') return 'List of devices attached\n'
+        if (joined.includes('wait-for-device')) return ''
+        if (joined.includes('sys.boot_completed')) return '1\n'
+        if (joined.includes('init.svc.bootanim')) return 'stopped\n'
+        if (joined.includes('pidof system_server'))
+          return `${options.systemServerPid?.() ?? '750'}\n`
+        if (joined.includes('wm size')) return 'Physical size: 1080x2400\n'
+        if (joined.includes('wm density')) return 'Physical density: 420\n'
+        if (joined.includes('ro.product.model')) return 'sdk_gphone64_x86_64\n'
+        if (joined.includes('ro.build.version.release')) return '15\n'
+        if (joined.includes('ro.build.version.sdk')) return `${options.sdk ?? '35'}\n`
+        if (joined.includes('getevent -pl')) {
+          return 'add device 3: /dev/input/event2\n  ABS_MT_POSITION_X : min 0, max 32767\n  ABS_MT_POSITION_Y : min 0, max 32767\n'
+        }
+        if (joined.includes('dumpsys package')) {
+          return installedVersion ? `  versionName=${installedVersion}\n` : ''
+        }
+        if (args.includes('install')) {
+          if (options.installError) throw new RunError(1, options.installError)
+          installedVersion = '58.0.7'
+          return 'Success\n'
+        }
+        return ''
+      },
+      resolveSetup: async () => ({
+        ok: true,
+        setup: {
+          binaries: { adb: '/sdk/platform-tools/adb', emulator: '/sdk/emulator/emulator' },
+          avd: { id: 'Medium_Phone', name: 'Medium Phone' },
+        },
+      }),
+      claimPort: async () => ({
+        port: 5560,
+        release: () => {
+          portReleased = true
+        },
+      }),
+      keep: (_binaries, _avdId, port): EmulatorKeeper => ({
+        port,
+        serial: `emulator-${port}`,
+        over: keeperOver,
+        alive: () => !released,
+        release: () => {
+          released = true
+          exitKeeper()
+        },
+      }),
+      connectConsole: async () => {
+        consoleConnects++
+        consoleAlive = true
+        return makeConsole()
+      },
+      startStream: (_adb, _serial, _size, timeLimit): StreamHandle => {
+        streamCount++
+        streamTimeLimits.push(timeLimit)
+        const dataListeners: Array<(chunk: Uint8Array) => void> = []
+        const exitListeners: Array<() => void> = []
+        const controller = {
+          killed: false,
+          push: (chunk: Uint8Array) => {
+            for (const fn of dataListeners) fn(chunk)
+          },
+          exit: () => {
+            for (const fn of exitListeners) fn()
+          },
+        }
+        streams.push(controller)
+        // Emit an initial key frame right after stream starts.
+        queueMicrotask(() => {
+          controller.push(concat(SPS, PPS, IDR, DELTA))
+        })
+        return {
+          onData: (fn) => dataListeners.push(fn),
+          onExit: (fn) => exitListeners.push(fn),
+          kill: () => {
+            controller.killed = true
+            controller.exit()
+          },
+        }
+      },
+      screenshot: async () => VALID_PNG,
+      bootPollMs: 5,
+      bootTimeoutMs: 5000,
+      screenTimeoutMs: 5000,
+      refreshDebounceMs: 10,
+      healthPollMs: options.healthPollMs ?? 0,
+      healthWindowMs: options.healthWindowMs ?? 5000,
+    }
+
+    return {
+      driver: new Android(tools),
+      adbCalls,
+      consoleCommands,
+      streamTimeLimits,
+      streams,
+      dropConsole: () => {
+        consoleAlive = false
+      },
+      get consoleConnects() {
+        return consoleConnects
+      },
+      get streamCount() {
+        return streamCount
+      },
+      get released() {
+        return released
+      },
+      get portReleased() {
+        return portReleased
+      },
+    }
+  }
+
+  test('boots, streams H.264, tunnels localhost via adb reverse, handles input, screenshots, and disposes cleanly', async () => {
+    const h = makeHarness()
+    expect(await h.driver.check()).toEqual({ status: 'off' })
+
+    const states: DeviceState[] = []
+    const frames: DeviceFrame[] = []
+    await h.driver.start({
+      state: (s) => states.push(s),
+      frame: (f) => frames.push(f),
+    })
+
+    expect(states).toEqual([
+      { status: 'starting', name: 'Medium Phone' },
+      {
+        status: 'running',
+        name: 'Medium Phone',
+        screen: { width: 1080, height: 2400 },
+        scale: 420 / 160,
+      },
+    ])
+    expect(frames[0]).toMatchObject({ kind: 'h264', key: true })
+    expect(h.driver.named()).toBe('sdk_gphone64_x86_64 - 15 - API 35')
+    expect(h.driver.identity()).toEqual({ name: 'Medium Phone', udid: 'emulator-5560' })
+
+    // Open a loopback URL with query params: reverses port and shell-quotes URL safely.
+    await h.driver.open('http://127.0.0.1:5173/dashboard?a=1&b=2')
+    expect(h.adbCalls).toContainEqual(['-s', 'emulator-5560', 'reverse', 'tcp:5173', 'tcp:5173'])
+    expect(h.adbCalls).toContainEqual([
+      '-s',
+      'emulator-5560',
+      'shell',
+      'am',
+      'start',
+      '-W',
+      '-a',
+      'android.intent.action.VIEW',
+      '-d',
+      "'http://localhost:5173/dashboard?a=1&b=2'",
+    ])
+    expect(adbShellQuote("a'b&$(id)")).toBe("'a'\\''b&$(id)'")
+
+    // Touch, text, and Home input.
+    h.driver.input({ kind: 'touch', phase: 'down', pointer: 0, at: devicePoint(540, 1200) })
+    h.driver.input({ kind: 'touch', phase: 'up', pointer: 0, at: devicePoint(540, 1200) })
+    h.driver.input({ kind: 'text', text: 'hi' })
+    h.driver.input({ kind: 'key', key: 'home' })
+    await h.driver.settled()
+    expect(h.consoleCommands[0]).toContain('event send 3:47:0 3:57:1')
+    expect(h.consoleCommands).toContain('event send 1:35:1 0:0:0')
+    expect(h.adbCalls).toContainEqual([
+      '-s',
+      'emulator-5560',
+      'shell',
+      'input',
+      'keyevent',
+      'KEYCODE_HOME',
+    ])
+
+    // Screenshot returns validated PNG bytes.
+    expect(await h.driver.screenshot()).toEqual(VALID_PNG)
+
+    // Refresh right after key frame (before any delta) replays asynchronously so FramePipe receives it.
+    const countBefore = frames.length
+    h.driver.refresh()
+    await Promise.resolve()
+    expect(h.streamCount).toBe(1)
+    expect(frames.length).toBe(countBefore + 1)
+
+    // Once a delta frame has arrived since the last key frame, refresh() restarts screenrecord.
+    h.streams[0]?.push(concat(DELTA, DELTA))
+    h.driver.refresh()
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(h.streamCount).toBe(2)
+
+    // API 35 uses continuous `--time-limit 0` screenrecord capture.
+    expect(h.streamTimeLimits[0]).toBe('0')
+
+    // Dispose shuts down the emulator and releases the claimed port.
+    expect(h.portReleased).toBe(false)
+    await h.driver.dispose()
+    expect(h.released).toBe(true)
+    expect(h.portReleased).toBe(true)
+  })
+
+  test('uses 180s screenrecord time limit on API 33 and reconnects console after drop', async () => {
+    const h = makeHarness({ sdk: '33' })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    expect(h.streamTimeLimits[0]).toBe('180')
+    expect(h.consoleConnects).toBe(1)
+
+    // Drop the console connection mid-session; next input reconnects and delivers.
+    h.dropConsole()
+    h.driver.input({ kind: 'text', text: 'a' })
+    await h.driver.settled()
+    expect(h.consoleConnects).toBe(2)
+    expect(h.consoleCommands).toContain('event send 1:30:1 0:0:0')
+    await h.driver.dispose()
+  })
+
+  test('stops system_server health polling once the post-boot window expires', async () => {
+    const h = makeHarness({ healthPollMs: 10, healthWindowMs: 35 })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    const countAfterWindow = h.adbCalls.filter((c) => c.join(' ').includes('system_server')).length
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const countLater = h.adbCalls.filter((c) => c.join(' ').includes('system_server')).length
+    expect(countLater).toBe(countAfterWindow)
+    await h.driver.dispose()
+  })
+
+  test('delivers a key frame to DeviceSession + FramePipe even when watch() attaches after start()', async () => {
+    const h = makeHarness()
+    const resources = new ProjectResources({ release: () => {}, retire: () => {} })
+    const sent: DeviceFrame[] = []
+    const port: FramePort = {
+      postMessage: (frame) => sent.push(frame as DeviceFrame),
+      on: () => {},
+      start: () => {},
+      close: () => {},
+    }
+    const session = showDevice(
+      resources,
+      'android',
+      h.driver,
+      () => {},
+      () => {},
+      async () => {},
+    )
+    for (let i = 0; i < 200 && session.state.status !== 'running'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    expect(session.state.status).toBe('running')
+
+    // Attaching watch() after start() calls driver.refresh() synchronously inside FramePipe's
+    // constructor before DeviceSession assigns `this.pipe`; the key frame must still arrive.
+    session.watch(port)
+    for (let i = 0; i < 200 && sent.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent[0]).toMatchObject({ kind: 'h264', key: true })
+    await resources.dispose()
+  })
+
+  test('installs and launches Expo Go APK with adb reverse, skipping reinstall when version matches', async () => {
+    const h = makeHarness({ installedVersion: null })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+
+    const apk = {
+      id: 'host.exp.exponent',
+      version: '58.0.7',
+      path: '/cache/58-58.0.7.apk',
+      refused: 'Too new for emulator.',
+    }
+    await h.driver.launch(apk, expoGoArgs('http://localhost:8081/'))
+    expect(h.adbCalls).toContainEqual([
+      '-s',
+      'emulator-5560',
+      'install',
+      '-r',
+      '-d',
+      '/cache/58-58.0.7.apk',
+    ])
+    expect(h.adbCalls).toContainEqual(['-s', 'emulator-5560', 'reverse', 'tcp:8081', 'tcp:8081'])
+    expect(h.adbCalls).toContainEqual([
+      '-s',
+      'emulator-5560',
+      'shell',
+      'am',
+      'start',
+      '-W',
+      '-a',
+      'android.intent.action.VIEW',
+      '-d',
+      "'exp://127.0.0.1:8081'",
+      '-p',
+      "'host.exp.exponent'",
+    ])
+
+    // Launching again with the same installed version skips `adb install`.
+    const installsBefore = h.adbCalls.filter((call) => call.includes('install')).length
+    await h.driver.launch(apk, expoGoArgs('http://localhost:8081/profile'))
+    expect(h.adbCalls.filter((call) => call.includes('install')).length).toBe(installsBefore)
+    await h.driver.dispose()
+  })
+
+  test('translates incompatible APK install error to app.refused', async () => {
+    spies.push(spyOn(console, 'error').mockImplementation(() => {}))
+    const h = makeHarness({ installError: 'Failure [INSTALL_FAILED_OLDER_SDK]' })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    const apk = {
+      id: 'host.exp.exponent',
+      version: '58.0.7',
+      path: '/cache/58-58.0.7.apk',
+      refused: 'This Android emulator can’t run Expo Go for Expo SDK 58.',
+    }
+    await expect(h.driver.launch(apk, expoGoArgs('http://localhost:8081/'))).rejects.toEqual(
+      new DeviceError('open_failed', apk.refused),
+    )
+    await h.driver.dispose()
+  })
+
+  test('restarts screenrecord and re-opens the URL when system_server soft-reboots after boot', async () => {
+    let sysPid = '750'
+    const h = makeHarness({ healthPollMs: 15, systemServerPid: () => sysPid })
+    await h.driver.start({ state: () => {}, frame: () => {} })
+    await h.driver.open('http://localhost:3000/')
+    const opensBefore = h.adbCalls.filter(
+      (call) => call.includes('am') && call.includes('start'),
+    ).length
+    expect(h.streamCount).toBe(1)
+
+    // Simulate system_server restarting with a new PID.
+    sysPid = '1847'
+    for (let i = 0; i < 40 && h.streamCount < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    expect(h.streamCount).toBe(2)
+    for (let i = 0; i < 40; i++) {
+      const opensAfter = h.adbCalls.filter(
+        (call) => call.includes('am') && call.includes('start'),
+      ).length
+      if (opensAfter > opensBefore) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    const opensAfter = h.adbCalls.filter(
+      (call) => call.includes('am') && call.includes('start'),
+    ).length
+    expect(opensAfter).toBeGreaterThan(opensBefore)
+    await h.driver.dispose()
+  })
+
+  test('falls back to swiftshader_indirect when -gpu host exits before boot, aborting the first boot check and keeping the port claimed', async () => {
+    const gpus: Array<string | undefined> = []
+    let firstWaitAborted = false
+    let waitCalls = 0
+    let portReleased = false
+    let releaseSecond!: () => void
+    const secondOver = new Promise<void>((resolve) => {
+      releaseSecond = resolve
+    })
+    let secondAlive = true
+    const tools: AndroidDriverTools = {
+      run: async (_file, args, options) => {
+        const joined = args.join(' ')
+        if (args[0] === 'devices') return 'List of devices attached\n'
+        if (joined.includes('wait-for-device')) {
+          waitCalls++
+          if (waitCalls === 1) {
+            return await new Promise<string>((_resolve, reject) => {
+              options?.signal?.addEventListener('abort', () => {
+                firstWaitAborted = true
+                reject(new Error('aborted'))
+              })
+            })
+          }
+          return ''
+        }
+        if (joined.includes('sys.boot_completed')) return '1\n'
+        if (joined.includes('init.svc.bootanim')) return 'stopped\n'
+        if (joined.includes('wm size')) return 'Physical size: 1080x2400\n'
+        if (joined.includes('wm density')) return 'Physical density: 420\n'
+        return ''
+      },
+      resolveSetup: async () => ({
+        ok: true,
+        setup: {
+          binaries: { adb: '/sdk/platform-tools/adb', emulator: '/sdk/emulator/emulator' },
+          avd: { id: 'Medium_Phone', name: 'Medium Phone' },
+        },
+      }),
+      claimPort: async () => ({
+        port: 5560,
+        release: () => {
+          portReleased = true
+        },
+      }),
+      keep: (_binaries, _avdId, port, opts): EmulatorKeeper => {
+        gpus.push(opts?.gpu)
+        if (gpus.length === 1) {
+          return {
+            port,
+            serial: `emulator-${port}`,
+            over: new Promise((resolve) => setTimeout(resolve, 10)),
+            alive: () => false,
+            release: () => {},
+          }
+        }
+        return {
+          port,
+          serial: `emulator-${port}`,
+          over: secondOver,
+          alive: () => secondAlive,
+          release: () => {
+            secondAlive = false
+            releaseSecond()
+          },
+        }
+      },
+      connectConsole: async () => null,
+      startStream: (): StreamHandle => {
+        const data: Array<(chunk: Uint8Array) => void> = []
+        queueMicrotask(() => {
+          for (const fn of data) fn(concat(SPS, PPS, IDR, DELTA))
+        })
+        return {
+          onData: (fn) => data.push(fn),
+          onExit: () => {},
+          kill: () => {},
+        }
+      },
+      screenshot: async () => VALID_PNG,
+      bootPollMs: 5,
+      bootTimeoutMs: 5000,
+      screenTimeoutMs: 5000,
+      refreshDebounceMs: 10,
+      healthPollMs: 0,
+      healthWindowMs: 0,
+    }
+    const driver = new Android(tools)
+    await driver.start({ state: () => {}, frame: () => {} })
+    expect(gpus).toEqual(['host', 'swiftshader_indirect'])
+    expect(firstWaitAborted).toBe(true)
+    expect(portReleased).toBe(false)
+    await driver.dispose()
+    expect(portReleased).toBe(true)
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'keepEmulator stops the emulator via adb emu kill when stdin closes',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'gui-android-keeper-'))
+      try {
+        const pidFile = join(dir, 'emu.pid')
+        const logFile = join(dir, 'adb.log')
+        const fakeEmu = join(dir, 'emulator')
+        const fakeAdb = join(dir, 'adb')
+        await writeFile(fakeEmu, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`)
+        await writeFile(
+          fakeAdb,
+          `#!/bin/sh\necho "$*" >> "${logFile}"\nif [ -f "${pidFile}" ]; then kill -TERM "$(cat "${pidFile}")" 2>/dev/null || true; fi\n`,
+        )
+        await chmod(fakeEmu, 0o755)
+        await chmod(fakeAdb, 0o755)
+
+        const keeper = keepEmulator({ adb: fakeAdb, emulator: fakeEmu }, 'Test_AVD', 5584)
+        for (let i = 0; i < 100; i++) {
+          const started = await readFile(pidFile, 'utf8').catch(() => '')
+          if (started.trim()) break
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        // Must stay alive while stdin stays open (adb emu kill must NOT fire prematurely).
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        expect(keeper.alive()).toBe(true)
+        expect(await readFile(logFile, 'utf8').catch(() => '')).toBe('')
+
+        keeper.release()
+        await keeper.over
+        expect(keeper.alive()).toBe(false)
+        const adbLog = await readFile(logFile, 'utf8')
+        expect(adbLog.trim()).toBe('-s emulator-5584 emu kill')
+
+        // Early emulator failure exits the guardian immediately without calling adb emu kill.
+        const failingEmu = join(dir, 'failing-emulator')
+        await writeFile(failingEmu, '#!/bin/sh\nexit 1\n')
+        await chmod(failingEmu, 0o755)
+        const failed = keepEmulator({ adb: fakeAdb, emulator: failingEmu }, 'Test_AVD', 5584)
+        await failed.over
+        expect(failed.alive()).toBe(false)
+        expect((await readFile(logFile, 'utf8')).trim()).toBe('-s emulator-5584 emu kill')
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
+})

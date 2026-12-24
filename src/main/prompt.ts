@@ -49,7 +49,7 @@ function previewTools(websites: boolean) {
     'Verify in a loop: edit → wait for HMR (`preview_wait`/`preview_reload` if needed) → `preview_screenshot` (plus narrow width for layout/responsive changes and interactive states via input tools) → `preview_console`. If wrong or broken, edit again and repeat the checks before replying. For animations, use `preview_motion` (check `reducedMotion` too). If tools fail or images are unavailable, state what remains unverified.',
     'For tours/demos ("show me around", "walk through X"), read `preview_snapshot` then walk the live preview with `preview_point` (1-sentence captions) and input tools without editing code; finish with numbered steps and relevant files.',
     ...(websites ? [WEBSITES] : []),
-    'When the preview is an iPhone simulator (or Expo Go), use `preview_device` to switch/inspect UDID (session-scoped; never erase/delete/shut down), `preview_screenshot`, `preview_click`/`preview_scroll` with `x`,`y` screenshot px, `preview_type`/`preview_press` without selector, `preview_wait` with `ms`, `preview_navigate`, and `preview_reload`.',
+    'When the preview is a phone simulator/emulator (iPhone, Android, or Expo Go), use `preview_device` to switch/inspect its ID (session-scoped; never erase/delete/shut down), `preview_screenshot`, `preview_click`/`preview_scroll` with `x`,`y` screenshot px, `preview_type`/`preview_press` without selector, `preview_wait` with `ms`, `preview_navigate`, and `preview_reload`.',
     'For "options / alternatives / N ways", implement real-code variants behind a minimal switch and present them with `preview_variations`.',
   ]
 }
@@ -424,7 +424,11 @@ export function describeViewport({
 }: PromptViewport) {
   if (phone) {
     const screen = width && height ? ` (${width}×${height} points)` : ", which isn't up now"
-    const sim = simulator ? ` Simulator: "${simulator.name}" (UDID ${simulator.udid}).` : ''
+    const sim = simulator
+      ? name === 'Android'
+        ? ` Emulator: "${simulator.name}" (serial ${simulator.udid}).`
+        : ` Simulator: "${simulator.name}" (UDID ${simulator.udid}).`
+      : ''
     const where = `The user is viewing the preview on an ${name}${screen}, not as a web page.${sim}`
     return expo
       ? `${where} It's their Expo app running natively in Expo Go, where the phone's preview tools work the same.`

@@ -457,4 +457,22 @@ describe('switchPreviewDevice', () => {
     expect(h.target).toBe('web')
     expect(h.setTargetCalls.every((call) => call.remember === false)).toBe(true)
   })
+
+  test('describes an Android emulator with Chrome, adb serial, and Expo Go', async () => {
+    const h = harness({ available: ['iphone', 'android'] })
+    const webReply = await switchPreviewDevice(h.host, 'android', 5_000)
+    expect(webReply).toContain('Switched the preview to Android')
+    expect(webReply).toContain('Emulator:')
+    expect(webReply).toContain('serial: FAKE-UDID')
+    expect(webReply).toContain('adb -s FAKE-UDID')
+    expect(webReply).toContain('the web app in Chrome')
+    expect(webReply).not.toContain('Safari')
+    expect(webReply).not.toContain('xcrun simctl')
+
+    const expoH = harness({ available: ['android'], isExpo: true })
+    const expoReply = await switchPreviewDevice(expoH.host, 'android', 5_000)
+    expect(expoReply).toContain('Switched the preview to Android')
+    expect(expoReply).toContain('Expo Go')
+    expect(expoReply).not.toContain('Chrome')
+  })
 })

@@ -166,6 +166,7 @@ export function Canvas({ state }: { state: WindowState }) {
         <DeviceScreen
           key={preview.deviceSession}
           device={preview.device}
+          kind={preview.target === 'android' ? 'android' : 'iphone'}
           session={preview.deviceSession}
           selecting={preview.selecting}
           agentActive={preview.agent !== null}
@@ -1235,7 +1236,7 @@ const FORMS: Record<
 const TEMPLATE_HINTS: Record<ProjectTemplate, string> = {
   website: 'A clean landing page ready to customize.',
   dashboard: 'An app dashboard with sample data.',
-  mobile: 'An Expo app with one screen, previewed on an iPhone.',
+  mobile: 'An Expo app with one screen, previewed on a phone.',
   blank: 'An empty project ready for your agent to build from scratch.',
 }
 

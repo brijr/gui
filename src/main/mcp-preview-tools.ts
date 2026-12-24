@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
 import { shotPoint } from '../shared/coords'
+import { DEVICE_NAMES } from '../shared/device'
 import { viewportSpec } from '../shared/types'
 import { viewportForWidth } from './agent-viewport'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
@@ -943,13 +944,13 @@ export function registerPreviewTools(
       {
         title: T.preview_device,
         description:
-          'Switch preview between `web` and `iphone` simulator (waiting for boot), or omit `target` to check current device and simulator UDID. When running, you can install/launch a native iOS app on that UDID via `xcrun simctl` (session-scoped UDID only; never erase/delete/shut it down; reload/restart reopens Safari/Expo Go).',
+          'Switch preview between `web`, `iphone` simulator, and `android` emulator (waiting for boot), or omit `target` to check current device and simulator UDID / emulator serial. When running, you can install/launch a native app (`xcrun simctl` on iPhone, `adb -s <serial>` on Android; session-scoped ID only; never erase/delete/shut it down; reload/restart reopens the browser or Expo Go).',
         inputSchema: {
           target: z
-            .enum(['web', 'iphone'])
+            .enum(['web', 'iphone', 'android'])
             .optional()
             .describe(
-              "Device ('web' or 'iphone'); omit to query current device and simulator UDID",
+              "Device ('web', 'iphone', or 'android'); omit to query current device and simulator UDID or emulator serial",
             ),
         },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -960,7 +961,8 @@ export function registerPreviewTools(
             target === undefined
               ? { label: 'Checking device', silent: true }
               : {
-                  label: target === 'web' ? 'Switching to web' : 'Switching to iPhone',
+                  label:
+                    target === 'web' ? 'Switching to web' : `Switching to ${DEVICE_NAMES[target]}`,
                   silent: false,
                 },
             async () => text(await tools.device(target)),

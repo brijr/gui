@@ -352,7 +352,8 @@ describe('the tools on a phone', () => {
     expect(targetSchema?.safeParse(undefined).success).toBe(true)
     expect(targetSchema?.safeParse('web').success).toBe(true)
     expect(targetSchema?.safeParse('iphone').success).toBe(true)
-    expect(targetSchema?.safeParse('android').success).toBe(false)
+    expect(targetSchema?.safeParse('android').success).toBe(true)
+    expect(targetSchema?.safeParse('tablet').success).toBe(false)
 
     expect(await call('preview_device', {})).toEqual({ error: false, said: 'Current device' })
     expect(await call('preview_device', { target: 'web' })).toEqual({
@@ -364,11 +365,16 @@ describe('the tools on a phone', () => {
       error: false,
       said: 'Switched to iphone',
     })
-    expect(deviceCalls).toEqual([undefined, 'web', 'iphone'])
+    expect(await call('preview_device', { target: 'android' })).toEqual({
+      error: false,
+      said: 'Switched to android',
+    })
+    expect(deviceCalls).toEqual([undefined, 'web', 'iphone', 'android'])
     expect(activities).toEqual([
       { label: 'Checking device', silent: true },
       { label: 'Switching to web', silent: false },
       { label: 'Switching to iPhone', silent: false },
+      { label: 'Switching to Android', silent: false },
     ])
   })
 })
@@ -380,6 +386,18 @@ test('the prompt says the preview is a phone, and an area is of its screen', () 
   )
   expect(describeViewport({ ...screen, simulator: { name: 'Gui iPhone', udid: 'ABC-123' } })).toBe(
     'The user is viewing the preview on an iPhone (393×852 points), not as a web page. Simulator: "Gui iPhone" (UDID ABC-123).',
+  )
+  expect(
+    describeViewport({
+      name: 'Android',
+      width: 411,
+      height: 914,
+      fixed: true,
+      phone: true,
+      simulator: { name: 'Medium Phone', udid: 'emulator-5560' },
+    }),
+  ).toBe(
+    'The user is viewing the preview on an Android (411×914 points), not as a web page. Emulator: "Medium Phone" (serial emulator-5560).',
   )
   expect(
     describeViewport({ ...screen, simulator: { name: 'Gui iPhone', udid: 'ABC-123' }, expo: true }),

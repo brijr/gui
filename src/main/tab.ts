@@ -3432,7 +3432,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project) return
     const target =
       lookupProjectSetting(getPrefs().previewTargets, project.root) ??
-      (project.expo ? 'iphone' : 'web')
+      (project.expo ? (preview.devices[0] ?? 'iphone') : 'web')
     if (target !== preview.target) this.showTarget(target)
   }
 
@@ -3469,7 +3469,7 @@ export class ProjectTab implements ChatPanelOwner {
     const open: OpenApp = async (url, phone) => {
       const { project } = this.state
       if (!project?.expo) return openPage(url, phone)
-      const driver = await openExpoApp(url, phone, project)
+      const driver = await openExpoApp(url, phone, project, undefined, target)
       const device = driver?.named()
       if (!device || phone.signal.aborted) return
       let views = resources.expoViews

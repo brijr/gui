@@ -94,11 +94,12 @@ test('a mobile app with no Latin letters in its name still has a slug', async ()
   }
 })
 
-test('a mobile app is offered only where Gui can show an iPhone', () => {
+test('a mobile app is offered wherever Gui can show a phone', () => {
   const offered = (...devices: Parameters<typeof projectTemplates>[0]) =>
     projectTemplates(devices).map(({ name }) => name)
   expect(offered('iphone')).toEqual(['Website', 'Dashboard', 'Mobile app', 'Blank'])
-  expect(offered('android')).toEqual(['Website', 'Dashboard', 'Blank'])
+  expect(offered('android')).toEqual(['Website', 'Dashboard', 'Mobile app', 'Blank'])
+  expect(offered('iphone', 'android')).toEqual(['Website', 'Dashboard', 'Mobile app', 'Blank'])
   expect(offered()).toEqual(['Website', 'Dashboard', 'Blank'])
 })
 
