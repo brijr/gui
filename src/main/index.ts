@@ -552,7 +552,7 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
   const shown = open && allWindows().find((win) => win.tabs.includes(open))
   if (open && shown) {
     shown.showTab(open)
-    focusWindow(shown.win, { steal: true })
+    bringForward(shown)
     return
   }
   if (!(await canvasAt(root))) {
@@ -767,11 +767,21 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
  * second dev server.
  */
 async function openOrShow(root: string, target = focusedWindow()) {
+  // Where a new tab goes. It comes forward before the tab opens, so opening a file while Gui is
+  // minimized or behind another app shows something happen. One still starting shows by itself.
+  const inFront = () => {
+    const win = target ?? lastFocusedWindow()
+    if (win && (win.win.isVisible() || win.win.isMinimized())) bringForward(win)
+    return win
+  }
   // It opens once Gui has an account or goes without.
-  if (mustSignIn()) return openSafely(target, root)
+  if (mustSignIn()) return openSafely(inFront(), root)
   const canvas = await canvasAt(root)
-  if (canvas) return openCanvasAt(target, canvas)
-  if (!(await isDirectory(root))) return openSafely(target, root)
+  if (canvas) {
+    const open = allTabs().some((tab) => tab.projectRoot === canvas)
+    return openCanvasAt(open ? target : inFront(), canvas)
+  }
+  if (!(await isDirectory(root))) return openSafely(inFront(), root)
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
   const tab = allTabs().find((tab) => {
@@ -780,10 +790,15 @@ async function openOrShow(root: string, target = focusedWindow()) {
     return !member || appDir === member.appDir
   })
   const win = tab && allWindows().find((win) => win.tabs.includes(tab))
-  if (!tab || !win) return openSafely(target, root)
+  if (!tab || !win) return openSafely(inFront(), root)
   win.showTab(tab)
-  if (win.win.isMinimized()) win.win.restore()
-  focusWindow(win.win, { steal: true })
+  bringForward(win)
+}
+
+/** Shows a window the user asked for from outside Gui: out of the Dock or taskbar, and in front. */
+function bringForward({ win }: ProjectWindow) {
+  if (win.isMinimized()) win.restore()
+  focusWindow(win, { steal: true })
 }
 
 /** In development Electron's own arguments name Gui's repo. */
@@ -2604,9 +2619,8 @@ function focusExistingWindow() {
     createWindow()
     return
   }
-  if (win.win.isMinimized()) win.win.restore()
   // The user just launched Gui again, so coming to the front is what they asked for.
-  focusWindow(win.win, { steal: true })
+  bringForward(win)
 }
 
 /**
