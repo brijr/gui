@@ -179,10 +179,16 @@ export async function readPackageJson(dir: string): Promise<PackageJson | null> 
   }
 }
 
+/**
+ * The package manager of a project that names none, or how to find it: a function is only
+ * called for such a project, so no other one waits for the answer (the login shell's PATH).
+ */
+export type PackageManagerFallback = PackageManager | (() => Promise<PackageManager>)
+
 export async function detectPackageManager(
   root: string,
   pkg: PackageJson | null,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ) {
   const declared = pkg?.packageManager?.split('@')[0]
   if (declared === 'bun' || declared === 'pnpm' || declared === 'yarn' || declared === 'npm') {
@@ -191,7 +197,7 @@ export async function detectPackageManager(
   for (const [file, pm] of LOCKFILES) {
     if (await exists(join(root, file))) return pm
   }
-  return fallback
+  return typeof fallback === 'function' ? fallback() : fallback
 }
 
 function scriptOf(pkg: PackageJson | null, name: string): DevScript | null {
@@ -730,7 +736,7 @@ export interface DetectedProject {
 export async function detectProject(
   root: string,
   preferredApp: string | null = null,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
   const packageManager = await detectPackageManager(root, pkg, fallback)

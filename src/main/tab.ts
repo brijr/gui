@@ -433,6 +433,9 @@ const idleDevServer = (): DevServerState => ({
   attached: false,
 })
 
+/** Passed uncalled: it waits for the login shell, which most projects needn't (project.ts). */
+const defaultPm = () => nodeRuntime.defaultPackageManager()
+
 const closedDrawer = (): DrawerState => ({ open: false, tab: null, terminals: [] })
 
 /** A canvas as the tab's project: its folder and name, and nothing to run. */
@@ -1495,14 +1498,13 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const defaultPm = await nodeRuntime.defaultPackageManager()
-      if (!current()) return
       const mainRoot = mainWorktreeRoot(root)
       const [{ project, apps, choosing }, saved, branch] = await Promise.all([
         resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
         loadHistory(file),
         this.readBranch(root),
       ])
+      if (!current()) return
       // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
       let inheritedAgent: AgentId | null = null
       if (!saved && mainRoot) {
@@ -2992,7 +2994,6 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     const root = this.state.project?.root
     if (!devServer || !root || this.resources.chat?.turnRunning) return
-    const defaultPm = await nodeRuntime.defaultPackageManager()
     const { project, apps, choosing } = await resolveProject(
       root,
       lookupProjectSetting(getPrefs().apps, root) ?? null,
@@ -5911,7 +5912,6 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What to install before starting: after a failed install, all of it again. */
   private async installsFor(project: ProjectInfo) {
-    const defaultPm = await nodeRuntime.defaultPackageManager()
     if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
     return installsNeeded(project, defaultPm)
   }
@@ -6136,7 +6136,6 @@ export class ProjectTab implements ChatPanelOwner {
     this.switchingApp = devServer
     try {
       await devServer.stopAndWait()
-      const defaultPm = await nodeRuntime.defaultPackageManager()
       const { project } = await detectProject(root, dir, defaultPm)
       const env = await detectEnv(root, project.appDir)
       if (devServer !== this.resources.devServer) return
@@ -6215,7 +6214,6 @@ export class ProjectTab implements ChatPanelOwner {
     this.staticReloadQueued = false
     devServer.clearExit()
     await devServer.stopAndWait()
-    const defaultPm = await nodeRuntime.defaultPackageManager()
     const { project, apps, choosing } = await resolveProject(
       root,
       lookupProjectSetting(getPrefs().apps, root) ?? null,
