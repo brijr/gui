@@ -234,8 +234,9 @@ async function undo(points: Checkpoints, turns: Turn[]) {
   const current = await points.snapshot('before restoring')
   const paths = [...new Set(turns.flatMap((each) => each.paths))]
   const how = { since: turns.at(-1)?.after, undo: turns }
-  const edited = how.since ? await points.changedAmong(how.since, current, paths) : []
-  const same = await points.leftAlone(turns[0].before, paths, how)
+  const recorded = { before: how.since ?? current, paths }
+  const edited = await points.changedSince([recorded], current)
+  const same = edited.length > 0 ? await points.leftAlone(turns[0].before, paths, how) : []
   const warned = edited.filter((path) => !same.includes(path))
   const alone = await points.restore(turns[0].before, paths, how)
   const kept = alone.flatMap((each) => (each.why === 'repository' ? [] : each.files))
@@ -502,7 +503,9 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       await expect(points.restore(sha, [path])).rejects.toThrow(error)
       await expect(points.restore(sha, ['src/app.ts', path])).rejects.toThrow(error)
       await expect(points.read(sha, path)).rejects.toThrow(error)
-      await expect(points.changedAmong(sha, sha, [path])).rejects.toThrow(error)
+      await expect(points.changedSince([{ before: sha, paths: [path] }], sha)).rejects.toThrow(
+        error,
+      )
       expect(fingerprint(root)).toBe(before)
     })
 
@@ -514,7 +517,9 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       await expect(points.read(version, 'src/app.ts')).rejects.toThrow(invalid)
       await expect(points.diff(version, sha)).rejects.toThrow(invalid)
       await expect(points.diff(sha, version)).rejects.toThrow(invalid)
-      await expect(points.changedAmong(sha, version, ['src/app.ts'])).rejects.toThrow(invalid)
+      await expect(
+        points.changedSince([{ before: sha, paths: ['src/app.ts'] }], version),
+      ).rejects.toThrow(invalid)
       await expect(points.hasCommits([sha, version])).rejects.toThrow(invalid)
       await expect(points.trees([version])).rejects.toThrow(invalid)
     })
@@ -523,7 +528,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       const unknown = 'f'.repeat(40)
       expect(await points.hasCommits([sha])).toBe(true)
       expect(await points.hasCommits([sha, unknown])).toBe(false)
-      await expect(points.restore(unknown, ['src/app.ts'])).rejects.toThrow(/git ls-tree failed/)
+      await expect(points.restore(unknown, ['src/app.ts'])).rejects.toThrow(/git cat-file failed/)
       expect(get(root, 'src/app.ts')).toBe('x\n')
     })
   })

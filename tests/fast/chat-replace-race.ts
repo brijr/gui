@@ -114,7 +114,7 @@ function checkpoints() {
         return `snapshot: ${message}`
       },
       diff: async () => [],
-      changedAmong: async () => [],
+      changedSince: async () => [],
       restore: async (sha: string) => {
         await pause('restore')
         restored.push(sha)
@@ -174,11 +174,11 @@ try {
     console.log('Overlapping replacements passed.')
   }
 
-  // Undo, then New chat while the undo takes its second snapshot (after its last epoch check).
+  // Undo, then New chat while the undo takes its snapshot.
   {
     const files = checkpoints()
     const tab = await open(saved(O, 'The open chat'), files.store)
-    const held = files.hold('snapshot', 2)
+    const held = files.hold('snapshot', 1)
     const undoing = tab.chat.restoreTurn(turnOf(O))
     const release = await held
     assert.equal(await tab.chat.reset(), true)
