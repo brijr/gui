@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { CaptureInterrupted } from '../src/main/errors'
-import { awaitCapture, whileDrawing } from '../src/main/page-capture'
+import { awaitCapture, ownScriptsCame, whileDrawing } from '../src/main/page-capture'
 
 // Chromium draws the page at a capture's clip and scale until the capture comes back; one the
 // page reloads under never does. The capture gives up then, and the viewport is sent again.
@@ -129,5 +129,48 @@ describe('a page made to draw', () => {
     closing.now.gone = true
     expect(await whileDrawing(closing.wc, true, async () => 'answered')).toBe('answered')
     expect(closing.copies).toEqual([])
+  })
+})
+
+describe('whether a page has all of its own scripts', () => {
+  const HERE = 'http://localhost:5173'
+  type Script = { src?: string; type?: string; async?: boolean; noModule?: boolean }
+
+  /** Asks a page with these scripts, of which those in `came` have loaded */
+  const asked = (scripts: Script[], came: string[] = []) => {
+    const page = {
+      document: { scripts: scripts.map((script) => ({ src: '', type: '', ...script })) },
+      location: { origin: HERE },
+      performance: { getEntriesByName: (name: string) => (came.includes(name) ? [name] : []) },
+    }
+    const command = async (method: string, params?: { expression?: string }) => {
+      if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } }
+      if (method === 'Page.createIsolatedWorld') return { executionContextId: 1 }
+      const run = new Function(...Object.keys(page), `return ${params?.expression}`)
+      return { result: { value: run(...Object.values(page)) } }
+    }
+    return ownScriptsCame({ command } as never)
+  }
+
+  test('one still on its way counts, unless it is another site’s', async () => {
+    const own = { src: `${HERE}/main.js` }
+    expect(await asked([])).toBe(true)
+    expect(await asked([own])).toBe(false)
+    expect(await asked([own], [own.src])).toBe(true)
+    const widget = { src: 'https://widget.example/w.js', async: true }
+    expect(await asked([widget, { ...widget, type: 'module' }])).toBe(true)
+    expect(await asked([{ src: `${HERE}/old.js`, noModule: true }])).toBe(true)
+  })
+
+  test('inline ones and modules that came before the page was ready don’t', async () => {
+    const vite = { src: `${HERE}/@vite/client`, type: 'module' }
+    expect(await asked([{}, { type: 'module' }, vite], [vite.src])).toBe(true)
+  })
+
+  // What it imports may still be loading, with the page blank.
+  test('an async module always does: React Router’s inline one, and React’s with an address', async () => {
+    expect(await asked([{ type: 'module', async: true }])).toBe(false)
+    const react = { src: `${HERE}/client.js`, type: 'module', async: true }
+    expect(await asked([react], [react.src])).toBe(false)
   })
 })

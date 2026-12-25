@@ -76,11 +76,15 @@ export function onScreen(wc: Pick<WebContents, 'isDestroyed' | 'mainFrame'>): bo
 /**
  * The page's own scripts have all come, or failed to: each one has a timing entry by then. Not
  * another site's (analytics, a widget), which may never answer. A script Chromium keeps no entry
- * for counts as still to come.
+ * for counts as still to come, and so does an async module (React Router's and React's own start of
+ * an app): what it imports holds up the load too, and nothing says when that's all in.
  */
-const OWN_SCRIPTS_CAME = `[...document.scripts].every((script) =>
-  !script.src || script.noModule || new URL(script.src).origin !== location.origin ||
-  performance.getEntriesByName(script.src).length > 0)`
+const OWN_SCRIPTS_CAME = `[...document.scripts].every((script) => {
+  if (script.noModule) return true
+  if (script.src && new URL(script.src).origin !== location.origin) return true
+  if (script.type === 'module' && script.async) return false
+  return !script.src || performance.getEntriesByName(script.src).length > 0
+})`
 
 /** Gui's world in the page, where page scripts can't patch what it uses */
 async function guiWorld(inspector: Commands) {
