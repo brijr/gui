@@ -115,7 +115,6 @@ function steady(
   const headers = { ...options.headers }
   const asked = { ...options }
   let current: UpdateRequest | null = null
-  let silent: NodeJS.Timeout | undefined
 
   /** Sends the request, for `range` instead of what was asked when it carries on. */
   const open = (range?: string) =>
@@ -130,10 +129,11 @@ function steady(
         },
       )
       current = request
-      silent = timer(() => {
+      const silent = timer(() => {
         request.abort()
         reject(timedOut())
       }, silence)
+      request.once('abort', () => clearTimeout(silent))
       // Also after the response, which then fails too.
       request.on('error', (error: Error) => {
         clearTimeout(silent)
@@ -170,19 +170,14 @@ function steady(
     }
     const whole = Readable.from(
       bytes(first, partSent(response, headers.range), open, silence, waits),
-      {
-        objectMode: false,
-      },
+      { objectMode: false },
     )
     callback(Object.assign(whole, { statusCode, statusMessage, headers: response.headers }))
   }
 
   const asRequest: UpdateRequest = Object.assign(new EventEmitter(), {
     end: () => void start(),
-    abort: () => {
-      clearTimeout(silent)
-      current?.abort()
-    },
+    abort: () => current?.abort(),
     followRedirect: () => current?.followRedirect(),
   })
   return asRequest
