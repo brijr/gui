@@ -138,7 +138,7 @@ test('preview video plays, sends overview images, and exposes exact frames and b
         readdirSync(recorded, { recursive: true }).filter((file) => String(file).endsWith('.jpg'))
           .length > 20,
       '21 stills',
-      { timeout: 45_000 },
+      { timeout: 10_000 },
     ),
   )
   expect(clip.frameCount).toBeGreaterThan(20)
