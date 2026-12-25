@@ -4,6 +4,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
+import { IS_WINDOWS } from '../shared/platform'
 import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
@@ -63,6 +64,15 @@ const STOPPED = `\r\n${ESC}[2mStopped${ESC}[0m\r\n`
 const exitedLine = (code: number) => `\r\n${ESC}[2m[process exited with code ${code}]${ESC}[0m\r\n`
 
 type PtyExit = { exitCode: number; signal?: number }
+
+/** Windows: the window title a one-off command sets once it has worked, and how it arrives. */
+const DONE_TITLE = 'gui-command-worked'
+const DONE = new RegExp(`${DONE_TITLE}(?:\u0007|${ESC}\\\\)`)
+/**
+ * Windows: a program and plain words, as every install command is. Nothing in it means anything
+ * to cmd.exe, so `call` can't read it differently. (`call if` isn't a thing.)
+ */
+const PLAIN_COMMAND = /^(?!if )[\w@.:\\/-]+( [\w@.:\\/-]+)*$/i
 
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
@@ -447,6 +457,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
             timedOut = true
             void this.stop()
           }, timeoutMs)
+    if (IS_WINDOWS) this.endWhenDone(proc)
     return new Promise((resolve) => {
       this.onEnd(proc, ({ exitCode, signal }) => {
         if (timer) clearTimeout(timer)
@@ -556,6 +567,21 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     for (const handler of handlers) handler(exit)
   }
 
+  /**
+   * Windows: ends a one-off command that worked as soon as it says so (`DONE_TITLE`), a second
+   * before node-pty does. The title comes after everything the command printed. One that
+   * failed sets none, and node-pty tells its exit, as it does for one that can't say so.
+   */
+  private endWhenDone(proc: IPty) {
+    let tail = ''
+    proc.onData((chunk) => {
+      tail += chunk
+      const done = DONE.test(tail)
+      tail = tail.slice(-DONE_TITLE.length - 2)
+      if (done && !this.stopping) this.end(proc, { exitCode: 0 })
+    })
+  }
+
   /** Stops whatever is running and resolves once it and everything it started have exited. */
   async stopAndWait() {
     if (this.staticServer || this.staticPending) {
@@ -649,7 +675,13 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.task = task
     this.partial = ''
     this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
-    const shell = commandShell(env, command, { dir: this.pathFirst, path: loginShellPath(env) })
+    // `call`, since without it a launcher with a line after its program (`@endlocal`, `echo`,
+    // `goto :eof`) ends with 0 even when the program failed.
+    const line =
+      task && IS_WINDOWS && PLAIN_COMMAND.test(command)
+        ? `call ${command} && title ${DONE_TITLE}`
+        : command
+    const shell = commandShell(env, line, { dir: this.pathFirst, path: loginShellPath(env) })
     const proc = spawnPty(shell.file, shell.args, {
       name: 'xterm-256color',
       cols: this.size.cols,
