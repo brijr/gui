@@ -16,6 +16,8 @@ type Op =
 const userData = await mkdtemp(join(tmpdir(), 'gui-picker-flash-'))
 let reducedMotion = false
 let ops: Op[] = []
+let loads = 0
+let failLoad = false
 
 class FakeWebContents extends EventEmitter {
   private destroyed = false
@@ -23,7 +25,10 @@ class FakeWebContents extends EventEmitter {
   isDestroyed = () => this.destroyed
   getURL = () => 'file:///pick.html'
   loadURL = async () => undefined
-  loadFile = async () => undefined
+  loadFile = async () => {
+    loads++
+    if (failLoad) throw new Error('ERR_FAILED')
+  }
   reload = () => undefined
   paste = () => undefined
   pasteAndMatchStyle = () => undefined
@@ -98,6 +103,8 @@ function makePicker(boxImpl?: (node: number) => Promise<Rect | null>) {
 
 afterEach(() => {
   reducedMotion = false
+  failLoad = false
+  loads = 0
   for (const picker of pickers.splice(0)) picker.dispose()
   ops = []
 })
@@ -270,5 +277,87 @@ describe('Picker mode transitions and flash prevention', () => {
 
     // Without followScroll, IDLE_REFRESH_MS (250ms) would produce 0 refreshes in 110ms.
     expect(calls - before).toBeGreaterThanOrEqual(3)
+  })
+})
+
+describe("the overlay's page loads on first use", () => {
+  test('a tab that never picks never loads it', async () => {
+    const picker = makePicker()
+    // What a tab tells its overlay as it opens, and as a pick comes from the phone.
+    picker.setComments(true)
+    picker.setOutlined([
+      { id: 'a', kind: 'region', number: 1, area: { x: 0, y: 0, width: 9, height: 9 } },
+    ])
+    picker.setBounds(FULL_BOUNDS)
+    picker.endGuide()
+    picker.stop()
+    await wait(20)
+    expect(loads).toBe(0)
+  })
+
+  test('picking loads it before the overlay shows, and only once', async () => {
+    const picker = makePicker()
+    const view = picker.view as unknown as FakeWebContentsView
+    const loadsWhenShown: number[] = []
+    const setVisible = view.setVisible
+    view.setVisible = (visible) => {
+      if (visible) loadsWhenShown.push(loads)
+      setVisible(visible)
+    }
+    picker.start(FULL_BOUNDS, null)
+    picker.stop()
+    picker.start(FULL_BOUNDS, null)
+    expect(loadsWhenShown).toEqual([1, 1])
+    // The pointer had come to the button first: it's the same load.
+    picker.load()
+    expect(loads).toBe(1)
+  })
+
+  test("the agent's first step loads it at once, and is drawn as the page comes", async () => {
+    const box = deferred<Rect | null>()
+    const picker = makePicker(() => box.promise)
+    picker.guide(FULL_BOUNDS, 7, 'Look here')
+    // Not only once the step is measured
+    expect(loads).toBe(1)
+    box.resolve({ x: 100, y: 120, width: 80, height: 40 })
+    await wait(20)
+    picker.guideCursor({ x: 140, y: 140 })
+    await wait(20)
+
+    // All of that went to a page that wasn't there yet.
+    ops = []
+    picker.view.webContents.emit('did-finish-load')
+    await wait(20)
+    const sent = ops.find((op) => op.kind === 'send')
+    expect(sent?.kind === 'send' && sent.state.guide).toMatchObject({
+      caption: 'Look here',
+      cursor: { x: 140, y: 140 },
+      step: 1,
+      clicks: 0,
+    })
+  })
+
+  test('a load that failed is tried again by the next use', async () => {
+    const picker = makePicker()
+    const { error } = console
+    console.error = () => undefined
+    try {
+      failLoad = true
+      picker.start(FULL_BOUNDS, null)
+      await wait(5)
+    } finally {
+      console.error = error
+    }
+    failLoad = false
+    picker.stop()
+    picker.start(FULL_BOUNDS, null)
+    expect(loads).toBe(2)
+  })
+
+  test('a closed tab loads nothing', () => {
+    const picker = makePicker()
+    picker.dispose()
+    picker.load()
+    expect(loads).toBe(0)
   })
 })

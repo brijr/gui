@@ -171,6 +171,7 @@ export const Send = {
   voiceCaptureFailed: 'voice:capture-failed',
   voiceComment: 'voice:comment',
   toggleSelect: 'preview:select',
+  readyPick: 'preview:select-ready',
   stopSelecting: 'preview:select-stop',
   pickHover: 'pick:hover',
   pickElement: 'pick:element',
@@ -672,6 +673,8 @@ export interface GuiApi {
   /** What a pick's field shows of the comment said into it (null: none); the overlay only */
   onPickVoice(cb: (voice: PickVoice | null) => void): Unsubscribe
   toggleSelect(): void
+  /** The pointer came to Design mode's button: its overlay loads, to be there by the click */
+  readyPick(): void
   /** Ends element picking (the chat bubble's click, Esc over the preview) */
   stopSelecting(): void
   /**

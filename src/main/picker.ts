@@ -87,6 +87,8 @@ export type NumberedOutline = Outlined & { number: number }
  */
 export class Picker {
   readonly view: WebContentsView
+  /** Its page was asked to load (`load`) */
+  private loaded = false
   private active = false
   private pointer: Point | null = null
   private outlined: NumberedOutline[] = []
@@ -165,10 +167,8 @@ export class Picker {
     this.view.setBackgroundColor('#00000000')
     this.view.setVisible(false)
     guardAppContents(this.view.webContents)
-    loadRenderer(this.view.webContents, 'pick').catch((error) =>
-      console.error('[gui] failed to load the pick overlay', error),
-    )
-    // A reloaded overlay starts with fresh local UI state; reset main's editing/prompt flags too.
+    // An overlay that loads (again) starts with fresh local UI state, and hasn't heard what it was
+    // sent before; reset main's editing/prompt flags too.
     this.view.webContents.on('did-finish-load', () => {
       this.editingNote = false
       this.drawing = false
@@ -196,6 +196,20 @@ export class Picker {
 
   focus() {
     if (!this.view.webContents.isDestroyed()) this.view.webContents.focus()
+  }
+
+  /**
+   * Loads the overlay's page, once. It costs a process of its own and most tabs never use it, so
+   * it waits for the first pick or agent step, or for the pointer to come to Design mode's button.
+   */
+  load() {
+    if (this.loaded || this.view.webContents.isDestroyed()) return
+    this.loaded = true
+    loadRenderer(this.view.webContents, 'pick').catch((error) => {
+      // The next use tries again.
+      this.loaded = false
+      console.error('[gui] failed to load the pick overlay', error)
+    })
   }
 
   setAutoNote(on: boolean) {
@@ -308,6 +322,7 @@ export class Picker {
    * where the pointer already is over it, if it is.
    */
   start(bounds: Rect, pointer: Point | null, offset: Point = { x: 0, y: 0 }) {
+    this.load()
     // Picking is the user's: the walkthrough steps aside.
     this.clearFade()
     this.guided = null
@@ -376,6 +391,7 @@ export class Picker {
    */
   guide(bounds: Rect, node: number | null, caption: string | null, offset: Point = { x: 0, y: 0 }) {
     if (this.active) return false
+    this.load()
     this.clearFade()
     this.viewOffset = offset
     const previous = this.guided

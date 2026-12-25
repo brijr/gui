@@ -361,14 +361,22 @@ export class GuiSession {
     return preview.locator(selector).evaluate((el, prop) => getComputedStyle(el)[prop], property)
   }
 
-  /** The overlay Gui lays over the preview while the user picks. */
+  /**
+   * The overlay Gui lays over the preview while the user picks. Its page loads on first use, so
+   * this asks for it as the pointer on Design mode's button does; while picking, it's drawn.
+   */
   async pickPage(): Promise<Page> {
+    await this.chrome.evaluate(() => window.gui.readyPick())
     const find = () =>
       this.app
         .context()
         .pages()
         .find((page) => page.url().endsWith('/pick.html'))
-    return waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    const overlay = await waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    await overlay.waitForLoadState()
+    if ((await this.state()).preview.selecting)
+      await overlay.getByRole('application', { name: 'Design mode' }).waitFor({ timeout: 10_000 })
+    return overlay
   }
 
   /** A click (or with `to`, a drag) in the pick overlay, without waiting for what it does. */

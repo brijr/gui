@@ -4298,6 +4298,11 @@ export class ProjectTab implements ChatPanelOwner {
 
   // Selection
 
+  /** Design mode may be about to start: its overlay loads now. A phone is picked in the chrome. */
+  readyPick() {
+    if (!this.showsPhone) this.picker.load()
+  }
+
   async toggleSelect() {
     const id = this.frameToPick()
     if (id) {

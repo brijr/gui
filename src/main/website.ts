@@ -147,6 +147,8 @@ export class Website {
     this.inspector = new Inspector(wc, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
     this.picker = new Picker(wc, this.inspector, () => this.emulation.scale)
+    // The agent's turn holds the page from its first paint, so its overlay is ready by then.
+    this.picker.load()
     this.tools = new PageTools({
       kind: 'website',
       wc,
