@@ -298,6 +298,65 @@ describe('P2 & P4: preview_snapshot options, preview_type submit, world reuse, a
     expect(missing.content[0]?.text).toContain('call preview_snapshot without selector')
   })
 
+  test('preview_snapshot of a long page names what is on screen, however far down it is', async () => {
+    const { calls, lastSnapshotExpr } = makePreviewHarness()
+    await calls.get('preview_snapshot')?.({})
+    // The script itself, over 300 buttons 100 px apart in a window 600 px high.
+    const read = (count: number, scrollY: number) => {
+      const buttons = Array.from({ length: count }, (_, i) => {
+        const top = i * 100 - scrollY
+        return {
+          id: `b${i}`,
+          localName: 'button',
+          nodeType: 1,
+          textContent: `Button ${i}`,
+          getBoundingClientRect: () => ({
+            top,
+            bottom: top + 40,
+            left: 0,
+            right: 90,
+            width: 90,
+            height: 40,
+          }),
+          getAttribute: () => null,
+          matches: () => false,
+        }
+      })
+      const page = {
+        document: {
+          title: 'Long',
+          body: { innerText: '' },
+          querySelectorAll: (query: string) =>
+            query.startsWith('#') ? buttons.filter(({ id }) => query === `#${id}`) : buttons,
+        },
+        location: { href: 'http://localhost:5173/' },
+        getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
+        CSS: { escape: (text: string) => text },
+        innerWidth: 800,
+        innerHeight: 600,
+        scrollX: 0,
+        scrollY,
+      }
+      const out = new Function(...Object.keys(page), `return ${lastSnapshotExpr()}`)(
+        ...Object.values(page),
+      ) as { elements: { selector: string; inViewport?: false }[]; omitted?: number }
+      return { ...out, selectors: out.elements.map(({ selector }) => selector) }
+    }
+    const named = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, i) => `#b${from + i}`)
+
+    // Scrolled to buttons 200-205: they come with the page's first 94, in page order.
+    const down = read(300, 20_000)
+    expect(down.selectors).toEqual([...named(0, 94), ...named(200, 206)])
+    expect(down.elements.filter((each) => each.inViewport !== false)).toHaveLength(6)
+    expect(down.omitted).toBe(200)
+    // At the top, and on a page that fits, it reads as it always did.
+    expect(read(300, 0).selectors).toEqual(named(0, 100))
+    const short = read(100, 5000)
+    expect(short.selectors).toEqual(named(0, 100))
+    expect(short.omitted).toBeUndefined()
+  })
+
   test('preview_snapshot on a website gives the address Gui knows, not the one the page gives', async () => {
     // Chromium's error page, standing in for a page that didn't load, says it's at
     // chrome-error://chromewebdata/.
