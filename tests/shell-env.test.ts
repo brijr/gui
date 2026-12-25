@@ -259,6 +259,15 @@ describe.skipIf(process.platform === 'win32')('running the login shell', () => {
     expect((await shellEnvLoader(readLoginShell, home).get()).PROFILE).toBe('read')
   })
 
+  test('a shell that prints no end mark is read by how it ended', async () => {
+    await useShell('printf() { case $1 in *END__) ;; *) command printf "$1" ;; esac; }')
+    expect((await shellEnvLoader(readLoginShell, home).get()).PROFILE).toBe('read')
+    await useShell(
+      'printf() { case $1 in *END__) ;; *) command printf "$1" ;; esac; }\ntrap "exit 3" EXIT',
+    )
+    expect(await readLoginShell(10_000)).toBeNull()
+  })
+
   test('a profile that ends the shell gave no environment, whatever it exits with', async () => {
     await useShell('echo Bye\nexit 0')
     expect(await readLoginShell(10_000)).toBeNull()

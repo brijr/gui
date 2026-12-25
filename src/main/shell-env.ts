@@ -154,7 +154,11 @@ export function readLoginShell(timeoutMs: number): Promise<string | null> {
         maxBuffer: 8 * 1024 * 1024,
         env: { ...base, ...testEnv(), DISABLE_AUTO_UPDATE: 'true' },
       },
-      () => resolve(null),
+      // Ended well without the end mark: a shell whose printf can't print it. With an env, it's whole.
+      (error, stdout) => {
+        const start = stdout.lastIndexOf(MARKER)
+        resolve(!error && start >= 0 && stdout.includes('\0', start) ? stdout : null)
+      },
     )
     // Not when its output closes: something a profile leaves running can hold that open.
     child.stdout?.on('data', (chunk: string) => {
