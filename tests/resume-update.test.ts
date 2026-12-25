@@ -145,8 +145,22 @@ function send(
   else res.write(body, () => after === 'break' && setTimeout(() => res.destroy(), 20))
 }
 
+/** Pipes responses without Node's list, which is where the file is found. */
+function hideFile(executor: UpdateExecutor) {
+  const { createRequest } = executor
+  executor.createRequest = (options, callback) =>
+    createRequest.call(executor, options, (response) => {
+      response.pipe = (to) => {
+        response.on('data', (chunk) => to.write(chunk))
+        response.on('end', () => to.end())
+        return to
+      }
+      callback(response)
+    })
+}
+
 /** One update from the feed by the real electron-updater, on a server that answers with `answer`. */
-async function update(answer: Answer, { silence = 60_000 } = {}) {
+async function update(answer: Answer, { silence = 60_000, hidden = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gui-update-'))
   /** The range of each request for the zip */
   const asked: (string | undefined)[] = []
@@ -189,6 +203,7 @@ async function update(answer: Answer, { silence = 60_000 } = {}) {
   // electron-updater makes none beside the stand-in app above.
   const { httpExecutor } = new MacUpdater() as unknown as { httpExecutor: UpdateExecutor }
   Object.assign(updater, { httpExecutor })
+  if (hidden) hideFile(httpExecutor)
   resumeUpdates(httpExecutor, { silence, waits: [1, 1, 1] })
   const check = async () => {
     Object.assign(squirrel, { received: null })
@@ -253,6 +268,29 @@ test('a server that never answers fails the update', async () => {
   expect(error?.message).toBe('Request timed out')
   expect(asked.length).toBe(1)
   expect(kept).toBe(false)
+})
+
+test('a server that needs longer than the limit to answer still updates, one download later', async () => {
+  const { error, asked, check } = await update(
+    (_nth, req, res) => void setTimeout(() => send(req, res), 600),
+    { silence: 200 },
+  )
+  expect(error?.message).toBe('Request timed out')
+  expect(await check()).toMatchObject({ error: null, installed: true })
+  expect(asked).toEqual([undefined, undefined])
+})
+
+test('without Node’s list, a long download still updates, one download later', async () => {
+  const { error, asked, check } = await update(
+    (_nth, req, res) => {
+      send(req, res, { limit: MB, after: 'silence' })
+      setTimeout(() => res.end(next.subarray(MB)), 600)
+    },
+    { silence: 200, hidden: true },
+  )
+  expect(error?.message).toBe('Request timed out')
+  expect(await check()).toMatchObject({ error: null, installed: true })
+  expect(asked).toEqual([undefined, undefined])
 })
 
 const damaged = Buffer.from(next)

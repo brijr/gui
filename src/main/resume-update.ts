@@ -79,6 +79,9 @@ export function resumeUpdates(
       () => file,
       () => {
         const error = new Error('Request timed out')
+        // Nothing came yet, or it can't be seen here. A proxy that checks the whole file before it
+        // passes it on may just need longer, so the next download has no limit.
+        if (!file) alone = true
         if (response) response.destroy(error)
         else request?.emit('error', error)
         request?.abort()
