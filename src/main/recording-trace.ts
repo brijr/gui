@@ -318,12 +318,13 @@ export class RecordingTrace {
   private injected: Promise<void>
 
   /**
-   * `world`: the isolated world it traces from. Another trace of the same page at once (the
-   * agent's preview_motion during a user's recording) needs its own.
+   * `evaluate` runs its code in the isolated world it traces from. Another trace of the same
+   * page at once (the agent's preview_motion during a user's recording) needs its own.
    */
   constructor(
     private contents: WebContents,
-    private world = TRACE_WORLD,
+    private evaluate: (code: string) => Promise<unknown> = (code) =>
+      contents.executeJavaScriptInIsolatedWorld(TRACE_WORLD, [{ code }]),
   ) {
     this.injected = this.inject()
     this.timer = setInterval(() => void this.drain(), 1000)
@@ -416,7 +417,7 @@ export class RecordingTrace {
     try {
       if (this.contents.isDestroyed()) return null
       return await Promise.race([
-        this.contents.executeJavaScriptInIsolatedWorld(this.world, [{ code }]),
+        this.evaluate(code),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve(null), 1000)
         }),
