@@ -152,10 +152,13 @@ function overlayGesture(
 ) {
   type Contents = InstanceType<typeof WebContentsView>
   const wins = BrowserWindow.getAllWindows()
-  const views = wins.flatMap((win) =>
-    win.contentView.children.filter((view) => view instanceof WebContentsView),
-  )
-  const overlayView = views.find((view) => view.webContents.getURL().endsWith('/pick.html'))
+  // The overlay fills a View that holds its place in the window.
+  const isOverlay = (view: Electron.View) =>
+    view instanceof WebContentsView && view.webContents.getURL().endsWith('/pick.html')
+  const overlayPlace = wins
+    .flatMap((win) => win.contentView.children)
+    .find((view) => view.children.some(isOverlay))
+  const overlayView = overlayPlace?.children.find(isOverlay) as Contents | undefined
   // Zoomed in, the preview sits in its clipping View: its window bounds add the clip's.
   const isPreview = (view: Contents) => /^https?:/.test(view.webContents.getURL())
   let preview: Contents | undefined
@@ -180,9 +183,10 @@ function overlayGesture(
     }
     if (preview) break
   }
-  if (!overlayView || !preview) throw new Error('The pick overlay or the preview is missing')
+  if (!overlayPlace || !overlayView || !preview)
+    throw new Error('The pick overlay or the preview is missing')
   const overlay = overlayView.webContents
-  const shown = overlayView.getBounds()
+  const shown = overlayPlace.getBounds()
   const modifiers: ('shift' | 'leftbuttondown')[] = add ? ['shift'] : []
   const at = ({ x, y }: Point) => ({
     x: Math.round(x + page.x - shown.x),
@@ -381,6 +385,7 @@ export class GuiSession {
 
   /** A click (or with `to`, a drag) in the pick overlay, without waiting for what it does. */
   async overlayGesture(at: Point, options: { to?: Point; add?: boolean } = {}) {
+    await this.pickPage()
     const gesture: OverlayGesture = { from: at, to: options.to ?? null, add: options.add ?? false }
     await this.app.evaluate(overlayGesture, gesture)
   }

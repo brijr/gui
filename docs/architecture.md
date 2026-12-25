@@ -60,7 +60,7 @@ For plain HTML folders (`index.html` at the root with no `package.json` dev scri
 
 While design mode is active, a transparent overlay view draws outlines, labels, and dragged areas without injecting anything into your page's DOM.
 
-- The overlay's page is a process of its own, so it loads on first use: a pick, an agent's step, or the pointer coming to Design mode's button (`Picker.load`). Until its page has loaded, the empty view already lies over the page, so an early click never reaches your app.
+- The overlay is a process of its own, so it's made on first use: a pick, an agent's step, or the pointer coming to Design mode's button (`Picker.load`). An empty view holds its place in the window until then. Once it's needed it lies over the page before its own page has loaded, so an early click never reaches your app.
 - Pointer positions go to main, which resolves the element via Chrome DevTools Protocol (`DOM.getNodeForLocation`) and measures it (`DOM.getBoxModel`).
 - Main selects the topmost painted element, even with `pointer-events: none` (such as a disabled button or icon), unless that layer paints nothing (such as an empty full-viewport toast overlay or faded backdrop). In that case it looks underneath for the topmost drawn element (`paintsNothing` and `topmostDrawn` in `inspector.ts`).
 - Wheel events forward to the page as precise scroll deltas.

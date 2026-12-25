@@ -182,8 +182,7 @@ export class Website {
   }
 
   private keyboardToOverlay() {
-    const overlay = this.picker.view
-    if (overlay.getVisible() && !overlay.webContents.isDestroyed()) overlay.webContents.focus()
+    if (this.picker.view.getVisible()) this.picker.focus()
   }
 
   get url() {
@@ -315,7 +314,7 @@ export class Website {
         event.preventDefault()
     }
     wc.on('before-input-event', onEscape)
-    this.picker.view.webContents.on('before-input-event', onEscape)
+    this.picker.contents?.on('before-input-event', onEscape)
     wc.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown') this.hooks.clicked()
     })

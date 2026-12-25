@@ -45,9 +45,10 @@ class FakeWebContents extends EventEmitter {
   }
 }
 
-class FakeWebContentsView {
-  webContents = new FakeWebContents()
-  private visible = false
+/** The overlay's place in the window: what's shown and where */
+class FakeView {
+  children: unknown[] = []
+  private visible = true
   private bounds: Rect = { x: 0, y: 0, width: 0, height: 0 }
   setBackgroundColor = () => undefined
   setVisible = (visible: boolean) => {
@@ -60,6 +61,18 @@ class FakeWebContentsView {
     ops.push({ kind: 'bounds', rect: { ...rect } })
   }
   getBounds = () => ({ ...this.bounds })
+  addChildView = (view: unknown) => {
+    this.children.push(view)
+  }
+}
+
+class FakeWebContentsView {
+  webContents = new FakeWebContents()
+  bounds: Rect | null = null
+  setBackgroundColor = () => undefined
+  setBounds = (rect: Rect) => {
+    this.bounds = { ...rect }
+  }
 }
 
 mock.module('electron', () => ({
@@ -69,6 +82,7 @@ mock.module('electron', () => ({
     getUserDefault: () => 0.4,
     getAnimationSettings: () => ({ prefersReducedMotion: reducedMotion }),
   },
+  View: FakeView,
   WebContentsView: FakeWebContentsView,
 }))
 
@@ -280,8 +294,8 @@ describe('Picker mode transitions and flash prevention', () => {
   })
 })
 
-describe("the overlay's page loads on first use", () => {
-  test('a tab that never picks never loads it', async () => {
+describe('the overlay is made on first use', () => {
+  test('a tab that never picks never makes it', async () => {
     const picker = makePicker()
     // What a tab tells its overlay as it opens, and as a pick comes from the phone.
     picker.setComments(true)
@@ -293,11 +307,27 @@ describe("the overlay's page loads on first use", () => {
     picker.stop()
     await wait(20)
     expect(loads).toBe(0)
+    // Not even an empty one: a window's contents without a page keep Playwright waiting for ever.
+    expect(picker.view.children).toHaveLength(0)
+  })
+
+  test('it fills its place in the window, and follows its size', () => {
+    const picker = makePicker()
+    const place = picker.view as unknown as FakeView
+    picker.setBounds(FULL_BOUNDS)
+    picker.load()
+    const [overlay] = place.children as FakeWebContentsView[]
+    expect(place.children).toHaveLength(1)
+    picker.start(FULL_BOUNDS, null)
+    expect(place.getBounds()).toEqual(FULL_BOUNDS)
+    expect(overlay?.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 600 })
+    picker.setBounds({ x: 40, y: 80, width: 500, height: 300 })
+    expect(overlay?.bounds).toEqual({ x: 0, y: 0, width: 500, height: 300 })
   })
 
   test('picking loads it before the overlay shows, and only once', async () => {
     const picker = makePicker()
-    const view = picker.view as unknown as FakeWebContentsView
+    const view = picker.view as unknown as FakeView
     const loadsWhenShown: number[] = []
     const setVisible = view.setVisible
     view.setVisible = (visible) => {
@@ -326,7 +356,7 @@ describe("the overlay's page loads on first use", () => {
 
     // All of that went to a page that wasn't there yet.
     ops = []
-    picker.view.webContents.emit('did-finish-load')
+    picker.contents?.emit('did-finish-load')
     await wait(20)
     const sent = ops.find((op) => op.kind === 'send')
     expect(sent?.kind === 'send' && sent.state.guide).toMatchObject({

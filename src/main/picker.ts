@@ -1,4 +1,4 @@
-import { app, systemPreferences, type WebContents, WebContentsView } from 'electron'
+import { app, systemPreferences, View, type WebContents, WebContentsView } from 'electron'
 import {
   pagePoint,
   pageRectFrom,
@@ -86,9 +86,13 @@ export type NumberedOutline = Outlined & { number: number }
  * own, the preview view's: the page's CSS pixels times `scale`.
  */
 export class Picker {
-  readonly view: WebContentsView
-  /** Its page was asked to load (`load`) */
+  /** Its place among the window's views: empty until the overlay is first needed (`load`) */
+  readonly view = new View()
+  /** The overlay, filling `view` */
+  overlay: WebContentsView | null = null
+  /** The overlay's page was asked to load */
   private loaded = false
+  private disposed = false
   private active = false
   private pointer: Point | null = null
   private outlined: NumberedOutline[] = []
@@ -161,25 +165,17 @@ export class Picker {
     private readonly inspector: Inspector,
     private readonly scale: () => number,
   ) {
-    this.view = new WebContentsView({
-      webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
-    })
-    this.view.setBackgroundColor('#00000000')
     this.view.setVisible(false)
-    guardAppContents(this.view.webContents)
-    // An overlay that loads (again) starts with fresh local UI state, and hasn't heard what it was
-    // sent before; reset main's editing/prompt flags too.
-    this.view.webContents.on('did-finish-load', () => {
-      this.editingNote = false
-      this.drawing = false
-      this.notePrompt = null
-      this.lastSent = null
-      if (this.shown) this.schedule()
-    })
+  }
+
+  /** The overlay's own contents, once it's there (`load`) */
+  get contents(): WebContents | null {
+    const wc = this.overlay?.webContents
+    return wc && !wc.isDestroyed() ? wc : null
   }
 
   owns(wc: WebContents) {
-    return wc === this.view.webContents
+    return wc === this.contents
   }
 
   get picking() {
@@ -195,21 +191,44 @@ export class Picker {
   }
 
   focus() {
-    if (!this.view.webContents.isDestroyed()) this.view.webContents.focus()
+    this.contents?.focus()
   }
 
   /**
-   * Loads the overlay's page, once. It costs a process of its own and most tabs never use it, so
-   * it waits for the first pick or agent step, or for the pointer to come to Design mode's button.
+   * Makes the overlay and loads its page, once. It costs a process of its own and most tabs never
+   * use it, so it waits for the first pick or agent step, or for the pointer to come to Design
+   * mode's button.
    */
   load() {
-    if (this.loaded || this.view.webContents.isDestroyed()) return
+    if (this.loaded || this.disposed) return
     this.loaded = true
-    loadRenderer(this.view.webContents, 'pick').catch((error) => {
+    this.overlay ??= this.createOverlay()
+    loadRenderer(this.overlay.webContents, 'pick').catch((error) => {
       // The next use tries again.
       this.loaded = false
       console.error('[gui] failed to load the pick overlay', error)
     })
+  }
+
+  private createOverlay() {
+    const overlay = new WebContentsView({
+      webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
+    })
+    overlay.setBackgroundColor('#00000000')
+    guardAppContents(overlay.webContents)
+    // An overlay that loads (again) starts with fresh local UI state, and hasn't heard what it was
+    // sent before; reset main's editing/prompt flags too.
+    overlay.webContents.on('did-finish-load', () => {
+      this.editingNote = false
+      this.drawing = false
+      this.notePrompt = null
+      this.lastSent = null
+      if (this.shown) this.schedule()
+    })
+    const { width, height } = this.view.getBounds()
+    overlay.setBounds({ x: 0, y: 0, width, height })
+    this.view.addChildView(overlay)
+    return overlay
   }
 
   setAutoNote(on: boolean) {
@@ -241,7 +260,7 @@ export class Picker {
    * words and the level come often, and need nothing measured.
    */
   showVoice(voice: PickVoice | null) {
-    if (!this.view.webContents.isDestroyed()) this.view.webContents.send(Events.pickVoice, voice)
+    this.contents?.send(Events.pickVoice, voice)
   }
 
   /**
@@ -353,7 +372,7 @@ export class Picker {
     )
     this.applyBounds(bounds)
     this.setVisible(true)
-    this.view.webContents.focus()
+    this.focus()
     this.schedule()
   }
 
@@ -605,7 +624,8 @@ export class Picker {
     this.clearFade()
     this.guided = null
     this.stop()
-    if (!this.view.webContents.isDestroyed()) this.view.webContents.close()
+    this.disposed = true
+    this.contents?.close()
   }
 
   private toPage(at: Point): Point {
@@ -833,6 +853,7 @@ export class Picker {
   private applyBounds(bounds: Rect) {
     this.viewBounds = bounds
     this.view.setBounds(bounds)
+    this.overlay?.setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height })
   }
 
   private clearFade() {
@@ -841,13 +862,14 @@ export class Picker {
   }
 
   private send(state: PickOverlayState, force = false) {
-    if (this.view.webContents.isDestroyed()) return
+    const { contents } = this
+    if (!contents) return
     // The same picture again draws nothing new; most idle refreshes are that.
     const json = JSON.stringify(state)
     if (!force && json === this.lastSent) return
     this.lastSent = json
     this.shownMode = state.mode
-    this.view.webContents.send(Events.pickState, state)
+    contents.send(Events.pickState, state)
   }
 }
 

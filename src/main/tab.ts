@@ -1307,7 +1307,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!board?.openId || wc !== this.host.win.webContents || !this.host.isActive(this)) return
       if (
         (this.picker.noteEditing || this.picker.sketchDrawing) &&
-        this.picker.view.webContents.isFocused()
+        this.picker.contents?.isFocused()
       )
         return
       if (this.state.preview.selecting) {
@@ -3818,7 +3818,7 @@ export class ProjectTab implements ChatPanelOwner {
   focusPage() {
     if (!this.host.isActive(this) || !this.host.win.isFocused()) return
     if (this.picker.picking && this.picker.view.getVisible()) {
-      this.picker.view.webContents.focus()
+      this.picker.focus()
       return
     }
     if (this.showsPhone) {
@@ -3836,8 +3836,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** What takes the keyboard for the page: a website's overlay while the agent's turn holds it. */
   private pageKeyboard() {
     const website = this.website
-    if (website?.picker.holding && website.picker.view.getVisible())
-      return website.picker.view.webContents
+    const overlay = website?.picker.contents
+    if (overlay && website.picker.holding && website.picker.view.getVisible()) return overlay
     return (website?.view ?? this.preview).webContents
   }
 
@@ -4086,7 +4086,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Esc while editing an inline pick note closes only the note popover in pick.html.
       if (
         (this.picker.noteEditing || this.picker.sketchDrawing) &&
-        this.picker.view.webContents.isFocused()
+        this.picker.contents?.isFocused()
       )
         return
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
@@ -7037,7 +7037,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Gui's own views that take the keyboard: the chat, the chrome and Design mode's overlay. */
   private keyboardViews() {
     const views = [this.chatView.webContents, this.host.win.webContents]
-    if (this.picker.view.getVisible()) views.push(this.picker.view.webContents)
+    const overlay = this.picker.contents
+    if (overlay && this.picker.view.getVisible()) views.push(overlay)
     return views.filter((wc) => !wc.isDestroyed())
   }
 
@@ -7433,8 +7434,12 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.morph.active || this.panel.moving) return []
     const website = this.website
     const pages = new Set<View>(website ? [this.preview, website.view] : [this.preview])
-    const over = new Set<View>([this.picker.view, this.chatView])
-    if (website) over.add(website.picker.view)
+    const over = new Set<View>([this.chatView])
+    // A pick overlay fills a View that holds its place.
+    const overlays = new Map<View, WebContentsView | null>([
+      [this.picker.view, this.picker.overlay],
+    ])
+    if (website) overlays.set(website.picker.view, website.picker.overlay)
     // The app's page under a website is out of sight there.
     const unseen = website?.view.getVisible() ? this.preview : null
     const { children } = this.host.win.contentView
@@ -7459,11 +7464,12 @@ export class ProjectTab implements ChatPanelOwner {
         }
         return
       }
-      const ours = pages.has(child) || over.has(child) || guide(index)
-      if (!ours || child === unseen || !(child instanceof WebContentsView)) return
+      const ours = pages.has(child) || over.has(child) || overlays.has(child) || guide(index)
+      const view = overlays.get(child) ?? child
+      if (!ours || child === unseen || !(view instanceof WebContentsView)) return
       const rect = child.getBounds()
       if (child.getVisible() && rect.width > 0 && rect.height > 0)
-        views.push({ view: child, rect, opaque: pages.has(child) })
+        views.push({ view, rect, opaque: pages.has(child) })
     })
     return views
   }
