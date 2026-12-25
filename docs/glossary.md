@@ -38,7 +38,7 @@ One word per concept across every user-facing string. Internal code names can di
 | Show chat / Hide chat | Toggle chat | toolbar tooltip (`toolbar.tsx`) | Menu: `"Show Chat"` / `"Hide Chat"`; Shortcuts: `"Show or Hide Chat"`. Same pattern for Terminal |
 | logs | output | dev server and install errors (`LogsToggle` in `canvas.tsx`, `drawer.tsx`) | `"Show logs"` / `"Hide logs"` |
 | chat | conversation, thread, session | chat UI, errors (`chat/store.ts`) | Menus: `"New Chat"`, `"Archived Chats"` |
-| message | turn | Undo tooltip (`turn-view.tsx`), Settings clear dialog (`settings.ts`) | `"Restore files to how they were before this message"` |
+| message | turn | Undo tooltip (`turn-view.tsx`), Settings clear dialog (`settings.ts`) | `"Undo what this message changed"`, `"Undo what this message and later ones changed"` |
 | undo history | checkpoint, snapshot, version | Settings → Storage (`storage-section.tsx`, `settings.ts`) | `"Undo history · Saved states that power Undo"`, `"Clear undo history?"` |
 | Ready | Installed (as status) | start screen, Settings (`agent-status.tsx`) | Unchecked installed agents read **Not checked** with **Check now** |
 | Not installed | not on your PATH | start screen, Settings, Agent menu sublabel | Button: `"Install {name}"` (in Settings: `"Install"` with accessible name). Hint uses `THIS_COMPUTER` |
