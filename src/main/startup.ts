@@ -116,6 +116,9 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
   if (!project.devCommand && project.productionScript) {
     return `Gui found no dev script to start the app. package.json's "${oneLine(project.productionScript)}" script serves a production build, so Gui doesn't run it; add a "dev" script that starts the dev server.`
   }
+  if (!project.devCommand && project.unreadablePackageJson) {
+    return "Gui couldn't read package.json to find how the app starts. Check that it's valid JSON (no merge conflict or trailing comma) and under 256 KB."
+  }
   if (!project.devCommand && !project.staticSite && project.noPackageJson) {
     return 'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).'
   }

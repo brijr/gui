@@ -66,6 +66,13 @@ describe('nothing to start', () => {
     )
   })
 
+  test('an unreadable package.json: says so, not that it or its scripts are missing', () => {
+    const project = { root: '/p', devCommand: null, unreadablePackageJson: true } as ProjectInfo
+    expect(failure(project)).toBe(
+      "Gui couldn't read package.json to find how the app starts. Check that it's valid JSON (no merge conflict or trailing comma) and under 256 KB.",
+    )
+  })
+
   test('a package.json without a dev script: names the scripts it looked for', () => {
     const project = { root: '/p', devCommand: null } as ProjectInfo
     expect(failure(project)).toBe(
