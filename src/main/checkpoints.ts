@@ -239,6 +239,8 @@ export class Checkpoints {
   private repo: Repo | null = null
   /** The newest snapshot, and when it began: what changed on disk since isn't in it */
   private last: { sha: string; began: number } | null = null
+  /** What the last plan was to write, which git has: `restore` doesn't ask again after `changes` */
+  private held = new Set<string>()
   private gitBin: string | null = null
 
   constructor(
@@ -408,6 +410,7 @@ export class Checkpoints {
       const repo = await this.ready()
       const { write, remove, left, forget } = await this.plan(repo, sha, paths, options)
       this.last = null
+      this.held.clear()
       const keep = new Set((this.options.keepDirs ?? []).map((dir) => resolve(repo.root, dir)))
 
       // Delete first so a path that flipped between file and directory can be checked out.
@@ -629,7 +632,21 @@ export class Checkpoints {
     for (const [file, inTheWay] of needs) {
       if (write.has(file) && !remove.has(inTheWay)) leave(file, inTheWay, 'added')
     }
+    await this.requireHeld(repo, [...write.values()])
     return plan
+  }
+
+  /** Fails when the store has lost any of `entries`, which `checkout` would find out halfway. */
+  private async requireHeld(repo: Repo, entries: (Entry & { source: string })[]): Promise<void> {
+    const asked = [...new Set(entries.map(({ blob }) => blob))]
+    if (asked.some((blob) => !this.held.has(blob))) {
+      const input = `${asked.join('\n')}\n`
+      const out = await this.git(repo, ['cat-file', '--batch-check'], { workTree: false, input })
+      const lines = new Set(out.split('\n'))
+      this.held = new Set(asked.filter((blob) => !lines.has(`${blob} missing`)))
+    }
+    const lost = entries.find(({ blob }) => !this.held.has(blob))
+    if (lost) throw damaged(lost.source)
   }
 
   /**
@@ -749,7 +766,7 @@ export class Checkpoints {
       })
       // Not a file that wasn't there, but one git can't say anything about.
       const lost = folders.some((folder, i) => trees[i] === null && listed.has(folder))
-      if (!commit || lost) throw new Error(`git cat-file failed: version ${sha} is damaged`)
+      if (!commit || lost) throw damaged(sha)
       if (odd.length > 0) {
         for (const line of splitNul(await this.git(repo, ['ls-tree', '-z', sha, '--', ...odd]))) {
           const [path, entry] = parseEntry(line)
@@ -1316,6 +1333,8 @@ function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function assertSha(sha: string): void {
   if (!SHA_RE.test(sha)) throw new Error(`Invalid version ID: ${sha}`)
 }
+
+const damaged = (sha: string) => new Error(`git cat-file failed: version ${sha} is damaged`)
 
 // Normalizes a caller path to a POSIX repo path, rejecting anything outside the project or in .git.
 function toRepoPath(root: string, path: string): string {

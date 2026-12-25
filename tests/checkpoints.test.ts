@@ -755,8 +755,9 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
     const since = turns[2].after
     const changes = await points.changes(turns[0].before, paths, { since, undo: turns })
     expect(changes).toEqual({ all: ['src/app.ts', 'src/b.ts'], edited: [] })
-    expect(started()).toBe(1)
-    // One to read the versions; the files come from two of them, by way of the index.
+    // One to read the versions, and one to see that git still has what the files get.
+    expect(started()).toBe(2)
+    // The files come from two versions, by way of the index.
     expect(await points.restore(turns[0].before, paths, { since, undo: turns })).toEqual([])
     expect(started()).toBe(3)
     expect(state(root, paths)).toEqual({
@@ -768,7 +769,7 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
     await points.snapshot('before redo')
     started()
     await points.restore(current, paths, { since: turns[0].before, redo: turns })
-    expect(started()).toBe(2)
+    expect(started()).toBe(3)
     expect(get(root, 'src/app.ts')).toBe('three\n')
   })
 })
@@ -792,6 +793,34 @@ describe.skipIf(!gitRuns || process.platform === 'win32')(
         expect(statSync(join(root, 'run.sh')).mode & 0o111).toBe(0)
       },
     )
+  },
+)
+
+test.skipIf(!gitRuns)(
+  'with a file lost from the saved versions, Undo touches nothing',
+  async () => {
+    const root = project('lost-object', { 'a.ts': 'old\n', 'b.ts': 'old b\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, {
+      'a.ts': 'agent\n',
+      'b.ts': 'agent\n',
+      'c.ts': 'agent\n',
+    })
+    const shadow = join(store, shadowRepoName(root))
+    const lost = git(root, `--git-dir=${shadow}`, 'rev-parse', `${ran.before}:b.ts`)
+    const object = join(shadow, 'objects', lost.slice(0, 2), lost.slice(2))
+    // Git writes them read-only, which on Windows keeps them from being deleted.
+    chmodSync(object, 0o644)
+    rmSync(object)
+    await points.snapshot('before restoring')
+    const how = { since: ran.after, undo: [ran] }
+    await expect(points.changes(ran.before, ran.paths, how)).rejects.toThrow(/is damaged$/)
+    await expect(points.restore(ran.before, ran.paths, how)).rejects.toThrow(/is damaged$/)
+    expect(state(root, ran.paths)).toEqual({
+      'a.ts': 'agent\n',
+      'b.ts': 'agent\n',
+      'c.ts': 'agent\n',
+    })
   },
 )
 
