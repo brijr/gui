@@ -30,6 +30,15 @@ export function chooseFromButtonMenu(app: ElectronApplication, button: Locator, 
   return chooseFromMenu(app, label, 'the menu', () => button.click())
 }
 
+/** Chooses `label` from a ruler guide's menu, which `open` (a right-click on it) shows. */
+export function chooseFromGuideMenu(
+  app: ElectronApplication,
+  label: string,
+  open: () => Promise<void>,
+) {
+  return chooseFromMenu(app, label, "the guide's menu", open)
+}
+
 async function chooseFromMenu(
   app: ElectronApplication,
   label: string,

@@ -26,7 +26,7 @@ Pick an element and ask for options ("show me 15 ways to make this better"): the
 
 ## Rulers and guides
 
-The ruler button in the toolbar (⇧R, or View → Rulers) shows rulers along the top and left of the preview, in your page's CSS pixels. Drag out of a ruler to make a guide: the top ruler gives a horizontal one, the left ruler a vertical one. Drag a guide to move it, or back onto its ruler to remove it. While you drag, a guide snaps to the nearest edge or middle of the element under the pointer. Guides stay with the page as it scrolls and are kept per project (up to 50). They are drawn over the preview, not in your page, so they don't show in screenshots or recordings. ⇧R works whenever you aren't typing in a field. Rulers are for projects; a canvas has none.
+The ruler button in the toolbar (⇧R, or View → Rulers) shows rulers along the top and left of the preview, in your page's CSS pixels. Drag out of a ruler to make a guide: the top ruler gives a horizontal one, the left ruler a vertical one. Drag a guide to move it. Click one to select it and press Delete (⌫) to remove it, or right-click it and choose Delete Guide; dragging it back onto its ruler removes it too. Esc, or a click elsewhere, lets go of it. While you drag, a guide snaps to the nearest edge or middle of the element under the pointer. Guides stay with the page as it scrolls and are kept per project (up to 50). They are drawn over the preview, not in your page, so they don't show in screenshots or recordings. ⇧R works whenever you aren't typing in a field. Rulers are for projects; a canvas has none.
 
 While the rulers are on, the agent sees your guides with each message, so "line this up with the guide" works. It can also check alignment against them: it reads which element edges sit within 8 pixels of a guide without being on it, and it can add or remove guides to show you what lines up.
 
@@ -77,6 +77,7 @@ Every shortcut is in the app's menus, and **Help → Keyboard Shortcuts** (⌘/)
 | Page at 100%, or a device frame back to fit | ⌘0 |
 | Design mode: click an element or drag out an area to change (Esc when done) | ⌘D or ⇧⌘C |
 | Show or hide rulers; drag a guide out of one, back onto it to remove | ⇧R |
+| Delete the selected guide (click one to select it) | ⌫ or ⌦ |
 | Copy, save or attach a screenshot | ⇧⌘S |
 | Start or stop a video of the preview, to attach to a message | ⌥⌘R |
 | Show only the preview (Esc exits) | ⌘\ |

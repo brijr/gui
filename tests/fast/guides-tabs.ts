@@ -44,6 +44,8 @@ function tab(sendChrome: (channel: string, payload: unknown) => void = noop) {
     root: () => root,
     sendChrome,
     relayout: noop,
+    focusPage: noop,
+    showMenu: noop,
   })
   guides.place(null, page, page)
   return guides

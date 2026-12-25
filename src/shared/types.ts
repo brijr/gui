@@ -531,7 +531,7 @@ export interface RulersView {
   scroll: Point
   guides: RulerGuide[]
   /**
-   * The guide under the pointer or being dragged, where it is now; its ruler shows that.
+   * The guide being dragged, under the pointer or selected, where it is now; its ruler shows that.
    * `removing`: it's over its ruler, and letting go deletes it.
    */
   active: (RulerGuide & { removing: boolean }) | null
@@ -542,6 +542,8 @@ export interface GuideStrips {
   strips: { id: string; axis: RulerGuide['axis'] }[]
   /** The guide being dragged: its own strip hides while the `drag` strip shows where it goes */
   dragging: string | null
+  /** The selected guide, drawn thicker */
+  selected: string | null
   /** --accent for the appearance */
   color: string
 }

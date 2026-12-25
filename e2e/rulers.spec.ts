@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { Point, Rect, RulerGuide } from '../src/shared/types'
 import { waitFor } from './helpers/env'
+import { chooseFromGuideMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent, type ToolResult } from './helpers/tool-agent'
@@ -19,7 +20,13 @@ const STRIP = 7
 const LINE = 3
 
 type InputEvent =
-  | { type: 'mouseMove' | 'mouseDown' | 'mouseUp'; x: number; y: number; held?: boolean }
+  | {
+      type: 'mouseMove' | 'mouseDown' | 'mouseUp'
+      x: number
+      y: number
+      held?: boolean
+      right?: boolean
+    }
   | { type: 'keyDown' | 'char' | 'keyUp'; keyCode: string; shift?: boolean }
 
 interface Layout {
@@ -88,7 +95,14 @@ function input(
       const y = Math.round(event.y)
       const modifiers: 'leftbuttondown'[] = event.held ? ['leftbuttondown'] : []
       if (event.type === 'mouseMove') target.sendInputEvent({ type: 'mouseMove', x, y, modifiers })
-      else target.sendInputEvent({ type: event.type, x, y, button: 'left', clickCount: 1 })
+      else
+        target.sendInputEvent({
+          type: event.type,
+          x,
+          y,
+          button: event.right ? 'right' : 'left',
+          clickCount: 1,
+        })
     }
   } finally {
     marked.guiE2eInput = false
@@ -326,6 +340,77 @@ test('guides come out of the rulers, keep to the page, move, snap and go back', 
   await expectOn(true)
   await toggle.click()
   await expectOn(false)
+})
+
+test('a guide is selected with a click, and deleted with a key or from its menu', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const position = session.chrome.locator('[data-ruler-position]')
+  const send = (to: 'chrome' | 'preview' | RulerGuide['axis'], events: InputEvent[]) =>
+    session.app.evaluate(input, { to, events })
+  const strips = async () => (await session.app.evaluate(layout, STRIP)).strips
+  const press = (keyCode: string): InputEvent[] => [
+    { type: 'keyDown', keyCode },
+    { type: 'keyUp', keyCode },
+  ]
+  /** A click on the guide, the pointer then off it: what its ruler still shows is the selection. */
+  const click = async (axis: RulerGuide['axis']) => {
+    const at = axis === 'x' ? { x: LINE, y: 200 } : { x: 200, y: LINE }
+    await send(axis, [
+      { type: 'mouseMove', ...at },
+      { type: 'mouseDown', ...at },
+      { type: 'mouseUp', ...at },
+      { type: 'mouseMove', x: at.x + 40, y: at.y + 40 },
+    ])
+  }
+
+  await send('preview', shiftR)
+  const top = await session.chrome.locator('[data-ruler="top"]').boundingBox()
+  const left = await session.chrome.locator('[data-ruler="left"]').boundingBox()
+  if (!top || !left) throw new Error('No rulers')
+  await send('chrome', drag({ x: top.x + 200, y: top.y + 10 }, { x: top.x + 200, y: top.y + 500 }))
+  await waitFor(() => savedGuides(session).length === 1, 'the horizontal guide')
+  await send(
+    'chrome',
+    drag({ x: left.x + 10, y: left.y + 400 }, { x: left.x + 60, y: left.y + 400 }),
+  )
+  await waitFor(() => savedGuides(session).length === 2, 'the vertical guide')
+  await waitFor(async () => (await strips()).length === 2, 'both guides over the page')
+  const [y, x] = savedGuides(session)
+
+  // A click selects a guide and moves nothing; Esc lets go of it, and Delete then does nothing.
+  await click('y')
+  await expect(position).toHaveText(`y ${y.at}`)
+  await session.shot('rulers-guide-selected')
+  await send('y', press('Escape'))
+  await expect(position).toHaveCount(0)
+  await send('y', press('Delete'))
+  expect(await strips()).toHaveLength(2)
+
+  // One selected lets go of the other; Delete deletes only the selected one.
+  await click('y')
+  await expect(position).toHaveText(`y ${y.at}`)
+  await click('x')
+  await expect(position).toHaveText(`x ${x.at}`)
+  await send('x', press('Delete'))
+  await guidesSaved(session, [y], 'the selected guide to be deleted')
+  await waitFor(async () => (await strips()).length === 1, 'its line to go')
+  await expect(position).toHaveCount(0)
+
+  // A right-click offers to delete the other.
+  const at = { x: 200, y: LINE }
+  const offered = await chooseFromGuideMenu(session.app, 'Delete Guide', () =>
+    send('y', [
+      { type: 'mouseMove', ...at },
+      { type: 'mouseDown', ...at, right: true },
+      { type: 'mouseUp', ...at, right: true },
+    ]),
+  )
+  expect(offered).toEqual(['Delete Guide'])
+  await guidesSaved(session, [], 'the guide to be deleted from its menu')
+  await waitFor(async () => (await strips()).length === 0, 'no guides over the page')
 })
 
 test('the agent reads the guides with what nearly lines up, and places its own', async ({

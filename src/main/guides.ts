@@ -1,4 +1,12 @@
-import { nativeTheme, type View, type WebContents, WebContentsView } from 'electron'
+import {
+  type Event,
+  type Input,
+  type MenuItemConstructorOptions,
+  nativeTheme,
+  type View,
+  type WebContents,
+  WebContentsView,
+} from 'electron'
 import {
   pageFromViewport,
   pagePoint,
@@ -57,6 +65,10 @@ export interface GuidesHost {
   sendChrome: (channel: string, payload: unknown) => void
   /** The rulers came or went: the page moves over for them, or back */
   relayout: () => void
+  /** Gives the keyboard back to the page */
+  focusPage: () => void
+  /** Shows a native menu at the pointer; `closed` runs once it's gone */
+  showMenu: (template: MenuItemConstructorOptions[], closed: () => void) => void
 }
 
 /**
@@ -68,6 +80,10 @@ export interface GuidesHost {
  * The strips are windows the guides overlay page opens (src/renderer/src/guides-main.ts), so
  * they all share its one renderer process. Nothing is drawn in the page: guides stay out of
  * its DOM, screenshots, captures and recordings, which all read the preview's own frames.
+ *
+ * Pressing a guide selects it, and its strip has the keyboard for as long as it's selected:
+ * Delete or ⌫ deletes it, Esc lets it go, and so does clicking anywhere else. A right-click
+ * selects it too, and shows its menu.
  */
 export class Guides {
   private shown = getPrefs().rulers
@@ -84,6 +100,9 @@ export class Guides {
   private overlay: WebContentsView | null = null
   private readonly strips = new Map<string, WebContentsView>()
   private hover: string | null = null
+  private selected: string | null = null
+  /** The selected guide's menu is showing, which may hold the keyboard meanwhile */
+  private menuOpen = false
   private drag: Drag | null = null
   /** The last `RulersView` the chrome was told (`sendRulers`, `rulers`), as JSON */
   private rulersSent = 'null'
@@ -162,6 +181,7 @@ export class Guides {
       const box = strip.getBounds()
       const origin = { x: box.x - this.bounds.x, y: box.y - this.bounds.y }
       const start = { x: origin.x + at.x, y: origin.y + at.y }
+      this.select(id)
       this.startDrag({ id, axis: guide.axis, at: guide.at, origin, start })
       return
     }
@@ -213,7 +233,7 @@ export class Guides {
     }
     if (added || removed) {
       this.guides = kept
-      if (this.hover && !kept.some((guide) => guide.id === this.hover)) this.hover = null
+      this.forgetGone()
       this.save()
       this.syncStrips()
       this.sendRulers()
@@ -237,6 +257,7 @@ export class Guides {
     prefsEvents.off('change', this.onPrefs)
     nativeTheme.off('updated', this.onTheme)
     this.drag = null
+    this.selected = null
     this.unmount()
     for (const strip of this.strips.values()) closeContents(strip.webContents)
     this.strips.clear()
@@ -254,6 +275,8 @@ export class Guides {
     if (rulers === this.shown) return
     this.shown = rulers
     this.hover = null
+    if (this.selected) this.deps.focusPage()
+    this.selected = null
     this.endDrag(null)
     this.deps.relayout()
   }
@@ -267,6 +290,7 @@ export class Guides {
     this.root = root
     this.drag = null
     this.hover = null
+    this.selected = null
     this.scroll = { x: 0, y: 0 }
     const saved = root ? (getPrefs().guides[root] ?? []) : []
     this.guides = saved.map((guide) => ({ ...guide, id: String(this.nextId++) }))
@@ -288,8 +312,80 @@ export class Guides {
       const kept = mine.findIndex((each) => same(each, guide))
       return kept === -1 ? { ...guide, id: String(this.nextId++) } : mine.splice(kept, 1)[0]
     })
-    if (this.hover && !this.guides.some((guide) => guide.id === this.hover)) this.hover = null
+    this.forgetGone()
     return true
+  }
+
+  /** A guide that's gone is no longer hovered or selected; the keyboard it had is the page's. */
+  private forgetGone() {
+    const has = (id: string | null) => this.guides.some((guide) => guide.id === id)
+    if (!has(this.hover)) this.hover = null
+    const { selected } = this
+    if (!selected || has(selected)) return
+    this.selected = null
+    // Before its strip closes, so the keyboard isn't left with nothing.
+    if (this.strips.get(selected)?.webContents.isFocused()) this.deps.focusPage()
+  }
+
+  /** Selects a guide, whose strip takes the keyboard; null lets go of the one selected. */
+  private select(id: string | null) {
+    if (id) this.strips.get(id)?.webContents.focus()
+    if (id === this.selected) return
+    this.selected = id
+    this.sendStrips()
+    this.sendRulers()
+  }
+
+  private deleteGuide(id: string) {
+    if (!this.guides.some((guide) => guide.id === id)) return
+    this.guides = this.guides.filter((guide) => guide.id !== id)
+    this.forgetGone()
+    this.save()
+    this.syncStrips()
+    this.sendRulers()
+  }
+
+  /** A key pressed while a guide's strip has the keyboard. */
+  private onStripKey(id: string, event: Event, input: Input) {
+    if (input.type !== 'keyDown' || input.isAutoRepeat || this.drag) return
+    if (input.meta || input.control || input.alt) return
+    // The rulers' own key, as in the page.
+    if (input.key === 'R' && input.shift) {
+      event.preventDefault()
+      setPrefs({ rulers: false })
+      return
+    }
+    if (id !== this.selected || input.shift) return
+    if (input.key === 'Delete' || input.key === 'Backspace') {
+      event.preventDefault()
+      // Scrolled out of sight, it isn't deleted unseen.
+      if (this.strips.get(id)?.getVisible()) this.deleteGuide(id)
+    } else if (input.key === 'Escape') {
+      event.preventDefault()
+      this.select(null)
+      this.deps.focusPage()
+    }
+  }
+
+  private showMenu(id: string) {
+    if (this.drag || !this.guides.some((guide) => guide.id === id)) return
+    this.select(id)
+    this.menuOpen = true
+    this.deps.showMenu(
+      [
+        {
+          label: 'Delete Guide',
+          accelerator: 'Backspace',
+          registerAccelerator: false,
+          click: () => this.deleteGuide(id),
+        },
+      ],
+      () => {
+        this.menuOpen = false
+        // Dismissed, the guide is still selected: its strip has the keyboard again.
+        if (this.selected === id) this.select(id)
+      },
+    )
   }
 
   private save() {
@@ -351,8 +447,7 @@ export class Guides {
   private commit(drag: Drag, at: number) {
     if (drag.removing) {
       if (drag.id === null) return
-      this.guides = this.guides.filter((guide) => guide.id !== drag.id)
-      if (this.hover === drag.id) this.hover = null
+      return this.deleteGuide(drag.id)
     } else if (drag.id !== null) {
       this.guides = this.guides.map((guide) => (guide.id === drag.id ? { ...guide, at } : guide))
     } else {
@@ -484,11 +579,17 @@ export class Guides {
     const strip = new WebContentsView({ webContents: contents })
     strip.setBackgroundColor('#00000000')
     strip.setVisible(false)
-    guardAppContents(strip.webContents)
+    const wc = strip.webContents
+    guardAppContents(wc)
+    wc.on('before-input-event', (event, input) => this.onStripKey(id, event, input))
+    wc.on('context-menu', () => this.showMenu(id))
+    wc.on('blur', () => {
+      if (id === this.selected && !this.menuOpen) this.select(null)
+    })
     this.strips.set(id, strip)
     this.mount(strip)
     this.layoutStrips()
-    return strip.webContents
+    return wc
   }
 
   /** Just above the preview: under the pick overlay, the website and the chat. */
@@ -506,6 +607,7 @@ export class Guides {
     const state: GuideStrips = {
       strips: this.wanted(),
       dragging: this.drag?.id ?? null,
+      selected: this.selected,
       color: nativeTheme.shouldUseDarkColors ? ACCENT.dark : ACCENT.light,
     }
     wc.send(Events.guideStrips, state)
@@ -515,12 +617,12 @@ export class Guides {
     const bounds = this.bounds
     if (!this.shown || !bounds) return null
     const drag = this.drag
-    const hovered = this.guides.find((guide) => guide.id === this.hover)
+    const pointed = this.guides.find((guide) => guide.id === (this.hover ?? this.selected))
     const active =
       drag && drag.at !== null
         ? { axis: drag.axis, at: drag.at, removing: drag.removing }
-        : !drag && hovered
-          ? { axis: hovered.axis, at: hovered.at, removing: false }
+        : !drag && pointed
+          ? { axis: pointed.axis, at: pointed.at, removing: false }
           : null
     return {
       page: {

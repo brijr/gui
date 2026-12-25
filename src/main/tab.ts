@@ -968,6 +968,11 @@ export class ProjectTab implements ChatPanelOwner {
         this.patchPreview({ rulers: this.guides.on })
         this.layout()
       },
+      focusPage: () => this.focusPage(),
+      showMenu: (template, closed) => {
+        hideWindowTooltip(this.host.win)
+        Menu.buildFromTemplate(template).popup({ window: this.host.win, callback: closed })
+      },
     })
   }
 

@@ -1,3 +1,4 @@
+import { IS_MAC } from '../../shared/platform'
 import type { GuideStrips } from '../../shared/types'
 import { gui } from './lib/api'
 import { watchErrors } from './lib/crash-reports'
@@ -22,7 +23,7 @@ const strips = new Map<string, Strip>()
 /** Each window gets a name of its own: one closing may still hold an old one. */
 let opened = 0
 
-gui.onGuideStrips(({ strips: wanted, dragging, color }: GuideStrips) => {
+gui.onGuideStrips(({ strips: wanted, dragging, selected, color }: GuideStrips) => {
   const ids = new Set(wanted.map(({ id }) => id))
   for (const [id, strip] of strips) if (!ids.has(id) || strip.win.closed) strips.delete(id)
   for (const { id, axis } of wanted) {
@@ -42,6 +43,8 @@ gui.onGuideStrips(({ strips: wanted, dragging, color }: GuideStrips) => {
       top: vertical ? '0' : `${LINE}px`,
       width: vertical ? '1px' : '100%',
       height: vertical ? '100%' : '1px',
+      // Selected, the line is 3px thick, still centered on its place.
+      boxShadow: id === selected ? `0 0 0 1px ${color}` : 'none',
       // The dragged guide shows where it's going, on the drag strip; its own stays to be held.
       visibility: id === dragging ? 'hidden' : 'visible',
     })
@@ -72,7 +75,8 @@ function listen(id: string, root: HTMLElement) {
     if (pressed === null) gui.guidePointer(id, 'leave', at(event))
   })
   root.addEventListener('pointerdown', (event) => {
-    if (event.button !== 0 || pressed !== null) return
+    // Control-click is a right-click on a Mac: main shows the guide's menu.
+    if (event.button !== 0 || (IS_MAC && event.ctrlKey) || pressed !== null) return
     pressed = event.pointerId
     root.setPointerCapture(event.pointerId)
     gui.guidePointer(id, 'down', at(event))
@@ -88,5 +92,4 @@ function listen(id: string, root: HTMLElement) {
   root.addEventListener('pointerup', end('up'))
   root.addEventListener('pointercancel', end('cancel'))
   root.addEventListener('lostpointercapture', end('cancel'))
-  root.addEventListener('contextmenu', (event) => event.preventDefault())
 }

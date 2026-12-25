@@ -272,6 +272,15 @@ export const SHORTCUTS = {
     group: 'preview',
     description: 'Show or hide rulers; drag a guide out of one, back onto it to remove',
   },
+  guideDelete: {
+    label: 'Delete Guide',
+    // A selected guide's own (main/guides.ts), while it has the keyboard.
+    accelerator: 'Backspace',
+    alternates: ['Delete'],
+    menu: null,
+    group: 'preview',
+    description: 'Delete the selected guide (click one to select it)',
+  },
   screenshot: {
     label: 'Screenshot…',
     accelerator: 'Shift+CmdOrCtrl+S',
