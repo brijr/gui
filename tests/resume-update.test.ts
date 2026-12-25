@@ -2,7 +2,16 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { EventEmitter, once } from 'node:events'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer, type IncomingMessage, request, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -392,6 +401,100 @@ test.skipIf(process.platform === 'win32')(
     expect(requests).toBe(1)
   },
 )
+
+/** `file` downloaded by electron-updater's own code: `first` is the first answer, up to `drop`. */
+function broken(file: Buffer, { waits = [1, 1, 1] } = {}) {
+  const home = mkdtempSync(join(tmpdir(), 'gui-update-'))
+  cleanup.push(() => rmSync(home, { recursive: true, force: true }))
+  const destination = join(home, NAME)
+  const { httpExecutor } = new MacUpdater() as unknown as { httpExecutor: UpdateExecutor }
+  /** The range of each request */
+  const asked: (string | undefined)[] = []
+  const first = Object.assign(new Readable({ read: () => undefined }), {
+    statusCode: 200,
+    headers: {},
+  })
+  httpExecutor.createRequest = (options, callback) => {
+    const { range } = (options as { headers: Record<string, string> }).headers
+    asked.push(range)
+    const request = Object.assign(new EventEmitter(), {
+      abort: () => undefined,
+      end: () => {
+        if (!range) return callback(first)
+        const start = Number(range.match(/^bytes=(\d+)-$/)?.[1])
+        const headers = { 'content-range': `bytes ${start}-${file.length - 1}/${file.length}` }
+        callback(Object.assign(Readable.from([file.subarray(start)]), { statusCode: 206, headers }))
+      },
+    })
+    return request as ReturnType<UpdateExecutor['createRequest']>
+  }
+  resumeUpdates(httpExecutor, { waits })
+  const done = httpExecutor
+    .download(new URL('http://127.0.0.1/'), destination, {
+      sha512: createHash('sha512').update(file).digest('base64'),
+      cancellationToken: new CancellationToken(),
+    } as Parameters<UpdateExecutor['download']>[2])
+    .then(
+      () => null,
+      (error: NodeJS.ErrnoException) => error,
+    )
+  const written = async (bytes: number) => {
+    while (!existsSync(destination) || statSync(destination).size < bytes) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+  const drop = () => first.destroy(new Error('net::ERR_CONNECTION_RESET'))
+  return { destination, asked, first, done, written, drop }
+}
+
+test('an update carries on when it breaks while a piece is being written', async () => {
+  const file = randomBytes(24 * MB)
+  const { destination, asked, first, done, written, drop } = broken(file)
+  // Big enough that the write isn't over when the connection breaks.
+  first.push(file.subarray(0, 16 * MB))
+  await written(1)
+  drop()
+  expect(await done).toBeNull()
+  expect(asked.length).toBe(2)
+  expect(readFileSync(destination).equals(file)).toBe(true)
+})
+
+test('a piece that was only partly written is asked for from where it ends', async () => {
+  const { destination, asked, first, done, written, drop } = broken(next, { waits: [200] })
+  first.push(next.subarray(0, 2 * MB))
+  await written(2 * MB)
+  drop()
+  await sleep(50)
+  truncateSync(destination, 2 * MB - 12_345)
+  expect(await done).toBeNull()
+  expect(asked).toEqual([undefined, `bytes=${2 * MB - 12_345}-`])
+  expect(readFileSync(destination).equals(next)).toBe(true)
+})
+
+test('a last piece that was written wrong is never taken for the update', async () => {
+  const { destination, asked, first, done, written, drop } = broken(next, { waits: [200] })
+  first.push(next.subarray(0, 2 * MB))
+  await written(2 * MB)
+  drop()
+  await sleep(50)
+  // The right size, as after a write the disk didn't finish, with nothing in its last bytes
+  truncateSync(destination, 2 * MB - 4096)
+  truncateSync(destination, 2 * MB)
+  expect((await done)?.message).toBe('net::ERR_CONNECTION_RESET')
+  expect(asked).toEqual([undefined, `bytes=${2 * MB}-`])
+})
+
+test('when the rest can’t be written, the update fails with the disk’s reason', async () => {
+  const { destination, asked, first, done, written, drop } = broken(next, { waits: [200, 1, 1] })
+  first.push(next.subarray(0, 2 * MB))
+  await written(2 * MB)
+  drop()
+  await sleep(50)
+  rmSync(destination)
+  mkdirSync(destination)
+  expect((await done)?.syscall).toBe('open')
+  expect(asked.length).toBe(4)
+})
 
 test('an electron-updater without what this changes still updates', () => {
   expect(() => resumeUpdates(undefined)).not.toThrow()

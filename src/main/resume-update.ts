@@ -42,8 +42,9 @@ const PROGRESS = 1024 * 1024
  * electron-updater downloads the file with its own code. Only when that fails because the
  * connection broke partway (or went silent) is the rest asked for and added to the file, which
  * has to match the feed's sha512 as a whole, as electron-updater's own has to. If anything about
- * that goes wrong the update fails with the error it broke with, as it does without this, and
- * the next download is electron-updater's alone.
+ * that goes wrong the update fails with the error it broke with, as it does without this (or
+ * with the disk's, when the rest couldn't be written), and the next download is
+ * electron-updater's alone.
  */
 export function resumeUpdates(
   executor: UpdateExecutor | undefined,
@@ -100,7 +101,8 @@ export function resumeUpdates(
       } catch (reason) {
         console.error('[gui] the update could not carry on:', reason)
         alone = true
-        throw error
+        // A disk that takes no more is what the user can do something about.
+        throw isDiskError(reason) ? reason : error
       }
     } finally {
       stopWatching()
@@ -121,9 +123,18 @@ function writtenTo(response: Response) {
 /** electron-updater leaves it open, and Windows doesn't run a file someone may still write to. */
 async function close(file: WriteStream) {
   if (file.closed) return
-  const closed = once(file, 'close')
+  // Not `once`: a write still under way ends as an 'error' first, and that would end the update.
+  // How much of it was written is what the file's size says after this.
+  const closed = new Promise<void>((resolve) => file.once('close', resolve))
+  file.on('error', () => undefined)
   file.destroy()
   await closed
+}
+
+/** Opening or writing the file failed; Electron's errors about the connection have no `syscall`. */
+function isDiskError(error: unknown) {
+  const { syscall } = error as NodeJS.ErrnoException
+  return syscall === 'open' || syscall === 'write'
 }
 
 /** Calls `stop` when a server sends nothing for `limit`; the result ends the watch. */
