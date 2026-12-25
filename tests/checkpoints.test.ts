@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, setDefaultTimeout, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
@@ -32,6 +32,10 @@ import { CAN_SYMLINK_FILES, linkDirSync, unlinkDirSync } from './symlinks'
 // These run the real `Checkpoints` with real git on temp folders. Which files an undo names
 // is decided by `ChatController.restoreTurn` in chat.ts, which needs Electron; `turn` and
 // `undo` below make the same calls in the same order.
+
+// For this file's tests and hooks, not those of others. Most start many git processes, which a
+// busy Windows runner takes over the usual 5 s for, as GitHub's Macs have for the first `xcrun`.
+setDefaultTimeout(30_000)
 
 // Checkpoints asks `developerTools` whether git can run, and that reads the login shell's
 // environment through Electron (shell-env.ts). Here the environment is this process's.
@@ -73,8 +77,7 @@ beforeAll(() => {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
   }
-  // The first `xcrun` on a Mac that has just started has taken over the usual 5 s on GitHub's.
-}, 30_000)
+})
 
 afterAll(() => {
   mock.module('../src/main/shell-env', () => actualShellEnv)
@@ -847,7 +850,7 @@ describe.skipIf(!gitRuns)('undoing many turns in a folder of very many files', (
     const undone = versions.map((before) => ({ ...ran, before }))
     expect((await undo(points, undone)).alone).toEqual([])
     expect(state(root, ran.paths)).toEqual({ 'icons/app.svg': 'old\n', 'icons/new.svg': null })
-  }, 30_000)
+  })
 })
 
 describe.skipIf(!gitRuns)('files Gui can’t read', () => {
@@ -2212,7 +2215,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     const expected = names.flatMap((name) => [`${name}/lib`, `${name}/plain.ts`])
     expect(listed.filter(Boolean).sort()).toEqual([...expected, 'src/app.ts'].sort())
     for (const name of names) expect(await points.read(sha, `${name}/plain.ts`)).toBe('agent\n')
-  }, 30_000)
+  })
 
   // After `git init` and before its first commit there is no commit to point to, and git
   // can't record the folder at all ("'fresh/' does not have a commit checked out"). It is
