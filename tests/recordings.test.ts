@@ -120,6 +120,52 @@ describe('Recordings', () => {
     expect(existsSync(dirOf(id))).toBe(false)
     recordings.dispose()
   })
+
+  test.each([false, true])(
+    'a clip whose stills are too large for it is kept to its end, with stills all through (narrated: %p)',
+    async (narrated) => {
+      const recordings = new Recordings(root)
+      const id = await recordings.start(narrated)
+      // As large as a still may be: a minute of these, one a second, is past the limit.
+      const large = new Uint8Array(3 * 1024 * 1024)
+      large.set(FRAME)
+      const seconds = narrated ? 180 : 60
+      for (let second = 0; second <= seconds; second++)
+        expect(await recordings.frame(id, second * 1000, large)).toBe(true)
+      expect(await recordings.video(id, FIRST)).toBe(true)
+      const clip = await recordings.finish(id, seconds * 1000)
+      expect(clip.durationMs).toBe(seconds * 1000)
+      const { timestamps } = await recordings.info(id)
+      expect(clip.frameCount).toBe(timestamps.length)
+      expect(timestamps.length * large.length).toBeLessThanOrEqual(128 * 1024 * 1024)
+      for (let index = 1; index < timestamps.length; index++)
+        expect(timestamps[index] - timestamps[index - 1]).toBeLessThanOrEqual(seconds * 1000 * 0.06)
+      expect(timestamps.at(-1)).toBeGreaterThan(seconds * 1000 * 0.94)
+      expect((await recordings.frameAt(id, clip.frameCount - 1)).index).toBe(clip.frameCount - 1)
+      await recordings.discard(id)
+      recordings.dispose()
+    },
+    // It writes 128 MB.
+    30_000,
+  )
+
+  test('more stills than a clip may have are passed over, and wrong ones still refused', async () => {
+    const recordings = new Recordings(root)
+    const id = await recordings.start(false)
+    for (let index = 0; index < 1830; index++) await recordings.frame(id, index * 33, FRAME)
+    expect(await recordings.frame(id, 60_900, FRAME)).toBe(true)
+    await expect(recordings.frame(id, 60_950, new Uint8Array([1, 2, 3]))).rejects.toThrow(
+      'Invalid recording frame.',
+    )
+    await expect(recordings.frame(id, 10, FRAME)).rejects.toThrow('Invalid frame timestamp.')
+    expect(await recordings.video(id, FIRST)).toBe(true)
+    const clip = await recordings.finish(id, 60_950)
+    expect(clip.frameCount).toBe(1830)
+    await recordings.discard(id)
+    expect(await recordings.frame(id, 61_000, FRAME)).toBe(false)
+    recordings.dispose()
+    // It writes 1830 files.
+  }, 30_000)
 })
 
 describe('Recordings.sweep', () => {

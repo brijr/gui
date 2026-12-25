@@ -57,7 +57,7 @@ import { AgentAuthError, type AgentInfo, AgentSession, type PermissionResolver }
 import { AgentMissingError } from './agent-binaries'
 import { type PermissionRequest, parseModelSettings, QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
-import { declaresOwnPermissions, opensWebsites, type PermissionPolicy } from './agents'
+import { declaresOwnPermissions, opensWebsites, type PermissionPolicy, startsEarly } from './agents'
 import { trackTurn } from './analytics'
 import { turnStage } from './analytics-queue'
 import {
@@ -82,7 +82,7 @@ import {
   relativizeText,
 } from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
-import type { Checkpoints } from './checkpoints'
+import type { Checkpoints, LeftAlone, RestoreOptions, UndoneTurn } from './checkpoints'
 import { AgentTooOldError, type DetailedError, describeError, TimeoutError } from './errors'
 import {
   archiveChat,
@@ -274,8 +274,14 @@ const CANCEL_SETTLE_MS = 10_000
  * to arrive: agents report them just after the session starts, not with it.
  */
 const COMMANDS_WAIT_MS = 2000
+/** An agent started for a message being typed stops this long after the typing does. */
+const UNSENT_AGENT_MS = 2 * 60_000
+/** And this long after the message is emptied; sending empties it too, a moment before. */
+const EMPTIED_AGENT_MS = 10_000
 /** Paths listed in the overwrite warning before it summarizes the rest. */
 const OVERWRITE_LIST_MAX = 8
+/** Names the note on what an undo or redo left alone gives before it counts the rest. */
+const LEFT_ALONE_LIST_MAX = 8
 
 /** The errors may be the preview's or the dev server's; the prompt lists them with their source. */
 const FIX_PROMPT = 'The app has errors. Find the cause and fix them.'
@@ -302,6 +308,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
+
+/** How an agent started before any message went; `error` when it began to start and failed. */
+interface EarlyStart {
+  started: boolean
+  error?: unknown
+}
+
+/** The one chat in Gui with an agent started for a message still being typed (draftTyped). */
+let earlyChat: ChatController | null = null
 
 /** Owns the conversation with one agent: turns, streaming updates, permissions, and checkpoints. */
 export class ChatController extends EventEmitter<ChatEvents> {
@@ -388,9 +403,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private skills: { agentId: AgentId; list: AgentCommand[] } | null = null
   /**
    * An agent starting before any message, so the command menu can list what it offers (see
-   * loadCommands). Resolves true once it's running; never rejects. The first turn waits on it.
+   * loadCommands). Resolves once it's running, or not; never rejects. The first turn waits on it.
    */
-  private warming: Promise<boolean> | null = null
+  private warming: Promise<EarlyStart> | null = null
   /** loadCommands' wait: the early start, then the commands it brings. */
   private commandsLoading: Promise<void> | null = null
   /**
@@ -398,6 +413,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * says so, as it would had it started the agent itself.
    */
   private newSessionNotice = false
+  /**
+   * The agent was started early and no message has gone to it: should it stop, nothing the
+   * user asked for did, and its empty session isn't one to pick back up.
+   */
+  private unused = false
+  private earlyTimer: NodeJS.Timeout | undefined
   /**
    * What each queued message (`meta.queue`, by id) takes to the agent: the full images and
    * what was picked, with its crops. The meta only carries thumbnails, to keep IPC small.
@@ -675,6 +696,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         : null
     this.hadSession = this.records.length > 0
     // Its agent was stopped with the chat it was started for.
+    this.settleEarly()
     this.warming = null
     this.commandsLoading = null
     this.newSessionNotice = false
@@ -871,7 +893,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       return null
     }
     const epoch = this.epoch
-    const started = this.agent && this.agentInfo ? true : await this.warmUp()
+    const { started } = await this.warmUp()
     const agent = this.agent
     if (this.epoch !== epoch || this.active) return null
     // No agent to ask (the folder isn't trusted yet, say): the next session switches.
@@ -1520,8 +1542,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Undoes this turn and every later one by restoring the files those turns changed
-   * to how they were before this turn began. Files only the user touched are left alone.
+   * Undoes this turn and every later one by restoring each file those turns changed to how it
+   * was before the first of them that changed it. Files only the user touched are left alone.
    */
   /** Puts what the agent wrote in a turn on the clipboard; nothing when it wrote nothing. */
   copyReply(turnId: string) {
@@ -1547,17 +1569,19 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // Everything the paths below may diff against; checked before anything changes.
       const later = this.records.filter((r) => r.turn.index >= record.turn.index)
       await this.requireCheckpoints(
-        [before, baseline?.sha ?? null, ...later.map((r) => r.before)],
+        [before, ...undone.map((r) => r.after), ...later.map((r) => r.before)],
         'so it can’t be undone',
       )
       const message = `before restoring message ${record.turn.index + 1}`
       const current = await this.checkpoints.snapshot(message)
-      const { paths, inferred } = await this.changedPaths(undone, current)
-      if (!(await this.confirmOverwrite(baseline, current, before, paths, inferred, 'Undo'))) return
-      if (!this.live(epoch)) return
-      // Record the way back first, so a restore that fails halfway can still be redone. Taken
-      // again because files may have been saved while the confirmation was open.
-      const latest = await this.checkpoints.snapshot(message)
+      const { paths, inferred, turns } = await this.changedPaths(undone, current)
+      const how: RestoreOptions = { since: baseline?.sha, undo: turns }
+      const certain = baseline?.complete === true && inferred.length === 0
+      const answer = await this.confirmOverwrite('Undo', before, paths, how, inferred, certain)
+      if (answer === 'no' || !this.live(epoch)) return
+      // The way back, recorded first so a restore that fails halfway can still be redone. Files
+      // may have been saved while the question was open.
+      const latest = answer === 'yes' ? await this.checkpoints.snapshot(message) : current
       if (!this.live(epoch)) return
       const turnIds = undone.map((r) => r.turn.id)
       // Later turns already undone and waiting to be redone: undoing further back keeps them,
@@ -1583,8 +1607,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
       }
       this.patchMeta({ redoTurnIds: this.redoPoint.turnIds })
       this.schedulePersist()
-      const alone = await this.checkpoints.restore(before, paths)
+      const alone = await this.checkpoints.restore(before, paths, how)
       this.noteLeftAlone(record, 'Undo', alone)
+      // What this undo left as it was isn't Redo's to change either.
+      const point = this.redoPoint
+      const others = alone.filter((each) => each.why !== 'repository')
+      const kept = new Set(others.flatMap((each) => each.files))
+      if (keeps) for (const path of waiting?.paths ?? []) kept.delete(path)
+      if (point && kept.size > 0 && this.live(epoch)) {
+        this.redoPoint = { ...point, paths: point.paths.filter((path) => !kept.has(path)) }
+        this.schedulePersist()
+      }
       // The layout the turns left (their last checkpoint), back to how it was before them.
       await this.restoreLayout(baseline?.sha ?? latest, before)
     } finally {
@@ -1648,18 +1681,27 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const epoch = this.epoch
     this.lock = token
     try {
-      // The undo left these paths as they were before its first turn.
-      const first = this.records.find((r) => point.turnIds.includes(r.turn.id))
+      // The undo left each of these paths as it was before the first of its turns to change it.
+      const undone = this.records.filter((r) => point.turnIds.includes(r.turn.id))
+      const first = undone.at(0)
       const restored = first?.before ?? null
-      await this.requireCheckpoints([point.sha, restored], 'so they can’t be redone')
+      await this.requireCheckpoints(
+        [point.sha, ...undone.map((r) => r.before)],
+        'so they can’t be redone',
+      )
       const paths = this.restorable(point.paths)
+      const how: RestoreOptions = {}
       if (restored) {
-        const current = await this.checkpoints.snapshot('before redo')
-        const baseline = { sha: restored, complete: true }
-        if (!(await this.confirmOverwrite(baseline, current, point.sha, paths, [], 'Redo'))) return
+        await this.checkpoints.snapshot('before redo')
+        const { turns } = await this.changedPaths(undone, point.sha)
+        how.since = restored
+        how.redo = turns
+        const answer = await this.confirmOverwrite('Redo', point.sha, paths, how, [], true)
+        if (answer === 'no') return
+        if (answer === 'yes') await this.checkpoints.snapshot('before redo')
         if (!this.live(epoch)) return
       }
-      const alone = await this.checkpoints.restore(point.sha, paths)
+      const alone = await this.checkpoints.restore(point.sha, paths, how)
       if (restored) await this.restoreLayout(restored, point.sha)
       // A chat opened meanwhile has its own turns to redo.
       if (!this.live(epoch)) return
@@ -1702,6 +1744,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.active || this.lock) this.history.changed()
     // The final save keeps the queue, so it's back when the chat next opens.
     const saved = this.history.close()
+    this.settleEarly()
     this.stopAgent()
     this.clearQueue()
     this.removeAllListeners()
@@ -2255,7 +2298,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.knowsCommands()) return Promise.resolve()
     if (this.commandsLoading) return this.commandsLoading
     if (this.agent && this.agentInfo) return Promise.resolve()
-    const load = this.warmUp().then((started) => (started ? this.commandsArrive() : undefined))
+    const load = this.warmUp().then(({ started }) => (started ? this.commandsArrive() : undefined))
     this.commandsLoading = load
     void load.then(() => {
       if (this.commandsLoading === load) this.commandsLoading = null
@@ -2280,21 +2323,76 @@ export class ChatController extends EventEmitter<ChatEvents> {
     })
   }
 
+  /**
+   * The user is typing a message: the agent starts now, so Send doesn't wait for it. Nothing is
+   * sent, and nothing starts that Send itself would hold back (an agent to install or sign in
+   * to, a folder not trusted). Gui has one such agent at most, for the chat typed in last. One
+   * that fails isn't tried again until the message is sent, emptied or left alone.
+   */
+  draftTyped() {
+    if (earlyChat !== this) {
+      if (this.meta.agent?.status !== 'ready' || !startsEarly(this.meta.agentId)) return
+      // One that's here already, or on its way for the command menu, isn't this one's to stop.
+      if (this.warming || this.mustWait) return
+      earlyChat?.stopEarly()
+      earlyChat = this
+      void this.warmUp()
+    }
+    this.stopEarlyAfter(UNSENT_AGENT_MS)
+  }
+
+  /** The message being typed is gone (sent, or deleted). */
+  draftEmptied() {
+    if (earlyChat === this) this.stopEarlyAfter(EMPTIED_AGENT_MS)
+  }
+
+  private stopEarlyAfter(ms: number) {
+    clearTimeout(this.earlyTimer)
+    this.earlyTimer = setTimeout(() => this.stopEarly(), ms)
+    this.earlyTimer.unref()
+  }
+
+  /** The agent draftTyped started, if any, is a message's now, or gone. */
+  private settleEarly() {
+    clearTimeout(this.earlyTimer)
+    if (earlyChat === this) earlyChat = null
+  }
+
+  /** Stops the agent draftTyped started, running or still starting, unless a message has it. */
+  private stopEarly() {
+    this.settleEarly()
+    if (this.active) return
+    // Send mustn't wait for what's left of a start that was given up.
+    this.warming = null
+    if (!this.unused) return
+    this.stopAgent()
+    this.resumeSessionId = this.sessionId
+    if (this.meta.status === 'ready') this.patchMeta({ status: 'idle' })
+  }
+
+  /**
+   * A turn, restore or reset under way, an agent already starting, or an error the user hasn't
+   * retried yet: the next message deals with the agent, as it would anyway.
+   */
+  private get mustWait() {
+    return this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
+  }
+
   /** The early start behind loadCommands; one at a time, so typing `/` again starts nothing. */
-  private warmUp(): Promise<boolean> {
+  private warmUp(): Promise<EarlyStart> {
     if (this.warming) return this.warming
-    if (this.agent && this.agentInfo) return Promise.resolve(true)
-    // A turn, restore or reset under way, an agent already starting, or an error the user
-    // hasn't retried yet: the next message deals with the agent, as it would anyway.
-    const busy = this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
-    if (busy) return Promise.resolve(false)
+    if (this.agent && this.agentInfo) return Promise.resolve({ started: true })
+    if (this.mustWait) return Promise.resolve({ started: false })
     const epoch = this.epoch
-    const run = (async () => {
-      if (!(await isTrusted(this.root))) return false
-      if (this.epoch !== epoch || this.lock || this.agent) return false
+    const start = async (): Promise<EarlyStart> => {
+      if (!(await isTrusted(this.root))) return { started: false }
+      // Given up meanwhile (stopEarly), or no longer this chat's to start.
+      if (this.warming !== run || this.epoch !== epoch || this.lock || this.agent)
+        return { started: false }
       await this.ensureAgent(null)
-      return true
-    })().catch(() => false)
+      return { started: true }
+    }
+    const run = start().catch((error: unknown) => ({ started: false, error }))
     this.warming = run
     void run.then(() => {
       if (this.warming === run) this.warming = null
@@ -2309,25 +2407,36 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private async ensureAgent(
     record: TurnRecord | null,
   ): Promise<{ agent: AgentSession; info: AgentInfo }> {
+    if (record) this.settleEarly()
     if (record && this.warming) {
-      // Started early for the command menu: this turn takes that agent once it's up.
+      // Started early: this turn takes that agent once it's up.
       this.patchMeta({ status: 'starting', error: null, errorDetail: null })
-      await this.warming
+      const epoch = this.epoch
+      const { error } = await this.warming
+      // Stopped, or the chat closed, meanwhile: that agent is gone and no other should start.
+      if (record.cancelRequested || this.epoch !== epoch)
+        throw new Error(`${this.meta.agentName} was stopped while starting.`)
+      // This was the message's own start, only sooner: a second one would make it wait twice.
+      if (error) {
+        this.startFailed(error)
+        throw error
+      }
       if (this.agent && this.agentInfo && this.meta.status === 'starting') {
         this.patchMeta({ status: 'ready' })
       }
     }
-    if (record && this.newSessionNotice) {
-      this.newSessionNotice = false
-      this.pushNewSessionNotice(record)
-    }
     if (this.agent && this.agentInfo) {
-      if (!this.agent.restartsFor(this.policy())) return { agent: this.agent, info: this.agentInfo }
+      if (!this.agent.restartsFor(this.policy())) {
+        if (record && this.unused) this.takeEarlySession(record, this.agentInfo)
+        return { agent: this.agent, info: this.agentInfo }
+      }
       // The agent only takes Ask or Auto as a session starts: pick the conversation back
       // up under the new one.
       this.resumeSessionId = this.sessionId
     }
     this.stopAgent()
+    this.newSessionNotice = false
+    this.unused = record === null
     const name = this.meta.agentName
     if (record) this.patchMeta({ status: 'starting', error: null, errorDetail: null })
     const epoch = this.epoch
@@ -2370,7 +2479,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.refreshToolNotice()
       // The saved session was resumed or replaced; a failed start keeps it for next time.
       this.resumeSessionId = null
-      this.sessionId = info.sessionId
+      // A new session started early counts from its first message (takeEarlySession).
+      const counts = record !== null || info.resumed
+      if (counts) this.sessionId = info.sessionId
       if (info.resumed) {
         // It remembers earlier turns, and has the instructions if they got through.
         const variant = this.agentHasTools ? 'tools' : 'plain'
@@ -2391,25 +2502,37 @@ export class ChatController extends EventEmitter<ChatEvents> {
         models: this.nextModels(),
       })
       if (info.commands) this.rememberCommands(agent.agentId, info.commands)
-      this.hadSession = true
+      if (counts) this.hadSession = true
       return { agent, info }
     } catch (error) {
       if (this.agent === agent) {
         this.stopAgent()
-        // Started early, it fails quietly: the first message tries again and says why.
-        if (!record) throw error
-        const { message, detail } = describeError(error)
-        this.patchMeta({ status: 'error', error: message, errorDetail: detail })
-        // Gui thought the agent was there. Look again, so the chat's setup step (install,
-        // update) shows in place of this error from now on.
-        if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
-          void agentHealth.check(this.meta.agentId)
-        else void agentHealth.rescan()
+        // Started early, it fails quietly: a message says why.
+        if (record) this.startFailed(error)
       } else {
         agent.dispose()
       }
       throw error
     }
+  }
+
+  private startFailed(error: unknown) {
+    const { message, detail } = describeError(error)
+    this.patchMeta({ status: 'error', error: message, errorDetail: detail })
+    // Gui thought the agent was there. Look again, so the chat's setup step (install,
+    // update) shows in place of this error from now on.
+    if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
+      void agentHealth.check(this.meta.agentId)
+    else void agentHealth.rescan()
+  }
+
+  /** The first message to an agent started early: its session is now the one to pick back up. */
+  private takeEarlySession(record: TurnRecord, info: AgentInfo) {
+    this.unused = false
+    this.sessionId = info.sessionId
+    this.hadSession = true
+    if (this.newSessionNotice) this.pushNewSessionNotice(record)
+    this.newSessionNotice = false
   }
 
   /** Says what the agent can't reach of Gui's tools, under the message box (tool-reach.ts). */
@@ -2431,6 +2554,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private stopAgent() {
     this.agent?.dispose()
     this.agent = null
+    this.unused = false
     this.toolAccess?.close()
     this.toolAccess = null
     this.agentInfo = null
@@ -2604,9 +2728,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private onAgentExit(agent: AgentSession, error: DetailedError) {
     if (this.agent !== agent) return
+    const { unused } = this
     this.stopAgent()
     // The next message restarts the agent; it should pick the conversation back up.
     this.resumeSessionId = this.sessionId
+    if (unused) {
+      // Started early, it goes quietly; a message waiting on it says why (ensureAgent).
+      if (!this.active) this.patchMeta({ status: 'idle' })
+      return
+    }
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 
@@ -2953,24 +3083,28 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * Paths the given turns changed. A turn whose changes weren't recorded (e.g. it was
    * interrupted by a quit) counts everything that changed from its start to the next
    * checkpoint: `inferred`, since that can include the user's own edits. A turn with no
-   * starting checkpoint never ran, or was already marked as impossible to undo.
+   * starting checkpoint never ran, or was already marked as impossible to undo. `turns` has
+   * the same paths, turn by turn.
    */
-  private async changedPaths(turns: TurnRecord[], current: string) {
+  private async changedPaths(records: TurnRecord[], current: string) {
     const paths = new Set<string>()
     const inferred = new Set<string>()
-    for (const r of turns) {
-      if (r.turn.changes) {
-        for (const change of r.turn.changes) paths.add(change.path)
-        continue
+    const turns: UndoneTurn[] = []
+    for (const r of records) {
+      const recorded = r.turn.changes?.map((change) => change.path)
+      if (!recorded && !r.before) continue
+      const next = this.records.find((n) => n.turn.index > r.turn.index && n.before)?.before
+      const changed = this.restorable(
+        recorded ?? (await this.pathsBetween(r.before ?? current, next ?? current)),
+      )
+      for (const path of changed) {
+        paths.add(path)
+        if (!recorded) inferred.add(path)
       }
       if (!r.before) continue
-      const next = this.records.find((n) => n.turn.index > r.turn.index && n.before)?.before
-      for (const path of await this.pathsBetween(r.before, next ?? current)) {
-        paths.add(path)
-        inferred.add(path)
-      }
+      turns.push({ before: r.before, after: r.after ?? next ?? current, paths: changed })
     }
-    return { paths: this.restorable([...paths]), inferred: this.restorable([...inferred]) }
+    return { paths: [...paths], inferred: [...inferred], turns }
   }
 
   private async pathsBetween(from: string, to: string) {
@@ -2985,27 +3119,23 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /**
    * Undo and redo rewrite whole files, so they'd silently discard edits made outside
-   * Gui (e.g. in the user's editor) since Gui last recorded those files. Asks first. `to`
-   * is the checkpoint being restored: what restoring it leaves alone isn't overwritten.
+   * Gui (e.g. in the user's editor) since Gui last recorded those files. Asks first. `to`,
+   * `paths` and `how` are what the files are restored with: what that leaves alone isn't
+   * overwritten. `inferred` ones, only attributed to a turn by diffing, may hold the user's
+   * edits too. 'unasked' when there is nothing to ask.
    */
   private async confirmOverwrite(
-    baseline: Baseline | null,
-    current: string,
+    action: 'Undo' | 'Redo',
     to: string,
     paths: string[],
+    how: RestoreOptions,
     inferred: string[],
-    action: 'Undo' | 'Redo',
-  ) {
-    if (paths.length === 0) return true
-    const edited = baseline ? await this.checkpoints.changedAmong(baseline.sha, current, paths) : []
-    // Paths only attributed to a turn by diffing may hold the user's edits too.
-    const touched = [...new Set([...edited, ...inferred])]
-    if (touched.length === 0) return true
-    // A folder with a repository of its own is left as it is, so nothing in it is overwritten.
-    const alone = new Set(await this.checkpoints.leftAlone(to, touched))
-    const changed = touched.filter((path) => !alone.has(path))
-    if (changed.length === 0) return true
-    const certain = baseline?.complete === true && inferred.length === 0
+    certain: boolean,
+  ): Promise<'yes' | 'no' | 'unasked'> {
+    const { all, edited } = await this.checkpoints.changes(to, paths, how)
+    const touched = new Set([...edited, ...inferred])
+    const changed = all.filter((path) => touched.has(path))
+    if (changed.length === 0) return 'unasked'
     const listed = changed.slice(0, OVERWRITE_LIST_MAX).map((path) => `  ${path}`)
     const more = changed.length - listed.length
     if (more > 0) listed.push(`  and ${more} more`)
@@ -3025,18 +3155,30 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const { response } = parent
       ? await dialog.showMessageBox(parent, options)
       : await dialog.showMessageBox(options)
-    return response === 0 && !this.disposed
+    return response === 0 && !this.disposed ? 'yes' : 'no'
   }
 
   /**
-   * Says, on the turn the undo or redo was asked on, which folders it left alone
-   * (`Checkpoints.restore`). Once: undoing again after a redo leaves the same ones.
+   * Says, on the turn the undo or redo was asked on, what it left alone and why
+   * (`Checkpoints.restore`). Once: undoing again after a redo leaves the same.
    */
-  private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', folders: string[]) {
-    if (folders.length === 0) return
-    const text = `${action} left ${folders.join(', ')} alone. Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`
-    if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) return
-    this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
+  private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', alone: LeftAlone[]) {
+    const reasons: Record<LeftAlone['why'], string> = {
+      repository: `Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`,
+      added: 'Files were added or changed there since, and they would be lost.',
+      // Many reasons come to this, from an ignored file to one saved a moment ago.
+      unrecorded:
+        'Gui may not have a saved copy of what was there, or another program has it open.',
+    }
+    for (const why of ['repository', 'added', 'unrecorded'] as const) {
+      const names = alone.filter((each) => each.why === why).map((each) => each.name)
+      if (names.length === 0) continue
+      const more = names.length - LEFT_ALONE_LIST_MAX
+      const listed = names.slice(0, LEFT_ALONE_LIST_MAX).join(', ')
+      const text = `${action} left ${listed}${more > 0 ? ` and ${more} more` : ''} alone. ${reasons[why]}`
+      if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) continue
+      this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
+    }
   }
 
   /** Shows the session's mode as the agent last reported it, however it changed. */

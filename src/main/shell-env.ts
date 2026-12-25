@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { app } from 'electron'
-import { IS_WINDOWS } from '../shared/platform'
+import { IS_LINUX, IS_WINDOWS } from '../shared/platform'
 import { nodeBinDir, nodeExecutable } from './node-paths'
 import { DEFAULT_SHELL } from './os'
 import { execFile, scrubInheritedEnv } from './process'
@@ -14,7 +14,8 @@ const FIRST_READ_MS = 8000
 const RETRY_READ_MS = 60_000
 const FALLBACK_PATHS = [
   '/opt/homebrew/bin',
-  '/home/linuxbrew/.linuxbrew/bin',
+  // Not on a Mac: there `/home` is an automount point, and looking for a file in it takes 10 ms+.
+  ...(IS_LINUX ? ['/home/linuxbrew/.linuxbrew/bin'] : []),
   '/usr/local/bin',
   '/usr/bin',
   '/bin',

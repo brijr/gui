@@ -125,6 +125,7 @@ import {
   type WorkspaceApp,
 } from '../shared/types'
 import type { VoiceAction, VoiceCaptureFailure } from '../shared/voice'
+import { agentPointer, tabSeen } from './agent-pointer'
 import { QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
@@ -166,7 +167,6 @@ import {
   renameArchived,
   retireHistoryFile,
 } from './history'
-import { DWELL_MS } from './input-pace'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
@@ -179,7 +179,6 @@ import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-v
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
-import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
@@ -664,6 +663,7 @@ export class ProjectTab implements ChatPanelOwner {
   traceRecording(onCursor: (frame: CursorFrame) => void) {
     const contents = this.preview.webContents
     const trace = new RecordingTrace(contents)
+    this.recordingTrace = trace
     const cursor = new CursorTrack(contents, {
       pointer: () => {
         const at = this.cursorOverPreview()
@@ -687,6 +687,7 @@ export class ProjectTab implements ChatPanelOwner {
     contents.on('did-start-navigation', onStart)
     contents.on('dom-ready', onLoad)
     const detach = () => {
+      if (this.recordingTrace === trace) this.recordingTrace = null
       if (contents.isDestroyed()) return
       contents.off('did-start-navigation', onStart)
       contents.off('dom-ready', onLoad)
@@ -712,6 +713,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.focusChat()
   }
   private readonly problems = new Problems()
+  /** The trace of the recording under way, if the preview is being recorded */
+  private recordingTrace: RecordingTrace | null = null
   /** Picking over the preview: the overlay Gui draws it in, over the page. */
   private picker: Picker
   /** Rulers and guides over the preview (⇧R) */
@@ -1036,7 +1039,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     this.panel = new ChatPanel(this)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
+    this.picker = this.newPicker()
     this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.problems.on('change', (problems) => {
@@ -1172,7 +1175,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.appliedPreviewVisible = null
     this.inspector = new Inspector(this.preview.webContents, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
+    this.picker = this.newPicker()
     this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.bindPreview()
@@ -1304,12 +1307,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (!board?.openId || wc !== this.host.win.webContents || !this.host.isActive(this)) return
       if (
         (this.picker.noteEditing || this.picker.sketchDrawing) &&
-        this.picker.view.webContents.isFocused()
+        this.picker.contents?.isFocused()
       )
         return
       if (this.state.preview.selecting) {
-        // The comment being said goes first; Esc again ends Design mode, and Voice mode.
-        if (!this.cancelVoice()) void this.setSelecting(false)
+        this.escapePicking()
         return
       }
       if (this.textEdit || this.host.focusMode) return
@@ -1324,6 +1326,20 @@ export class ProjectTab implements ChatPanelOwner {
     }
     wc.on('before-input-event', listener)
     this.chromeKeys = { wc, listener }
+  }
+
+  /** The comment being said goes first; Esc again ends Design mode, and Voice mode. */
+  private escapePicking() {
+    if (!this.cancelVoice()) void this.setSelecting(false)
+  }
+
+  private newPicker() {
+    return new Picker(
+      this.preview.webContents,
+      this.inspector,
+      () => this.emulation.scale,
+      () => this.escapePicking(),
+    )
   }
 
   private stopListeningToChrome() {
@@ -3815,7 +3831,7 @@ export class ProjectTab implements ChatPanelOwner {
   focusPage() {
     if (!this.host.isActive(this) || !this.host.win.isFocused()) return
     if (this.picker.picking && this.picker.view.getVisible()) {
-      this.picker.view.webContents.focus()
+      this.picker.focus()
       return
     }
     if (this.showsPhone) {
@@ -3833,8 +3849,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** What takes the keyboard for the page: a website's overlay while the agent's turn holds it. */
   private pageKeyboard() {
     const website = this.website
-    if (website?.picker.holding && website.picker.view.getVisible())
-      return website.picker.view.webContents
+    const overlay = website?.picker.contents
+    if (overlay && website.picker.holding && website.picker.view.getVisible()) return overlay
     return (website?.view ?? this.preview).webContents
   }
 
@@ -4083,7 +4099,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Esc while editing an inline pick note closes only the note popover in pick.html.
       if (
         (this.picker.noteEditing || this.picker.sketchDrawing) &&
-        this.picker.view.webContents.isFocused()
+        this.picker.contents?.isFocused()
       )
         return
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
@@ -4297,6 +4313,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   // Selection
+
+  /** Design mode may be about to start: its overlay loads now. A phone is picked in the chrome. */
+  readyPick() {
+    if (!this.showsPhone) this.picker.load()
+  }
 
   async toggleSelect() {
     const id = this.frameToPick()
@@ -5158,29 +5179,15 @@ export class ProjectTab implements ChatPanelOwner {
     return this.placement.width > 0
   }
 
-  /**
-   * The agent's pointer over `picker`'s page: every click, hover and keystroke the agent makes
-   * shows it, so the user can follow along, walkthrough or not, at a pace they can follow. Not
-   * while the page is out of sight or they're picking: then the input goes at once.
-   */
+  /** The agent's pointer over `picker`'s page, the app's or a website's (agent-pointer.ts). */
   private agentPointer(picker: Picker): AgentPointer {
-    return {
-      paced: () => !prefersReducedMotion() && (picker.guiding || this.inSight(picker)),
-      move: async (at, { click = false, ms, passing = false } = {}) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        // With Reduce motion it's there at once, and rests as long.
-        const glide = picker.guideCursor(at, prefersReducedMotion() ? 0 : ms)
-        await new Promise((resolve) => setTimeout(resolve, glide + (passing ? 0 : DWELL_MS)))
-        // Once the pointer is there, as the click it shows goes through
-        if (click) picker.guideClick()
-      },
-      showAt: (at) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        picker.guideShowAt(at)
-      },
-      scroll: (ms) => picker.followScroll(ms),
-      key: (label) => picker.guideKey(label),
-    }
+    return agentPointer({
+      picker,
+      inSight: () => this.inSight(picker),
+      // A recording shows the pace of what's typed and scrolled, even of a hidden window.
+      watched: () => this.recordingTrace !== null || tabSeen(this.host, this),
+      begin: () => this.guideStep(picker, null, null),
+    })
   }
 
   /** The chat's versions row: its buttons and keys. */
@@ -6735,11 +6742,11 @@ export class ProjectTab implements ChatPanelOwner {
     const options = isRegion(shown)
       ? { area: crop?.area, fallbackToVisible: !!otherFrame }
       : { selector: shown.selector, matching: crop ?? undefined }
-    const shot = await tools.screenshot(options).catch(() => null)
+    const shot = await tools.picture(options).catch(() => null)
     if (chat !== this.resources.chat || board?.openId !== openFrame) return
     const frame =
       shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
-    chat.setPreviewAfter(turnId, thumbnail(shot), frame)
+    chat.setPreviewAfter(turnId, thumbnail(shot?.picture ?? null), frame)
   }
 
   private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
@@ -6870,6 +6877,17 @@ export class ProjectTab implements ChatPanelOwner {
 
   chatDrafted(drafted: boolean) {
     this.panel.setDrafted(drafted)
+    if (!drafted) this.resources.chat?.draftEmptied()
+  }
+
+  /**
+   * The user is typing a message: its agent can start (ChatController.draftTyped), except while
+   * the app is being set up or started, which needs the computer more.
+   */
+  draftTyped() {
+    const { status, slow } = this.state.devServer
+    if (!this.host.isActive(this) || this.settingUp || (status === 'starting' && !slow)) return
+    this.resources.chat?.draftTyped()
   }
 
   keepUnsent(part: UnsentPart, json: string) {
@@ -7032,7 +7050,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Gui's own views that take the keyboard: the chat, the chrome and Design mode's overlay. */
   private keyboardViews() {
     const views = [this.chatView.webContents, this.host.win.webContents]
-    if (this.picker.view.getVisible()) views.push(this.picker.view.webContents)
+    const overlay = this.picker.contents
+    if (overlay && this.picker.view.getVisible()) views.push(overlay)
     return views.filter((wc) => !wc.isDestroyed())
   }
 
@@ -7428,8 +7447,12 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.morph.active || this.panel.moving) return []
     const website = this.website
     const pages = new Set<View>(website ? [this.preview, website.view] : [this.preview])
-    const over = new Set<View>([this.picker.view, this.chatView])
-    if (website) over.add(website.picker.view)
+    const over = new Set<View>([this.chatView])
+    // A pick overlay fills a View that holds its place.
+    const overlays = new Map<View, WebContentsView | null>([
+      [this.picker.view, this.picker.overlay],
+    ])
+    if (website) overlays.set(website.picker.view, website.picker.overlay)
     // The app's page under a website is out of sight there.
     const unseen = website?.view.getVisible() ? this.preview : null
     const { children } = this.host.win.contentView
@@ -7454,11 +7477,12 @@ export class ProjectTab implements ChatPanelOwner {
         }
         return
       }
-      const ours = pages.has(child) || over.has(child) || guide(index)
-      if (!ours || child === unseen || !(child instanceof WebContentsView)) return
+      const ours = pages.has(child) || over.has(child) || overlays.has(child) || guide(index)
+      const view = overlays.get(child) ?? child
+      if (!ours || child === unseen || !(view instanceof WebContentsView)) return
       const rect = child.getBounds()
       if (child.getVisible() && rect.width > 0 && rect.height > 0)
-        views.push({ view: child, rect, opaque: pages.has(child) })
+        views.push({ view, rect, opaque: pages.has(child) })
     })
     return views
   }

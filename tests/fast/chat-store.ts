@@ -8,6 +8,8 @@ const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Err
 /** The message being written, as main holds it. */
 const unsent: NonNullable<ChatSnapshot['unsent']> = {}
 let keepUnsentCalls = 0
+/** How often main heard that a message is being typed. */
+let draftsTyped = 0
 /** Where each file is on disk; one that isn't there has no path. */
 const filePaths = new Map<File, string>()
 const gui = new Proxy(
@@ -23,6 +25,7 @@ const gui = new Proxy(
           keepUnsentCalls++
           unsent[part] = json
         }
+      if (name === 'draftTyped') return () => draftsTyped++
       if (name.startsWith('on'))
         return (listener: (value: never) => void) => {
           listeners.set(name, listener)
@@ -50,7 +53,7 @@ Object.assign(globalThis, {
   },
   matchMedia: () => media,
 })
-const { connectChat, useChat } = await import('../../src/renderer/src/chat/store')
+const { connectChat, typeDraft, useChat } = await import('../../src/renderer/src/chat/store')
 const meta = { queue: [], selection: [], docked: true } as unknown as ChatMeta
 const turn: Turn = {
   id: 'turn',
@@ -274,7 +277,7 @@ assert.equal(serializeDraft(useChat.getState().draft.doc).text, '[Image 1] make 
 const { applyDraft, noteSend, setFollowUp, settleSend } = await import(
   '../../src/renderer/src/chat/store'
 )
-const { createDraft } = await import('../../src/renderer/src/chat/draft')
+const { createDraft, draftText } = await import('../../src/renderer/src/chat/draft')
 const picked = { ...meta, queue: [], selection: [{ id: 'pick' }] } as unknown as ChatMeta
 emit('onChatReset', { meta: picked, turns: [], revisions: {} })
 await new Promise((resolve) => setTimeout(resolve, 10))
@@ -493,6 +496,47 @@ say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thu
 assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
 assert.equal(notice(), `Up to ${MAX_IMAGES} images per message.`)
 disconnectReload()
+
+// Main hears that a message is being typed, at most once a second; what's put there otherwise
+// isn't typed.
+const restored = { draft: JSON.stringify(createDraft('Brought back').doc) }
+useChat.setState({ draft: createDraft(), attachments: [], pendingImages: 0 })
+requests.length = 0
+const disconnectTyping = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {}, unsent: restored })
+await new Promise((resolve) => setTimeout(resolve, 10))
+const type = (text: string) => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.insertText(text, draft.selection.from, draft.selection.to))
+}
+const clear = () => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.delete(0, draft.doc.content.size))
+}
+assert.equal(draftText(useChat.getState().draft.doc), 'Brought back')
+assert.equal(draftsTyped, 0)
+// Moving the caret changes nothing in it.
+typeDraft(useChat.getState().draft.tr.setMeta('moved', true))
+assert.equal(draftsTyped, 0)
+const realNow = performance.now
+let now = realNow.call(performance)
+performance.now = () => now
+type('!')
+now += 900
+type('!')
+assert.equal(draftsTyped, 1)
+now += 100
+type('!')
+assert.equal(draftsTyped, 2)
+// Emptied, and with spaces only, it isn't; the next words are heard at once.
+clear()
+type('  ')
+assert.equal(draftsTyped, 2)
+type('M')
+assert.equal(draftsTyped, 3)
+performance.now = realNow
+clear()
+disconnectTyping()
 
 // Text streaming into a chat nobody can see goes in together; everything else at once, in order.
 requests.length = 0

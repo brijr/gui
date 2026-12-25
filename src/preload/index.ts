@@ -7,6 +7,7 @@ import {
   createRequestInvoker,
   type LegacyErrorChannel,
 } from '../shared/ipc-requests'
+import type { PickOverlayState } from '../shared/types'
 
 const legacyInvoke = createLegacyInvoker((channel, ...args) => ipcRenderer.invoke(channel, ...args))
 const request = createRequestInvoker((channel, ...args) => ipcRenderer.invoke(channel, ...args))
@@ -18,6 +19,15 @@ function subscribe<T>(channel: string, cb: (payload: T) => void) {
     ipcRenderer.removeListener(channel, listener)
   }
 }
+
+/**
+ * What the pick overlay is to draw, as main last said: it's shown while its page still loads, so
+ * that may come before anything there listens (main/picker.ts).
+ */
+let pickState: PickOverlayState | null = null
+subscribe<PickOverlayState>(Events.pickState, (state) => {
+  pickState = state
+})
 
 const send =
   (channel: string) =>
@@ -143,6 +153,7 @@ const api: GuiApi = {
   voiceComment: send(Send.voiceComment),
   onPickVoice: (cb) => subscribe(Events.pickVoice, cb),
   toggleSelect: send(Send.toggleSelect),
+  readyPick: send(Send.readyPick),
   stopSelecting: send(Send.stopSelecting),
   pickHover: send(Send.pickHover),
   pickElement: send(Send.pickElement),
@@ -161,7 +172,10 @@ const api: GuiApi = {
   pickWheel: send(Send.pickWheel),
   endGuide: send(Send.endGuide),
   variations: send(Send.variations),
-  onPickState: (cb) => subscribe(Events.pickState, cb),
+  onPickState: (cb) => {
+    if (pickState) cb(pickState)
+    return subscribe(Events.pickState, cb)
+  },
   toggleRulers: send(Send.toggleRulers),
   rulerDrag: send(Send.rulerDrag),
   onRulers: (cb) => subscribe(Events.rulers, cb),
@@ -209,6 +223,7 @@ const api: GuiApi = {
   chatBoxHeight: send(Send.chatBoxHeight),
   holdChat: send(Send.holdChat),
   chatDrafted: send(Send.chatDrafted),
+  draftTyped: send(Send.draftTyped),
   keepUnsent: send(Send.keepUnsent),
   filePathOf: (file) => webUtils.getPathForFile(file),
   send: (text, images, recordings, followUp, steer) =>

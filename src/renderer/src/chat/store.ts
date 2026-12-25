@@ -282,9 +282,26 @@ function newDraft(text = ''): EditorState {
   return createDraft(text, pieceAttached)
 }
 
-/** A change to the draft, from the message box or from outside it. */
+/** A change to the draft that isn't typing (typeDraft). */
 export function applyDraft(tr: Transaction) {
   useChat.setState(({ draft }) => ({ draft: draft.apply(tr) }))
+}
+
+const TYPED_EVERY_MS = 1000
+let typedAt = Number.NEGATIVE_INFINITY
+
+/**
+ * A change made in the message box itself. Main hears of it, so the agent starts with the first
+ * words (`draftTyped`); a message put there any other way (brought back, an example) isn't typed.
+ */
+export function typeDraft(tr: Transaction) {
+  applyDraft(tr)
+  if (!tr.docChanged) return
+  if (!hasWords(useChat.getState().draft.doc)) typedAt = Number.NEGATIVE_INFINITY
+  else if (performance.now() - typedAt >= TYPED_EVERY_MS) {
+    typedAt = performance.now()
+    gui.draftTyped()
+  }
 }
 
 function editDraft(change: (draft: EditorState) => Transaction) {

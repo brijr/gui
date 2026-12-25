@@ -1701,6 +1701,7 @@ function registerIpc() {
     if (isVoiceCaptureFailure(failure)) win.activeTab.voiceCaptureFailed(failure)
   })
   on(Send.toggleSelect, (tab) => void tab.toggleSelect())
+  on(Send.readyPick, (tab) => tab.readyPick())
   ipcMain.on(Send.stopSelecting, (event) => {
     const tab = tabFor(event)
     if (!tab) return
@@ -1951,6 +1952,7 @@ function registerIpc() {
   on(Send.chatBoxHeight, (tab, height) => isNumber(height) && tab.chatBoxHeight(height))
   on(Send.holdChat, (tab, held) => tab.holdChat(held === true))
   on(Send.chatDrafted, (tab, drafted) => tab.chatDrafted(drafted === true))
+  on(Send.draftTyped, (tab) => tab.draftTyped())
   on(Send.keepUnsent, (tab, part, json) => {
     if (isUnsentPart(part) && isString(json)) tab.keepUnsent(part, json)
   })
