@@ -17,8 +17,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * How far the page in a view has come. Chromium calls a page loading until its last part is in,
  * so one image that never answers keeps it loading for good. Here a page that's all there but for
  * such parts counts as arrived (`late`): its own HTML came to its end, LATE_PARTS_MS went by, its
- * own scripts came, and it draws. One still on its way (asked for, redirected, streaming its HTML, held blank by a
- * stylesheet, not built yet by its own scripts, failed or crashed) never does, so whoever waits goes on waiting as Chromium says.
+ * own scripts came, and it draws. One still on its way (asked for, redirected, streaming its HTML,
+ * held blank by a stylesheet, not built yet by its own scripts, failed or crashed) never does, so
+ * whoever waits goes on waiting as Chromium says.
  */
 export class PageArrival {
   /** The page in the view; null while another is on its way, whatever still shows meanwhile */
