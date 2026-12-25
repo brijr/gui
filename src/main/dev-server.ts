@@ -782,7 +782,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private async pinnedUrl(url: string, port: number, pid: number | undefined) {
     const parsed = new URL(url)
     if (!pid || parsed.hostname !== 'localhost') return url
-    const listeners = await listenersOn(port)
+    const listeners = await listenersOn(port, { contested: true })
     if (!listeners) return url
     const groups = await processGroups([...new Set(listeners.map((l) => l.pid))])
     const ours = listeners.find((l) => groups.get(l.pid) === pid)
