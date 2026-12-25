@@ -234,10 +234,7 @@ async function undo(points: Checkpoints, turns: Turn[]) {
   const current = await points.snapshot('before restoring')
   const paths = [...new Set(turns.flatMap((each) => each.paths))]
   const how = { since: turns.at(-1)?.after, undo: turns }
-  const recorded = { before: how.since ?? current, paths }
-  const edited = await points.changedSince([recorded], current)
-  const same = edited.length > 0 ? await points.leftAlone(turns[0].before, paths, how) : []
-  const warned = edited.filter((path) => !same.includes(path))
+  const { edited: warned } = await points.changes(turns[0].before, paths, how)
   const alone = await points.restore(turns[0].before, paths, how)
   const kept = alone.flatMap((each) => (each.why === 'repository' ? [] : each.files))
   const redo = async () => {
@@ -503,9 +500,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       await expect(points.restore(sha, [path])).rejects.toThrow(error)
       await expect(points.restore(sha, ['src/app.ts', path])).rejects.toThrow(error)
       await expect(points.read(sha, path)).rejects.toThrow(error)
-      await expect(points.changedSince([{ before: sha, paths: [path] }], sha)).rejects.toThrow(
-        error,
-      )
+      await expect(points.changes(sha, [path])).rejects.toThrow(error)
       expect(fingerprint(root)).toBe(before)
     })
 
@@ -517,9 +512,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       await expect(points.read(version, 'src/app.ts')).rejects.toThrow(invalid)
       await expect(points.diff(version, sha)).rejects.toThrow(invalid)
       await expect(points.diff(sha, version)).rejects.toThrow(invalid)
-      await expect(
-        points.changedSince([{ before: sha, paths: ['src/app.ts'] }], version),
-      ).rejects.toThrow(invalid)
+      await expect(points.changes(version, ['src/app.ts'])).rejects.toThrow(invalid)
       await expect(points.hasCommits([sha, version])).rejects.toThrow(invalid)
       await expect(points.trees([version])).rejects.toThrow(invalid)
     })
@@ -760,7 +753,8 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
     expect(started()).toBe(7)
     const paths = [...new Set(turns.flatMap((each) => each.paths))]
     const since = turns[2].after
-    expect(await points.changedSince([{ before: since, paths }], current)).toEqual([])
+    const changes = await points.changes(turns[0].before, paths, { since, undo: turns })
+    expect(changes).toEqual({ all: ['src/app.ts', 'src/b.ts'], edited: [] })
     expect(started()).toBe(1)
     // One to read the versions; the files come from two of them, by way of the index.
     expect(await points.restore(turns[0].before, paths, { since, undo: turns })).toEqual([])

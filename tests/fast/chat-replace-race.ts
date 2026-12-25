@@ -114,7 +114,7 @@ function checkpoints() {
         return `snapshot: ${message}`
       },
       diff: async () => [],
-      changedSince: async () => [],
+      changes: async () => ({ all: [], edited: [] }),
       restore: async (sha: string) => {
         await pause('restore')
         restored.push(sha)

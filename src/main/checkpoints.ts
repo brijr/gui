@@ -192,6 +192,8 @@ interface Plan {
   left: Map<string, Omit<LeftAlone, 'files'>>
   /** Files to drop from the index: no longer the project's to record once this is done */
   forget: Set<string>
+  /** Files that aren't as Gui last left them */
+  edited: Set<string>
 }
 
 interface GitOptions {
@@ -344,31 +346,6 @@ export class Checkpoints {
   }
 
   /**
-   * The files `turns` changed that checkpoint `to` has otherwise than from before the turn (the
-   * first of them, for a file several changed).
-   */
-  changedSince(turns: UndoneTurn[], to: string): Promise<string[]> {
-    return this.enqueue(async () => {
-      const repo = await this.ready()
-      const from = new Map<string, string>()
-      for (const { before, paths } of turns) {
-        for (const path of paths) {
-          const file = toRepoPath(repo.root, path)
-          if (!from.has(file)) from.set(file, before)
-        }
-      }
-      if (from.size === 0) return []
-      const files = [...from.keys()]
-      const at = await this.recorded(repo, [
-        ...groupBy(files, (file) => from.get(file) ?? to),
-        [to, files],
-      ])
-      const entry = (sha: string | undefined, file: string) => at.get(sha ?? to)?.entries.get(file)
-      return files.filter((file) => !sameEntry(entry(from.get(file), file), entry(to, file)))
-    })
-  }
-
-  /**
    * Whether every sha is still a commit in the shadow repo; the user may have deleted
    * its folder. Callers check before acting on old checkpoints.
    */
@@ -467,16 +444,24 @@ export class Checkpoints {
     })
   }
 
-  /** Of `paths`, the ones `restore` with the same arguments wouldn't change. */
-  leftAlone(sha: string, paths: string[], options: RestoreOptions = {}): Promise<string[]> {
+  /**
+   * Which of `paths` `restore` would change with the same arguments, and which of those were
+   * `edited` since Gui left them (`RestoreOptions.since`, or an undone turn's start).
+   */
+  changes(
+    sha: string,
+    paths: string[],
+    options: RestoreOptions = {},
+  ): Promise<{ all: string[]; edited: string[] }> {
     return this.enqueue(async () => {
       assertSha(sha)
       const repo = await this.ready()
-      const { write, remove } = await this.plan(repo, sha, paths, options)
-      return paths.filter((path) => {
+      const { write, remove, edited } = await this.plan(repo, sha, paths, options)
+      const all = paths.filter((path) => {
         const file = toRepoPath(repo.root, path)
-        return !write.has(file) && !remove.has(file)
+        return write.has(file) || remove.has(file)
       })
+      return { all, edited: all.filter((path) => edited.has(toRepoPath(repo.root, path))) }
     })
   }
 
@@ -500,7 +485,13 @@ export class Checkpoints {
     paths: string[],
     { since, undo = [], redo = [] }: RestoreOptions,
   ): Promise<Plan> {
-    const plan: Plan = { write: new Map(), remove: new Set(), left: new Map(), forget: new Set() }
+    const plan: Plan = {
+      write: new Map(),
+      remove: new Set(),
+      left: new Map(),
+      forget: new Set(),
+      edited: new Set(),
+    }
     const files = [...new Set(paths.map((path) => toRepoPath(repo.root, path)))]
     if (files.length === 0) return plan
     const { write, remove, left } = plan
@@ -518,7 +509,7 @@ export class Checkpoints {
       [last.sha, files],
     ]
     if (since) asked.push([since, files])
-    /** Of these, the ones the project's ignore rules changed in */
+    // Before turns that changed the project's ignore rules.
     const rules = new Set<string>()
     for (const { before, paths: changed } of undo) {
       const its = changed.map((path) => toRepoPath(repo.root, path))
@@ -528,8 +519,12 @@ export class Checkpoints {
       rules.add(before)
       asked.push([before, ignoreFiles(its)])
     }
+    // What has each file as an undo left it.
+    const leftBy = new Map<string, string>()
     for (const { before, paths: changed } of redo) {
-      asked.push([before, changed.map((path) => toRepoPath(repo.root, path))])
+      const its = changed.map((path) => toRepoPath(repo.root, path))
+      for (const file of its) if (!leftBy.has(file)) leftBy.set(file, before)
+      asked.push([before, its])
     }
     for (const from of sources.values()) if (from.length === 0) from.push(sha)
 
@@ -539,6 +534,10 @@ export class Checkpoints {
       [sha, last.sha, sources.get(file)?.[0] ?? sha].some((from) => at(from, path)?.mode === LINK),
     )
     for (const [file, folder] of nested) leave(file, folder, 'repository')
+    for (const file of files) {
+      const from = leftBy.get(file) ?? since
+      if (from && !sameEntry(at(from, file), at(last.sha, file))) plan.edited.add(file)
+    }
 
     const disk = new Map<string, OnDisk>()
     await inBatches(files, async (file) => {
@@ -553,10 +552,9 @@ export class Checkpoints {
     for (const from of new Set([...sources.values()].flat())) {
       const its = [...disk.keys()].filter((file) => sources.get(file)?.includes(from))
       const about = recorded.get(from)
-      if (!about) continue
-      const now = { disk, index: recorded.get(last.sha)?.entries ?? new Map() }
       const how = { undoing: undo.length > 0, rules: rules.has(from) }
-      unknown.set(from, await this.unknownAt(repo, from, about, its, now, how))
+      const blobNow = (file: string) => at(last.sha, file)?.blob ?? ''
+      if (about) unknown.set(from, await this.unknownAt(repo, from, about, its, disk, blobNow, how))
     }
 
     const wanted = new Map<string, { source: string; entry: Entry | undefined }>()
@@ -655,7 +653,8 @@ export class Checkpoints {
     sha: string,
     { at, left, entries }: Recorded,
     files: string[],
-    now: { index: Map<string, Entry>; disk: Map<string, OnDisk> },
+    disk: Map<string, OnDisk>,
+    blobNow: (file: string) => string,
     { undoing, rules }: { undoing: boolean; rules: boolean },
   ): Promise<Map<string, string>> {
     const unknown = new Map<string, string>()
@@ -675,7 +674,7 @@ export class Checkpoints {
     }
 
     const older = absent.filter((file) => {
-      const there = now.disk.get(file)
+      const there = disk.get(file)
       return !unknown.has(file) && there?.kind === 'file' && there.info.ctimeMs < at
     })
     if (older.length === 0) return unknown
@@ -685,7 +684,7 @@ export class Checkpoints {
     const folders = new Set(ancestorDirs(tree.map(([path]) => path)))
     const names = new Set<string>()
     for (const file of older) {
-      if (blobs.has(now.index.get(file)?.blob ?? '')) continue
+      if (blobs.has(blobNow(file))) continue
       let name = file
       for (const folder of ancestorDirs([file])) {
         if (folders.has(folder)) break
@@ -1380,17 +1379,6 @@ const ignoreFiles = (files: string[]) => [
 
 const sameEntry = (a: Entry | null | undefined, b: Entry | null | undefined) =>
   a?.mode === b?.mode && a?.blob === b?.blob
-
-function groupBy<T, K>(items: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
-  const groups = new Map<K, T[]>()
-  for (const item of items) {
-    const key = keyOf(item)
-    const group = groups.get(key)
-    if (group) group.push(item)
-    else groups.set(key, [item])
-  }
-  return groups
-}
 
 function isUnderAny(path: string, dirs: ReadonlySet<string>): boolean {
   if (dirs.size === 0) return false

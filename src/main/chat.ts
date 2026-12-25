@@ -1576,13 +1576,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const current = await this.checkpoints.snapshot(message)
       const { paths, inferred, turns } = await this.changedPaths(undone, current)
       const how: RestoreOptions = { since: baseline?.sha, undo: turns }
-      const edited = baseline
-        ? await this.checkpoints.changedSince([{ before: baseline.sha, paths }], current)
-        : []
-      // Paths only attributed to a turn by diffing may hold the user's edits too.
-      const touched = [...new Set([...edited, ...inferred])]
       const certain = baseline?.complete === true && inferred.length === 0
-      const answer = await this.confirmOverwrite('Undo', before, paths, how, touched, certain)
+      const answer = await this.confirmOverwrite('Undo', before, paths, how, inferred, certain)
       if (answer === 'no' || !this.live(epoch)) return
       // The way back, recorded first so a restore that fails halfway can still be redone. Files
       // may have been saved while the question was open.
@@ -1697,15 +1692,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const paths = this.restorable(point.paths)
       const how: RestoreOptions = {}
       if (restored) {
-        const current = await this.checkpoints.snapshot('before redo')
+        await this.checkpoints.snapshot('before redo')
         const { turns } = await this.changedPaths(undone, point.sha)
         how.since = restored
         how.redo = turns
-        const undoneTo = [...turns, { before: restored, paths }]
-        const its = new Set(paths)
-        const changed = await this.checkpoints.changedSince(undoneTo, current)
-        const edited = changed.filter((path) => its.has(path))
-        const answer = await this.confirmOverwrite('Redo', point.sha, paths, how, edited, true)
+        const answer = await this.confirmOverwrite('Redo', point.sha, paths, how, [], true)
         if (answer === 'no') return
         if (answer === 'yes') await this.checkpoints.snapshot('before redo')
         if (!this.live(epoch)) return
@@ -3127,21 +3118,22 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /**
    * Undo and redo rewrite whole files, so they'd silently discard edits made outside
-   * Gui (e.g. in the user's editor) since Gui last recorded those files: the ones among
-   * `touched`, for certain or perhaps. Asks first. `to`, `paths` and `how` are what the files
-   * are restored with: what that leaves alone isn't overwritten. 'unasked' when nothing is.
+   * Gui (e.g. in the user's editor) since Gui last recorded those files. Asks first. `to`,
+   * `paths` and `how` are what the files are restored with: what that leaves alone isn't
+   * overwritten. `inferred` ones, only attributed to a turn by diffing, may hold the user's
+   * edits too. 'unasked' when there is nothing to ask.
    */
   private async confirmOverwrite(
     action: 'Undo' | 'Redo',
     to: string,
     paths: string[],
     how: RestoreOptions,
-    touched: string[],
+    inferred: string[],
     certain: boolean,
   ): Promise<'yes' | 'no' | 'unasked'> {
-    if (touched.length === 0) return 'unasked'
-    const alone = new Set(await this.checkpoints.leftAlone(to, paths, how))
-    const changed = touched.filter((path) => !alone.has(path))
+    const { all, edited } = await this.checkpoints.changes(to, paths, how)
+    const touched = new Set([...edited, ...inferred])
+    const changed = all.filter((path) => touched.has(path))
     if (changed.length === 0) return 'unasked'
     const listed = changed.slice(0, OVERWRITE_LIST_MAX).map((path) => `  ${path}`)
     const more = changed.length - listed.length
