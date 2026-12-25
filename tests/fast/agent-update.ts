@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -113,6 +114,7 @@ mock.module('../../src/main/analytics', () => ({
 }))
 delete process.env.GUI_AGENT_STAND_INS
 
+const { AgentSession } = await import('../../src/main/agent')
 const { AgentHealthStore, agentHealth } = await import('../../src/main/agent-status')
 const { resolveAgent } = await import('../../src/main/agents')
 const { claimHistoryFile, releaseHistoryFile } = await import('../../src/main/history')
@@ -367,6 +369,34 @@ test('a message that finds it too old brings the setup card up, and Retry waits 
   await agentHealth.onAppFocus()
   expect(started).toEqual(['Make it red'])
   await tab.close()
+})
+
+test('a self-contained one that a check found is started once by the chat after it', async () => {
+  installed('opencode v2.6.7')
+  const launcher = readFileSync(cli)
+  // As big as OpenCode's own program, unlike a launcher; the padding takes no space.
+  writeFileSync(cli, `${launcher}exit\n`)
+  truncateSync(cli, 60 * 1024 * 1024)
+  try {
+    await store.check('opencode')
+    expect(opencode().status).toBe('ready')
+    expect(reads()).toBe(1)
+    const session = new AgentSession('opencode', dir, {
+      onUpdate: noop,
+      onPermission: noop,
+      onExit: noop,
+    })
+    await session.start({ mcpServers: [] })
+    session.dispose()
+    expect(reads()).toBe(1)
+    // Asked to look again, it reads it again.
+    await store.checkAgain('opencode')
+    expect(reads()).toBe(2)
+    await store.checkAll()
+    expect(reads()).toBe(3)
+  } finally {
+    writeFileSync(cli, launcher)
+  }
 })
 
 // Last: switched on again for the next test, Gui's own store (`agentHealth`, the chats') would check
