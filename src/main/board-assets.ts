@@ -89,7 +89,9 @@ export async function boardAssetSignature(
       const { entry, path } = relevant[i]
       if (path !== FRAMES_DIR) {
         const info = infos[i]
-        const text = JSON.stringify([path, info?.size, info?.mtimeMs, info?.ctimeMs])
+        // Which one a link leads to: two folders made at once can have the same size and times.
+        const target = entry.isSymbolicLink() ? [info?.ino] : []
+        const text = JSON.stringify([path, info?.size, info?.mtimeMs, info?.ctimeMs, ...target])
         hash.update(text)
         // A folder's own times say only that something in it came or went. A link to one is kept.
         if (names && !entry.isDirectory()) {
