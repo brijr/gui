@@ -7122,7 +7122,9 @@ export class ProjectTab implements ChatPanelOwner {
     const website = this.website
     const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
-      const fit = placePreview(viewport, area, null)
+      // The rulers measure the app's page only (guides.ts): over a website none are drawn, so
+      // it takes the whole canvas, with no room kept for them.
+      const fit = placePreview(viewport, this.host.canvas, null)
       website.view.setBounds(fit.bounds)
       website.view.setVisible(websiteShown)
       website.emulation.set(fit.emulation)

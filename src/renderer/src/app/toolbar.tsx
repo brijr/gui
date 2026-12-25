@@ -108,6 +108,8 @@ const DONE_MS = 1500
 
 /** Why a tool for the web page is off while a phone is in its place */
 const NOT_ON_PHONE = 'Only the web page has this'
+/** Why a tool for the user's own app is off: a website is over it, or the page isn't the app's */
+const OWN_APP_ONLY = 'Only available on your own app'
 
 /** The "…" button, where the screenshot menu opens while Screenshot is in it */
 const MORE_ID = 'toolbar-more'
@@ -239,7 +241,7 @@ export function Toolbar({ state }: { state: WindowState }) {
       label: 'Rulers',
       shortcut: 'rulers',
       checked: preview.rulers,
-      enabled: preview.target === 'web',
+      enabled: preview.target === 'web' && !preview.website,
     })
   if (!shown('screenshot'))
     tools.push({
@@ -303,7 +305,9 @@ export function Toolbar({ state }: { state: WindowState }) {
             {shown('rulers') && (
               <RulersButton
                 on={preview.rulers}
-                phone={preview.target !== 'web'}
+                unavailable={
+                  preview.target !== 'web' ? NOT_ON_PHONE : preview.website ? OWN_APP_ONLY : null
+                }
                 room={fit('rulers') === 'full'}
                 {...motion}
               />
@@ -1205,14 +1209,14 @@ function captureBlocked(
       ? null
       : `The ${DEVICE_NOUNS[preview.target]} isn’t running`
   }
-  if (preview.website) return 'Only available on your own app'
+  if (preview.website) return OWN_APP_ONLY
   if (!preview.visible)
     return board
       ? 'Open a frame first'
       : remote
         ? 'Waiting for the remote preview to load'
         : 'Start your app first'
-  if (!preview.selectable) return 'Only available on your own app'
+  if (!preview.selectable) return OWN_APP_ONLY
   return null
 }
 
@@ -1228,14 +1232,14 @@ interface NameMotion {
 
 /**
  * The rulers and guides over the preview, on or off (⇧R, View → Rulers), named "Rulers" while
- * on; a phone has none.
+ * on; a phone has none, nor does a website the agent opened (`unavailable` says which).
  */
 function RulersButton({
   on,
-  phone,
+  unavailable,
   room,
   ...motion
-}: { on: boolean; phone: boolean; room: boolean } & NameMotion) {
+}: { on: boolean; unavailable: string | null; room: boolean } & NameMotion) {
   return (
     <ToolToggle
       tool="rulers"
@@ -1243,9 +1247,9 @@ function RulersButton({
       name="Rulers"
       shortcut="rulers"
       icon={Ruler}
-      on={on && !phone}
+      on={on && unavailable === null}
       room={room}
-      unavailable={phone ? NOT_ON_PHONE : null}
+      unavailable={unavailable}
       onToggle={() => gui.toggleRulers()}
       {...motion}
     />
