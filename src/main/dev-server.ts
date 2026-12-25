@@ -68,6 +68,11 @@ type PtyExit = { exitCode: number; signal?: number }
 /** Windows: the window title a one-off command sets once it has worked, and how it arrives. */
 const DONE_TITLE = 'gui-command-worked'
 const DONE = new RegExp(`${DONE_TITLE}(?:\u0007|${ESC}\\\\)`)
+/**
+ * Windows: a program and plain words, as every install command is. Nothing in it means anything
+ * to cmd.exe, so `call` can't read it differently. (`call if` isn't a thing.)
+ */
+const PLAIN_COMMAND = /^(?!if )[\w@.:\\/-]+( [\w@.:\\/-]+)*$/i
 
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
@@ -565,7 +570,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /**
    * Windows: ends a one-off command that worked as soon as it says so (`DONE_TITLE`), a second
    * before node-pty does. The title comes after everything the command printed. One that
-   * failed sets none, and node-pty tells its exit.
+   * failed sets none, and node-pty tells its exit, as it does for one that can't say so.
    */
   private endWhenDone(proc: IPty) {
     let tail = ''
@@ -670,7 +675,12 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.task = task
     this.partial = ''
     this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
-    const line = task && IS_WINDOWS ? `${command} && title ${DONE_TITLE}` : command
+    // `call`, since without it a launcher with a line after its program (`@endlocal`, `echo`,
+    // `goto :eof`) ends with 0 even when the program failed.
+    const line =
+      task && IS_WINDOWS && PLAIN_COMMAND.test(command)
+        ? `call ${command} && title ${DONE_TITLE}`
+        : command
     const shell = commandShell(env, line, { dir: this.pathFirst, path: loginShellPath(env) })
     const proc = spawnPty(shell.file, shell.args, {
       name: 'xterm-256color',
