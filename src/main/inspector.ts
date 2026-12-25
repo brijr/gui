@@ -719,11 +719,25 @@ export class Inspector extends EventEmitter<InspectorEvents> {
    */
   exclusive<T>(fn: (session: InspectorSession) => Promise<T>): Promise<T> {
     const run = this.lockTail.then(() => fn(this.session))
-    this.lockTail = run.then(
-      () => undefined,
-      () => undefined,
-    )
+    this.lockTail = run.then(this.releaseNodes, this.releaseNodes)
     return run
+  }
+
+  /** The page's nodes have ids: `DOM.getDocument` was asked, which every other id needs first. */
+  private nodesHeld = false
+
+  /**
+   * Lets go of the node ids an exclusive section asked for. Until then, or the next page,
+   * Chromium reports every change around those nodes, a full core of work on a page that
+   * animates. backendNodeIds and the highlight outlive it.
+   */
+  private readonly releaseNodes = () => {
+    if (!this.nodesHeld) return
+    this.nodesHeld = false
+    if (!this.dbg.isAttached()) return
+    // Sent together and not waited for: the page takes commands in order, so none finds DOM off.
+    void this.cmd('DOM.disable').catch(() => undefined)
+    void this.cmd('DOM.enable').catch(() => undefined)
   }
 
   /** backendNodeId of the first element matching `selector`. */
@@ -1423,6 +1437,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   /** Bounded: a page stuck in a script would otherwise hold `exclusive` forever. */
   private cmd<T = unknown>(method: string, params?: Record<string, unknown>): Promise<T> {
+    if (method === 'DOM.getDocument') this.nodesHeld = true
     let timer: NodeJS.Timeout | undefined
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error(`${method} timed out`)), COMMAND_TIMEOUT_MS)
