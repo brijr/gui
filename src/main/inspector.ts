@@ -635,6 +635,9 @@ export interface InspectorSession {
   withoutHighlight<T>(fn: () => Promise<T>): Promise<T>
 }
 
+/** How long the CSS domain stays on after the last read of an element's styles. */
+const CSS_IDLE_MS = 3000
+
 /** Finding, highlighting and reading elements over the Chrome DevTools Protocol. */
 export class Inspector extends EventEmitter<InspectorEvents> {
   private readonly dbg
@@ -661,6 +664,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.dbg = wc.debugger
     this.dbg.on('detach', () => this.emit('detach'))
     wc.on('did-navigate', this.onNavigated)
+    wc.on('did-start-navigation', this.onLeaving)
   }
 
   /** A new document: put the viewport back, whatever a capture under the last one left. */
@@ -825,14 +829,17 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     await this.ready()
     return this.exclusive(async () => {
       const { nodeId } = await this.pushNode(backendNodeId)
-      await this.cmd('CSS.enable')
-      const [matched, platformFonts, bgRaw] = await Promise.all([
-        this.cmd<MatchedStylesPayload>('CSS.getMatchedStylesForNode', { nodeId }).catch(() => null),
-        this.cmd<{ fonts: PlatformFontUsage[] }>('CSS.getPlatformFontsForNode', { nodeId }).catch(
-          () => null,
-        ),
-        hasText ? this.callOn(backendNodeId, BACKGROUND_LAYERS).catch(() => null) : null,
-      ])
+      const [matched, platformFonts, bgRaw] = await this.withCss(() =>
+        Promise.all([
+          this.cmd<MatchedStylesPayload>('CSS.getMatchedStylesForNode', { nodeId }).catch(
+            () => null,
+          ),
+          this.cmd<{ fonts: PlatformFontUsage[] }>('CSS.getPlatformFontsForNode', { nodeId }).catch(
+            () => null,
+          ),
+          hasText ? this.callOn(backendNodeId, BACKGROUND_LAYERS).catch(() => null) : null,
+        ]),
+      )
       const tokens = extractTokens(matched)
       const renderedFonts = formatRenderedFonts(platformFonts?.fonts)
       let contrast: ContrastInfo | undefined
@@ -883,22 +890,23 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     await this.ready()
     return this.exclusive(async () => {
       const { nodeId } = await this.pushNode(backendNodeId)
-      await this.cmd('CSS.enable')
-      const classes = state === 'focus' ? ['focus', 'focus-visible', 'focus-within'] : [state]
-      await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: classes })
-      try {
-        const { computedStyle } = await this.cmd<{
-          computedStyle: { name: string; value: string }[]
-        }>('CSS.getComputedStyleForNode', { nodeId })
-        const value = (name: string) => computedStyle.find((style) => style.name === name)?.value
-        const settle = transitionTime(value('transition-duration'), value('transition-delay'))
-        if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle))
-        return await this.computedStyles(nodeId)
-      } finally {
-        await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(
-          () => undefined,
-        )
-      }
+      return this.withCss(async () => {
+        const classes = state === 'focus' ? ['focus', 'focus-visible', 'focus-within'] : [state]
+        await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: classes })
+        try {
+          const { computedStyle } = await this.cmd<{
+            computedStyle: { name: string; value: string }[]
+          }>('CSS.getComputedStyleForNode', { nodeId })
+          const value = (name: string) => computedStyle.find((style) => style.name === name)?.value
+          const settle = transitionTime(value('transition-duration'), value('transition-delay'))
+          if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle))
+          return await this.computedStyles(nodeId)
+        } finally {
+          await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(
+            () => undefined,
+          )
+        }
+      })
     })
   }
 
@@ -1078,7 +1086,12 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   dispose() {
     this.removeAllListeners()
-    if (!this.wc.isDestroyed()) this.wc.off('did-navigate', this.onNavigated)
+    if (this.cssIdle) clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    if (!this.wc.isDestroyed()) {
+      this.wc.off('did-navigate', this.onNavigated)
+      this.wc.off('did-start-navigation', this.onLeaving)
+    }
     if (this.dbg.isAttached()) this.dbg.detach()
   }
 
@@ -1192,12 +1205,46 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
   }
 
+  /** Uses of the CSS domain under way, and the wait before it's turned off after the last. */
+  private cssUses = 0
+  private cssIdle: NodeJS.Timeout | null = null
+
+  /**
+   * Runs `fn` with the CSS domain on, and off again once nothing has read styles for a while
+   * (reads come in runs) or a new page starts: left on, Chromium reads every stylesheet again
+   * on each later load, seconds for a big one built with `insertRule`.
+   */
+  private async withCss<T>(fn: () => Promise<T>): Promise<T> {
+    this.cssUses++
+    if (this.cssIdle) clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    try {
+      await this.cmd('CSS.enable')
+      return await fn()
+    } finally {
+      if (--this.cssUses === 0) this.cssIdle = setTimeout(this.cssOff, CSS_IDLE_MS)
+    }
+  }
+
+  private readonly cssOff = () => {
+    if (!this.cssIdle) return
+    clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    if (this.dbg.isAttached()) void this.cmd('CSS.disable').catch(() => undefined)
+  }
+
+  private readonly onLeaving = (event: { isMainFrame: boolean; isSameDocument: boolean }) => {
+    if (event.isMainFrame && !event.isSameDocument) this.cssOff()
+  }
+
   /** Unlocked; `inspect` holds the lock around it. */
   private async computedStyles(nodeId: number) {
-    await this.cmd('CSS.enable')
-    const { computedStyle } = await this.cmd<{
-      computedStyle: { name: string; value: string }[]
-    }>('CSS.getComputedStyleForNode', { nodeId })
+    const { computedStyle } = await this.withCss(() =>
+      this.cmd<{ computedStyle: { name: string; value: string }[] }>(
+        'CSS.getComputedStyleForNode',
+        { nodeId },
+      ),
+    )
     const computed = new Map(computedStyle.map(({ name, value }) => [name, value]))
     for (const [shorthand, longhands] of Object.entries(BOX_SHORTHANDS)) {
       const values = longhands.map((name) => computed.get(name) ?? '')
