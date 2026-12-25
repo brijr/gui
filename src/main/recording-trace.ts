@@ -60,7 +60,9 @@ const TRACER = String.raw`(() => {
     const text = String(value ?? '').replace(/\s+/g, ' ').trim()
     return text.length > size ? text.slice(0, size - 1) + '…' : text
   }
-  const part = (el) => {
+  // Finding an element's place looks at all its siblings, so a callback that names several shares
+  // what it found of each parent in 'families': the page can't change until the callback is over.
+  const part = (el, families) => {
     if (!(el instanceof Element)) return el === document ? 'document' : 'window'
     let name = el.localName
     if (el.id) return name + '#' + CSS.escape(el.id)
@@ -68,17 +70,18 @@ const TRACER = String.raw`(() => {
     if (classes.length) name += '.' + classes.map((c) => CSS.escape(c)).join('.')
     const parent = el.parentElement
     if (parent) {
-      const same = [...parent.children].filter((child) => child.localName === el.localName)
+      if (!families.has(parent)) families.set(parent, Map.groupBy(parent.children, (child) => child.localName))
+      const same = families.get(parent).get(el.localName)
       if (same.length > 1) name += ':nth-of-type(' + (same.indexOf(el) + 1) + ')'
     }
     return name
   }
-  const describe = (el) => {
-    if (!(el instanceof Element)) return part(el)
-    const parts = [part(el)]
+  const describe = (el, families = new Map()) => {
+    if (!(el instanceof Element)) return part(el, families)
+    const parts = [part(el, families)]
     let node = el.parentElement
     while (node && parts.length < 3 && !parts[0].includes('#') && node !== document.body) {
-      parts.unshift(part(node))
+      parts.unshift(part(node, families))
       if (node.id) break
       node = node.parentElement
     }
@@ -166,6 +169,7 @@ const TRACER = String.raw`(() => {
     try { return effect.getKeyframes()[0]?.easing || 'linear' } catch { return 'linear' }
   }
   const watch = (running) => {
+    const families = new Map()
     for (const animation of document.getAnimations()) {
       if (seen.has(animation)) continue
       seen.add(animation)
@@ -175,7 +179,7 @@ const TRACER = String.raw`(() => {
       const type = typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition ? 'transition'
         : typeof CSSAnimation !== 'undefined' && animation instanceof CSSAnimation ? 'css-animation' : 'script'
       const name = type === 'transition' ? animation.transitionProperty : type === 'css-animation' ? animation.animationName : animation.id || undefined
-      const label = describe(target) + (effect?.pseudoElement ? effect.pseudoElement : '')
+      const label = describe(target, families) + (effect?.pseudoElement ? effect.pseudoElement : '')
       push({
         kind: 'animation', at: now(), type, target: label, name,
         duration: Math.round(Number(timing.duration) || 0), delay: Math.round(timing.delay || 0),
@@ -205,6 +209,7 @@ const TRACER = String.raw`(() => {
   const observer = new MutationObserver((records) => {
     const at = now()
     const dom = new Map()
+    const families = new Map()
     for (const record of records) {
       const target = record.target
       if (record.type === 'attributes' && record.attributeName === 'class' && target instanceof Element) {
@@ -212,7 +217,7 @@ const TRACER = String.raw`(() => {
         const after = new Set(target.classList)
         const added = [...after].filter((c) => !before.has(c))
         const removed = [...before].filter((c) => !after.has(c))
-        if (added.length || removed.length) push({ kind: 'class', at, target: describe(target), added, removed })
+        if (added.length || removed.length) push({ kind: 'class', at, target: describe(target, families), added, removed })
       } else if (record.type === 'attributes' && record.attributeName === 'style' && target instanceof HTMLElement) {
         let run = runs.get(target)
         if (!run) {
@@ -220,7 +225,7 @@ const TRACER = String.raw`(() => {
           const old = document.createElement('div')
           old.setAttribute('style', record.oldValue ?? '')
           for (const key of old.style) before[key] = old.style.getPropertyValue(key)
-          run = { entry: { kind: 'style', at, end: at, target: describe(target), updates: 0, changes: [], open: true }, before }
+          run = { entry: { kind: 'style', at, end: at, target: describe(target, families), updates: 0, changes: [], open: true }, before }
           runs.set(target, run)
           push(run.entry)
         }
@@ -238,20 +243,17 @@ const TRACER = String.raw`(() => {
         }, 200)
       } else if (record.type === 'childList') {
         const parent = target instanceof Element ? target : document.documentElement
-        const added = [...record.addedNodes].map(nodeName).filter(Boolean)
-        const removed = [...record.removedNodes].map(nodeName).filter(Boolean)
+        const added = [...record.addedNodes].filter((node) => node instanceof Element)
+        const removed = [...record.removedNodes].filter((node) => node instanceof Element)
         if (!added.length && !removed.length) continue
-        const entry = dom.get(parent) ?? { kind: 'dom', at, target: describe(parent), added: [], removed: [] }
+        const entry = dom.get(parent) ?? { kind: 'dom', at, target: describe(parent, families), added: [], removed: [] }
         dom.set(parent, entry)
-        entry.added.push(...added)
-        entry.removed.push(...removed)
+        // Five of each are logged, so only those are named.
+        for (const node of added.slice(0, 5 - entry.added.length)) entry.added.push(describe(node, families))
+        for (const node of removed.slice(0, 5 - entry.removed.length)) entry.removed.push(describe(node, families))
       }
     }
-    for (const entry of dom.values()) {
-      entry.added = entry.added.slice(0, 5)
-      entry.removed = entry.removed.slice(0, 5)
-      push(entry)
-    }
+    for (const entry of dom.values()) push(entry)
   })
   observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style'] })
 
