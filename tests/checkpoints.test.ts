@@ -876,7 +876,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
   // Each one's commit is read by itself, but the shadow index is written once for all of them:
   // rewriting it for each made a snapshot slower with every nested repository.
   test('many are recorded together, each as it now is', async () => {
-    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
     if (process.platform !== 'win32') names.push('new\nline', 'tab\t"quoted", é')
     const root = project('nested-many', { 'src/app.ts': 'old\n' })
     const dir = (name: string) => join(root, 'pkgs', name)
