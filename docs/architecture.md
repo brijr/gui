@@ -94,7 +94,7 @@ Double-clicking text in design mode edits it in place on local apps and open can
 `src/main/guides.ts`, `src/main/guide-alignment.ts`, `src/renderer/src/app/rulers.tsx`, `src/renderer/src/guides-main.ts`
 
 - `⇧R`, the toolbar button, or **View → Rulers** shows CSS-pixel rulers along a project preview's top and left edges (canvases have none).
-- Dragging from a ruler creates a guide; dragging it back removes it. Dragged guides snap within 5 px to the nearest edge or center of the element under the pointer.
+- Dragging from a ruler creates a guide; dragging it back removes it. Pressing a guide selects it and gives its view the keyboard, so Delete removes it; a right-click shows a menu that does the same. Dragged guides snap within 5 px to the nearest edge or center of the element under the pointer.
 - Main stores up to 50 guides per project in page pixels in prefs, updates them as the preview preload reports scroll, and pushes ruler updates only when values change (newly mounted rulers query initial state).
 - Each guide is its own thin overlay view so nothing enters the DOM, screenshots, or recordings.
 - When rulers are visible, prompts include guide positions, and `preview_guides` lists element edges within 8 px of a guide without sitting on it and lets the agent add or remove guides.
