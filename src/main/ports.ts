@@ -3,7 +3,12 @@ import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { pipeline } from 'node:stream'
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { execFile } from './process'
-import { windowsGroups, windowsListeners, windowsListenersOf } from './windows-processes'
+import {
+  keepReader,
+  windowsGroups,
+  windowsListeners,
+  windowsListenersOf,
+} from './windows-processes'
 
 export interface Listener {
   pid: number
@@ -55,6 +60,11 @@ function parseAddress(name: string) {
   return colon > 0 && Number.isInteger(port) && port > 0
     ? { host: name.slice(0, colon), port }
     : null
+}
+
+/** Before a server starts: on Windows, has `listenersOf` answer sooner while it does. */
+export function expectListeners() {
+  if (IS_WINDOWS) keepReader()
 }
 
 /**
