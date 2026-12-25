@@ -152,10 +152,13 @@ function overlayGesture(
 ) {
   type Contents = InstanceType<typeof WebContentsView>
   const wins = BrowserWindow.getAllWindows()
-  const views = wins.flatMap((win) =>
-    win.contentView.children.filter((view) => view instanceof WebContentsView),
-  )
-  const overlayView = views.find((view) => view.webContents.getURL().endsWith('/pick.html'))
+  // The overlay fills a View that holds its place in the window.
+  const isOverlay = (view: Electron.View) =>
+    view instanceof WebContentsView && view.webContents.getURL().endsWith('/pick.html')
+  const overlayPlace = wins
+    .flatMap((win) => win.contentView.children)
+    .find((view) => view.children.some(isOverlay))
+  const overlayView = overlayPlace?.children.find(isOverlay) as Contents | undefined
   // Zoomed in, the preview sits in its clipping View: its window bounds add the clip's.
   const isPreview = (view: Contents) => /^https?:/.test(view.webContents.getURL())
   let preview: Contents | undefined
@@ -180,9 +183,10 @@ function overlayGesture(
     }
     if (preview) break
   }
-  if (!overlayView || !preview) throw new Error('The pick overlay or the preview is missing')
+  if (!overlayPlace || !overlayView || !preview)
+    throw new Error('The pick overlay or the preview is missing')
   const overlay = overlayView.webContents
-  const shown = overlayView.getBounds()
+  const shown = overlayPlace.getBounds()
   const modifiers: ('shift' | 'leftbuttondown')[] = add ? ['shift'] : []
   const at = ({ x, y }: Point) => ({
     x: Math.round(x + page.x - shown.x),
@@ -361,18 +365,27 @@ export class GuiSession {
     return preview.locator(selector).evaluate((el, prop) => getComputedStyle(el)[prop], property)
   }
 
-  /** The overlay Gui lays over the preview while the user picks. */
+  /**
+   * The overlay Gui lays over the preview while the user picks. Its page loads on first use, so
+   * this asks for it as the pointer on Design mode's button does; while picking, it's drawn.
+   */
   async pickPage(): Promise<Page> {
+    await this.chrome.evaluate(() => window.gui.readyPick())
     const find = () =>
       this.app
         .context()
         .pages()
         .find((page) => page.url().endsWith('/pick.html'))
-    return waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    const overlay = await waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    await overlay.waitForLoadState()
+    if ((await this.state()).preview.selecting)
+      await overlay.getByRole('application', { name: 'Design mode' }).waitFor({ timeout: 10_000 })
+    return overlay
   }
 
   /** A click (or with `to`, a drag) in the pick overlay, without waiting for what it does. */
   async overlayGesture(at: Point, options: { to?: Point; add?: boolean } = {}) {
+    await this.pickPage()
     const gesture: OverlayGesture = { from: at, to: options.to ?? null, add: options.add ?? false }
     await this.app.evaluate(overlayGesture, gesture)
   }

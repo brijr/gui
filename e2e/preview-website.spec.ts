@@ -225,12 +225,15 @@ function overlayWithPointer(session: GuiSession): Promise<Page> {
 async function heldWebsite(session: GuiSession) {
   return session.app.evaluate(async ({ BrowserWindow }, host) => {
     for (const win of BrowserWindow.getAllWindows()) {
-      const views = win.contentView.children.flatMap((view, index) =>
-        'webContents' in view ? [{ view: view as Electron.WebContentsView, index }] : [],
+      // An overlay fills a View that holds its place in the window.
+      const views = win.contentView.children.flatMap((place, index) =>
+        [place, ...place.children].flatMap((view) =>
+          'webContents' in view ? [{ view: view as Electron.WebContentsView, place, index }] : [],
+        ),
       )
       const site = views.find(({ view }) => view.webContents.getURL().includes(host))
       if (!site) continue
-      for (const { view, index } of views) {
+      for (const { view, place, index } of views) {
         if (!view.webContents.getURL().endsWith('/pick.html')) continue
         const held = await view.webContents.executeJavaScript(
           `!!document.querySelector('[data-guide="held"]')`,
@@ -240,8 +243,8 @@ async function heldWebsite(session: GuiSession) {
           site: { index: site.index, bounds: site.view.getBounds(), id: site.view.webContents.id },
           overlay: {
             index,
-            bounds: view.getBounds(),
-            visible: view.getVisible(),
+            bounds: place.getBounds(),
+            visible: place.getVisible(),
             id: view.webContents.id,
           },
         }

@@ -1701,6 +1701,7 @@ function registerIpc() {
     if (isVoiceCaptureFailure(failure)) win.activeTab.voiceCaptureFailed(failure)
   })
   on(Send.toggleSelect, (tab) => void tab.toggleSelect())
+  on(Send.readyPick, (tab) => tab.readyPick())
   ipcMain.on(Send.stopSelecting, (event) => {
     const tab = tabFor(event)
     if (!tab) return
