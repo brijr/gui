@@ -11,6 +11,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -1051,8 +1052,9 @@ describe.skipIf(!gitRuns)('files Gui can’t read', () => {
     const root = project('unread-broken', { 'src/app.ts': 'old\n', 'dev.sqlite': 'mine\n' })
     const points = new Checkpoints(root, store, env)
     await points.snapshot('first')
+    // Not a file a killed git left, which Gui removes: one that can't be.
     const indexLock = join(store, shadowRepoName(root), 'index.lock')
-    writeFileSync(indexLock, '')
+    mkdirSync(indexLock)
     put(root, 'src/app.ts', 'new\n')
     await expect(points.snapshot('second')).rejects.toThrow(/index\.lock/)
     const unlock = await lock(join(root, 'dev.sqlite'))
@@ -1061,7 +1063,7 @@ describe.skipIf(!gitRuns)('files Gui can’t read', () => {
     } finally {
       await unlock()
     }
-    rmSync(indexLock)
+    rmdirSync(indexLock)
     expect(recorded(root, await points.snapshot('fourth'))).toEqual(['dev.sqlite', 'src/app.ts'])
   })
 
@@ -2327,5 +2329,105 @@ describe.skipIf(!gitRuns)('one store per project folder', () => {
     expect(order).toEqual(['elsewhere', 'two'])
     two.release()
     elsewhere.release()
+  })
+})
+
+/**
+ * Checkpoints whose git is a script in front of the real one: `script` runs first, with the
+ * call's arguments, `$real` and the shadow index's `$lock`.
+ */
+function scripted(name: string, root: string, script: string) {
+  const bin = join(base, `${name}-bin`)
+  const lock = join(store, shadowRepoName(root), 'index.lock')
+  const real = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim()
+  put(
+    bin,
+    'git',
+    `#!/bin/sh\nreal='${real}' lock='${lock}' here='${bin}'\n${script}\nexec "$real" "$@"\n`,
+  )
+  chmodSync(join(bin, 'git'), 0o755)
+  return { bin, lock, points: new Checkpoints(root, store, { ...env, PATH: `${bin}:${env.PATH}` }) }
+}
+
+describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () => {
+  const lockOf = (root: string) => join(store, shadowRepoName(root), 'index.lock')
+
+  test('the lock it left stops no snapshot, undo or redo, and only Gui’s own goes', async () => {
+    const root = project('killed', { 'a.ts': 'old\n', 'gone.ts': 'here\n', 'lib/x.ts': 'x\n' })
+    ownRepo(join(root, 'lib'))
+    ownRepo(root)
+    const own = [join(root, '.git/index.lock'), join(root, 'lib/.git/index.lock')]
+    for (const lock of own) writeFileSync(lock, 'theirs')
+    const points = new Checkpoints(root, store, env)
+    const before = await points.snapshot('before')
+
+    put(root, 'a.ts', 'new\n')
+    put(root, 'gone.ts', null)
+    put(root, 'added.ts', 'added\n')
+    writeFileSync(lockOf(root), 'half an index')
+    const after = await points.snapshot('after')
+    const paths = (await points.diff(before, after)).map((change) => change.path).sort()
+    expect(paths).toEqual(['a.ts', 'added.ts', 'gone.ts'])
+
+    writeFileSync(lockOf(root), 'half an index')
+    expect(await points.restore(before, paths)).toEqual([])
+    expect(state(root, paths)).toEqual({ 'a.ts': 'old\n', 'added.ts': null, 'gone.ts': 'here\n' })
+    writeFileSync(lockOf(root), 'half an index')
+    expect(await points.restore(after, paths)).toEqual([])
+    expect(state(root, paths)).toEqual({ 'a.ts': 'new\n', 'added.ts': 'added\n', 'gone.ts': null })
+
+    expect(existsSync(lockOf(root))).toBe(false)
+    expect(own.map((lock) => readFileSync(lock, 'utf8'))).toEqual(['theirs', 'theirs'])
+  })
+
+  // The scripts are for a Unix shell.
+  describe.skipIf(process.platform === 'win32')('and another git', () => {
+    test('the snapshot it was killed in is still taken', async () => {
+      const root = project('killed-once', { 'a.ts': 'old\n' })
+      const { points, lock } = scripted(
+        'killed-once',
+        root,
+        `case "$*" in *" add "*) [ -e "$here/done" ] || { : > "$here/done"; : > "$lock"; kill -9 $$; };; esac`,
+      )
+      const sha = await points.snapshot('before')
+      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      expect(existsSync(lock)).toBe(false)
+    })
+
+    test('that the killed one had started keeps its lock until it is done', async () => {
+      const root = project('wrapper', { 'a.ts': 'old\n' })
+      // As Git for Windows does it: `git` starts the real git, and only the first is killed.
+      const { points, bin } = scripted(
+        'wrapper',
+        root,
+        `case "$*" in *" add "*)
+          if [ ! -e "$here/started" ]; then
+            : > "$here/started"
+            { : > "$lock"; sleep 0.4; [ -e "$lock" ] && echo held >> "$here/log"; } &
+            kill -9 $$
+          fi
+          echo add >> "$here/log";; esac`,
+      )
+      const sha = await points.snapshot('before')
+      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      // Nothing touched the lock, or the index, while the first was at work.
+      expect(get(bin, 'log')?.split('\n')[0]).toBe('held')
+    })
+
+    test('that Gui itself ended may still be at work: its lock stays', async () => {
+      const root = project('ended', { 'a.ts': 'old\n' })
+      const { points, lock, bin } = scripted(
+        'ended',
+        root,
+        `case "$*" in *" add "*) if [ ! -e "$here/started" ]; then
+          : > "$here/started"; : > "$lock"; exec head -c 70000000 /dev/zero >&2
+        fi;; esac`,
+      )
+      await expect(points.snapshot('before')).rejects.toThrow('index.lock')
+      expect(existsSync(join(bin, 'started'))).toBe(true)
+      expect(existsSync(lock)).toBe(true)
+      // Opening the project again clears it, as ever.
+      expect(await new Checkpoints(root, store, env).snapshot('reopened')).toMatch(/^[0-9a-f]{40}$/)
+    })
   })
 })

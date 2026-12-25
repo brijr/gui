@@ -119,6 +119,11 @@ export function shadowRepoName(realRoot: string) {
  * Keyed by real path, so a folder opened through a symlink shares its queue too.
  */
 const queues = new Map<string, Promise<unknown>>()
+/**
+ * Shadow repos where Gui itself ended a git (it printed more than Gui takes in). What that git
+ * had started may still be writing, and Gui can't tell when it's done; see `unlock`.
+ */
+const unsettled = new Set<string>()
 /** Per project, the turn that holds it and those waiting; see `turnSlot`. */
 const turnSlots = new Map<string, Promise<void>>()
 
@@ -1321,17 +1326,44 @@ export class Checkpoints {
     const git = this.gitBin
     if (!git) throw new Error(`git ${args[0] ?? ''} failed: git was not found on PATH`)
     const options = { cwd: repo.root, env, maxBuffer }
-    return new Promise((ok, fail) => {
-      const child = execFile(git, argv, { ...options, encoding }, (error, stdout, stderr) => {
-        if (!error) {
-          if (stderr.trim()) warnings?.push(stderr)
-          return ok(stdout)
-        }
-        const detail = stderr.trim() || error.message
-        fail(new Error(`git ${args[0] ?? ''} failed: ${detail}`, { cause: error }))
+    const run = () =>
+      new Promise<string>((ok, fail) => {
+        const child = execFile(git, argv, { ...options, encoding }, (error, stdout, stderr) => {
+          if (!error) {
+            if (stderr.trim()) warnings?.push(stderr)
+            return ok(stdout)
+          }
+          // `cat-file` only reads, and `recorded` counts on this.
+          if (child.killed && args[0] !== 'cat-file') unsettled.add(repo.gitDir)
+          const detail = stderr.trim() || error.message
+          fail(new Error(`git ${args[0] ?? ''} failed: ${detail}`, { cause: error }))
+        })
+        endInput(child, input)
       })
-      endInput(child, input)
+    return run().catch(async (error: Error) => {
+      const isLocked = gitDir === repo.gitDir && error.message.includes('index.lock')
+      if (isLocked && (await this.unlock(repo))) return run()
+      throw error
     })
+  }
+
+  /**
+   * Removes the lock on the shadow index that a killed git left behind, which would stop every
+   * snapshot and undo until the project is opened again. False when there is none, or when it
+   * may still be in use.
+   *
+   * Only for a call in the queue that failed because of the lock: then no other call on this
+   * repo is running, and the ones before it are over with all they started. `execFile` answers
+   * once everything that shares the git's output has ended, also a real git whose wrapper was
+   * killed (Git for Windows starts one through the other). Not so when Gui ended the git
+   * itself: then the lock stays, as `unsettled` says. Windows also refuses to delete an open file.
+   */
+  private unlock(repo: Repo): Promise<boolean> {
+    if (unsettled.has(repo.gitDir)) return Promise.resolve(false)
+    return rm(join(repo.gitDir, 'index.lock')).then(
+      () => true,
+      () => false,
+    )
   }
 }
 
