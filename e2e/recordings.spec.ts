@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { NARRATED_RECORDING_FPS } from '../src/shared/bounded'
 import type { RecordingAttachment } from '../src/shared/types'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { chooseFromButtonMenu } from './helpers/menus'
@@ -85,7 +86,7 @@ async function animate(session: GuiSession) {
 
 async function record(
   session: GuiSession,
-  during?: () => Promise<void>,
+  during?: () => Promise<unknown>,
 ): Promise<RecordingAttachment> {
   const attached = session.chat.evaluate(
     () =>
@@ -129,7 +130,17 @@ test('preview video plays, sends overview images, and exposes exact frames and b
   await session.waitForPreview()
   await useAgent(session)
   await animate(session)
-  const clip = await record(session)
+  // Until it has kept 21 stills, however long this computer takes to make them.
+  const recorded = join(session.fixture.userData, 'recordings')
+  const clip = await record(session, () =>
+    waitFor(
+      () =>
+        readdirSync(recorded, { recursive: true }).filter((file) => String(file).endsWith('.jpg'))
+          .length > 20,
+      '21 stills',
+      { timeout: 10_000 },
+    ),
+  )
   expect(clip.frameCount).toBeGreaterThan(20)
   expect(clip.durationMs).toBeGreaterThan(1000)
   expect(clip.width).toBeLessThanOrEqual(1568)
@@ -173,6 +184,11 @@ test('preview video plays, sends overview images, and exposes exact frames and b
   const directory = join(session.fixture.userData, 'recordings', projects[0], clip.id)
   const manifest = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'))
   expect(manifest.timestamps.map(Math.round)).toEqual(timestamps)
+  // Without your voice it's about motion: stills come closer together than a narrated clip's can.
+  const gaps = manifest.timestamps
+    .slice(1)
+    .map((at: number, i: number) => at - manifest.timestamps[i])
+  expect(Math.min(...gaps)).toBeLessThan(1000 / NARRATED_RECORDING_FPS - 1)
   expect(readFileSync(join(directory, 'video.webm')).subarray(0, 4).toString('hex')).toBe(
     '1a45dfa3',
   )
