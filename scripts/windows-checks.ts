@@ -416,6 +416,58 @@ async function main() {
     }
   })
 
+  // node-pty reads each PTY in a thread that it leaves running (process.ts spawnPty). Windows'
+  // own conhost.exe stays too, 1.5 MB each, until Gui quits: it's counted, not checked.
+  await check('ended commands and terminals leave none of their threads in Gui', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    const { Terminals } = await import('../src/main/terminals')
+    const counts = async () => {
+      const script = `(Get-Process -Id ${process.pid}).Threads.Count; @(Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} AND Name='conhost.exe'").Count`
+      const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])
+      const [threads = Number.NaN, consoles = Number.NaN] = out.trim().split(/\s+/).map(Number)
+      return { threads, consoles, mb: Math.round(process.memoryUsage().rss / 1024 / 1024) }
+    }
+    const EACH = 10
+    const kinds: Record<string, (i: number) => Promise<void>> = {
+      'ends by itself': async (i) => {
+        const server = new DevServer(data)
+        const code = await server.runTask(`echo last-${i}-line& exit 3`, data)
+        assert(code === 3, `exit code ${code}`)
+        // Once in the command, as the log shows it first, and once printed.
+        assert(server.logs().split(`last-${i}-line`).length > 2, `cut off: ${server.logs()}`)
+      },
+      stopped: async () => {
+        const server = new DevServer(data)
+        await server.start('ping -n 60 127.0.0.1')
+        await until('the ping', 15_000, () => (server.logs().includes('127.0.0.1:') ? true : null))
+        await server.stopAndWait()
+      },
+      closed: async () => {
+        const terminals = new Terminals(data)
+        const id = terminals.create()
+        await until('a prompt', 60_000, () =>
+          /PS .*>/.test(terminals.output(id).data) ? true : null,
+        )
+        await terminals.dispose()
+      },
+    }
+    const before = await counts()
+    for (const one of Object.values(kinds)) {
+      await Promise.all(Array.from({ length: EACH }, (_, i) => one(i)))
+    }
+    const total = EACH * Object.keys(kinds).length
+    // Each is told of a second after its last output, and its thread ends then. Electron starts
+    // a few of its own meanwhile.
+    const after = await until('their threads to end', 30_000, async () => {
+      const now = await counts()
+      return now.threads - before.threads < total / 2 ? now : null
+    }).catch(async (error: Error) => {
+      const now = await counts()
+      throw new Error(`${error.message}: ${before.threads} threads before, ${now.threads} after`)
+    })
+    return `${total} ended: ${after.threads - before.threads} more threads, ${after.consoles - before.consoles} more conhost.exe, ${after.mb - before.mb} MB more`
+  })
+
   await check('port lookups are quick', async () => {
     const ports = await import('../src/main/ports')
     const times: number[] = []
