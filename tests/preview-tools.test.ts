@@ -64,6 +64,8 @@ function page(options: {
   remoteOrigin?: string | null
   /** The preview is on screen (its page visible), so captures can copy from it */
   shown?: boolean
+  /** The page is behind another tab, or in a hidden window: it draws only when made to */
+  unseen?: boolean
   /** The page's devicePixelRatio, and the screen's */
   dpr?: number
   /** Whether the page draws the frames a copy waits for */
@@ -100,6 +102,8 @@ function page(options: {
     'Input.dispatchKeyEvent': () => ({}),
     'Runtime.evaluate': (params) => {
       const expr = String(params?.expression ?? '')
+      if (expr === 'document.visibilityState')
+        return { result: { value: options.unseen ? 'hidden' : 'visible' } }
       if (expr === 'devicePixelRatio') return { result: { value: dpr } }
       if (expr.includes('requestAnimationFrame'))
         return options.draws === false ? new Promise(() => {}) : { result: { value: true } }
@@ -128,7 +132,20 @@ function page(options: {
       cssContentSize: { width: 800, height: 2400 },
     }),
   }
+  let drawing = false
+  let drawings = 0
+  /** What was sent to an unseen page while nothing made it draw, which Chromium never answers */
+  const unanswered: string[] = []
   const inspector = {
+    whileDrawing: async <T>(_unseen: boolean, act: () => Promise<T>) => {
+      drawing = true
+      drawings++
+      try {
+        return await act()
+      } finally {
+        drawing = false
+      }
+    },
     exclusive: <T>(fn: (session: unknown) => Promise<T>) =>
       fn({
         querySelector: async () => 7,
@@ -139,6 +156,7 @@ function page(options: {
       }),
     command: async (method: string, params?: Record<string, unknown>) => {
       sent.push({ method, params })
+      if (options.unseen && !drawing && params?.type === 'mouseWheel') unanswered.push('wheel')
       options.onCommand?.(method)
       return answers[method]?.(params) ?? {}
     },
@@ -222,6 +240,8 @@ function page(options: {
   return {
     tools: new PreviewTools(deps),
     sent,
+    unanswered,
+    drawings: () => drawings,
     captures,
     copies,
     withoutHighlightCalls: () => withoutHighlightCalls,
@@ -319,6 +339,33 @@ describe('input the user watches goes at a pace they can follow', () => {
     const { tools, wheeled } = page({ paced: true })
     await tools.shown().input((interactions) => interactions.scroll(600), { atOnce: true })
     expect(wheeled()).toEqual([600])
+  })
+})
+
+describe('scrolling a page nobody sees', () => {
+  /** The wheels, and the waits for the page to have drawn where it is, in order. */
+  const order = (sent: { method: string; params?: Record<string, unknown> }[]) =>
+    sent.flatMap(({ method, params }) => {
+      if (params?.type === 'mouseWheel') return ['wheel']
+      if (method === 'Runtime.evaluate' && String(params?.expression).includes("'scroll'"))
+        return ['at rest']
+      return []
+    })
+
+  test('the page is made to draw, so the wheel is answered, and lands before it returns', async () => {
+    const { tools, sent, unanswered, drawings } = page({ unseen: true })
+    await tools.shown().input((interactions) => interactions.scroll(600))
+    expect(unanswered).toEqual([])
+    // Once for the scroll, and on a moment after for what follows one (a snap, a fade).
+    expect(drawings()).toBe(2)
+    expect(order(sent)).toEqual(['at rest', 'wheel', 'at rest'])
+  })
+
+  test('one on screen gets the wheel alone', async () => {
+    const { tools, sent, drawings } = page({})
+    await tools.shown().input((interactions) => interactions.scroll(600))
+    expect(order(sent)).toEqual(['wheel'])
+    expect(drawings()).toBe(1)
   })
 })
 

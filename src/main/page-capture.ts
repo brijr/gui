@@ -65,7 +65,7 @@ export async function awaitCapture<T>(
  * Whether the page is on screen: its view showing, in a window that isn't minimized or
  * covered. Then Chromium keeps drawing it, and the frame it drew last is what the user sees.
  */
-export function onScreen(wc: WebContents): boolean {
+export function onScreen(wc: Pick<WebContents, 'isDestroyed' | 'mainFrame'>): boolean {
   try {
     return !wc.isDestroyed() && wc.mainFrame?.visibilityState === 'visible'
   } catch {
@@ -109,6 +109,48 @@ export async function drawnAgain(inspector: Commands): Promise<boolean> {
   } finally {
     clearTimeout(timer)
   }
+}
+
+/** How often a page in sight is looked at again, in case it goes out of sight meanwhile. */
+const SIGHT_MS = 50
+/** Between the frames asked of a page out of sight, about a display's. */
+const UNSEEN_FRAME_MS = 16
+
+/**
+ * Runs `act` with the page drawing frames, in sight or not (`unseen`, as the page itself says).
+ * Chromium draws none for a page out of sight (behind another tab, or in a hidden window), and
+ * some of its answers, a wheel's above all, only come with one. So while it's out of sight a
+ * pixel of it is copied, over and over, and thrown away: each copy has Chromium draw a frame.
+ * The page isn't told that it's seen (`stayHidden`): it hears no visibilitychange or focus.
+ */
+export async function whileDrawing<T>(
+  wc: Pick<WebContents, 'capturePage' | 'isDestroyed' | 'mainFrame'>,
+  unseen: boolean,
+  act: () => Promise<T>,
+): Promise<T> {
+  let over = false
+  const acting = act().finally(() => {
+    over = true
+  })
+  const ended = acting.then(
+    () => undefined,
+    () => undefined,
+  )
+  let copying = unseen
+  while (!over && !wc.isDestroyed()) {
+    // Once out of sight, to the end: Electron calls a page being copied visible.
+    copying ||= !onScreen(wc)
+    let timer: NodeJS.Timeout | undefined
+    const pause = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, copying ? UNSEEN_FRAME_MS : SIGHT_MS)
+    })
+    const drawn = copying
+      ? wc.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true }).catch(() => null)
+      : null
+    await Promise.race([ended, Promise.all([pause, drawn])])
+    clearTimeout(timer)
+  }
+  return acting
 }
 
 /**

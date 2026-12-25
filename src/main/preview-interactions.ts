@@ -419,6 +419,30 @@ const REVEAL_PLAY = `function (ms, samples) {
   });
 }`
 
+/** Chromium ends a wheel's scroll half a second after its last event; a snap or fade follows. */
+const AFTER_SCROLL_MS = 1200
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+/**
+ * Page JavaScript: resolves once nothing on the page has scrolled for a few frames, or after a
+ * second. The page only learns where a wheel took it as it draws the next frame, and where
+ * scrolling is smooth (Windows, Linux) it takes several to get there.
+ */
+const SCROLL_AT_REST = `new Promise((resolve) => {
+  let still = 0;
+  const moved = () => { still = 0; };
+  const done = () => {
+    clearTimeout(timer);
+    document.removeEventListener('scroll', moved, true);
+    resolve(true);
+  };
+  const timer = setTimeout(done, 1000);
+  const frame = () => { ++still < 5 ? requestAnimationFrame(frame) : done(); };
+  document.addEventListener('scroll', moved, true);
+  requestAnimationFrame(frame);
+})`
+
 const REVEAL_CURVE = curveSamples(EASE_IN_OUT)
 
 const FOCUSED = `function () {
@@ -681,15 +705,48 @@ export class PreviewInteractions {
       const at = viewportPointFrom(point)
       const wheel = (delta: Point) =>
         this.mouse('mouseWheel', at, { deltaX: delta.x, deltaY: delta.y })
-      if (!this.pace.paced()) {
-        await wheel({ x: deltaX, y: deltaY })
-        return
-      }
-      // A frame apart, slowing to a stop, at the same spot: the page takes them as one scroll.
-      const { deltas, stepMs } = wheelPlan(deltaX, deltaY)
-      this.pace.scroll?.(scrollMs(Math.hypot(deltaX, deltaY)))
-      await this.paced(deltas.length, stepMs, (i) => wheel(deltas[i]))
+      let unseen = await this.unseen()
+      await this.inspector.whileDrawing(unseen, async () => {
+        // Out of sight, what the page did since its last frame (the scroll to `selector`, say)
+        // isn't where the wheel looks for what's under it until the next one.
+        if (unseen) await this.scrollAtRest()
+        if (this.pace.paced()) {
+          // A frame apart, slowing to a stop, at the same spot: the page takes them as one scroll.
+          const { deltas, stepMs } = wheelPlan(deltaX, deltaY)
+          this.pace.scroll?.(scrollMs(Math.hypot(deltaX, deltaY)))
+          await this.paced(deltas.length, stepMs, (i) => wheel(deltas[i]))
+        } else await wheel({ x: deltaX, y: deltaY })
+        // On screen the page goes on drawing by itself; here it stops with this.
+        unseen = await this.unseen()
+        if (unseen) await this.scrollAtRest()
+      })
+      // Nor would what comes after a scroll: it ends (`scrollend`), snaps into place, and what
+      // came into view fades in. Not waited for, as on screen.
+      if (unseen) void this.inspector.whileDrawing(true, () => sleep(AFTER_SCROLL_MS))
     })
+  }
+
+  /** The page is out of sight: behind another tab, or in a window nobody can see. */
+  private async unseen() {
+    try {
+      const { result } = await this.cmd<{ result: { value?: unknown } }>('Runtime.evaluate', {
+        expression: 'document.visibilityState',
+        contextId: await this.world(),
+        returnByValue: true,
+      })
+      return result.value === 'hidden'
+    } catch {
+      return false
+    }
+  }
+
+  /** The page drew, and what was scrolling got there, so the page and Chromium agree where. */
+  private async scrollAtRest() {
+    await this.cmd('Runtime.evaluate', {
+      expression: SCROLL_AT_REST,
+      contextId: await this.world(),
+      awaitPromise: true,
+    }).catch(() => undefined)
   }
 
   private exclusive<T>(action: () => Promise<T>) {

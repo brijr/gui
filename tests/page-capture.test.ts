@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { CaptureInterrupted } from '../src/main/errors'
-import { awaitCapture } from '../src/main/page-capture'
+import { awaitCapture, whileDrawing } from '../src/main/page-capture'
 
 // Chromium draws the page at a capture's clip and scale until the capture comes back; one the
 // page reloads under never does. The capture gives up then, and the viewport is sent again.
@@ -50,5 +50,84 @@ describe('a page capture', () => {
     wc.emit('render-process-gone', {}, { reason: 'crashed' })
     expect(await failed).toBeInstanceOf(CaptureInterrupted)
     expect(lost()).toBe(1)
+  })
+})
+
+// Chromium draws no frames for a page behind another tab or in a hidden window, and answers a
+// wheel only by drawing one: the agent's scroll there waited 15 s and failed.
+describe('a page made to draw', () => {
+  /** A page, and what was asked of its capturePage. */
+  function standInPage({ seen = false, fails = false } = {}) {
+    const copies: unknown[][] = []
+    let onCopy = () => {}
+    const now = { seen, gone: false }
+    const wc = {
+      isDestroyed: () => now.gone,
+      get mainFrame() {
+        return { visibilityState: now.seen ? 'visible' : 'hidden' }
+      },
+      capturePage: async (...args: unknown[]) => {
+        copies.push(args)
+        onCopy()
+        if (fails) throw new Error('UnknownVizError')
+        return {}
+      },
+    } as unknown as WebContents
+    /** Resolves as the page draws its `count`th frame */
+    const drawn = (count: number) =>
+      new Promise<string>((resolve) => {
+        onCopy = () => {
+          if (copies.length === count) resolve('answered')
+        }
+      })
+    return { wc, copies, now, drawn }
+  }
+
+  test('out of sight, a pixel is copied until it answers, and the page stays hidden', async () => {
+    const { wc, copies, drawn } = standInPage()
+    expect(await whileDrawing(wc, true, () => drawn(3))).toBe('answered')
+    expect(copies).toHaveLength(3)
+    for (const copy of copies)
+      expect(copy).toEqual([{ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true }])
+    // Nothing goes on after.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(copies).toHaveLength(3)
+  })
+
+  test('on screen, nothing is copied: the page draws by itself', async () => {
+    const { wc, copies } = standInPage({ seen: true })
+    const slow = () => new Promise((resolve) => setTimeout(resolve, 120, 'answered'))
+    expect(await whileDrawing(wc, false, slow)).toBe('answered')
+    expect(copies).toEqual([])
+  })
+
+  test('one that goes out of sight meanwhile is made to draw from then on', async () => {
+    const { wc, copies, now, drawn } = standInPage({ seen: true })
+    const answer = whileDrawing(wc, false, () => drawn(2))
+    now.seen = false
+    // Electron calls a page visible while it's copied: it goes on all the same.
+    const calledVisible = setInterval(() => {
+      if (copies.length > 0) now.seen = true
+    }, 1)
+    expect(await answer).toBe('answered')
+    clearInterval(calledVisible)
+  })
+
+  test('a failure comes through, and ends the copies', async () => {
+    const { wc, copies } = standInPage()
+    const failing = whileDrawing(wc, true, () => Promise.reject(new Error('timed out')))
+    expect(await failing.catch((error: Error) => error.message)).toBe('timed out')
+    const { length } = copies
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(copies).toHaveLength(length)
+  })
+
+  test('copies that fail, or a page that closes, leave the answer to come as it would', async () => {
+    const failing = standInPage({ fails: true })
+    expect(await whileDrawing(failing.wc, true, () => failing.drawn(2))).toBe('answered')
+    const closing = standInPage()
+    closing.now.gone = true
+    expect(await whileDrawing(closing.wc, true, async () => 'answered')).toBe('answered')
+    expect(closing.copies).toEqual([])
   })
 })

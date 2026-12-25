@@ -24,7 +24,7 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
-import { awaitCapture } from './page-capture'
+import { awaitCapture, whileDrawing } from './page-capture'
 import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
@@ -1074,6 +1074,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       data: string
     }>
     return awaitCapture(this.wc, sent, COMMAND_TIMEOUT_MS, () => this.emit('emulationLost'))
+  }
+
+  /** Runs `act` with the page drawing frames even while it's out of sight (page-capture.ts). */
+  whileDrawing<T>(unseen: boolean, act: () => Promise<T>): Promise<T> {
+    return whileDrawing(this.wc, unseen, act)
   }
 
   dispose() {
