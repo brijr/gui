@@ -252,6 +252,46 @@ test("the agent's reload and navigate wait for an app that's restarting, and say
   await waitFor(shown, 'the page, once the app answers', { timeout: 30_000 })
 })
 
+// Chromium says a page is loading until its last part is in: one image that never answers held
+// each picture up for 10 s, and an open page was reported as failed (page-arrival.ts).
+test('an image that never answers holds the agent up once, and it hears the page has such a part', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const asked: string[] = []
+  const server = createServer((request) => void asked.push(request.url ?? ''))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    writeFileSync(
+      join(session.fixture.root, 'index.html'),
+      `<!doctype html><title>Hung</title><h1>All but the image</h1>
+      <img src="http://127.0.0.1:${port}/never.png">`,
+    )
+    await installToolAgent(session)
+    const [opened, first, second, snapshot, reloaded, plain] = await ask(session, [
+      { name: 'preview_navigate', args: { path: '/' } },
+      { name: 'preview_screenshot' },
+      { name: 'preview_screenshot', args: { width: 390 } },
+      { name: 'preview_snapshot' },
+      { name: 'preview_reload' },
+      { write: { path: 'index.html', text: '<!doctype html><h1>No image</h1>' } },
+      { name: 'preview_navigate', args: { path: '/' } },
+    ])
+    for (const result of [opened, first, second, reloaded]) {
+      expect(result.isError, text(result)).toBeFalsy()
+      expect(JSON.stringify(result.content)).toContain('Some parts of the page')
+    }
+    expect(JSON.stringify(snapshot.content)).toContain('All but the image')
+    expect(text(plain)).toMatch(/^Opened in the user's app:\n/)
+    expect(asked.length).toBeGreaterThan(0)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test("the dev server tool gives its status and output; Gui's own tools read this chat", async ({
   launch,
 }) => {

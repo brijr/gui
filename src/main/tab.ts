@@ -353,6 +353,8 @@ const exportBytes = async (board: BoardSession, id: string, format: FrameExport)
 const FRAME_LOAD_CHECK_MS = 4000
 /** How long a frame's page has to answer that check */
 const FRAME_ANSWER_MS = 1500
+/** How long opening a frame looks for a page that's there but for parts that may never load */
+const FRAME_WAIT_MS = 30_000
 /** Undoing a turn waits up to this long for the board to take in the pages it put back. */
 const BOARD_SETTLE_MS = 3000
 /** A press that selected a frame, then a second one opening it: one double-click. */
@@ -2176,7 +2178,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.frameLoading = url
     this.watchFrame(id)
     try {
-      await this.loadPreview(url)
+      await this.inspector.arrival.next(() => this.loadPreview(url), FRAME_WAIT_MS)
     } finally {
       if (this.frameLoading === url) this.frameLoading = null
     }

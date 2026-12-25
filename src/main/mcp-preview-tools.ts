@@ -144,6 +144,17 @@ const ONLY_ON_PHONE = '`x` and `y` are for an iPhone preview; on a page, pass `s
 const where = (page: PageTools) =>
   page.kind === 'website' ? ` on the website ${host(page.url())}, not the user's app` : ''
 
+/**
+ * For a page that's there while parts of it still load (page-arrival.ts). Not which ones: that
+ * would take watching all its requests, and their addresses are the page's own words.
+ */
+const UNFINISHED =
+  ' Some parts of the page (an image, embed, font or script) are still loading and may never come; Gui stopped waiting for them.'
+
+/** After a load: whether the page, or only parts of it, are still on their way. */
+const stillLoading = (page: PageTools, loading: boolean) =>
+  !loading ? '' : page.unfinished() ? UNFINISHED : ' It is still loading; check again in a moment.'
+
 /** What happened on a website since its last tool (Gui stopped a form post), on its own line. */
 function noticed(page: PageTools) {
   const notice = page.takeNotice()
@@ -702,7 +713,7 @@ export function registerPreviewTools(
                 { type: 'image' as const, data: shot.data, mimeType: shot.mimeType },
                 {
                   type: 'text' as const,
-                  text: `${what} at viewport width ${shot.viewportWidth}px${scheme} (${shot.width}×${shot.height} image${cut})${website}`,
+                  text: `${what} at viewport width ${shot.viewportWidth}px${scheme} (${shot.width}×${shot.height} image${cut})${website}${shot.unfinished ? `\n${UNFINISHED.trim()}` : ''}`,
                 },
               ],
             }
@@ -837,7 +848,8 @@ export function registerPreviewTools(
           const url = await tools.navigate(path)
           const phone = tools.phone()
           if (phone) return withAddress(`Opening on the ${phone.name}:`, url)
-          return withAddress(project ? "Opened in the user's app:" : 'Opened:', url)
+          const opened = project ? "Opened in the user's app" : 'Opened'
+          return withAddress(tools.unfinished() ? `${opened}.${UNFINISHED}` : `${opened}:`, url)
         } catch (error) {
           return failure(error)
         }
@@ -862,11 +874,13 @@ export function registerPreviewTools(
           return await withActivity({ label: 'Opening website', silent: false }, async () => {
             const opened = await tools.openWebsite(url)
             const page = tools.shown()
-            return fromWebsite(
+            const result = fromWebsite(
               'website',
               page,
               `Opened ${opened}\nTitle: ${page.title() || '(none)'}`,
             )
+            if (page.unfinished()) result.content.push(...text(UNFINISHED.trim()).content)
+            return result
           })
         } catch (error) {
           return failure(error)
@@ -890,7 +904,7 @@ export function registerPreviewTools(
           const page = tools.shown()
           return await withActivity({ label: 'Going back', silent: false }, async () => {
             const { url, loading } = await page.back()
-            const still = loading ? ' It is still loading; check again in a moment.' : ''
+            const still = stillLoading(page, loading)
             return page.kind === 'website'
               ? text(`Went back on the website ${host(url)}.${still}${noticed(page)}`)
               : withAddress(`Went back.${still}`, url)
@@ -927,7 +941,7 @@ export function registerPreviewTools(
         const page = tools.shown()
         return await withActivity({ label: 'Reloading preview', silent: false }, async () => {
           const { url, loading } = await page.reload()
-          const still = loading ? ' It is still loading; check again in a moment.' : ''
+          const still = stillLoading(page, loading)
           return page.kind === 'website'
             ? text(`Reloaded the website ${host(url)}.${still}${noticed(page)}`)
             : withAddress(`Reloaded.${still}`, url)

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { BoardSession } from '../src/main/board-session'
@@ -11,6 +12,7 @@ import {
   type RunningOutsideServer,
   startOutsideMcpServer,
 } from '../src/main/outside-mcp'
+import { PageArrival } from '../src/main/page-arrival'
 import { PageTools, PreviewTools } from '../src/main/preview-tools'
 import { Variations } from '../src/main/variations'
 
@@ -583,15 +585,15 @@ describe('loopback origin equivalence', () => {
     attached?: boolean
   }) => {
     const navigated: string[] = []
-    const wc = {
+    const wc = Object.assign(new EventEmitter(), {
       isDestroyed: () => false,
       getURL: () => options.pageUrl,
       getTitle: () => 'App',
       isLoading: () => false,
-    }
+    })
     const tools = new PreviewTools({
       wc,
-      inspector: {} as never,
+      inspector: { arrival: new PageArrival(wc as never, async () => true) } as never,
       live: () => true,
       origins: () => ['http://127.0.0.1:4006'],
       loopbackAliases: () => options.attached ?? false,
