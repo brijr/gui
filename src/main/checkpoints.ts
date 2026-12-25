@@ -916,7 +916,6 @@ export class Checkpoints {
       const access = await accessTo(join(repo.root, path))
       if (access === 'closed') found.add(path)
       else if (access === 'file') readable.push(path)
-      else if (access === 'unreachable') found.add(await reachableFolder(repo.root, path))
     })
     if (found.size > 0) return [...found]
     // Opening them went well, so ask git: it reads a file whole, through the project's filters.
@@ -1442,34 +1441,18 @@ async function inBatches<T>(items: T[], each: (item: T) => Promise<void>): Promi
  * Whether Gui can get at what is at `path`: a `file` it can open, one that's `closed` to it (no
  * permission, or held open by another program), or something else that git records (`other`, a
  * folder or a link). A pipe or a socket counts as closed: git records neither, and opening one
- * would wait for someone at its other end. `unreachable` when a folder above it is closed.
+ * would wait for someone at its other end.
  */
-async function accessTo(
-  path: string,
-): Promise<'file' | 'other' | 'closed' | 'unreachable' | 'gone'> {
-  const gone = (error: unknown) => hasCode(error, GONE)
+async function accessTo(path: string): Promise<'file' | 'other' | 'closed' | 'gone'> {
   try {
     const info = await lstat(path)
     if (info.isDirectory() || info.isSymbolicLink()) return 'other'
     if (!info.isFile()) return 'closed'
-  } catch (error) {
-    return gone(error) ? 'gone' : 'unreachable'
-  }
-  try {
     await (await open(path, 'r')).close()
     return 'file'
   } catch (error) {
-    return gone(error) ? 'gone' : 'closed'
+    return hasCode(error, GONE) ? 'gone' : 'closed'
   }
-}
-
-/** The folder that keeps Gui from `path`: the first one above it that can be looked at. */
-async function reachableFolder(root: string, path: string): Promise<string> {
-  const above = posix.dirname(path)
-  if (above === '.') return path
-  return (await accessTo(join(root, above))) === 'unreachable'
-    ? reachableFolder(root, above)
-    : above
 }
 
 /** The folders under `dir` that can't be listed, outermost first. Links aren't followed. */
