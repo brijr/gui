@@ -5,12 +5,28 @@ import { EventEmitter } from 'node:events'
 
 let readiness: Promise<unknown> | null = null
 let failedNavigation = false
-/** The page's script never ends: loading never finishes and nothing else it's asked runs. */
-let stuck: 'loading' | 'loaded' | null = null
+/**
+ * How a page behaves, by the end of its address. A page that's `stuck` has a script that never
+ * ends: nothing it's asked runs. One that's `slow` or `endless` answers as it waits for a file.
+ */
+const STUCK_LOADING = '/stuck-loading.html'
+const STUCK_LOADED = '/stuck-loaded.html'
+const SLOW = '/slow.html'
+const ENDLESS = '/endless.html'
+/** Slow, and its document is replaced while it's asked: that one never answers. */
+const REPLACED = '/replaced.html'
+/** Slow, and without a main frame for a while. */
+const FRAMELESS = '/frameless.html'
+/** Longer than a page gets to answer, counted from the first time it's asked. */
+const SLOW_MS = 4000
 const events: string[] = []
 const never = new Promise<never>(() => undefined)
 class Contents extends EventEmitter {
   url = ''
+  /** The address last asked for, loaded or not */
+  asked = ''
+  loading: Promise<unknown> = Promise.resolve()
+  documents = 0
   painting = false
   startPainting() {
     this.painting = true
@@ -25,12 +41,39 @@ class Contents extends EventEmitter {
   async loadURL(url: string) {
     events.push(`load:${url}`)
     if (failedNavigation && url !== 'about:blank') throw new Error('ERR_CONNECTION_REFUSED')
-    if (stuck === 'loading' && url !== 'about:blank') return never
+    this.asked = url
+    this.documents++
+    if (url.endsWith(STUCK_LOADING) || url.endsWith(ENDLESS)) this.loading = never
+    else if ([SLOW, REPLACED, FRAMELESS].some((page) => url.endsWith(page)))
+      this.loading = new Promise((resolve) => setTimeout(resolve, SLOW_MS))
+    else this.loading = Promise.resolve()
+    await this.loading
     this.url = url
   }
-  executeJavaScript(script: string) {
-    if (script === '0') return stuck ? never : Promise.resolve(0)
-    if (stuck === 'loaded') return never
+  probes = 0
+  /** Electron's: throws while there's no frame, and answers during loading. */
+  get mainFrame() {
+    if (this.asked.endsWith(FRAMELESS) && this.probes++ < 2)
+      throw new Error('Render frame was disposed before WebFrameMain could be accessed')
+    return {
+      frameToken: `document-${this.documents}`,
+      executeJavaScript: (script: string): Promise<unknown> => {
+        assert.equal(script, '0')
+        if (this.asked.endsWith(REPLACED) && this.probes++ === 0) {
+          this.documents++
+          return never
+        }
+        return this.stuck ? never : Promise.resolve(0)
+      },
+    }
+  }
+  get stuck() {
+    return this.asked.endsWith(STUCK_LOADING) || this.asked.endsWith(STUCK_LOADED)
+  }
+  /** Electron's: waits until the page has loaded before it runs anything. */
+  async executeJavaScript(script: string) {
+    await this.loading
+    if (this.stuck) return never
     assert.ok(script.includes('doc.fonts.ready'))
     assert.ok(script.includes('doc.images'))
     assert.ok(script.includes('requestAnimationFrame'))
@@ -155,24 +198,67 @@ assert.equal(Window.all[1].webContents.url, 'about:blank')
 assert.equal(Window.all[1].webContents.painting, false)
 readiness = null
 
+// How long a page gets is on the real clock, so these run side by side, each with its own renderer.
+const page = (path: string) => `http://127.0.0.1:1234/token/frames${path}`
+/** Starts a render on a new renderer; its worker is made at once. */
+function startFresh(path: string) {
+  const own = new OffscreenBoardRenderer()
+  const before = Window.all.length
+  const done = own.render(frame, page(path), 2, control.signal, 3000)
+  assert.equal(Window.all.length, before + 1)
+  return { own, done, worker: Window.all[before] as Window }
+}
+
 // A page whose script never ends is stopped within seconds, not the whole load timeout, and
 // the next capture gets a new worker.
-for (const when of ['loading', 'loaded'] as const) {
-  stuck = when
-  const before: number = Window.all.length
+async function stopsStuck(path: string) {
   const hungAt = Date.now()
+  const { own, done, worker } = startFresh(path)
   await assert.rejects(
-    renderer.render(frame, url, 2, control.signal, 3000),
+    done,
     (error) => error instanceof UnresponsiveFrameError && /didn't respond/.test(error.message),
   )
-  assert.ok(Date.now() - hungAt < 6000, `A page stuck while ${when} is stopped quickly`)
-  const worker: Window = Window.all[before - 1]
+  assert.ok(Date.now() - hungAt < 6000, `${path} is stopped quickly`)
   assert.equal(worker.webContents.crashed, true)
   assert.equal(worker.destroyed, true)
-  stuck = null
-  assert.ok(await renderer.render(frame, url, 2, control.signal, 3000))
+  const before = Window.all.length
+  const next = own.render(frame, url, 2, control.signal, 3000)
   assert.equal(Window.all.length, before + 1, 'A stuck worker is replaced, not reused')
+  assert.ok(await next)
+  own.dispose()
 }
+
+// A page that only waits for a file isn't stuck: it's pictured once it has loaded.
+async function picturesSlow(path: string) {
+  const { own, done, worker } = startFresh(path)
+  assert.ok(await done, `${path} is pictured`)
+  assert.equal(worker.webContents.crashed, false)
+  assert.equal(worker.webContents.url, 'about:blank')
+  own.dispose()
+}
+
+// One that never finishes loading is given up on, without a word about a script that never
+// ends, and its worker, which still answers, is used again.
+async function givesUpOnEndless() {
+  const { own, done, worker } = startFresh(ENDLESS)
+  assert.equal(await done, null)
+  assert.equal(worker.webContents.crashed, false)
+  assert.equal(worker.destroyed, false)
+  const before = Window.all.length
+  const next = own.render(frame, url, 2, control.signal, 3000)
+  assert.equal(Window.all.length, before, 'A worker that answers is kept')
+  assert.ok(await next)
+  own.dispose()
+}
+
+await Promise.all([
+  stopsStuck(STUCK_LOADING),
+  stopsStuck(STUCK_LOADED),
+  picturesSlow(SLOW),
+  picturesSlow(REPLACED),
+  picturesSlow(FRAMELESS),
+  givesUpOnEndless(),
+])
 
 // A third scale (an export at another) takes the place of the one used longest ago.
 await renderer.render(frame, url, 3, control.signal, 3000)
@@ -185,4 +271,6 @@ renderer.dispose()
 assert.ok(Window.all.every((window) => window.destroyed))
 assert.equal(await renderer.render(frame, url, 1, control.signal, 3000), null)
 assert.equal(sessions.length, 1, 'One capture session, locked down once')
-console.log('Offscreen readiness, unload, painting, reuse, scale, hangs, and cancellation passed.')
+console.log(
+  'Offscreen readiness, unload, painting, reuse, scale, hangs, slow pages, and cancellation passed.',
+)

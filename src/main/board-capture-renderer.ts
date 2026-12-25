@@ -100,17 +100,32 @@ function settleWithin<T>(task: Promise<T>, ms: number, signal: AbortSignal) {
   })
 }
 
-/** Whether the page runs a line of script in time; an abandoned wait isn't a hang. */
+/** The page's current document; null while there's none to ask (its renderer is gone). */
+function documentOf(wc: WebContents) {
+  try {
+    return wc.mainFrame.frameToken
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether the page runs a line of script in time; an abandoned wait isn't a hang, nor is one on
+ * a document that was replaced meanwhile. The frame is asked, not the contents: theirs waits
+ * until the page has loaded, so a page still waiting for an image would look stuck.
+ */
 async function responds(wc: WebContents, signal: AbortSignal) {
+  const asked = documentOf(wc)
+  if (asked === null) return true
   const answer = await settleWithin(
-    wc.executeJavaScript('0').then(
+    wc.mainFrame.executeJavaScript('0').then(
       () => true,
       () => true,
     ),
     PROBE_TIMEOUT_MS,
     signal,
   )
-  return answer !== null || signal.aborted || wc.isDestroyed()
+  return answer !== null || signal.aborted || wc.isDestroyed() || documentOf(wc) !== asked
 }
 
 /** Loads `url`, checking on the page as it does; null when it took too long or was abandoned. */
