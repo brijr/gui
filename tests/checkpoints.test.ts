@@ -1082,6 +1082,10 @@ describe.skipIf(!gitRuns)('a file and a folder in each other’s place', () => {
       for (const file of files.slice(1)) put(root, file, 'agent\n')
     })
     mkdirSync(join(root, 'conf/empty'))
+    // Finder and Explorer leave these when the user has a look.
+    for (const file of ['.DS_Store', 'more/Thumbs.db', 'more/desktop.ini']) {
+      put(root, `conf/${file}`, 'x')
+    }
     const undone = await undo(points, [ran])
     expect(undone.alone).toEqual([])
     expect(state(root, ['conf', 'src/app.ts'])).toEqual({ conf: 'old\n', 'src/app.ts': 'old\n' })

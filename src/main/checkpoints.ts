@@ -1590,7 +1590,13 @@ async function onDisk(root: string, file: string, recorded: boolean): Promise<On
   return info.isFile() ? { kind: 'file', info } : { kind: 'closed' }
 }
 
-/** Whether everything in the folder `dir` passes `ok`; not when some of it can't be listed. */
+/** Files macOS and Windows leave in folders people open, by lowercase name. */
+const LEFT_BY_SYSTEM = new Set(['.ds_store', 'desktop.ini', 'thumbs.db'])
+
+/**
+ * Whether everything in the folder `dir` passes `ok`, but for what the system puts there; not
+ * when some of it can't be listed.
+ */
 async function holdsOnly(
   root: string,
   dir: string,
@@ -1602,7 +1608,8 @@ async function holdsOnly(
     const path = `${dir}/${entry.name}`
     if (entry.isDirectory()) {
       if (!(await holdsOnly(root, path, ok))) return false
-    } else if (!ok(path) && !ok(path.normalize())) return false
+    } else if (LEFT_BY_SYSTEM.has(entry.name.toLowerCase())) continue
+    else if (!ok(path) && !ok(path.normalize())) return false
   }
   return true
 }
