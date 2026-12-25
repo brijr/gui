@@ -1,9 +1,15 @@
-import { open } from 'node:fs/promises'
+import { open, readFile } from 'node:fs/promises'
 import { parentPort } from 'node:worker_threads'
 import type { SavedChat } from './history'
 import type { HistoryWorkerRequest, HistoryWorkerResult } from './history-reader'
-import { historyReferences, settleHistory } from './history-record'
-import { historyStamp, lastMessageFor, sameHistoryStamp, summarizeHistory } from './history-summary'
+import { historyReferences, settleHistory, settleWithTail } from './history-record'
+import {
+  historyStamp,
+  lastMessageFor,
+  sameHistoryStamp,
+  summarizeHistory,
+  tailFile,
+} from './history-summary'
 import { type HistoryPart, historyParts, nextHistoryParts } from './history-transfer'
 
 let loaded: {
@@ -16,6 +22,18 @@ parentPort?.on('message', async (request: HistoryWorkerRequest) => {
   const result = await readHistoryInWorker(request)
   parentPort?.postMessage({ result })
 })
+
+/** Null without one, or if it stays unreadable: that must not keep the chat from opening. */
+async function readTail(file: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readFile(tailFile(file), 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || attempt === 3) return null
+      await new Promise((resolve) => setTimeout(resolve, 100 * attempt))
+    }
+  }
+}
 
 export async function readHistoryInWorker(
   request: HistoryWorkerRequest,
@@ -37,6 +55,8 @@ export async function readHistoryInWorker(
     if (next.done) loaded = null
     return result
   }
+  // Before the chat: if a save replaces both meanwhile, the chat read is the newer one.
+  const tail = request.action === 'load' ? await readTail(request.file) : null
   let text: string
   let source: ReturnType<typeof historyStamp> | undefined
   try {
@@ -68,7 +88,10 @@ export async function readHistoryInWorker(
       if (saved?.version !== 1 || !Array.isArray(saved.turns)) throw new Error('unknown format')
       return { status: 'ok', action: 'recent', source, recent: lastMessageFor(saved) }
     }
-    const chat = settleHistory(parsed)
+    const chat =
+      request.action === 'load'
+        ? settleWithTail(parsed as SavedChat, text, tail)
+        : settleHistory(parsed)
     if (request.action === 'summary')
       return { status: 'ok', action: 'summary', source, summary: summarizeHistory(chat) }
     const parts = historyParts(chat)

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { SAVED_ASSET } from '../shared/board'
 import {
   boundedTool,
@@ -57,6 +57,31 @@ export function settleHistory(value: unknown): SavedChat {
     queue: settleQueue(parsed.queue),
     versions: settleVersions(parsed.versions),
   }
+}
+
+/** A chat's `tailFile`: what the reply under way has said since the chat was last written whole. */
+export interface HistoryTail {
+  version: 1
+  /** SHA-256 of the one chat file it goes with; beside any other it's left over, and ignored */
+  chat: string
+  turnId: string
+  items: TurnItem[]
+}
+
+/** The chat in `text` with its tail's reply; as it is when the tail isn't its own, or is damaged. */
+export function settleWithTail(saved: SavedChat, text: string, tailText: string | null): SavedChat {
+  try {
+    const tail: HistoryTail | null = tailText ? JSON.parse(tailText) : null
+    if (tail?.version === 1 && tail.chat === createHash('sha256').update(text).digest('hex')) {
+      const turns = saved.turns.map((turn) =>
+        turn.id === tail.turnId ? { ...turn, items: tail.items } : turn,
+      )
+      return settleHistory({ ...saved, turns })
+    }
+  } catch {
+    // The chat's own file is whole without it.
+  }
+  return settleHistory(saved)
 }
 
 /** An unreadable transcript must not be treated as having no retained resources. */

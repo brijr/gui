@@ -11,6 +11,7 @@ test('a chat reopened after Gui closed mid-reply offers Resume, which follows up
   ])
   expect(result.stdout).toContain('Resume passed.')
   expect(result.stdout).toContain('Resume while the agent needs setting up passed.')
+  expect(result.stdout).toContain('Saving a streaming reply passed.')
   expect(result.stderr).toBe('')
 }, 10_000)
 

@@ -25,6 +25,7 @@ import {
   sameHistoryStamp,
   summarizeHistory,
   summaryFile,
+  tailFile,
 } from './history-summary'
 import { writeHistorySnapshot } from './history-writer'
 import type { PromptViewport } from './prompt'
@@ -170,6 +171,8 @@ async function setAside(file: string, error: unknown, source?: HistoryStamp) {
   if (!moved) return false
   console.error(`[gui] unreadable chat history, moved to ${aside}`, error)
   await rm(summaryFile(file), { force: true }).catch(() => undefined)
+  // What it had of a reply under way may still be recovered with it.
+  await replaceFile(tailFile(file), tailFile(aside)).catch(() => undefined)
   return true
 }
 
@@ -407,6 +410,7 @@ async function archiveFile(root: string, file: string) {
   }
   await rm(file, { force: true })
   await rm(summaryFile(file), { force: true })
+  await rm(tailFile(file), { force: true })
 }
 
 /** Numbered chat files no tab holds, left by a quit before their tab could archive them. */

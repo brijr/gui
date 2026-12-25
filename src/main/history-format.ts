@@ -1,5 +1,5 @@
 import { MAX_HISTORY_VERSIONS } from '../shared/bounded'
-import type { FileChange, Version } from '../shared/types'
+import type { FileChange, Turn, Version } from '../shared/types'
 import type { SavedChat } from './history'
 import type { LastMessage } from './history-summary'
 
@@ -13,13 +13,16 @@ function withoutQuery(url: string) {
   }
 }
 
-export function serializeHistory(chat: SavedChat) {
-  // Before/after images and transient stop flags are for the live session only; history stays small.
-  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
+/** Before/after images and transient stop flags are for the live session only; history stays small. */
+function savedTurn({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }: Turn): Turn {
+  return {
     ...turn,
     context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
-  }))
-  return JSON.stringify({ ...chat, turns })
+  }
+}
+
+export function serializeHistory(chat: SavedChat) {
+  return JSON.stringify({ ...chat, turns: chat.turns.map(savedTurn) })
 }
 
 /** Copy mutable containers without copying immutable (potentially very large) strings. */
@@ -40,11 +43,37 @@ export function snapshotHistory(chat: SavedChat): SavedChat {
     for (const [key, item] of Object.entries(value)) result[key] = copy(item)
     return result
   }
-  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
-    ...turn,
-    context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
-  }))
-  return copy({ ...chat, turns }) as SavedChat
+  return copy({ ...chat, turns: chat.turns.map(savedTurn) }) as SavedChat
+}
+
+/** Whether two values save the same. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) => Object.hasOwn(b, key) && same(a[key as keyof typeof a], b[key as keyof typeof b]),
+    )
+  )
+}
+
+/**
+ * The turn under way, if its items are all that differs between `chat` and `base`, an earlier
+ * snapshot of it. Found by comparing the two, so no caller has to say what it changed.
+ */
+export function streamingTurn(chat: SavedChat, base: SavedChat): Turn | null {
+  const running = chat.turns.find((turn) => turn.status === 'running')
+  if (!running) return null
+  const others = (turns: Turn[]) =>
+    turns.map((turn) => (turn.id === running.id ? { ...turn, items: null } : turn))
+  // The turns last: they're most of the work.
+  return same({ ...chat, turns: null }, { ...base, turns: null }) &&
+    same(others(chat.turns.map(savedTurn)), others(base.turns))
+    ? running
+    : null
 }
 
 /** Bound string escaping and IPC payloads; yield between chunks so input remains responsive. */
@@ -161,4 +190,5 @@ export type HistoryWriteRequest =
   | { action: 'finish'; id: string; recent?: LastMessage | null }
   | { action: 'abort'; id: string }
 
-export type HistoryWriteResult = { file: string; summary?: string } | null
+/** `hash`: of the finished file's text */
+export type HistoryWriteResult = { file: string; summary?: string; hash?: string } | null
