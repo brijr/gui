@@ -46,7 +46,7 @@ On the start screen, Gui shows your current agent and its next step:
 | Codex | Bundled adapter. Uses your `codex` (0.164.0+), or installs the version it needs | From Gui |
 | Grok Build | `grok agent stdio` | `grok login` |
 | Kiro | `kiro-cli acp` | `kiro-cli login` |
-| OpenCode | `opencode acp` (OpenCode 2.2.6+; to update, `opencode upgrade --major` from 1.19 up to 2.0, `opencode upgrade` for any other version) | `opencode auth login` |
+| OpenCode | `opencode acp` (OpenCode 1.0.0+) | `opencode auth login` |
 | Pi | Your `pi` 0.81+, through the bundled [`pi-acp`](https://github.com/svkozak/pi-acp) adapter | `pi`, then `/login` |
 | Muse Code | `muse acp --trust-workspace` (Muse 1.4.23+) | `muse login` |
 | Amp | Your `amp`, through the bundled [`amp-acp`](https://github.com/tao12345666333/amp-acp) adapter | `amp login` |

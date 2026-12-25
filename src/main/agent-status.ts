@@ -411,7 +411,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   /**
    * Agents shown as too old that the user has since updated, with Gui's button or on their own.
    * Reads each one's version without a visible "Checking", and checks it once that changed: it's
-   * ready, or still too old and its card names the new version and what updates it from there.
+   * ready, or still too old and its card names the new version.
    */
   private async checkUpdated() {
     await Promise.all(

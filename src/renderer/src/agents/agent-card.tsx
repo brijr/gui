@@ -222,7 +222,7 @@ export function UpdateButton({
 }) {
   const [copied, setCopied] = useCopied()
   const copies = health.update?.inTerminal === false
-  // A failure may name the command for the version it was: gone with the button, as it's checked.
+  // A terminal that didn't open is the button's failure: gone with it, as the agent is checked.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only as the button goes.
   useEffect(() => action.clear, [])
   const update = async () => {

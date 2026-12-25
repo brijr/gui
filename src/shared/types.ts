@@ -88,8 +88,8 @@ export interface AgentHealth {
   /** Download progress while installing: bytes so far and total (null when unknown) */
   progress: { received: number; total: number | null } | null
   /**
-   * The user's own CLI is older than Gui runs: its version, the command that updates it from
-   * there, and whether Gui can run that in the user's terminal (on Windows its button copies it)
+   * The user's own CLI is older than Gui runs: its version, the command that updates it, and
+   * whether Gui can run that in the user's terminal (on Windows its button copies it)
    */
   update: { version: string; command: string; inTerminal: boolean } | null
   /** The CLI Gui runs for this agent, once found */

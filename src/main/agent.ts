@@ -34,7 +34,6 @@ import {
 } from './agent-protocol'
 import {
   type AgentDefinition,
-  type AgentLaunch,
   type PermissionControls,
   type PermissionPolicy,
   resolveAgent,
@@ -105,8 +104,6 @@ async function requireExecutable(
   return path
 }
 
-type MinVersion = NonNullable<Extract<AgentLaunch, { kind: 'command' }>['minVersion']>
-
 /**
  * Refuses a CLI older than `minVersion` before it's started: an older one may not have the
  * command Gui runs, and take its arguments as something else (an older `muse` reads `acp` as a
@@ -116,7 +113,7 @@ type MinVersion = NonNullable<Extract<AgentLaunch, { kind: 'command' }>['minVers
 export async function requireVersion(
   agent: Pick<AgentDefinition, 'name'>,
   path: string,
-  minVersion: MinVersion,
+  minVersion: { version: string; update: string },
   env: NodeJS.ProcessEnv,
 ) {
   const read = await readCliVersion(path, env)
@@ -130,7 +127,7 @@ export async function requireVersion(
   throw new AgentTooOldError(
     `Gui needs ${agent.name} ${minVersion.version} or newer. You have ${read.version}.`,
     read.version,
-    minVersion.update(read.version),
+    minVersion.update,
   )
 }
 

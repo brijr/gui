@@ -62,7 +62,8 @@ interface ChatStore {
   /**
    * Someone can see this page, as main says (`onChatSeen`): false while its tab is in the
    * background, the chat is hidden, or its window is minimized or hidden. Everything is still
-   * taken in then; only what's there to be looked at stops (spinners, the Working count).
+   * taken in then, streamed text once a second (`receiveTurnUpdate`); only what's there to be
+   * looked at stops (spinners, the Working count).
    */
   seen: boolean
 }
@@ -152,6 +153,8 @@ let loaded = false
  */
 function setSeen(seen: boolean) {
   if (seen === useChat.getState().seen) return
+  // Back in sight, the first frame drawn has everything.
+  flushUnseen()
   document.documentElement.toggleAttribute('data-unseen', !seen)
   useChat.setState({ seen })
 }
@@ -904,6 +907,8 @@ function applyTurn(turn: Turn) {
 }
 
 function onReset(snapshot: ChatSnapshot) {
+  // The snapshot has them, or they're another chat's.
+  dropUnseen()
   cancelRecoveryRetry()
   recoveryRequired = false
   const generation = ++recoveryGeneration
@@ -944,6 +949,59 @@ function cancelRecoveryRetry() {
 }
 let recoveryMeta: ChatMeta | null = null
 let recoveryUpdates: ChatTurnUpdate[] = []
+
+/** How often the text streamed into a chat nobody can see is drawn. */
+const UNSEEN_DRAW_MS = 1000
+/** As many updates as wait for that: a hidden page's timers may run only once a minute. */
+const MAX_UNSEEN_UPDATES = 60
+/** Streamed text nobody can see yet, in the order it came. */
+let unseenUpdates: ChatTurnUpdate[] = []
+let unseenTimer: ReturnType<typeof setTimeout> | null = null
+
+function dropUnseen() {
+  if (unseenTimer) clearTimeout(unseenTimer)
+  unseenTimer = null
+  const updates = unseenUpdates
+  unseenUpdates = []
+  return updates
+}
+
+/** Applies what waits, in order; one that fails doesn't take the rest with it. */
+function flushUnseen() {
+  for (const update of dropUnseen()) {
+    try {
+      onTurnUpdate(update)
+    } catch (error) {
+      reportError(error)
+    }
+  }
+}
+
+/** Only text added to the end of what's there: nothing but the transcript reads it. */
+function onlyText(update: ChatTurnUpdate) {
+  return (
+    update.kind === 'patch' &&
+    !update.order &&
+    Object.keys(update.fields).length === 0 &&
+    update.items.every((item) => item.kind === 'append')
+  )
+}
+
+/**
+ * Each update as it comes, except text streaming into a chat nobody can see: parsing and
+ * drawing that 30 times a second is work for nothing, so it waits to be drawn together. Anything
+ * else (a step, a permission card, the reply's end) goes in at once, after the text before it.
+ */
+function receiveTurnUpdate(update: ChatTurnUpdate) {
+  if (useChat.getState().seen || recovering || recoveryRequired || !onlyText(update)) {
+    flushUnseen()
+    onTurnUpdate(update)
+    return
+  }
+  unseenUpdates.push(update)
+  if (unseenUpdates.length >= MAX_UNSEEN_UPDATES) flushUnseen()
+  else unseenTimer ??= setTimeout(flushUnseen, UNSEEN_DRAW_MS)
+}
 
 function onTurnUpdate(update: ChatTurnUpdate) {
   if (recovering) {
@@ -1021,10 +1079,11 @@ export function connectChat() {
   loaded = false
   const offs = [
     gui.onChatMeta((meta) => {
+      flushUnseen()
       if (recovering || recoveryRequired) recoveryMeta = meta
       else onMeta(meta)
     }),
-    gui.onChatTurn(onTurnUpdate),
+    gui.onChatTurn(receiveTurnUpdate),
     gui.onChatReset(onReset),
     // Here rather than in the composer, which isn't mounted while the panel is a bubble.
     gui.onChatAttach(attachFromMain),
@@ -1071,6 +1130,7 @@ export function connectChat() {
       window.removeEventListener('pagehide', flushUnsent)
       window.removeEventListener('beforeunload', flushUnsent)
     }
+    dropUnseen()
     recoveryGeneration++
     cancelRecoveryRetry()
     recovering = false

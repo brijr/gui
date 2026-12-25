@@ -42,7 +42,7 @@ Read [Using Gui](docs/using-gui.md) for the full user guide, agent setup, and ke
 
 Gui talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) and reuses your existing login.
 
-Claude Code and Codex use bundled adapters and can be installed and signed in directly from Gui. Gui also works out of the box with Cursor, OpenCode (v2.2.6+), Amp, Pi, Devin, Grok Build, Kiro, Muse Code, Antigravity CLI, fx, and jcode. You can add any other custom agent that speaks the Agent Client Protocol in **Settings → Agents**.
+Claude Code and Codex use bundled adapters and can be installed and signed in directly from Gui. Gui also works out of the box with Cursor, OpenCode (1.0.0+), Amp, Pi, Devin, Grok Build, Kiro, Muse Code, Antigravity CLI, fx, and jcode. You can add any other custom agent that speaks the Agent Client Protocol in **Settings → Agents**.
 
 See [Agents in Using Gui](docs/using-gui.md#agents) for exact CLI versions, commands, and sign-in steps.
 

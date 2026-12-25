@@ -125,6 +125,12 @@ export function probePage(url: string, host: string): Promise<PageKind> {
   })
 }
 
+/** What `probePage` sends, and where: only an equal key makes one answer good for both. */
+export function probeKey(url: string, host: string) {
+  const parsed = new URL(url)
+  return `${parsed.protocol}//${parsed.host} ${host}`
+}
+
 /** The explicit port, or the protocol's default. */
 export function portOf(url: string) {
   const parsed = new URL(url)
