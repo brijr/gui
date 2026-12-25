@@ -39,7 +39,8 @@ export function setAutoApprove(root: string, on: boolean) {
 export function isAutoApprove(root: string) {
   const { askRoots, autoRoots } = getPrefs()
   if (askRoots.includes(root)) return false
-  if (autoRoots.includes(root)) return true
+  // Every chat update asks this, and looking up the main checkout reads the disk.
+  if (askRoots.length === 0 || autoRoots.includes(root)) return true
   const main = mainWorktreeRoot(root)
   return !main || !askRoots.includes(main)
 }

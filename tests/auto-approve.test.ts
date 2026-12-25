@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -32,6 +32,7 @@ const {
   setAutoApprove,
 } = await import('../src/main/auto-approve')
 const { flushPrefsSync } = await import('../src/main/prefs')
+const worktree = await import('../src/main/worktree')
 
 let base = ''
 let scope: EditScope
@@ -528,5 +529,22 @@ describe('Auto is on for a project unless the user switched it off there', () =>
     expect(isAutoApprove(other)).toBe(false)
     setAutoApprove(other, true)
     expect(isAutoApprove(other)).toBe(true)
+  })
+
+  test('the main checkout is looked up only while some project asks', () => {
+    const one = join(base, 'proj')
+    const other = join(base, 'proj-other')
+    const lookup = spyOn(worktree, 'mainWorktreeRoot')
+    try {
+      expect(isAutoApprove(one)).toBe(true)
+      expect(lookup).not.toHaveBeenCalled()
+
+      setAutoApprove(other, false)
+      expect(isAutoApprove(one)).toBe(true)
+      expect(lookup).toHaveBeenCalledTimes(1)
+      setAutoApprove(other, true)
+    } finally {
+      lookup.mockRestore()
+    }
   })
 })
