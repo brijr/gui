@@ -272,6 +272,16 @@ test('a server that goes silent partway is asked for the rest', async () => {
   expect(asked.length).toBe(3)
 })
 
+test('a server error while asking for the rest is asked again', async () => {
+  const { error, installed, asked } = await update((nth, req, res) => {
+    if (nth === 2) res.writeHead(503).end()
+    else send(req, res, nth === 1 ? { limit: 2 * MB } : {})
+  })
+  expect(error).toBeNull()
+  expect(installed).toBe(true)
+  expect(asked.length).toBe(3)
+})
+
 test('a server that never answers fails the update', async () => {
   const { error, asked, kept } = await update(() => undefined, { silence: 100 })
   expect(error?.message).toBe('Request timed out')
@@ -324,6 +334,7 @@ const surprises: [string, number, Answer][] = [
   ],
   ['416', 2, (_nth, _req, res) => void res.writeHead(416).end()],
   ['403', 2, (_nth, _req, res) => void res.writeHead(403).end()],
+  ['503, each time', 4, (_nth, _req, res) => void res.writeHead(503).end()],
   ['silence', 4, () => undefined],
   ['a few bytes and a break, each time', 4, (_nth, req, res) => send(req, res, { limit: 1000 })],
 ]

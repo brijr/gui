@@ -14,6 +14,7 @@ import { idleInstall, keepsAwakeAlways, stillTried } from './idle-install'
 import { keepAwake } from './keep-awake'
 import { moveToApplications } from './move-to-applications'
 import { officialBuild } from './official-build'
+import { retryUpdateParts } from './partial-update'
 import { getPrefs, setPrefs } from './prefs'
 import { runningChildren, stoppingAgents } from './process'
 import { endingProcesses } from './process-groups'
@@ -249,7 +250,9 @@ function loadUpdater() {
   updater ??= import('electron-updater').then((module) => {
     // CommonJS: its named exports are on the default export.
     const { autoUpdater } = module.default
-    resumeUpdates((autoUpdater as unknown as { httpExecutor?: UpdateExecutor }).httpExecutor)
+    const { httpExecutor } = autoUpdater as unknown as { httpExecutor?: UpdateExecutor }
+    resumeUpdates(httpExecutor)
+    retryUpdateParts(httpExecutor)
     // Squirrel.Mac would refuse it: a check only says a version exists (`move.updateFound`).
     autoUpdater.autoDownload = inApplications()
     autoUpdater.autoInstallOnAppQuit = true
