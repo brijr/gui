@@ -174,7 +174,7 @@ import {
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { isInside } from './project-canvases'
-import { loadRecent } from './recent'
+import { loadRecent, onRecentMoved, withChats } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
@@ -2815,6 +2815,10 @@ if (!app.requestSingleInstanceLock()) {
       void developerTools.recheck()
       for (const tab of allTabs()) tab.shellEnvArrived()
       devicesFound()
+    })
+    onRecentMoved(async () => {
+      const recent = await withChats(await loadRecent())
+      for (const tab of allTabs()) tab.setRecent(recent)
     })
     // The phones there are to preview on: Android's tools may be on the login shell's PATH only.
     void lookForDevices().then(devicesFound)
