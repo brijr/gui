@@ -151,7 +151,11 @@ function page(options: {
     isLoading: () => loading,
   })
   const inspector = {
-    arrival: new PageArrival(events as never, async () => true),
+    arrival: new PageArrival(
+      events as never,
+      async () => true,
+      async () => true,
+    ),
     whileDrawing: async <T>(_unseen: boolean, act: () => Promise<T>) => {
       drawing = true
       drawings++

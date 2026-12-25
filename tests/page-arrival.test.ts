@@ -35,13 +35,20 @@ async function pass(ms: number) {
   }
 }
 
-function setUp({ draws = true }: { draws?: boolean } = {}) {
+function setUp({ draws = true, scripts = true }: { draws?: boolean; scripts?: boolean } = {}) {
   const view = new View()
-  const page = { draws, asked: 0 }
-  const arrival = new PageArrival(view as never, async () => {
-    page.asked++
-    return page.draws
-  })
+  const page = { draws, scripts, asked: 0, askedScripts: 0 }
+  const arrival = new PageArrival(
+    view as never,
+    async () => {
+      page.askedScripts++
+      return page.scripts
+    },
+    async () => {
+      page.asked++
+      return page.draws
+    },
+  )
   /** Waits as the tools do: until the page stops loading, for 30 s */
   const wait = (next?: () => void) => {
     const state = { over: false }
@@ -172,6 +179,7 @@ describe('the page before is never taken for the next one', () => {
     let answer = (_draws: boolean) => {}
     const arrival = new PageArrival(
       view as never,
+      async () => true,
       () =>
         new Promise((resolve) => {
           answer = resolve
@@ -222,6 +230,47 @@ test('a page held blank by a stylesheet goes on being waited for until it draws'
   page.draws = true
   await pass(300)
   expect(waiting.over).toBe(true)
+})
+
+// Next.js sends its scripts `async`: the HTML is all in, and what they build isn't there yet.
+test('a page whose own script is still to come is waited for, blank or a spinner as it is', async () => {
+  const { view, page, arrival, wait } = setUp({ scripts: false })
+  const waiting = wait(() => view.start())
+  view.commit()
+  view.parsed()
+  await pass(LATE_PARTS_MS * 2 + 500)
+  expect(waiting.over).toBe(false)
+  expect(arrival.unfinished).toBe(false)
+  expect(page.asked).toBe(0)
+  // Asked again only as its time is up again, not at each look.
+  expect(page.askedScripts).toBe(2)
+  // It came, and then an image that never answers: that has as long again, and no longer.
+  page.scripts = true
+  await pass(LATE_PARTS_MS - 1000)
+  expect(waiting.over).toBe(false)
+  await pass(1000)
+  expect(waiting.over).toBe(true)
+  expect(arrival.unfinished).toBe(true)
+})
+
+test('asking for its scripts never counts for the page after, asked for meanwhile', async () => {
+  const view = new View()
+  let answer: ((came: boolean) => void) | null = null
+  const arrival = new PageArrival(
+    view as never,
+    async () => answer !== null || new Promise<boolean>((resolve) => (answer = resolve)),
+    async () => true,
+  )
+  view.start()
+  view.commit()
+  view.parsed()
+  void arrival.orLate(new Promise(() => {}), 60_000)
+  await pass(LATE_PARTS_MS + 200)
+  // The next page is asked for, and Chromium hasn't said it started: the old one is over.
+  void arrival.next(() => new Promise(() => {}), 60_000)
+  ;(answer as unknown as (came: boolean) => void)(false)
+  await pass(LATE_PARTS_MS * 2)
+  expect(arrival.late).toBe(false)
 })
 
 test('what a page starts to load later gets as long again: an embed, or a router’s next page', async () => {

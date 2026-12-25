@@ -25,7 +25,7 @@ import {
   type PlatformFontUsage,
 } from './inspect-details'
 import { PageArrival } from './page-arrival'
-import { awaitCapture, drawnAgain, onScreen, whileDrawing } from './page-capture'
+import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
 import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
@@ -668,8 +668,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.dbg.on('detach', () => this.emit('detach'))
     wc.on('did-navigate', this.onNavigated)
     wc.on('did-start-navigation', this.onLeaving)
-    this.arrival = new PageArrival(wc, () =>
-      this.whileDrawing(!onScreen(wc), () => drawnAgain(this)),
+    this.arrival = new PageArrival(
+      wc,
+      () => ownScriptsCame(this),
+      () => this.whileDrawing(!onScreen(wc), () => drawnAgain(this)),
     )
   }
 

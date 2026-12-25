@@ -16,9 +16,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /**
  * How far the page in a view has come. Chromium calls a page loading until its last part is in,
  * so one image that never answers keeps it loading for good. Here a page that's all there but for
- * such parts counts as arrived (`late`): its own HTML came to its end, LATE_PARTS_MS went by, and
- * it draws. One still on its way (asked for, redirected, streaming its HTML, held blank by a
- * stylesheet, failed or crashed) never does, so whoever waits goes on waiting as Chromium says.
+ * such parts counts as arrived (`late`): its own HTML came to its end, LATE_PARTS_MS went by, its
+ * own scripts came, and it draws. One still on its way (asked for, redirected, streaming its HTML, held blank by a
+ * stylesheet, not built yet by its own scripts, failed or crashed) never does, so whoever waits goes on waiting as Chromium says.
  */
 export class PageArrival {
   /** The page in the view; null while another is on its way, whatever still shows meanwhile */
@@ -26,9 +26,13 @@ export class PageArrival {
   /** When its late parts began to count: what it starts to load after gets as long again */
   private since = Number.POSITIVE_INFINITY
 
-  /** `drawn`: whether the page draws now, asked once its HTML is in */
+  /**
+   * Both asked once its HTML is in. `scripts`: whether the page's own scripts have all come: an
+   * app may be blank, or a spinner, until they do. `drawn`: whether the page draws now.
+   */
   constructor(
     private readonly wc: PageEvents,
+    private readonly scripts: () => Promise<boolean>,
     private readonly drawn: () => Promise<boolean>,
   ) {
     wc.on('did-start-navigation', this.onStart)
@@ -79,9 +83,15 @@ export class PageArrival {
 
   /** Asks a page whose late parts had their time whether it draws, until it does once. */
   private async look() {
-    const { page } = this
-    // Once is enough: a stylesheet can hold back only a page's first drawing.
-    if (page && !page.drawn && this.waited) page.drawn = await this.drawn().catch(() => false)
+    const { page, since } = this
+    if (!page || page.drawn || !this.waited) return this.late
+    if (await this.scripts().catch(() => false)) {
+      // Once is enough: a stylesheet can hold back only a page's first drawing.
+      page.drawn = await this.drawn().catch(() => false)
+    } else if (this.since === since) {
+      // Once they come they have a page to build, so its late parts get their time again.
+      this.since = Date.now()
+    }
     return this.late
   }
 

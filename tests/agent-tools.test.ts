@@ -593,7 +593,13 @@ describe('loopback origin equivalence', () => {
     })
     const tools = new PreviewTools({
       wc,
-      inspector: { arrival: new PageArrival(wc as never, async () => true) } as never,
+      inspector: {
+        arrival: new PageArrival(
+          wc as never,
+          async () => true,
+          async () => true,
+        ),
+      } as never,
       live: () => true,
       origins: () => ['http://127.0.0.1:4006'],
       loopbackAliases: () => options.attached ?? false,
