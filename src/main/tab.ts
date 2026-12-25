@@ -5174,8 +5174,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.clearGuideEnd()
     // The app's overlay is laid over the visible preview, which a zoomed-in view pans under;
     // a website's lies over its whole view, at fit.
-    const offset = picker === this.picker ? this.previewOffset() : { x: 0, y: 0 }
-    return picker.guide(this.placement, node, caption, offset)
+    if (picker !== this.picker) return picker.guide(this.websitePlacement().bounds, node, caption)
+    return picker.guide(this.placement, node, caption, this.previewOffset())
   }
 
   /** The user can see `picker`'s page (the app's, or a website's) and isn't picking there. */
@@ -7139,9 +7139,7 @@ export class ProjectTab implements ChatPanelOwner {
     const website = this.website
     const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
-      // The rulers measure the app's page only (guides.ts): over a website none are drawn, so
-      // it takes the whole canvas, with no room kept for them.
-      const fit = placePreview(viewport, this.host.canvas, null)
+      const fit = this.websitePlacement()
       website.view.setBounds(fit.bounds)
       website.view.setVisible(websiteShown)
       website.emulation.set(fit.emulation)
@@ -7181,9 +7179,11 @@ export class ProjectTab implements ChatPanelOwner {
         : null,
     )
     // Mid-morph the chrome draws the device frame where the view is; this one shows once it rests.
+    // It goes around the page in sight: a website's once that has painted, or else the app's.
+    const framed = website?.painted ? this.websitePlacement() : { ...placed, area }
     const nextFrame =
       frame && !this.showsPhone
-        ? this.frameChrome(viewport, bounds, scale, area, placed.zoomed)
+        ? this.frameChrome(viewport, framed.bounds, framed.scale, framed.area, framed.zoomed)
         : null
     if (
       fromCamera &&
@@ -7563,6 +7563,16 @@ export class ProjectTab implements ChatPanelOwner {
       width: Math.max(0, canvas.width - RULER_SIZE),
       height: Math.max(0, canvas.height - RULER_SIZE),
     }
+  }
+
+  /**
+   * Where a website over the app's page goes, and its device frame and overlay with it: at fit
+   * in the whole canvas. The rulers measure the app's page only (guides.ts), so none are drawn
+   * over a website and no room is kept for them.
+   */
+  private websitePlacement() {
+    const area = this.host.canvas
+    return { ...placePreview(this.state.preview.viewport, area, null), area }
   }
 
   /** The rulers are on, and this is a project's preview (a canvas has none). */

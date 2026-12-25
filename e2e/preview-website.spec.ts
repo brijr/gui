@@ -833,3 +833,68 @@ test('a website has no rulers: it keeps the whole canvas, and they come back wit
   await expect(toggle).toHaveAttribute('aria-pressed', 'true')
   await expect(toggle).not.toHaveAttribute('aria-disabled')
 })
+
+test('with the rulers on, a website’s device frame and the agent’s overlay lie where it does', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch)
+  const siteBounds = () =>
+    session.app.evaluate(({ BrowserWindow, WebContentsView }, host) => {
+      for (const win of BrowserWindow.getAllWindows())
+        for (const view of win.contentView.children)
+          if (view instanceof WebContentsView && view.webContents.getURL().includes(host))
+            return view.getVisible() ? view.getBounds() : null
+      return null
+    }, HOST)
+  /** The page inside the device frame as the chrome draws it, whose edge is 1px around it. */
+  const framed = async () => {
+    const box = await session.chrome.locator('[data-device-frame]').boundingBox()
+    return box && { x: box.x + 1, y: box.y + 1, width: box.width - 2, height: box.height - 2 }
+  }
+  const rulers = async (on: boolean) => {
+    if ((await session.state()).preview.rulers !== on)
+      await session.chrome.evaluate(() => window.gui.toggleRulers())
+    await waitFor(async () => (await session.state()).preview.rulers === on, `rulers ${on}`)
+  }
+  const show = async (viewport: 'desktop' | 'laptop' | 'tablet' | 'mobile') => {
+    await session.chrome.evaluate((id) => window.gui.setViewport(id), viewport)
+    await waitFor(
+      async () => (await session.state()).preview.viewport === viewport,
+      `the ${viewport} size`,
+    )
+  }
+
+  // The app's own frame, beside the rulers.
+  await rulers(true)
+  await show('mobile')
+  await expect(session.chrome.locator('[data-ruler]')).toHaveCount(2)
+  await expect.poll(framed).not.toBeNull()
+  const app = await framed()
+
+  // While the agent uses the website, its overlay covers all of it, so no click gets by.
+  const [opened] = await ask(
+    session,
+    [{ name: 'preview_open_website', args: { url: site.url } }, { wait: 6000 }],
+    async () => {
+      const held = await waitFor(() => heldWebsite(session), 'the website held')
+      expect(held.overlay.bounds).toEqual(held.site.bounds)
+    },
+  )
+  expect(opened.isError, text(opened)).not.toBe(true)
+
+  for (const viewport of ['mobile', 'tablet', 'laptop'] as const) {
+    await show(viewport)
+    for (const on of [false, true]) {
+      await rulers(on)
+      const site = await waitFor(siteBounds, 'the website on screen')
+      await expect.poll(framed, `${viewport}, rulers ${on ? 'on' : 'off'}`).toEqual(site)
+    }
+  }
+
+  // Back on the app, the frame is around its page again, beside the rulers.
+  await show('mobile')
+  await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
+  await waitFor(() => !websiteOpen(session), 'the website to close')
+  await expect(session.chrome.locator('[data-ruler]')).toHaveCount(2)
+  await expect.poll(framed).toEqual(app)
+})
