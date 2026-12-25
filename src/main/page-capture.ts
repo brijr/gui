@@ -208,12 +208,12 @@ export async function copyShown(
   const bottom = Math.min(Math.floor(shown.height), Math.round(want.y + want.height))
   if (right - left < 1 || bottom - top < 1) return null
   try {
-    const image = await wc.capturePage({
-      x: left,
-      y: top,
-      width: right - left,
-      height: bottom - top,
-    })
+    // `onScreen` can say yes for a page out of sight that is being made to draw (whileDrawing):
+    // without `stayHidden` it would hear that it's seen, and then that it isn't.
+    const image = await wc.capturePage(
+      { x: left, y: top, width: right - left, height: bottom - top },
+      { stayHidden: true },
+    )
     return image.isEmpty() ? null : image
   } catch {
     return null

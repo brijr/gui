@@ -367,6 +367,55 @@ async function main() {
     },
   )
 
+  await check('an install that worked is over at once, with all it printed', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    writeFileSync(
+      join(data, 'print.cjs'),
+      `for (let i = 0; i < 2000; i++) console.log('line ' + i); console.log('the end ' + Date.now()); process.exit(+process.argv[2])`,
+    )
+    const print = (code: number) => `node print.cjs ${code}`
+    const server = new DevServer(data)
+    try {
+      const worked = await server.runTask(print(0), data)
+      const ms = Date.now() - Number(/the end (\d+)/.exec(server.logs())?.[1])
+      assert(worked === 0, `ended with ${worked}`)
+      // node-pty tells it a second later; not a number means the last line is missing.
+      assert(ms < 900, `over ${ms} ms after its last line`)
+      const failed = await server.runTask(print(3), data)
+      assert(failed === 3, `a failed one ended with ${failed}`)
+      return `over after ${ms} ms`
+    } finally {
+      await server.dispose()
+    }
+  })
+
+  await check('an install that failed is never taken for one that worked', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    // How launchers end: npm 6's and corepack's, and two that need `call` to tell a failure.
+    const launchers: Record<string, (code: number) => string> = {
+      'exit-b': (code) => `@exit /b ${code}\n`,
+      errorlevel: (code) =>
+        `@echo off\nsetlocal\ncmd /d /c exit ${code}\nendlocal\nexit /b %errorlevel%\n`,
+      branch: (code) =>
+        `@if exist nothing (\n  echo no\n) else (\n  @setlocal\n  cmd /d /c exit ${code}\n)\n`,
+      endlocal: (code) => `@setlocal\n@cmd /d /c exit ${code}\n@endlocal\n`,
+      eof: (code) => `@echo off\ncmd /d /c exit ${code}\ngoto :eof\n`,
+    }
+    const server = new DevServer(data)
+    try {
+      for (const [name, text] of Object.entries(launchers)) {
+        for (const code of [0, 1]) {
+          writeFileSync(join(data, `${name}-${code}.cmd`), text(code).replaceAll('\n', '\r\n'))
+          const result = await server.runTask(`.\\${name}-${code} install`, data)
+          assert(result === code, `${name} with ${code} ended with ${result}`)
+        }
+      }
+      return Object.keys(launchers).join(', ')
+    } finally {
+      await server.dispose()
+    }
+  })
+
   await check('port lookups are quick', async () => {
     const ports = await import('../src/main/ports')
     const times: number[] = []

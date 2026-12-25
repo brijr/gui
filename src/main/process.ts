@@ -378,17 +378,28 @@ const taskkill = () => `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\ta
 
 /**
  * Windows: ends `pid` and every process descended from it (`taskkill /T /F`, which finds
- * them by parent pid). Resolves once taskkill is done; false when `pid` wasn't running.
+ * them by parent pid). Resolves once taskkill is done, with the processes it ended; null when
+ * `pid` wasn't running, or one of them couldn't be ended.
  */
-export function killProcessTree(pid: number): Promise<boolean> {
+export function killProcessTree(pid: number): Promise<number[] | null> {
   return new Promise((resolve) => {
     nodeExecFile(
       taskkill(),
       ['/PID', String(pid), '/T', '/F'],
       { windowsHide: true, timeout: 10_000 },
-      (error) => resolve(!error),
+      (error, stdout) => resolve(error ? null : endedPids(stdout)),
     )
   })
+}
+
+/**
+ * The pids taskkill names: in every language, each process it ended is a line with that
+ * process's pid and its parent's. Gui is the parent of the first.
+ */
+export function endedPids(stdout: string, self = process.pid): number[] {
+  const pids = new Set((stdout.match(/\d+/g) ?? []).map(Number))
+  pids.delete(self)
+  return [...pids]
 }
 
 /** `killProcessTree`, blocking: for quitting, when nothing runs after. */

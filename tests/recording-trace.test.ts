@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { createContext, runInContext } from 'node:vm'
+import { type Context, createContext, runInContext } from 'node:vm'
 import type { WebContents } from 'electron'
 import { RecordingTrace } from '../src/main/recording-trace'
 
@@ -31,8 +31,16 @@ const PAGE = `
   globalThis.CSS = { escape: String }
   globalThis.scrollY = 0
   globalThis.window = globalThis
-  globalThis.addEventListener = () => {}
-  globalThis.requestAnimationFrame = () => {}
+  globalThis.listeners = []
+  globalThis.addEventListener = (type, run, options) => {
+    listeners.push({ type, run })
+    options.signal?.addEventListener('abort', () => { listeners = listeners.filter((one) => one.run !== run) })
+  }
+  globalThis.fire = (type, event) => { for (const one of listeners) if (one.type === type) one.run(event) }
+  globalThis.waiting = []
+  globalThis.requestAnimationFrame = (callback) => { waiting.push(callback) }
+  /** Draws a frame; how many callbacks are waiting for the next. */
+  globalThis.frame = () => { for (const callback of waiting.splice(0)) callback(); return waiting.length }
   globalThis.animations = []
   globalThis.document = {
     documentElement: new Element('html'),
@@ -57,10 +65,13 @@ afterEach(() => {
   for (const trace of traces.splice(0)) trace.dispose()
 })
 
-/** What the tracer logs for `code`, and how many looks at elements that took. */
-async function traced(code: string) {
-  const page = createContext({ performance, setTimeout, clearTimeout })
+function openPage() {
+  const page = createContext({ performance, setTimeout, clearTimeout, AbortController })
   runInContext(PAGE, page)
+  return page
+}
+
+async function startTrace(page: Context) {
   const trace = new RecordingTrace({
     isDestroyed: () => false,
     executeJavaScriptInIsolatedWorld: async (_world: number, [source]: { code: string }[]) =>
@@ -68,6 +79,13 @@ async function traced(code: string) {
   } as unknown as WebContents)
   traces.push(trace)
   await trace.ready()
+  return trace
+}
+
+/** What the tracer logs for `code`, and how many looks at elements that took. */
+async function traced(code: string) {
+  const page = openPage()
+  const trace = await startTrace(page)
   const start = performance.timeOrigin + performance.now()
   runInContext(`looks = 0; { ${code} }`, page)
   const looks: number = runInContext('looks', page)
@@ -142,5 +160,37 @@ describe('added and removed elements', () => {
       { kind: 'dom', target: 'ul', added: ['ul > li "Row 0"'], removed: [] },
       { kind: 'dom', target: 'ul', added: [row(2)], removed: [] },
     ])
+  })
+})
+
+describe('once a recording is over', () => {
+  const left = (page: Context) =>
+    runInContext('({ listeners: listeners.length, frames: frame() })', page)
+  const ends: [string, (trace: RecordingTrace) => unknown][] = [
+    ['saved', (trace) => trace.finish(0, 1000)],
+    ['discarded', (trace) => trace.dispose()],
+  ]
+
+  for (const [how, end] of ends)
+    test(`${how}: nothing of it goes on in the page`, async () => {
+      const page = openPage()
+      const trace = await startTrace(page)
+      expect(left(page)).toEqual({ listeners: 6, frames: 1 })
+      await end(trace)
+      expect(left(page)).toEqual({ listeners: 0, frames: 0 })
+    })
+
+  test('the next one on the same page logs as the first did, alone', async () => {
+    const page = openPage()
+    for (let i = 0; i < 3; i++) {
+      const trace = await startTrace(page)
+      expect(left(page)).toEqual({ listeners: 6, frames: 1 })
+      const start = performance.timeOrigin + performance.now()
+      runInContext(`looks = 0; fire('click', { target: document.body })`, page)
+      expect(runInContext('looks', page)).toBe(1)
+      const entries = await trace.finish(start, 60_000)
+      expect(entries).toMatchObject([{ kind: 'input', event: 'click', target: 'body' }])
+    }
+    expect(left(page)).toEqual({ listeners: 0, frames: 0 })
   })
 })

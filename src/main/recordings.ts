@@ -36,6 +36,10 @@ const MAX_BYTES = 128 * 1024 * 1024
 const STOPPED = 'Transcription stopped because the project closed.'
 /** Kept with the clip (and in chat history); the full transcript is in transcript.json. */
 const MAX_NARRATION_TEXT = 4000
+/** What a WebM starts with */
+const WEBM = [0x1a, 0x45, 0xdf, 0xa3]
+/** A clip's header, with room to spare: what `reserveDuration` reads is in its first 100 or so. */
+const HEAD_BYTES = 1024
 /** A clip may run this much past its limit: the recorder stops on a timer. */
 const SLACK_MS = 1000
 const limitMs = (narrated: boolean) =>
@@ -83,7 +87,9 @@ interface Draft {
   video: FileHandle | null
   /** What the recorder has sent, for its size limit */
   videoBytes: number
-  /** Where the next chunk goes in video.webm (the first one grows by its duration) */
+  /** The clip's first bytes, until there are HEAD_BYTES of them; null once they're written */
+  head: Uint8Array | null
+  /** Where the next chunk goes in video.webm (the head grows by its duration) */
   fileBytes: number
   /** Chunks being written, in order; rejects once one fails */
   videoWrites: Promise<void>
@@ -163,6 +169,7 @@ export class Recordings {
       writing: false,
       video: null,
       videoBytes: 0,
+      head: new Uint8Array(),
       fileBytes: 0,
       videoWrites: Promise.resolve(),
       duration: null,
@@ -192,24 +199,40 @@ export class Recordings {
       throw new Error('Invalid recording video.')
     if (draft.videoBytes + chunk.byteLength > MAX_RECORDING_VIDEO_BYTES)
       throw new Error('Recording reached its size limit. Please record a shorter clip.')
-    const first = draft.videoBytes === 0
-    if (first && Buffer.from(chunk.subarray(0, 4)).toString('hex') !== '1a45dfa3')
+    const at = draft.videoBytes
+    if (WEBM.some((byte, index) => index >= at && (chunk[index - at] ?? byte) !== byte))
       throw new Error('Invalid recording video.')
     draft.videoBytes += chunk.byteLength
-    const write = draft.videoWrites.then(async () => {
+    if (draft.head) {
+      // When the first frame takes over a second to encode, the recorder's first piece is a
+      // single byte: the header has to be whole for its duration to be reserved.
+      draft.head = draft.head.length ? Buffer.concat([draft.head, chunk]) : chunk
+      if (draft.head.length >= HEAD_BYTES) this.writeHead(draft)
+    } else this.write(draft, () => chunk)
+    await draft.videoWrites
+    return true
+  }
+
+  /** Writes the clip's first bytes, with room in them for its duration. */
+  private writeHead(draft: Draft) {
+    const { head } = draft
+    if (!head?.length) return
+    draft.head = null
+    this.write(draft, () => {
+      draft.duration = reserveDuration(head)
+      return draft.duration?.bytes ?? head
+    })
+  }
+
+  /** Adds to the end of video.webm, after what's being written now. */
+  private write(draft: Draft, next: () => Uint8Array) {
+    draft.videoWrites = draft.videoWrites.then(async () => {
       const handle = draft.video
       if (!handle || this.draft !== draft) throw new Error('Recording is no longer active.')
-      let bytes = chunk
-      if (first) {
-        draft.duration = reserveDuration(chunk)
-        if (draft.duration) bytes = draft.duration.bytes
-      }
+      const bytes = next()
       await handle.write(bytes, 0, bytes.byteLength, draft.fileBytes)
       draft.fileBytes += bytes.byteLength
     })
-    draft.videoWrites = write
-    await write
-    return true
   }
 
   /**
@@ -271,6 +294,8 @@ export class Recordings {
     )
       throw new Error('No usable recording frames.')
     draft.finishing = true
+    // A very short clip may be all head.
+    this.writeHead(draft)
     await draft.videoWrites
     const handle = draft.video
     if (this.draft !== draft || this.disposed || !handle)
