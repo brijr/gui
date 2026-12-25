@@ -55,6 +55,8 @@ const STOPPED = `\r\n${ESC}[2mStopped${ESC}[0m\r\n`
 /** The log's last line after any other exit (a crash, a task finishing), with its code. */
 const exitedLine = (code: number) => `\r\n${ESC}[2m[process exited with code ${code}]${ESC}[0m\r\n`
 
+type PtyExit = { exitCode: number; signal?: number }
+
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
 let lastLogsId = 0
@@ -106,6 +108,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private staticPending: Promise<void> | null = null
   /** Settles when `proc` has exited and its exit has been handled. */
   private exited: Promise<void> = Promise.resolve()
+  /** What to do when a PTY ends (`onEnd`), until it has. */
+  private readonly endings = new Map<IPty, ((exit: PtyExit) => void)[]>()
   private disposed = false
   /** Settles once a disposed server's processes have exited */
   private ended: Promise<void> | null = null
@@ -256,13 +260,13 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       })
       return
     }
-    if (taken) proc.onExit(() => taken.release())
+    if (taken) this.onEnd(proc, () => taken.release())
     if (expoPort && url) void this.waitForExpo(url, expoPort, run)
     else if (url) {
       this.update({ url })
       void this.waitUntilReachable(url, run)
     } else void this.findApp(run)
-    proc.onExit(({ exitCode: code, signal }) => {
+    this.onEnd(proc, ({ exitCode: code, signal }) => {
       if (run !== this.run) return
       this.proc = null
       // Killed by a signal (a crash, the OOM killer) is a failure too: 128 + the signal, as a
@@ -436,7 +440,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
             void this.stop()
           }, timeoutMs)
     return new Promise((resolve) => {
-      proc.onExit(({ exitCode, signal }) => {
+      this.onEnd(proc, ({ exitCode, signal }) => {
         if (timer) clearTimeout(timer)
         if (run !== this.run) return resolve(null)
         this.proc = null
@@ -524,7 +528,24 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       return Promise.resolve()
     }
     this.stopping = true
-    return endProcessGroups([proc], 'SIGTERM', STOP_GRACE_MS)
+    return endProcessGroups([proc], 'SIGTERM', STOP_GRACE_MS).then((gone) => {
+      // node-pty waits a second for more output first, which a stopped server's log leaves out.
+      if (gone) this.end(proc, { exitCode: 0 })
+    })
+  }
+
+  /** Calls `handler` once when `proc` ends: on its exit, or as soon as `stop` knows it's gone. */
+  private onEnd(proc: IPty, handler: (exit: PtyExit) => void) {
+    const handlers = this.endings.get(proc)
+    if (handlers) return void handlers.push(handler)
+    this.endings.set(proc, [handler])
+    proc.onExit((exit) => this.end(proc, exit))
+  }
+
+  private end(proc: IPty, exit: PtyExit) {
+    const handlers = this.endings.get(proc) ?? []
+    this.endings.delete(proc)
+    for (const handler of handlers) handler(exit)
   }
 
   /** Stops whatever is running and resolves once it and everything it started have exited. */
@@ -640,7 +661,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     })
     this.proc = proc
     // Registered before the caller's exit handler, which has run by the time this settles.
-    this.exited = new Promise((resolve) => proc.onExit(() => resolve()))
+    this.exited = new Promise((resolve) => this.onEnd(proc, () => resolve()))
     proc.onData((chunk) => {
       if (run === this.run) this.onData(chunk)
     })

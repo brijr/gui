@@ -101,20 +101,21 @@ export function endingProcesses() {
  * Ends the PTYs' processes and everything they started, without blocking Gui: reads the
  * process table, sends `signal` to every group, and kills whatever is left after `graceMs`.
  * Resolves once they're all gone. Quitting meanwhile finishes the job (`finishEndingSync`).
+ * True only on Windows, when it's certain they are: node-pty says so there a second later.
  */
 export async function endProcessGroups(
   procs: IPty[],
   signal: NodeJS.Signals,
   graceMs: number,
-): Promise<void> {
-  if (procs.length === 0) return
+): Promise<boolean> {
+  if (procs.length === 0) return false
   const job: Ending = { procs, signal, graceMs, groups: null, deadline: 0 }
   ending.add(job)
   if (IS_WINDOWS) return endWindowsTrees(job)
   try {
     const rows = await readProcessTable()
     // Quitting finished it while `ps` ran.
-    if (!ending.has(job)) return
+    if (!ending.has(job)) return false
     const groups = groupsIn(rows, procs)
     job.groups = groups
     job.deadline = Date.now() + graceMs
@@ -131,6 +132,7 @@ export async function endProcessGroups(
       await sleep(20)
       alive = alive.filter(groupAlive)
     }
+    return false
   } finally {
     ending.delete(job)
   }
@@ -139,16 +141,19 @@ export async function endProcessGroups(
 /**
  * Windows has neither process groups nor signals: each PTY's process and everything
  * descended from it is ended at once (`taskkill /T /F`), whatever `signal` asks for.
- * Resolves once they're gone.
+ * Resolves once they're gone, children too: a server still closing holds its port. False
+ * when taskkill failed or something is still there.
  */
-async function endWindowsTrees(job: Ending): Promise<void> {
+async function endWindowsTrees(job: Ending): Promise<boolean> {
   try {
-    await Promise.all(job.procs.map((proc) => killProcessTree(proc.pid)))
-    let alive = job.procs.map((proc) => proc.pid).filter(processAlive)
+    const ended = await Promise.all(job.procs.map((proc) => killProcessTree(proc.pid)))
+    const pids = [...job.procs.map((proc) => proc.pid), ...ended.flatMap((tree) => tree ?? [])]
+    let alive = pids.filter(processAlive)
     for (let tries = 0; tries < 50 && alive.length > 0; tries++) {
       await sleep(20)
       alive = alive.filter(processAlive)
     }
+    return alive.length === 0 && ended.every((tree) => tree !== null)
   } finally {
     ending.delete(job)
   }
