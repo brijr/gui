@@ -21,6 +21,8 @@ let failLoad = false
 
 class FakeWebContents extends EventEmitter {
   private destroyed = false
+  loading = false
+  isLoading = () => this.loading
   setWindowOpenHandler = () => undefined
   isDestroyed = () => this.destroyed
   getURL = () => 'file:///pick.html'
@@ -69,6 +71,7 @@ class FakeView {
 class FakeWebContentsView {
   webContents = new FakeWebContents()
   bounds: Rect | null = null
+  constructor(readonly options?: { webPreferences?: Record<string, unknown> }) {}
   setBackgroundColor = () => undefined
   setBounds = (rect: Rect) => {
     this.bounds = { ...rect }
@@ -102,7 +105,7 @@ function deferred<T>() {
 
 const pickers: InstanceType<typeof Picker>[] = []
 
-function makePicker(boxImpl?: (node: number) => Promise<Rect | null>) {
+function makePicker(boxImpl?: (node: number) => Promise<Rect | null>, onEarlyEscape?: () => void) {
   const inspector = {
     box: boxImpl ?? (async () => ({ x: 100, y: 120, width: 80, height: 40 })),
     nodeAt: async () => null,
@@ -110,7 +113,7 @@ function makePicker(boxImpl?: (node: number) => Promise<Rect | null>) {
     scroll: async () => ({ x: 0, y: 0 }),
   }
   const preview = { sendInputEvent: () => undefined }
-  const picker = new Picker(preview as never, inspector as never, () => 1)
+  const picker = new Picker(preview as never, inspector as never, () => 1, onEarlyEscape)
   pickers.push(picker)
   return picker
 }
@@ -382,6 +385,52 @@ describe('the overlay is made on first use', () => {
     picker.stop()
     picker.start(FULL_BOUNDS, null)
     expect(loads).toBe(2)
+  })
+
+  test('only picking gives it the keyboard, never its page loading', async () => {
+    const picker = makePicker()
+    const focused = () => ops.filter((op) => op.kind === 'focus').length
+    // The pointer passes Design mode's button, then the agent points at something.
+    picker.load()
+    picker.guide(FULL_BOUNDS, 7, 'Look here')
+    picker.guideCursor({ x: 140, y: 140 })
+    picker.contents?.emit('did-finish-load')
+    await wait(20)
+    expect(focused()).toBe(0)
+    // Electron gives a page that loads the keyboard, unless it's told not to.
+    const [overlay] = (picker.view as unknown as FakeView).children as FakeWebContentsView[]
+    expect(overlay?.options?.webPreferences?.focusOnNavigation).toBe(false)
+
+    picker.start(FULL_BOUNDS, null)
+    expect(focused()).toBe(1)
+  })
+
+  test('Esc ends picking while its page still loads; then the page hears it', () => {
+    let escapes = 0
+    const picker = makePicker(undefined, () => escapes++)
+    const contents = () => picker.contents as unknown as FakeWebContents
+    /** Whether the page gets the key */
+    const press = (key: string, type = 'keyDown') => {
+      let heard = true
+      contents().emit(
+        'before-input-event',
+        { preventDefault: () => (heard = false) },
+        { type, key },
+      )
+      return heard
+    }
+    picker.load()
+    contents().loading = true
+    expect(press('Escape')).toBe(true)
+    picker.start(FULL_BOUNDS, null)
+    expect(press('a')).toBe(true)
+    expect(press('Escape', 'keyUp')).toBe(true)
+    expect(escapes).toBe(0)
+    expect(press('Escape')).toBe(false)
+    expect(escapes).toBe(1)
+    contents().loading = false
+    expect(press('Escape')).toBe(true)
+    expect(escapes).toBe(1)
   })
 
   test('a closed tab loads nothing', () => {

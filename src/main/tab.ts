@@ -1039,7 +1039,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     this.panel = new ChatPanel(this)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
+    this.picker = this.newPicker()
     this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.problems.on('change', (problems) => {
@@ -1175,7 +1175,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.appliedPreviewVisible = null
     this.inspector = new Inspector(this.preview.webContents, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
+    this.picker = this.newPicker()
     this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.bindPreview()
@@ -1311,8 +1311,7 @@ export class ProjectTab implements ChatPanelOwner {
       )
         return
       if (this.state.preview.selecting) {
-        // The comment being said goes first; Esc again ends Design mode, and Voice mode.
-        if (!this.cancelVoice()) void this.setSelecting(false)
+        this.escapePicking()
         return
       }
       if (this.textEdit || this.host.focusMode) return
@@ -1327,6 +1326,20 @@ export class ProjectTab implements ChatPanelOwner {
     }
     wc.on('before-input-event', listener)
     this.chromeKeys = { wc, listener }
+  }
+
+  /** The comment being said goes first; Esc again ends Design mode, and Voice mode. */
+  private escapePicking() {
+    if (!this.cancelVoice()) void this.setSelecting(false)
+  }
+
+  private newPicker() {
+    return new Picker(
+      this.preview.webContents,
+      this.inspector,
+      () => this.emulation.scale,
+      () => this.escapePicking(),
+    )
   }
 
   private stopListeningToChrome() {

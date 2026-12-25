@@ -164,6 +164,8 @@ export class Picker {
     private readonly preview: WebContents,
     private readonly inspector: Inspector,
     private readonly scale: () => number,
+    /** Esc while picking, before the overlay's page is there to hear it */
+    private readonly onEarlyEscape: () => void = () => undefined,
   ) {
     this.view.setVisible(false)
   }
@@ -212,7 +214,15 @@ export class Picker {
 
   private createOverlay() {
     const overlay = new WebContentsView({
-      webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
+      webPreferences: {
+        preload: PRELOAD,
+        sandbox: true,
+        contextIsolation: true,
+        // It may load while someone types elsewhere (an agent's first step, the pointer passing
+        // Design mode's button): only `focus` gives it the keyboard, also when it's asked for
+        // before the page is there.
+        focusOnNavigation: false,
+      },
     })
     overlay.setBackgroundColor('#00000000')
     guardAppContents(overlay.webContents)
@@ -224,6 +234,13 @@ export class Picker {
       this.notePrompt = null
       this.lastSent = null
       if (this.shown) this.schedule()
+    })
+    // Picking may start before its page is there, which hears Esc from then on.
+    overlay.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.key !== 'Escape') return
+      if (!this.active || !overlay.webContents.isLoading()) return
+      event.preventDefault()
+      this.onEarlyEscape()
     })
     const { width, height } = this.view.getBounds()
     overlay.setBounds({ x: 0, y: 0, width, height })
