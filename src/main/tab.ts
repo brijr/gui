@@ -1359,6 +1359,7 @@ export class ProjectTab implements ChatPanelOwner {
     // The agent's viewport doesn't outlast the tab in sight: the user's, back as they left it.
     this.agentViewport.restore(false)
     if (this.state.preview.selecting) void this.setSelecting(false)
+    void this.inspector.clearHighlight()
     // Its find bar is the chrome's, which shows the next tab's now.
     this.stopFindInPage()
     // A morph of the preview ends too, in its new layout, with the docked chat in its place
@@ -4611,7 +4612,11 @@ export class ProjectTab implements ChatPanelOwner {
         for (const id of liveResolvedIds) this.pendingFeedback.ids.delete(id)
         if (this.pendingFeedback.ids.size === 0) this.pendingFeedback = null
       }
+      const outlined = this.highlightedPick
       this.setPicks(remaining)
+      // An agent checking a pick off doesn't point at the ones left.
+      if (this.highlightedPick !== outlined && !this.hoveredPick)
+        void this.inspector.clearHighlight()
     }
 
     const submittedResolvedIds = wanted
@@ -5261,6 +5266,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** The pointer is over a pick's marker in the message box: the page shows which one it is. */
   hoverSelection(id: string | null) {
     this.hoveredPick = id
+    // Its outline may have gone by itself: pointing at the marker shows it again.
+    if (id === this.highlightedPick) this.highlightedPick = null
     this.syncHighlight()
   }
 
@@ -5540,16 +5547,18 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Outside picking, the page highlights the pick the chat is about: the one whose chip the
    * pointer is over, else the element picked last. Areas only while their chip is hovered.
-   * Nothing picked, the highlight goes (a post-turn re-highlight is left alone).
+   * Nothing picked, the highlight goes (a post-turn re-highlight is left alone). It also goes
+   * by itself after a while (HIGHLIGHT_MS), but not from under the pointer; `highlightedPick`
+   * stays, so only the user brings it back.
    */
   private syncHighlight() {
-    if (this.picker.picking) return
     const selection = this.currentSelection()
     const target =
       selection.find((picked) => picked.id === this.hoveredPick) ??
       selection.findLast((picked) => !isRegion(picked) && this.pickedNodes.has(picked.id))
     const id = target?.id ?? null
-    if (id === this.highlightedPick) return
+    this.inspector.holdHighlight(id !== null && id === this.hoveredPick)
+    if (this.picker.picking || id === this.highlightedPick) return
     const had = this.highlightedPick
     this.highlightedPick = id
     if (!target) {
@@ -5564,7 +5573,8 @@ export class ProjectTab implements ChatPanelOwner {
     const node = this.pickedNodes.get(target.id)
     // It can wait behind an agent screenshot, and a node gone after hot reload doesn't undo
     // the pick.
-    if (node !== undefined) void this.inspector.highlight(node).catch(() => undefined)
+    if (node === undefined) return
+    void this.inspector.highlight(node, () => this.host.isActive(this)).catch(() => undefined)
   }
 
   /**
@@ -6793,7 +6803,9 @@ export class ProjectTab implements ChatPanelOwner {
     const generation = this.rehighlightGeneration
     // A turn or pick can start while this waits on the inspector; checked again under its lock.
     const current = () =>
-      generation === this.rehighlightGeneration && !this.resources.chat?.meta.selection.length
+      generation === this.rehighlightGeneration &&
+      !this.resources.chat?.meta.selection.length &&
+      this.host.isActive(this)
     try {
       const backendNodeId = await this.inspector.querySelector(selector)
       if (!current()) return
