@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, jest, test } from 'bun:test'
 import { execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
@@ -19,16 +19,27 @@ import {
 const WAIT = 20
 /** Waits before a page is ended whatever it's doing (frozen-page.ts) */
 const MOST_WAITS = 16
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-/** Past the moment before a page is asked, two waits, and its trace. */
-const settled = () => sleep(WAIT * 5)
-/** Past every wait a page can be given. */
-const longest = () => sleep(WAIT * (MOST_WAITS + 8))
-/** Wait until the watchdog reports an unanswered page (or `timeoutMs` passes). */
-async function waitForEnded(ended: Unanswered[], timeoutMs = 5_000) {
-  const deadline = Date.now() + timeoutMs
-  while (ended.length === 0 && Date.now() < deadline) await sleep(WAIT)
+
+// Time passes only as `pass` has it: a slow test machine runs timers late, which the watchdog
+// rightly takes for main held up.
+beforeEach(() => {
+  jest.useFakeTimers()
+})
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+/** Lets `ms` pass, one at a time, and what waited on each run. */
+async function pass(ms: number) {
+  for (let at = 0; at < ms; at++) {
+    jest.advanceTimersByTime(1)
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve()
+  }
 }
+/** Past the moment before a page is asked, two waits, and its trace. */
+const settled = () => pass(WAIT * 5)
+/** Past every wait a page can be given. */
+const longest = () => pass(WAIT * (MOST_WAITS + 8))
 
 const press = (key: string, code: string, held: Partial<Input> = {}) =>
   ({
@@ -55,8 +66,8 @@ const reading = (processes: ProcessUse[], total = 0, idle = 0, free = 0): Readin
 /**
  * A page that answers after `delay`, or once told to, and is ended after `patience` idle waits,
  * on a machine half its cores of which are busy. While `busy`, its process computes flat out;
- * while `mainBusy`, Gui's main process does. The watchdog's clock runs at half speed, so a timer
- * the test machine runs late doesn't count as main held up; `jump` moves it on.
+ * while `mainBusy`, Gui's main process does. `jump` moves the watchdog's clock on past its
+ * timers, as when main is held up.
  */
 function page(delay = 0, patience = 2) {
   const state = {
@@ -74,8 +85,7 @@ function page(delay = 0, patience = 2) {
     blind: false,
     jump: 0,
     disturbance: null as Disturbance | null,
-    /** What happens as that's read, and while it's traced */
-    reading: () => {},
+    /** What happens while it's traced */
     tracing: () => {},
     /** Answers what it was asked last, or has that fail, as it does when a page crashes */
     answer: () => {},
@@ -84,14 +94,13 @@ function page(delay = 0, patience = 2) {
   const log: string[] = []
   const ended: Unanswered[] = []
   const back: Unanswered[] = []
-  const start = performance.now()
-  const now = () => start + (performance.now() - start) / 2 + state.jump
-  // CPU seconds used so far, counted on the real clock.
+  const now = () => Date.now() + state.jump
+  // CPU seconds used so far, without what `jump` adds.
   let pageCpu = 0
   let mainCpu = 0
-  let last = performance.now()
+  let last = Date.now()
   const ticker = setInterval(() => {
-    const at = performance.now()
+    const at = Date.now()
     if (state.busy) pageCpu += (at - last) / 1000
     if (state.mainBusy) mainCpu += (at - last) / 1000
     last = at
@@ -125,7 +134,7 @@ function page(delay = 0, patience = 2) {
       trace: async (pid) => {
         log.push(`trace ${pid}`)
         state.tracing()
-        await sleep(WAIT / 3)
+        await new Promise((resolve) => setTimeout(resolve, WAIT / 3))
       },
       revive: (unanswered) => {
         log.push('revive')
@@ -140,9 +149,8 @@ function page(delay = 0, patience = 2) {
       },
       read: () => {
         state.read++
-        state.reading()
         if (state.blind) return reading([{ pid: state.pid, type: 'Tab' }])
-        const at = performance.now()
+        const at = Date.now()
         const processes = [
           { pid: state.pid, type: 'Tab', cpu: pageCpu, memory: MEMORY },
           { pid: 100, type: 'Browser', cpu: mainCpu },
@@ -157,12 +165,10 @@ function page(delay = 0, patience = 2) {
     WAIT,
   )
   /** Until it went `count` full waits without an answer, as the next one starts. */
-  const waits = (count: number) =>
-    new Promise<void>((resolve) => {
-      state.reading = () => {
-        if (state.read === count) resolve()
-      }
-    })
+  const waits = async (count: number) => {
+    for (let ms = 0; state.read < count && ms < WAIT * MOST_WAITS; ms++) await pass(1)
+    expect(state.read).toBe(count)
+  }
   const stop = () => clearInterval(ticker)
   return { wc, state, log, ended, back, now, waits, stop }
 }
@@ -254,7 +260,7 @@ test.each([
 test('a page just pasted into is given the longest wait, however idle', async () => {
   const answers = page(WAIT * 10)
   answers.wc.emit('before-input-event', {}, CTRL_V)
-  await sleep(WAIT * 14)
+  await pass(WAIT * 14)
   answers.stop()
   expect(answers.log).toEqual(['came back'])
   expect(answers.back).toEqual([expect.objectContaining({ asked: 'paste', state: 'idle' })])
@@ -281,7 +287,7 @@ test('a paste counts until the page is asked, whatever had it asked', async () =
   // Asked, and only then pasted into: it isn't the paste that holds it.
   const already = page(Infinity)
   already.wc.emit('focus')
-  await sleep(WAIT)
+  await pass(WAIT)
   already.wc.emit('before-input-event', {}, CTRL_V)
   await settled()
   already.stop()
@@ -304,7 +310,7 @@ test('a paste from a menu is heard, and has the page asked', async () => {
     const { wc, state, ended, stop } = page(Infinity)
     wc[paste]()
     expect(state.pasted).toBe(1)
-    await waitForEnded(ended)
+    await longest()
     stop()
     expect(ended).toEqual([expect.objectContaining({ asked: 'paste' })])
   }
@@ -346,7 +352,7 @@ test('a page that crashed, or loads again, meanwhile is not ended', async () => 
     if (meanwhile === 'loads again as it is traced')
       state.tracing = () => wc.emit('did-start-loading')
     wc.emit('focus')
-    await sleep(WAIT)
+    await pass(WAIT)
     if (meanwhile === 'crashed') state.pid = 2
     // A reload in the same process: the old page never answers, and the new one isn't asked.
     else if (meanwhile === 'loads again') wc.emit('did-start-loading')
@@ -360,7 +366,7 @@ test('a page busy computing is given time, and answers', async () => {
   const { wc, state, log, stop } = page(WAIT * 8)
   state.busy = true
   wc.emit('focus')
-  await sleep(WAIT * 12)
+  await pass(WAIT * 12)
   stop()
   expect(log).toEqual([])
   expect(state.read).toBeGreaterThan(2)
@@ -378,14 +384,14 @@ test('a page that never stops computing is ended as busy, after the longest wait
   expect(ended).toEqual([expect.objectContaining({ state: 'busy', after: null })])
   expect(ended[0].page).toBeGreaterThan(0.5)
   // Each of its waits counted.
-  expect(ended[0].ms).toBeGreaterThanOrEqual((MOST_WAITS * WAIT) / 2 - WAIT)
+  expect(ended[0].ms).toBe(MOST_WAITS * WAIT)
 })
 
 test('an idle page waits while Gui works on what it may be waiting for', async () => {
   const { wc, state, log, ended, stop } = page(WAIT * 8)
   state.mainBusy = true
   wc.emit('focus')
-  await sleep(WAIT * 12)
+  await pass(WAIT * 12)
   expect(log).toEqual([])
   // It would have answered; one that doesn't is ended in the end, as waiting.
   state.delay = Infinity
@@ -400,7 +406,7 @@ test('a wait main or the machine held up does not count', async () => {
   // The machine sleeps during its first wait; the page answers in its third.
   const answers = page(WAIT * 2.6)
   answers.wc.emit('focus')
-  await sleep(WAIT * 1.2)
+  await pass(WAIT * 1.2)
   answers.state.jump += WAIT * 20
   await settled()
   answers.stop()
@@ -409,7 +415,7 @@ test('a wait main or the machine held up does not count', async () => {
   // One that never answers is still ended, two fair waits later, and the report says so.
   const frozen = page(Infinity)
   frozen.wc.emit('focus')
-  await sleep(WAIT * 1.2)
+  await pass(WAIT * 1.2)
   frozen.state.jump += WAIT * 20
   await settled()
   frozen.stop()
@@ -449,13 +455,13 @@ test('just after the machine wakes, an idle page is given time', async () => {
   const { wc, state, log, ended, now, stop } = page(WAIT * 8)
   state.disturbance = { at: now(), by: 'wake' }
   wc.emit('focus')
-  await sleep(WAIT * 12)
+  await pass(WAIT * 12)
   expect(log).toEqual([])
   // Once the machine has been awake a while, a page that doesn't answer is ended again.
   state.delay = Infinity
   state.disturbance = { at: now() - (MOST_WAITS - 3) * WAIT, by: 'gpu' }
   wc.emit('focus')
-  await sleep(WAIT * 9)
+  await pass(WAIT * 9)
   stop()
   expect(log).toEqual(['trace 1', 'revive'])
   expect(ended).toEqual([expect.objectContaining({ state: 'idle', after: 'gpu' })])

@@ -116,15 +116,23 @@ export class Recordings {
     const key = recordingProjectKey(this.root)
     if (swept.has(key)) return
     swept.add(key)
+    const folder = join(base(), key)
+    const removable = async (id: string) => {
+      const info = await stat(join(folder, id)).catch(() => null)
+      if (!info || Date.now() - info.mtimeMs < SWEEP_GRACE_MS) return false
+      return ![...open].some((other) => other.root === this.root && other.holds(id))
+    }
+    const clips: string[] = []
+    for (const id of await readdir(folder).catch(() => [] as string[])) {
+      if (ID.test(id) && (await removable(id))) clips.push(id)
+    }
+    // Finding what's referenced reads every saved chat: only for a clip that could go.
+    if (!clips.length) return
     const keep = await referenced()
     if (!keep) return
-    const folder = join(base(), key)
-    for (const id of await readdir(folder).catch(() => [] as string[])) {
-      if (!ID.test(id) || keep.has(id)) continue
-      const held = [...open].some((other) => other.root === this.root && other.holds(id))
-      if (held) continue
-      const info = await stat(join(folder, id)).catch(() => null)
-      if (!info || Date.now() - info.mtimeMs < SWEEP_GRACE_MS) continue
+    for (const id of clips) {
+      // Asked again: a tab may have taken the clip while the chats were read.
+      if (keep.has(id) || !(await removable(id))) continue
       await rm(join(folder, id), { recursive: true, force: true })
     }
   }

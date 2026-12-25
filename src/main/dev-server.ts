@@ -11,6 +11,7 @@ import {
   type PageKind,
   pickAddress,
   portOf,
+  probeKey,
   probePage,
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
@@ -693,8 +694,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const started = Date.now()
     const live = () => run === this.run && this.state.status === 'starting'
     const candidates = new Map<number, AddressCandidate>()
-    /** When each port was last asked what it serves, and whether that's still in flight */
-    const probes = new Map<number, { at: number; busy: boolean }>()
+    /** How and when each port was last asked what it serves, and whether that's still in flight */
+    const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
@@ -721,21 +722,31 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       if (!live()) return
 
-      for (const port of candidates.keys()) if (!seen.has(port)) candidates.delete(port)
+      for (const port of candidates.keys()) {
+        if (seen.has(port)) continue
+        candidates.delete(port)
+        probes.delete(port)
+      }
       for (const [port, found] of seen) {
         const known = candidates.get(port)
-        if (!known || known.url !== found.url) {
-          candidates.set(port, { ...found, port, kind: null, since: known?.since ?? now })
-        }
-        const candidate = candidates.get(port)
-        const probe = probes.get(port)
-        if (!candidate || candidate.kind === 'page' || probe?.busy) continue
-        if (probe && now - probe.at < REPROBE_MS) continue
-        probes.set(port, { at: now, busy: true })
+        const asks = probeKey(found.url, found.host)
+        const last = probes.get(port)
+        // A port is often seen listening a moment before its address is printed. What it
+        // answered, or is about to, still counts if the printed address would be asked the
+        // same way; any other address is asked itself, at once.
+        const same = last?.asks === asks
+        const kind = (same && known?.kind) || null
+        candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
+        if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
+        const probe = { asks, at: now, busy: true }
+        probes.set(port, probe)
         void probePage(found.url, found.host).then((kind: PageKind) => {
-          probes.set(port, { at: Date.now(), busy: false })
+          // The port closed since, or another address is asked there now.
+          if (probes.get(port) !== probe) return
+          probe.at = Date.now()
+          probe.busy = false
           const current = candidates.get(port)
-          if (current && current.url === found.url) current.kind = kind
+          if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
         })
       }
