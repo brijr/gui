@@ -8,6 +8,7 @@ const realFetch = globalThis.fetch
 let providerError: string | null
 let emailVerified: boolean
 let secondAccount: boolean
+let removed: boolean
 let installationPages: number[]
 let refreshCalls: number
 let githubUnauthorized: boolean
@@ -97,6 +98,7 @@ beforeEach(async () => {
   providerError = null
   emailVerified = true
   secondAccount = false
+  removed = false
   installationPages = []
   refreshCalls = 0
   githubUnauthorized = false
@@ -190,7 +192,9 @@ beforeEach(async () => {
                 full_name: `tester/repo-${i + 1}`,
                 private: true,
               }))
-            : [{ id: 101, full_name: 'tester/last', private: true }],
+            : removed
+              ? []
+              : [{ id: 101, full_name: 'tester/last', private: true }],
       })
     }
     if (url.pathname === '/user/installations/22/repositories')
@@ -318,6 +322,16 @@ test('repository listing paginates and private clone denies repositories belongi
   const second = await login()
   expect((await call('/repositories/101/credential', second.session, 'POST')).status).toBe(403)
   expect((await call('/repositories/999/credential', second.session, 'POST')).status).toBe(200)
+})
+
+test('a repository the user lost since it was listed gets no token', async () => {
+  const { session } = await login()
+  expect((await call('/repositories', session)).status).toBe(200)
+  expect((await call('/repositories/101/credential', session, 'POST')).status).toBe(200)
+  expect(tokenRequests).toHaveLength(1)
+  removed = true
+  expect((await call('/repositories/101/credential', session, 'POST')).status).toBe(403)
+  expect(tokenRequests).toHaveLength(1)
 })
 
 test('without the app key, credentials are unavailable rather than the user token', async () => {

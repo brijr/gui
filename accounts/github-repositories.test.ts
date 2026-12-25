@@ -124,3 +124,197 @@ test('find proves the user can see a repository, not push to it', async () => {
     installationId: 11,
   })
 })
+
+/** A made-up GitHub: each installation's repositories in order, and every page asked for. */
+function gitHub(installations: Record<number, number[]>) {
+  const state = {
+    installations,
+    calls: [] as string[],
+    peak: 0,
+    active: 0,
+    count: (n: number): number | undefined => n,
+    /** Runs just before a page is read; what it throws is GitHub's answer. */
+    before: (_installation: number, _page: number): void => {},
+    name: (id: number) => `owner/repo-${String(id).padStart(6, '0')}`,
+  }
+  const discovery = new GitHubRepositories(
+    async <T>(_token: string, path: string): Promise<T> => {
+      state.peak = Math.max(state.peak, ++state.active)
+      try {
+        const url = new URL(path, 'https://api.github.com')
+        const page = Number(url.searchParams.get('page'))
+        const id = Number(url.pathname.split('/')[3])
+        state.calls.push(id ? `${id}:${page}` : `installations:${page}`)
+        if (!id)
+          return {
+            installations: Object.keys(state.installations).map((key) => ({ id: +key })),
+          } as T
+        // Later pages answer first, so the result can't lean on the order answers arrive in.
+        await new Promise((resolve) => setTimeout(resolve, 3 * (5 - (page % 5))))
+        state.before(id, page)
+        const all = state.installations[id]
+        if (!all) throw gone
+        const repositories = all
+          .slice((page - 1) * 100, page * 100)
+          .map((repo) => ({ id: repo, full_name: state.name(repo), private: true }))
+        const total_count = state.count(all.length)
+        return { total_count, repositories } as T
+      } finally {
+        state.active--
+      }
+    },
+    (error) => error === gone,
+  )
+  return Object.assign(state, { discovery })
+}
+const gone = new Error('Not found')
+const ids = (n: number, from = 1) => Array.from({ length: n }, (_, i) => from + i)
+const found = (repositories: { id: number }[]) => repositories.map(({ id }) => id)
+
+test('a large installation is read four pages at a time, once each, in the same order', async () => {
+  const hub = gitHub({ 11: ids(1050).reverse() })
+  expect(found(await hub.discovery.list('token', 'account'))).toEqual(ids(1050))
+  expect(hub.calls.toSorted()).toEqual(
+    ['installations:1', ...ids(11).map((page) => `11:${page}`)].toSorted(),
+  )
+  expect(hub.peak).toBe(4)
+})
+
+test('several large installations share the four requests', async () => {
+  const hub = gitHub({ 1: ids(450), 2: ids(450, 1001), 3: ids(450, 2001), 4: ids(450, 3001) })
+  expect(await hub.discovery.list('token', 'account')).toHaveLength(1800)
+  expect(hub.calls).toHaveLength(1 + 4 * 5)
+  expect(hub.peak).toBe(4)
+})
+
+test('no account makes more requests than walking its pages one by one', async () => {
+  for (const size of [0, 30, 99, 100, 101, 200, 300, 1000]) {
+    const hub = gitHub({ 11: ids(size) })
+    expect(await hub.discovery.list('token', 'account')).toHaveLength(size)
+    expect(hub.calls).toHaveLength(1 + Math.floor(size / 100) + 1)
+  }
+})
+
+test('a count that is missing, too low, or too high changes no result', async () => {
+  for (const count of [undefined, 0, 120, 5000]) {
+    const hub = gitHub({ 11: ids(350) })
+    hub.count = () => count
+    expect(found(await hub.discovery.list('token', 'account'))).toEqual(ids(350))
+    // Too high: the first page that isn't full stops it, with at most three already asked for.
+    expect(hub.calls.length).toBeLessThanOrEqual(1 + 4 + 3)
+  }
+  // It may count what this user can't see: one page that isn't full is still one request.
+  const hub = gitHub({ 11: ids(30) })
+  hub.count = () => 5000
+  expect(await hub.discovery.list('token', 'account')).toHaveLength(30)
+  expect(hub.calls).toEqual(['installations:1', '11:1'])
+})
+
+test('a list that changes while it is read is read again, one page at a time', async () => {
+  // One added at the front between reading page 3 and page 2: repository 200 is on neither.
+  for (const removed of [0, 1]) {
+    const hub = gitHub({ 11: ids(650) })
+    let changed = false
+    hub.before = (_id, page) => {
+      if (page !== 2 || changed) return
+      changed = true
+      // With one removed from the end as well, the count alone doesn't show it.
+      hub.installations[11] = [9999, ...ids(650 - removed)]
+    }
+    const result = found(await hub.discovery.list('token', 'account'))
+    expect(result).toEqual([...ids(650 - removed), 9999])
+    expect(hub.calls.slice(-7)).toEqual(ids(7).map((page) => `11:${page}`))
+  }
+})
+
+test('an error on a later page fails the listing, and no more pages are asked for', async () => {
+  const limited = new Error('Rate limited')
+  const hub = gitHub({ 11: ids(5000) })
+  hub.before = (_id, page) => {
+    if (page === 6) throw limited
+  }
+  await expect(hub.discovery.list('token', 'account')).rejects.toBe(limited)
+  expect(hub.active).toBe(0)
+  expect(hub.calls.length).toBeLessThan(20)
+  // Nothing half-read is kept: the next look starts from the installations.
+  hub.before = () => {}
+  hub.calls.length = 0
+  expect(await hub.discovery.find('token', 'account', 1)).toMatchObject({ id: 1 })
+  expect(hub.calls[0]).toBe('installations:1')
+})
+
+test('the earliest page that fails decides, as when pages were read in turn', async () => {
+  const limited = new Error('Rate limited')
+  const hub = gitHub({ 11: ids(600), 22: ids(3, 5001) })
+  const fail = (missing: number, refused: number) => {
+    hub.before = (id, page) => {
+      if (id === 11 && page === missing) throw gone
+      if (id === 11 && page === refused) throw limited
+    }
+  }
+  // An installation removed part way through has nothing; the others stay.
+  fail(3, 4)
+  expect(found(await hub.discovery.list('token', 'account'))).toEqual([5001, 5002, 5003])
+  fail(4, 3)
+  await expect(hub.discovery.list('token', 'account')).rejects.toBe(limited)
+})
+
+test('choosing a listed repository reads the one page it was on, every time', async () => {
+  const hub = gitHub({ 11: ids(1000), 22: ids(250, 5001) })
+  await hub.discovery.list('token', 'account')
+  for (const [id, page] of [
+    [1, '11:1'],
+    [1000, '11:10'],
+    [1000, '11:10'],
+    [5250, '22:3'],
+  ] as const) {
+    hub.calls.length = 0
+    expect(await hub.discovery.find('token', 'account', id)).toMatchObject({ id })
+    expect(hub.calls).toEqual([page])
+  }
+  hub.name = () => 'new-owner/renamed'
+  expect(await hub.discovery.find('token', 'account', 1000)).toMatchObject({
+    fullName: 'new-owner/renamed',
+    installationId: 11,
+  })
+})
+
+test('a listed repository the user or the app can no longer reach is refused', async () => {
+  const listed = async () => {
+    const hub = gitHub({ 11: ids(1000), 22: ids(3, 5001) })
+    await hub.discovery.list('token', 'account')
+    hub.calls.length = 0
+    return hub
+  }
+  // The user was removed from it, or the app was: GitHub leaves it out of the list.
+  let hub = await listed()
+  hub.installations[11] = ids(999)
+  expect(await hub.discovery.find('token', 'account', 1000)).toBeNull()
+  expect(await hub.discovery.find('token', 'account', 1000)).toBeNull()
+  // The installation is suspended or removed: it leaves the user's list, and its own is a 404.
+  hub = await listed()
+  delete hub.installations[11]
+  expect(await hub.discovery.find('token', 'account', 1000)).toBeNull()
+  // Refused (single sign-on, rate limits) is an error, never the earlier answer.
+  hub = await listed()
+  const refused = new Error('Forbidden')
+  hub.before = () => {
+    throw refused
+  }
+  await expect(hub.discovery.find('token', 'account', 1000)).rejects.toBe(refused)
+  expect(hub.calls).toEqual(['11:10'])
+  // Never listed for this user.
+  hub = await listed()
+  expect(await hub.discovery.find('token', 'account', 7777)).toBeNull()
+})
+
+test('a listed repository that moved is found where it is now', async () => {
+  const hub = gitHub({ 11: ids(1000), 22: ids(3, 5001) })
+  await hub.discovery.list('token', 'account')
+  // Another page, as repositories before it went away.
+  hub.installations[11] = ids(850, 151)
+  expect(await hub.discovery.find('token', 'account', 1000)).toMatchObject({ installationId: 11 })
+  // Transferred to an owner with an installation of its own.
+  hub.installations = { 11: ids(849, 151), 22: [...ids(3, 5001), 1000] }
+  expect(await hub.discovery.find('token', 'account', 1000)).toMatchObject({ installationId: 22 })
+})
