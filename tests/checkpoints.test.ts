@@ -773,6 +773,32 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
   })
 })
 
+describe.skipIf(!gitRuns)('undoing many turns in a folder of very many files', () => {
+  test('reads the versions a few at a time', async () => {
+    const root = project('big-folder', { 'icons/app.svg': 'old\n' })
+    const long =
+      'an-icon-with-a-name-as-long-as-those-of-the-icon-sets-that-come-with-one-file-each'
+    for (let i = 0; i < 3000; i++) put(root, `icons/${long}-${i}.svg`, '')
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'icons/app.svg': 'agent\n', 'icons/new.svg': 'agent\n' })
+    // As many versions as after a long chat, all with the files as they were before the turn.
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    const commits = Array.from({ length: 60 }, (_, i) => {
+      const start = `commit refs/gui/many\ncommitter gui <gui@localhost> ${1e9 + i} +0000\ndata 0\n`
+      return i === 0 ? `${start}from ${ran.before}\n` : start
+    })
+    execFileSync('git', [shadow, 'fast-import', '--quiet'], {
+      cwd: root,
+      env,
+      input: commits.join('\n'),
+    })
+    const versions = git(root, shadow, 'rev-list', '--max-count=60', 'refs/gui/many').split('\n')
+    const undone = versions.map((before) => ({ ...ran, before }))
+    expect((await undo(points, undone)).alone).toEqual([])
+    expect(state(root, ran.paths)).toEqual({ 'icons/app.svg': 'old\n', 'icons/new.svg': null })
+  })
+})
+
 describe.skipIf(!gitRuns)('files Gui can’t read', () => {
   // Another user's file, or on Windows a database its program holds open. Git stops at the
   // first one, which used to cost the whole project its undo point, on every turn. They are

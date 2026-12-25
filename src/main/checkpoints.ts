@@ -81,6 +81,8 @@ const STRIPPED_ENV = [
 ]
 
 const MAX_BUFFER = 64 * 1024 * 1024
+/** How much of several checkpoints is read at once (`recorded`), in bytes. */
+const MAX_READ = 16 * 1024 * 1024
 const PATH_CHUNK = 200
 const SHA_RE = /^[0-9a-f]{4,64}$/i
 /**
@@ -210,6 +212,8 @@ interface GitOptions {
   warnings?: string[]
   /** 'latin1' keeps every byte of the output, one character each */
   encoding?: 'utf8' | 'latin1'
+  /** It fails when its output is longer, in bytes */
+  maxBuffer?: number
 }
 
 export interface CheckpointOptions {
@@ -694,8 +698,9 @@ export class Checkpoints {
   }
 
   /**
-   * What checkpoints say about files. All in one git process, whatever it takes: starting one
-   * is most of what an undo costs, above all on Windows.
+   * What checkpoints say about files. All in one git process if it can be: starting one is most
+   * of what an undo costs, above all on Windows. Folders of very many files make for more than
+   * Gui takes in at once, and then it's fewer checkpoints at a time.
    */
   private async recorded(
     repo: Repo,
@@ -714,21 +719,30 @@ export class Checkpoints {
       const odd = above.filter((folder) => folder.includes('\n'))
       return { sha, all, odd, folders: ['', ...above.filter((folder) => !odd.includes(folder))] }
     })
-    const names = wanted.flatMap(({ sha, folders }) => [
-      sha,
-      ...folders.map((folder) => `${sha}:${folder}`),
-    ])
-    const objects = await this.objects(repo, names)
     const found = new Map<string, Recorded>()
-    for (const { sha, all, odd, folders } of wanted) {
+    let objects: (string | null)[] = []
+    let atOnce = wanted.length
+    for (const [i, { sha, all, odd, folders }] of wanted.entries()) {
+      while (objects.length === 0) {
+        const next = wanted
+          .slice(i, i + atOnce)
+          .flatMap((each) => [each.sha, ...each.folders.map((folder) => `${each.sha}:${folder}`)])
+        const most = atOnce === 1 ? MAX_BUFFER : MAX_READ
+        objects = await this.objects(repo, next, most).catch((error: Error) => {
+          const tooMuch = errorCode(error.cause) === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+          if (!tooMuch || atOnce === 1) throw error
+          atOnce = Math.ceil(atOnce / 2)
+          return []
+        })
+      }
       const [commit, ...trees] = objects.splice(0, folders.length + 1)
       const entries = new Map<string, Entry>()
       const listed = new Set([''])
       folders.forEach((folder, i) => {
-        for (const [name, entry] of parseTree(trees[i] ?? '', sha.length / 2)) {
-          const path = `${folder}${name}`
-          if (entry.mode === '40000') listed.add(`${path}/`)
-          else if (all.has(path)) entries.set(path, entry)
+        const asked = (name: string) => all.has(`${folder}${name}`)
+        for (const [name, entry] of parseTree(trees[i] ?? '', sha.length / 2, asked)) {
+          if (entry.mode === '40000') listed.add(`${folder}${name}/`)
+          else entries.set(`${folder}${name}`, entry)
         }
       })
       // Not a file that wasn't there, but one git can't say anything about.
@@ -748,22 +762,25 @@ export class Checkpoints {
     return found
   }
 
-  /** What is in git's objects `names`, a character for each byte; null for one it doesn't have. */
-  private async objects(repo: Repo, names: string[]): Promise<(string | null)[]> {
+  /**
+   * What is in git's objects `names`, a character for each byte; null for one it doesn't have.
+   * Fails when they come to more than `most` bytes.
+   */
+  private async objects(repo: Repo, names: string[], most: number): Promise<(string | null)[]> {
+    const out = await this.git(repo, ['cat-file', '--batch', '--buffer'], {
+      workTree: false,
+      input: `${names.join('\n')}\n`,
+      encoding: 'latin1',
+      maxBuffer: most,
+    })
     const found: (string | null)[] = []
-    for (const batch of chunk(names)) {
-      const out = await this.git(repo, ['cat-file', '--batch', '--buffer'], {
-        workTree: false,
-        input: `${batch.join('\n')}\n`,
-        encoding: 'latin1',
-      })
-      for (let at = 0; at < out.length; ) {
-        const end = out.indexOf('\n', at) + 1
-        const size = /^[0-9a-f]+ [a-z]+ (\d+)\n$/.exec(out.slice(at, end))?.[1]
-        found.push(size ? out.slice(end, end + Number(size)) : null)
-        at = size ? end + Number(size) + 1 : end
-      }
+    for (let at = 0; at < out.length; ) {
+      const end = out.indexOf('\n', at) + 1
+      const size = /^[0-9a-f]+ [a-z]+ (\d+)\n$/.exec(out.slice(at, end))?.[1]
+      found.push(size ? out.slice(end, end + Number(size)) : null)
+      at = size ? end + Number(size) + 1 : end
     }
+    if (found.length !== names.length) throw new Error('git cat-file failed: an answer is missing')
     return found
   }
 
@@ -1200,6 +1217,7 @@ export class Checkpoints {
       gitDir = repo.gitDir,
       warnings,
       encoding = 'utf8',
+      maxBuffer = MAX_BUFFER,
     }: GitOptions = {},
   ): Promise<string> {
     const argv = [`--git-dir=${gitDir}`]
@@ -1228,7 +1246,7 @@ export class Checkpoints {
     this.gitBin ??= await findGit(env)
     const git = this.gitBin
     if (!git) throw new Error(`git ${args[0] ?? ''} failed: git was not found on PATH`)
-    const options = { cwd: repo.root, env, maxBuffer: MAX_BUFFER }
+    const options = { cwd: repo.root, env, maxBuffer }
     return new Promise((ok, fail) => {
       const child = execFile(git, argv, { ...options, encoding }, (error, stdout, stderr) => {
         if (!error) {
@@ -1734,7 +1752,8 @@ function splitNul(out: string): string[] {
   return out.split('\0').filter(Boolean)
 }
 
-const utf8 = (bytes: string) => Buffer.from(bytes, 'latin1').toString()
+const utf8 = (bytes: string) =>
+  /[^\0-\x7f]/.test(bytes) ? Buffer.from(bytes, 'latin1').toString() : bytes
 
 /** A line of `ls-tree -z`: "mode type blob", a tab, and the path. */
 function parseEntry(line: string): [path: string, entry: Entry] {
@@ -1743,14 +1762,20 @@ function parseEntry(line: string): [path: string, entry: Entry] {
   return [line.slice(tab + 1), { mode, blob }]
 }
 
-/** What a tree object lists: "mode name", a zero byte, and the `size` bytes of the hash. */
-function parseTree(tree: string, size: number): [name: string, entry: Entry][] {
-  const found: [string, Entry][] = []
+/**
+ * What a tree object lists under the names `asked` for: "mode name", a zero byte, and the
+ * `size` bytes of the hash.
+ */
+function parseTree(tree: string, size: number, asked: (name: string) => boolean) {
+  const found: [name: string, entry: Entry][] = []
   for (let at = 0; at < tree.length; ) {
     const space = tree.indexOf(' ', at)
     const zero = tree.indexOf('\0', space)
-    const blob = Buffer.from(tree.slice(zero + 1, zero + 1 + size), 'latin1').toString('hex')
-    found.push([utf8(tree.slice(space + 1, zero)), { mode: tree.slice(at, space), blob }])
+    const name = utf8(tree.slice(space + 1, zero))
+    if (asked(name)) {
+      const blob = Buffer.from(tree.slice(zero + 1, zero + 1 + size), 'latin1').toString('hex')
+      found.push([name, { mode: tree.slice(at, space), blob }])
+    }
     at = zero + 1 + size
   }
   return found
