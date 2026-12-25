@@ -101,7 +101,7 @@ const ADD_RETRIES = 2
  */
 const LEFT_OUT = 'gui-left-out: '
 /** How git lists a folder with a repository of its own: a link to its commit, not its files. */
-const LINK = '160000 '
+const LINK = '160000'
 /** Each checkpoint is a commit of its own under this prefix, so one nothing needs can go. */
 const KEEP_REF = 'refs/gui/checkpoints/'
 /** How often a project's store is pruned, at most. */
@@ -169,6 +169,15 @@ interface Entry {
   blob: string
 }
 
+/** What a checkpoint says about the files it was asked about (`Checkpoints.recorded`). */
+interface Recorded {
+  /** When it was taken (never later than it was), in ms */
+  at: number
+  left: LeftOut
+  /** Those files, and what isn't a folder among the folders above them */
+  entries: Map<string, Entry>
+}
+
 /** What stands where a file goes. */
 type OnDisk =
   | { kind: 'nothing' | 'folder' | 'closed' | 'behind-link' }
@@ -181,12 +190,14 @@ type OnDisk =
 
 /** What a restore does with each file it was asked for; one that's in none is right already. */
 interface Plan {
-  /** Files to put back, each with the checkpoint to take it from */
-  write: Map<string, string>
+  /** Files to put back, each with the checkpoint that has it so */
+  write: Map<string, Entry & { source: string }>
   remove: Set<string>
   left: Map<string, Omit<LeftAlone, 'files'>>
   /** Files to drop from the index: no longer the project's to record once this is done */
   forget: Set<string>
+  /** Files that aren't as Gui last left them */
+  edited: Set<string>
 }
 
 interface GitOptions {
@@ -200,6 +211,8 @@ interface GitOptions {
   gitDir?: string
   /** Collects what git warned about in a call that went well */
   warnings?: string[]
+  /** 'latin1' keeps every byte of the output, one character each */
+  encoding?: 'utf8' | 'latin1'
 }
 
 export interface CheckpointOptions {
@@ -223,6 +236,8 @@ export class Checkpoints {
   private readonly env: Promise<NodeJS.ProcessEnv>
   private readonly options: CheckpointOptions
   private repo: Repo | null = null
+  /** The newest snapshot, and when it began: what changed on disk since isn't in it */
+  private last: { sha: string; began: number } | null = null
   private gitBin: string | null = null
 
   constructor(
@@ -245,55 +260,57 @@ export class Checkpoints {
   }
 
   snapshot(message: string): Promise<string> {
-    return this.enqueue(async () => {
-      const repo = await this.ready()
-      // First, because `leftOut` can't list a project with a link behind a symlink.
-      const links = await this.links(repo)
-      const { secrets, large, small, noCommit, linkedDirs, closed, unlisted } =
-        await this.leftOut(repo)
-      const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
-      const known = [...out, ...links.keys()]
-      const unreadable = [...closed]
-      // Not when some may be files the project ignores (see below).
-      if (unlisted.length === 0) await this.pack(repo, small)
-      if (!unlisted.includes('.')) {
-        unreadable.push(...(await this.add(repo, ['-A'], ['.'], [...known, ...unlisted])))
-      }
-      // Without its ignore rules, a file that's new in such a folder may be one the project
-      // ignores: only what is recorded already goes on.
-      if (unlisted.length > 0) {
-        unreadable.push(...(await this.add(repo, ['-u'], unlisted, [...known, ...unreadable])))
-      }
-      unreadable.push(...(await this.updateLinks(repo, links, linkedDirs, out)))
-      // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
-      // directory junction: drop them from the shadow index without touching the working tree.
-      for (const batch of chunk([...secrets, ...linkedDirs])) {
-        await this.git(repo, [
-          'rm',
-          '-f',
-          '--cached',
-          '-r',
-          '--quiet',
-          '--ignore-unmatch',
-          '--',
-          ...batch,
-        ])
-      }
-      const tree = (await this.git(repo, ['write-tree'])).trim()
-      const left: LeftOut = {
-        paths: [...new Set([...large, ...noCommit, ...unreadable])],
-        unlisted,
-      }
-      const note =
-        left.paths.length + left.unlisted.length > 0
-          ? `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
-          : ''
-      const commit = ['commit-tree', tree, '-F', '-']
-      const sha = (await this.git(repo, commit, { input: `${message}${note}` })).trim()
-      assertSha(sha)
-      await this.git(repo, ['update-ref', `${KEEP_REF}${sha}`, sha], { workTree: false })
-      return sha
-    })
+    return this.enqueue(async () => (await this.take(message)).sha)
+  }
+
+  private async take(message: string): Promise<{ sha: string; began: number }> {
+    const repo = await this.ready()
+    const began = Date.now()
+    // First, because `leftOut` can't list a project with a link behind a symlink.
+    const links = await this.links(repo)
+    const { secrets, large, small, noCommit, linkedDirs, closed, unlisted } =
+      await this.leftOut(repo)
+    const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
+    const known = [...out, ...links.keys()]
+    const unreadable = [...closed]
+    // Not when some may be files the project ignores (see below).
+    if (unlisted.length === 0) await this.pack(repo, small)
+    if (!unlisted.includes('.')) {
+      unreadable.push(...(await this.add(repo, ['-A'], ['.'], [...known, ...unlisted])))
+    }
+    // Without its ignore rules, a file that's new in such a folder may be one the project
+    // ignores: only what is recorded already goes on.
+    if (unlisted.length > 0) {
+      unreadable.push(...(await this.add(repo, ['-u'], unlisted, [...known, ...unreadable])))
+    }
+    unreadable.push(...(await this.updateLinks(repo, links, linkedDirs, out)))
+    // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
+    // directory junction: drop them from the shadow index without touching the working tree.
+    for (const batch of chunk([...secrets, ...linkedDirs])) {
+      await this.git(repo, [
+        'rm',
+        '-f',
+        '--cached',
+        '-r',
+        '--quiet',
+        '--ignore-unmatch',
+        '--',
+        ...batch,
+      ])
+    }
+    const tree = (await this.git(repo, ['write-tree'])).trim()
+    const left: LeftOut = {
+      paths: [...new Set([...large, ...noCommit, ...unreadable])],
+      unlisted,
+    }
+    const note =
+      left.paths.length + left.unlisted.length > 0 ? `\n\n${LEFT_OUT}${JSON.stringify(left)}\n` : ''
+    const commit = ['commit-tree', tree, '-F', '-']
+    const sha = (await this.git(repo, commit, { input: `${message}${note}` })).trim()
+    assertSha(sha)
+    await this.git(repo, ['update-ref', `${KEEP_REF}${sha}`, sha], { workTree: false })
+    this.last = { sha, began }
+    return this.last
   }
 
   /**
@@ -332,23 +349,6 @@ export class Checkpoints {
         status,
         ...(counts.get(path) ?? { additions: 0, deletions: 0 }),
       }))
-    })
-  }
-
-  /** Of `paths`, the ones whose contents differ between checkpoints `from` and `to`. */
-  changedAmong(from: string, to: string, paths: string[]): Promise<string[]> {
-    return this.enqueue(async () => {
-      assertSha(from)
-      assertSha(to)
-      const repo = await this.ready()
-      const files = new Set(paths.map((path) => toRepoPath(repo.root, path)))
-      const changed: string[] = []
-      for (const batch of chunk([...files])) {
-        const args = ['diff', '--no-renames', '--name-only', '-z', from, to, '--', ...batch]
-        changed.push(...splitNul(await this.git(repo, args)))
-      }
-      // For a path that is a folder in either, git lists what is in it.
-      return changed.filter((file) => files.has(file))
     })
   }
 
@@ -415,6 +415,7 @@ export class Checkpoints {
       assertSha(sha)
       const repo = await this.ready()
       const { write, remove, left, forget } = await this.plan(repo, sha, paths, options)
+      this.last = null
       const keep = new Set((this.options.keepDirs ?? []).map((dir) => resolve(repo.root, dir)))
 
       // Delete first so a path that flipped between file and directory can be checked out.
@@ -428,10 +429,14 @@ export class Checkpoints {
       for (const file of write.keys()) {
         await clearLinksAlongPath(repo.root, file)
       }
-      for (const [source, files] of groupBy(write.keys(), (file) => write.get(file) ?? sha)) {
-        for (const batch of chunk(files)) {
-          await this.git(repo, ['checkout', source, '--', ...batch])
-        }
+      // From one checkpoint, git takes them from it; from several, by way of the index.
+      const sources = new Set([...write.values()].map(({ source }) => source))
+      if (sources.size > 1) {
+        const lines = [...write].map(([file, { mode, blob }]) => `${mode} ${blob}\t${file}\0`)
+        await this.git(repo, ['update-index', '-z', '--index-info'], { input: lines.join('') })
+      }
+      for (const batch of chunk([...write.keys()])) {
+        await this.git(repo, ['checkout', ...(sources.size > 1 ? [] : sources), '--', ...batch])
       }
       for (const batch of chunk([...forget])) {
         await this.git(repo, ['update-index', '--force-remove', '--', ...batch])
@@ -446,16 +451,24 @@ export class Checkpoints {
     })
   }
 
-  /** Of `paths`, the ones `restore` with the same arguments wouldn't change. */
-  leftAlone(sha: string, paths: string[], options: RestoreOptions = {}): Promise<string[]> {
+  /**
+   * Which of `paths` `restore` would change with the same arguments, and which of those were
+   * `edited` since Gui left them (`RestoreOptions.since`, or an undone turn's start).
+   */
+  changes(
+    sha: string,
+    paths: string[],
+    options: RestoreOptions = {},
+  ): Promise<{ all: string[]; edited: string[] }> {
     return this.enqueue(async () => {
       assertSha(sha)
       const repo = await this.ready()
-      const { write, remove } = await this.plan(repo, sha, paths, options)
-      return paths.filter((path) => {
+      const { write, remove, edited } = await this.plan(repo, sha, paths, options)
+      const all = paths.filter((path) => {
         const file = toRepoPath(repo.root, path)
-        return !write.has(file) && !remove.has(file)
+        return write.has(file) || remove.has(file)
       })
+      return { all, edited: all.filter((path) => edited.has(toRepoPath(repo.root, path))) }
     })
   }
 
@@ -471,7 +484,7 @@ export class Checkpoints {
    * - a folder that stands where a file goes (or a file where a folder goes), when something in
    *   it isn't the turn's own work, left as the turn left it.
    *
-   * The caller takes a snapshot first: the index is the project as it is now.
+   * What the project is like now is what the last snapshot has, so the caller takes one first.
    */
   private async plan(
     repo: Repo,
@@ -479,7 +492,15 @@ export class Checkpoints {
     paths: string[],
     { since, undo = [], redo = [] }: RestoreOptions,
   ): Promise<Plan> {
-    const plan: Plan = { write: new Map(), remove: new Set(), left: new Map(), forget: new Set() }
+    const plan: Plan = {
+      write: new Map(),
+      remove: new Set(),
+      left: new Map(),
+      forget: new Set(),
+      edited: new Set(),
+    }
+    const files = [...new Set(paths.map((path) => toRepoPath(repo.root, path)))]
+    if (files.length === 0) return plan
     const { write, remove, left } = plan
     const leave = (file: string, name: string, why: LeftAlone['why']) => {
       write.delete(file)
@@ -487,120 +508,117 @@ export class Checkpoints {
       left.set(file, { name, why })
     }
 
-    // The checkpoints that may say how each file should be, the first that can wins.
-    const sources = new Map<string, string[]>()
-    for (const path of paths) sources.set(toRepoPath(repo.root, path), [])
+    // The checkpoints that may say how each file should be: the first that can wins.
+    const sources = new Map<string, string[]>(files.map((file) => [file, []]))
+    const last = this.last ?? (await this.take('before restoring'))
+    const asked: [string, string[]][] = [
+      [sha, files],
+      [last.sha, files],
+    ]
+    if (since) asked.push([since, files])
+    // Before turns that changed the project's ignore rules.
+    const rules = new Set<string>()
     for (const { before, paths: changed } of undo) {
-      for (const path of changed) sources.get(toRepoPath(repo.root, path))?.push(before)
+      const its = changed.map((path) => toRepoPath(repo.root, path))
+      for (const file of its) sources.get(file)?.push(before)
+      asked.push([before, its])
+      if (!its.some((file) => posix.basename(file).toLowerCase() === '.gitignore')) continue
+      rules.add(before)
+      asked.push([before, ignoreFiles(its)])
+    }
+    // What has each file as an undo left it.
+    const leftBy = new Map<string, string>()
+    for (const { before, paths: changed } of redo) {
+      const its = changed.map((path) => toRepoPath(repo.root, path))
+      for (const file of its) if (!leftBy.has(file)) leftBy.set(file, before)
+      asked.push([before, its])
     }
     for (const from of sources.values()) if (from.length === 0) from.push(sha)
-    for (const [source, files] of groupBy(
-      sources.keys(),
-      (file) => sources.get(file)?.[0] ?? sha,
-    )) {
-      assertSha(source)
-      for (const [file, folder] of await this.nested(repo, [sha, source], files)) {
-        leave(file, folder, 'repository')
-      }
-    }
-    const files = [...sources.keys()].filter((file) => !left.has(file))
-    if (files.length === 0) return plan
 
-    const index = await this.entries(repo, null, files)
+    const recorded = await this.recorded(repo, asked)
+    const at = (from: string, file: string) => recorded.get(from)?.entries.get(file)
+    const nested = await this.nested(repo, files, (file, path) =>
+      [sha, last.sha, sources.get(file)?.[0] ?? sha].some((from) => at(from, path)?.mode === LINK),
+    )
+    for (const [file, folder] of nested) leave(file, folder, 'repository')
+    for (const file of files) {
+      const from = leftBy.get(file) ?? since
+      if (from && !sameEntry(at(from, file), at(last.sha, file))) plan.edited.add(file)
+    }
+
     const disk = new Map<string, OnDisk>()
     await inBatches(files, async (file) => {
-      disk.set(file, await onDisk(repo.root, file, index.has(file)))
-    })
-
-    const wanted = new Map<string, { source: string; entry: Entry | null }>()
-    const unknown = new Map<string, string>()
-    const known = new Set<string>()
-    for (let i = 0, open = files; open.length > 0; i++) {
-      const next: string[] = []
-      for (const [source, group] of groupBy(open, (file) => sources.get(file)?.[i] ?? sha)) {
-        const entries = await this.entries(repo, source, group)
-        const isLast = (file: string) => i + 1 >= (sources.get(file)?.length ?? 0)
-        // Neither there now nor later: nothing to be unsure about.
-        const matters = group.filter(
-          (file) => entries.has(file) || !isLast(file) || disk.get(file)?.kind !== 'nothing',
-        )
-        const unsure = await this.unknownAt(repo, source, matters, entries, {
-          index,
-          disk,
-          undoing: undo.length > 0,
-        })
-        for (const file of group) {
-          if (entries.has(file)) known.add(file)
-          const name = unsure.get(file)
-          if (name === undefined) {
-            wanted.set(file, { source, entry: entries.get(file) ?? null })
-            continue
-          }
-          if (!unknown.has(file)) {
-            unknown.set(file, name)
-            if (undo.length > 0 && !entries.has(file)) plan.forget.add(file)
-          }
-          if (!isLast(file)) next.push(file)
-        }
+      if (nested.has(file)) return
+      const now = await onDisk(repo.root, file, at(last.sha, file) !== undefined)
+      // One that isn't there and never was needs nothing.
+      if (now.kind !== 'nothing' || sources.get(file)?.some((from) => at(from, file))) {
+        disk.set(file, now)
       }
-      open = next
-    }
-    for (const [file, name] of unknown) {
-      // Nothing to say about one that isn't there, unless a checkpoint knows that it was.
-      if (disk.get(file)?.kind !== 'nothing' || known.has(file)) leave(file, name, 'unrecorded')
+    })
+    const unknown = new Map<string, Map<string, string>>()
+    for (const from of new Set([...sources.values()].flat())) {
+      const its = [...disk.keys()].filter((file) => sources.get(file)?.includes(from))
+      const about = recorded.get(from)
+      const how = { undoing: undo.length > 0, rules: rules.has(from) }
+      const blobNow = (file: string) => at(last.sha, file)?.blob ?? ''
+      if (about) unknown.set(from, await this.unknownAt(repo, from, about, its, disk, blobNow, how))
     }
 
-    const modified = new Set<string>()
-    for (const batch of chunk(files)) {
-      const out = await this.git(repo, ['ls-files', '-z', '--modified', '--', ...batch])
-      for (const file of splitNul(out)) modified.add(file)
+    const wanted = new Map<string, { source: string; entry: Entry | undefined }>()
+    for (const file of disk.keys()) {
+      const from = sources.get(file) ?? [sha]
+      const name = unknown.get(from[0])?.get(file)
+      if (name !== undefined) {
+        leave(file, name, 'unrecorded')
+        if (undo.length > 0 && !at(from[0], file)) plan.forget.add(file)
+      }
+      const source = from.find((each) => !unknown.get(each)?.has(file))
+      if (source) wanted.set(file, { source, entry: at(source, file) })
     }
-    const change = (file: string) => {
-      const to = wanted.get(file)
-      if (to?.entry) write.set(file, to.source)
-      else remove.add(file)
+
+    // Files that may not be as the last snapshot has them: ask what's in them.
+    const doubtful = new Set<string>()
+    const small: string[] = []
+    const missed = new Set(recorded.get(last.sha)?.left.paths)
+    for (const file of wanted.keys()) {
+      const now = disk.get(file)
+      if (now?.kind !== 'file') continue
+      const same = at(last.sha, file) && now.info.ctimeMs < last.began && !within(file, missed)
+      if (same) continue
+      doubtful.add(file)
+      if (now.info.size <= MAX_FILE_BYTES) small.push(file)
     }
+    const hashes = await this.hashes(repo, small)
+    const contents = (file: string) =>
+      doubtful.has(file) ? hashes.get(file) : at(last.sha, file)?.blob
+    const isAt = (from: string, file: string) =>
+      contents(file) !== undefined && contents(file) === at(from, file)?.blob
+
     const needs = new Map<string, string>()
     const folders: string[] = []
-    const unrecorded: string[] = []
-    await inBatches([...wanted], async ([file, { entry }]) => {
-      const now = disk.get(file) ?? { kind: 'nothing' }
-      if (now.kind === 'closed') leave(file, file, 'unrecorded')
-      else if (now.kind === 'behind-link' || now.kind === 'link') change(file)
-      else if (now.kind !== 'file') {
-        if (!entry) return
-        if (now.kind === 'folder') folders.push(file)
-        if (now.kind === 'taken') needs.set(file, now.file)
-        change(file)
-      } else if (!index.has(file) || modified.has(file)) unrecorded.push(file)
-      else if (sameEntry(index.get(file), entry)) return
-      else if (IS_WINDOWS && (await inUse(join(repo.root, file)))) leave(file, file, 'unrecorded')
-      else change(file)
-    })
-
-    // Not in the last snapshot as they are now: fine when they're right already, or when a
-    // checkpoint of the turns has just that (an ignored file an undo put back, say).
-    const asUndone = since ? [{ before: since, paths: files }] : []
-    const hashes = new Map<string, string>()
-    if (unrecorded.length > 0) {
-      const small = unrecorded.filter((file) => {
-        const now = disk.get(file)
-        return now?.kind === 'file' && now.info.size <= MAX_FILE_BYTES
-      })
-      for (const [file, hash] of (await this.hashes(repo, small)) ?? []) hashes.set(file, hash)
-      const versions = await this.versions(repo, unrecorded, [...undo, ...redo, ...asUndone])
-      for (const file of unrecorded) {
-        const hash = hashes.get(file)
-        if (hash && hash === wanted.get(file)?.entry?.blob) continue
-        if (hash && versions.has(`${hash} ${file}`)) change(file)
-        else leave(file, file, 'unrecorded')
+    await inBatches([...wanted], async ([file, { source, entry }]) => {
+      const now = disk.get(file)
+      if (now?.kind === 'closed') return leave(file, file, 'unrecorded')
+      if (now?.kind === 'file') {
+        const right = doubtful.has(file)
+          ? entry && isAt(source, file)
+          : sameEntry(at(last.sha, file), entry)
+        if (right) return
+        const held = [...recorded.keys()].some((from) => isAt(from, file))
+        const free = held && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
+        if (!free) return leave(file, file, 'unrecorded')
       }
-    }
+      if (entry) {
+        write.set(file, { source, ...entry })
+        if (now?.kind === 'folder') folders.push(file)
+        if (now?.kind === 'taken') needs.set(file, now.file)
+      } else if (now && ['file', 'link', 'behind-link'].includes(now.kind)) remove.add(file)
+    })
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
     // reverse. Only one of them can be there, and the later one is the user's.
     const order = undo.map(({ before }) => before)
-    const turnOf = (file: string) => order.indexOf(write.get(file) ?? sha)
+    const turnOf = (file: string) => order.indexOf(write.get(file)?.source ?? sha)
     for (const file of [...write.keys()]) {
       while (write.has(file)) {
         const above = within(file, write)
@@ -611,12 +629,8 @@ export class Checkpoints {
 
     // A folder goes for a file only when all in it goes too, just as the turn (for a redo, the
     // undo) left it.
-    const asLeft =
-      folders.length > 0
-        ? await this.versions(repo, [...remove], redo.length > 0 ? redo : asUndone)
-        : new Set<string>()
-    const going = (file: string) =>
-      remove.has(file) && asLeft.has(`${hashes.get(file) ?? index.get(file)?.blob} ${file}`)
+    const work = redo.length > 0 ? redo.map(({ before }) => before) : since ? [since] : []
+    const going = (file: string) => remove.has(file) && work.some((from) => isAt(from, file))
     for (const folder of folders) {
       if (await holdsOnly(repo.root, folder, going)) continue
       for (const file of [...write.keys(), ...remove]) {
@@ -644,13 +658,13 @@ export class Checkpoints {
   private async unknownAt(
     repo: Repo,
     sha: string,
+    { at, left, entries }: Recorded,
     files: string[],
-    entries: Map<string, Entry>,
-    now: { index: Map<string, Entry>; disk: Map<string, OnDisk>; undoing: boolean },
+    disk: Map<string, OnDisk>,
+    blobNow: (file: string) => string,
+    { undoing, rules }: { undoing: boolean; rules: boolean },
   ): Promise<Map<string, string>> {
     const unknown = new Map<string, string>()
-    if (files.length === 0) return unknown
-    const { left, at } = await this.about(repo, sha)
     const [paths, unlisted] = [new Set(left.paths), new Set(left.unlisted)]
     for (const file of files) {
       const name = within(file, paths)
@@ -660,21 +674,24 @@ export class Checkpoints {
       }
     }
     const absent = files.filter((file) => !entries.has(file) && !unknown.has(file))
-    if (!now.undoing || absent.length === 0) return unknown
-    for (const [file, name] of await this.ignoredAt(repo, sha, absent)) unknown.set(file, name)
+    if (!undoing || absent.length === 0) return unknown
+    if (rules) {
+      const ignored = await this.ignoredAt(repo, entries, absent)
+      for (const [file, name] of ignored) unknown.set(file, name)
+    }
 
     const older = absent.filter((file) => {
-      const there = now.disk.get(file)
+      const there = disk.get(file)
       return !unknown.has(file) && there?.kind === 'file' && there.info.ctimeMs < at
     })
     if (older.length === 0) return unknown
     // Moving a folder leaves its files' times as they were: those are the checkpoint's own.
-    const tree = await this.entries(repo, sha, ['.'])
-    const blobs = new Set([...tree.values()].map(({ blob }) => blob))
-    const folders = new Set(ancestorDirs([...tree.keys()]))
+    const tree = splitNul(await this.git(repo, ['ls-tree', '-r', '-z', sha])).map(parseEntry)
+    const blobs = new Set(tree.map(([, { blob }]) => blob))
+    const folders = new Set(ancestorDirs(tree.map(([path]) => path)))
     const names = new Set<string>()
     for (const file of older) {
-      if (blobs.has(now.index.get(file)?.blob ?? '')) continue
+      if (blobs.has(blobNow(file))) continue
       let name = file
       for (const folder of ancestorDirs([file])) {
         if (folders.has(folder)) break
@@ -690,39 +707,108 @@ export class Checkpoints {
     return unknown
   }
 
-  /** What checkpoint `sha` left out, and when it was taken (never later than it was, in ms). */
-  private async about(repo: Repo, sha: string): Promise<{ left: LeftOut; at: number }> {
-    const commit = await this.git(repo, ['cat-file', 'commit', sha], { workTree: false })
-    const at = Number(/^committer .* (\d+) [+-]\d+$/m.exec(commit)?.[1] ?? 0) * 1000
-    const note = commit.split('\n').findLast((line) => line.startsWith(LEFT_OUT))
-    const left: LeftOut = note
-      ? JSON.parse(note.slice(LEFT_OUT.length))
-      : { paths: [], unlisted: [] }
-    return { left, at }
+  /**
+   * What checkpoints say about files. All in one git process, whatever it takes: starting one
+   * is most of what an undo costs, above all on Windows.
+   */
+  private async recorded(
+    repo: Repo,
+    asked: Iterable<[sha: string, files: string[]]>,
+  ): Promise<Map<string, Recorded>> {
+    const paths = new Map<string, Set<string>>()
+    for (const [sha, files] of asked) {
+      assertSha(sha)
+      const all = paths.get(sha) ?? new Set()
+      paths.set(sha, all)
+      for (const path of [...files, ...ancestorDirs(files)]) all.add(path)
+    }
+    const wanted = [...paths].map(([sha, all]) => {
+      const above = ancestorDirs([...all]).map((folder) => `${folder}/`)
+      // Git reads the names a line at a time.
+      const odd = above.filter((folder) => folder.includes('\n'))
+      return { sha, all, odd, folders: ['', ...above.filter((folder) => !odd.includes(folder))] }
+    })
+    const names = wanted.flatMap(({ sha, folders }) => [
+      sha,
+      ...folders.map((folder) => `${sha}:${folder}`),
+    ])
+    const objects = await this.objects(repo, names)
+    const found = new Map<string, Recorded>()
+    for (const { sha, all, odd, folders } of wanted) {
+      const [commit, ...trees] = objects.splice(0, folders.length + 1)
+      const entries = new Map<string, Entry>()
+      const listed = new Set([''])
+      folders.forEach((folder, i) => {
+        for (const [name, entry] of parseTree(trees[i] ?? '', sha.length / 2)) {
+          const path = `${folder}${name}`
+          if (entry.mode === '40000') listed.add(`${path}/`)
+          else if (all.has(path)) entries.set(path, entry)
+        }
+      })
+      // Not a file that wasn't there, but one git can't say anything about.
+      const lost = folders.some((folder, i) => trees[i] === null && listed.has(folder))
+      if (!commit || lost) throw new Error(`git cat-file failed: version ${sha} is damaged`)
+      if (odd.length > 0) {
+        for (const line of splitNul(await this.git(repo, ['ls-tree', '-z', sha, '--', ...odd]))) {
+          const [path, entry] = parseEntry(line)
+          if (entry.mode !== '040000' && all.has(path)) entries.set(path, entry)
+        }
+      }
+      const at = Number(/^committer .* (\d+) [+-]\d+$/m.exec(commit)?.[1] ?? 0) * 1000
+      const note = commit.split('\n').findLast((line) => line.startsWith(LEFT_OUT))
+      const left: LeftOut = note
+        ? JSON.parse(utf8(note.slice(LEFT_OUT.length)))
+        : { paths: [], unlisted: [] }
+      found.set(sha, { at, left, entries })
+    }
+    return found
+  }
+
+  /** What is in git's objects `names`, a character for each byte; null for one it doesn't have. */
+  private async objects(repo: Repo, names: string[]): Promise<(string | null)[]> {
+    const found: (string | null)[] = []
+    for (const batch of chunk(names)) {
+      const out = await this.git(repo, ['cat-file', '--batch', '--buffer'], {
+        workTree: false,
+        input: `${batch.join('\n')}\n`,
+        encoding: 'latin1',
+      })
+      for (let at = 0; at < out.length; ) {
+        const end = out.indexOf('\n', at) + 1
+        const size = /^[0-9a-f]+ [a-z]+ (\d+)\n$/.exec(out.slice(at, end))?.[1]
+        found.push(size ? out.slice(end, end + Number(size)) : null)
+        at = size ? end + Number(size) + 1 : end
+      }
+    }
+    return found
   }
 
   /**
-   * Which of `files` the project ignored at checkpoint `sha`, each with the outermost folder
-   * that was (or itself). Git answers from ignore files on disk, so the checkpoint's are put in
-   * an empty folder for it; Gui's own list and the user's apply as they do to a snapshot.
+   * Which of `files` a checkpoint's own ignore files (`entries` has them) match, each with the
+   * outermost folder that is (or itself). Git answers from ignore files on disk, so they are
+   * put in an empty folder for it; Gui's own list and the user's apply as they do to a snapshot.
    */
-  private async ignoredAt(repo: Repo, sha: string, files: string[]): Promise<Map<string, string>> {
+  private async ignoredAt(
+    repo: Repo,
+    entries: Map<string, Entry>,
+    files: string[],
+  ): Promise<Map<string, string>> {
     const folders = ancestorDirs(files)
-    const places = new Set(['.gitignore', ...folders.map((folder) => `${folder}/.gitignore`)])
+    const rules = new Map(
+      ignoreFiles(files).flatMap((file) => {
+        const entry = entries.get(file)
+        return entry?.mode.startsWith('100') ? [[file, entry.blob]] : []
+      }),
+    )
+    const texts = await this.objects(repo, [...rules.values()])
     const root = await mkdtemp(join(await realpath(tmpdir()), 'gui-ignored-'))
     try {
-      const rules = new Map(
-        [...(await this.entries(repo, sha, [...places]))].filter(
-          ([file, { mode }]) => places.has(file) && mode.startsWith('100'),
-        ),
-      )
       for (const folder of folders) {
         // One of the files may be in a folder that was the ignore file then.
         if (!within(folder, rules)) await mkdir(join(root, folder), { recursive: true })
       }
-      for (const [file, { blob }] of rules) {
-        const text = await this.git(repo, ['cat-file', 'blob', blob], { workTree: false })
-        await writeFile(join(root, file), text)
+      for (const file of rules.keys()) {
+        await writeFile(join(root, file), texts.shift() ?? '', 'latin1')
       }
       const args = ['check-ignore', '--no-index', '--verbose', '-z', '--stdin']
       // It takes no literal pathspecs; after "./", a name's own ":" isn't pathspec magic.
@@ -750,86 +836,34 @@ export class Checkpoints {
     }
   }
 
-  /** The versions of `files` that `turns` started from, as "blob path". */
-  private async versions(repo: Repo, files: string[], turns: UndoneTurn[]): Promise<Set<string>> {
-    const found = new Set<string>()
-    for (const { before, paths } of turns) {
-      const its = new Set(paths)
-      const asked = files.filter((file) => its.has(file))
-      for (const [file, { blob }] of await this.entries(repo, before, asked)) {
-        found.add(`${blob} ${file}`)
-      }
-    }
-    return found
-  }
-
-  /** The files among `files`, and in them, that checkpoint `sha` (null: the index) records. */
-  private async entries(
-    repo: Repo,
-    sha: string | null,
-    files: string[],
-  ): Promise<Map<string, Entry>> {
-    const found = new Map<string, Entry>()
-    const command = sha ? ['ls-tree', '-r', '-z', sha] : ['ls-files', '--stage', '-z']
-    for (const batch of chunk(files)) {
-      for (const line of splitNul(await this.git(repo, [...command, '--', ...batch]))) {
-        const tab = line.indexOf('\t')
-        const fields = line.slice(0, tab).split(' ')
-        // "mode type blob" from a tree, "mode blob stage" from the index.
-        found.set(line.slice(tab + 1), { mode: fields[0], blob: fields[sha ? 2 : 1] })
-      }
-    }
-    return found
-  }
-
   /**
    * The paths among `files` that are in a folder with a git repository of its own, each with
    * that folder (the outermost). Git records such a folder as a link to its commit, never as
    * its files, so Gui has nothing to put back there and no business removing it: checking a
    * link out can delete a file standing in its place, and checking a file out over a
-   * repository deletes the repository. A folder counts when a checkpoint in `shas` records it as
-   * a link, when the last snapshot did (the index, where it stays a link even after its `.git`
-   * is deleted), or when it holds a `.git` now, however it was recorded. A path that is itself
-   * a folder now, with a repository somewhere in it, counts too: checking a file (or a
-   * symlink) out there deletes the whole folder.
+   * repository deletes the repository. A folder counts when `isLink` says so of it for that file
+   * (a checkpoint, or the last snapshot, where it stays a link even after its `.git` is
+   * deleted), or when it holds a `.git` now, however it was recorded. A path that is itself a
+   * folder now, with a repository somewhere in it, counts too: checking a file (or a symlink)
+   * out there deletes the whole folder.
    */
-  private async nested(repo: Repo, shas: string[], files: string[]): Promise<Map<string, string>> {
-    // A path and each folder above it, outermost first: "a", "a/b", "a/b/c.ts".
-    const upTo = (file: string) => {
-      const chain = [file]
-      while (posix.dirname(chain[0]) !== '.') chain.unshift(posix.dirname(chain[0]))
-      return chain
-    }
-    const candidates = [...new Set(files.flatMap(upTo))]
-    const repositories = new Set<string>()
-    const index = (await this.git(repo, ['write-tree'])).trim()
-    for (const batch of chunk(candidates)) {
-      for (const tree of new Set([...shas, index])) {
-        const out = await this.git(repo, ['ls-tree', '-z', tree, '--', ...batch])
-        for (const entry of splitNul(out)) {
-          if (entry.startsWith(LINK)) repositories.add(entry.slice(entry.indexOf('\t') + 1))
-        }
-      }
-      const held = await Promise.all(
-        batch.map((folder) =>
-          lstat(join(repo.root, folder, '.git')).then(
-            () => true,
-            () => false,
-          ),
-        ),
-      )
-      batch.forEach((folder, i) => {
-        if (held[i]) repositories.add(folder)
-      })
-    }
+  private async nested(
+    repo: Repo,
+    files: string[],
+    isLink: (file: string, path: string) => boolean,
+  ): Promise<Map<string, string>> {
+    const held = new Set<string>()
+    await inBatches([...new Set([...files, ...ancestorDirs(files)])], async (path) => {
+      const info = await lstat(join(repo.root, path, '.git')).catch(() => null)
+      if (info) held.add(path)
+    })
     const found = new Map<string, string>()
-    for (const batch of chunk(files)) {
-      const within = await Promise.all(batch.map((file) => repositoryIn(repo.root, file)))
-      batch.forEach((file, i) => {
-        const folder = upTo(file).find((each) => repositories.has(each)) ?? within[i]
-        if (folder) found.set(file, folder)
-      })
-    }
+    await inBatches(files, async (file) => {
+      const folder =
+        upTo(file).find((path) => held.has(path) || isLink(file, path)) ??
+        (await repositoryIn(repo.root, file))
+      if (folder) found.set(file, folder)
+    })
     return found
   }
 
@@ -933,12 +967,13 @@ export class Checkpoints {
       const access = await accessTo(join(repo.root, path))
       if (access === 'closed') found.add(path)
       else if (access === 'file') readable.push(path)
-      else if (access === 'unreachable') found.add(await reachableFolder(repo.root, path))
     })
     if (found.size > 0) return [...found]
     // Opening them went well, so ask git: it reads a file whole, through the project's filters.
+    // Unless git can't do it for anything.
+    const works = await this.git(repo, ['hash-object', '--stdin'], { input: '' }).catch(() => null)
+    if (works === null) return []
     const read = await this.hashes(repo, readable)
-    if (!read) return []
     const failed = readable.filter((path) => !read.has(path))
     const still = await Promise.all(failed.map((path) => accessTo(join(repo.root, path))))
     return failed.filter((_, i) => still[i] !== 'gone')
@@ -946,9 +981,9 @@ export class Checkpoints {
 
   /**
    * The name git would record each file's contents under, without recording them. A file it
-   * can't read has none; null when git can't do it for any.
+   * can't read has none.
    */
-  private async hashes(repo: Repo, files: string[]): Promise<Map<string, string> | null> {
+  private async hashes(repo: Repo, files: string[]): Promise<Map<string, string>> {
     const found = new Map<string, string>()
     const hash = async (batch: string[]): Promise<void> => {
       const out = await this.git(repo, ['hash-object', '--', ...batch]).catch(() => null)
@@ -963,11 +998,6 @@ export class Checkpoints {
         await hash(batch.slice(half))
       }
     }
-    const works = await this.git(repo, ['hash-object', '--stdin'], { input: '' }).then(
-      () => true,
-      () => false,
-    )
-    if (!works) return null
     for (const batch of chunk(files)) await hash(batch)
     return found
   }
@@ -1069,7 +1099,7 @@ export class Checkpoints {
     const links = new Map<string, string>()
     const replaced: string[] = []
     for (const entry of splitNul(await this.git(repo, ['ls-files', '-z', '--stage']))) {
-      if (!entry.startsWith(LINK)) continue
+      if (!entry.startsWith(`${LINK} `)) continue
       const link = entry.slice(entry.indexOf('\t') + 1)
       const above = await Promise.all(
         ancestorDirs([link]).map((dir) =>
@@ -1259,7 +1289,14 @@ export class Checkpoints {
   private async git(
     repo: Repo,
     args: string[],
-    { workTree = true, literal = true, input, gitDir = repo.gitDir, warnings }: GitOptions = {},
+    {
+      workTree = true,
+      literal = true,
+      input,
+      gitDir = repo.gitDir,
+      warnings,
+      encoding = 'utf8',
+    }: GitOptions = {},
   ): Promise<string> {
     const argv = [`--git-dir=${gitDir}`]
     if (workTree) argv.push(`--work-tree=${workTree === true ? repo.root : workTree}`)
@@ -1289,19 +1326,14 @@ export class Checkpoints {
     if (!git) throw new Error(`git ${args[0] ?? ''} failed: git was not found on PATH`)
     const options = { cwd: repo.root, env, maxBuffer: MAX_BUFFER }
     return new Promise((ok, fail) => {
-      const child = execFile(
-        git,
-        argv,
-        { ...options, encoding: 'utf8' },
-        (error, stdout, stderr) => {
-          if (!error) {
-            if (stderr.trim()) warnings?.push(stderr)
-            return ok(stdout)
-          }
-          const detail = stderr.trim() || error.message
-          fail(new Error(`git ${args[0] ?? ''} failed: ${detail}`, { cause: error }))
-        },
-      )
+      const child = execFile(git, argv, { ...options, encoding }, (error, stdout, stderr) => {
+        if (!error) {
+          if (stderr.trim()) warnings?.push(stderr)
+          return ok(stdout)
+        }
+        const detail = stderr.trim() || error.message
+        fail(new Error(`git ${args[0] ?? ''} failed: ${detail}`, { cause: error }))
+      })
       endInput(child, input)
     })
   }
@@ -1389,22 +1421,20 @@ function samePath(a: string, b: string): boolean {
 /** The outermost of `names` that is `path` or a folder it's in, or null. */
 function within(path: string, names: { size: number; has(name: string): boolean }): string | null {
   if (names.size === 0) return null
-  return [...ancestorDirs([path]).reverse(), path].find((each) => names.has(each)) ?? null
+  return upTo(path).find((each) => names.has(each)) ?? null
 }
+
+/** `path` and the folders above it, outermost first: "a", "a/b", "a/b/c.ts". */
+const upTo = (path: string) => [...ancestorDirs([path]).reverse(), path]
+
+/** Where the ignore files that go for `files` are, if there are any. */
+const ignoreFiles = (files: string[]) => [
+  '.gitignore',
+  ...ancestorDirs(files).map((folder) => `${folder}/.gitignore`),
+]
 
 const sameEntry = (a: Entry | null | undefined, b: Entry | null | undefined) =>
   a?.mode === b?.mode && a?.blob === b?.blob
-
-function groupBy<T, K>(items: Iterable<T>, keyOf: (item: T) => K): Map<K, T[]> {
-  const groups = new Map<K, T[]>()
-  for (const item of items) {
-    const key = keyOf(item)
-    const group = groups.get(key)
-    if (group) group.push(item)
-    else groups.set(key, [item])
-  }
-  return groups
-}
 
 function isUnderAny(path: string, dirs: ReadonlySet<string>): boolean {
   if (dirs.size === 0) return false
@@ -1455,24 +1485,17 @@ async function inBatches<T>(items: T[], each: (item: T) => Promise<void>): Promi
  * Whether Gui can get at what is at `path`: a `file` it can open, one that's `closed` to it (no
  * permission, or held open by another program), or something else that git records (`other`, a
  * folder or a link). A pipe or a socket counts as closed: git records neither, and opening one
- * would wait for someone at its other end. `unreachable` when a folder above it is closed.
+ * would wait for someone at its other end.
  */
-async function accessTo(
-  path: string,
-): Promise<'file' | 'other' | 'closed' | 'unreachable' | 'gone'> {
-  const gone = (error: unknown) => hasCode(error, GONE)
+async function accessTo(path: string): Promise<'file' | 'other' | 'closed' | 'gone'> {
   try {
     const info = await lstat(path)
     if (info.isDirectory() || info.isSymbolicLink()) return 'other'
     if (!info.isFile()) return 'closed'
-  } catch (error) {
-    return gone(error) ? 'gone' : 'unreachable'
-  }
-  try {
     await (await open(path, 'r')).close()
     return 'file'
   } catch (error) {
-    return gone(error) ? 'gone' : 'closed'
+    return hasCode(error, GONE) ? 'gone' : 'closed'
   }
 }
 
@@ -1506,15 +1529,6 @@ function asRecorded(contents: Buffer, text?: string, eol?: string): Buffer {
   // For `auto`, git leaves alone what it takes for binary.
   if (auto && /\0|\r(?!\n)/.test(chars)) return contents
   return Buffer.from(chars.replaceAll('\r\n', '\n'), 'latin1')
-}
-
-/** The folder that keeps Gui from `path`: the first one above it that can be looked at. */
-async function reachableFolder(root: string, path: string): Promise<string> {
-  const above = posix.dirname(path)
-  if (above === '.') return path
-  return (await accessTo(join(root, above))) === 'unreachable'
-    ? reachableFolder(root, above)
-    : above
 }
 
 /** The folders under `dir` that can't be listed, outermost first. Links aren't followed. */
@@ -1797,6 +1811,28 @@ function chunk<T>(items: T[]): T[][] {
 
 function splitNul(out: string): string[] {
   return out.split('\0').filter(Boolean)
+}
+
+const utf8 = (bytes: string) => Buffer.from(bytes, 'latin1').toString()
+
+/** A line of `ls-tree -z`: "mode type blob", a tab, and the path. */
+function parseEntry(line: string): [path: string, entry: Entry] {
+  const tab = line.indexOf('\t')
+  const [mode, , blob] = line.slice(0, tab).split(' ')
+  return [line.slice(tab + 1), { mode, blob }]
+}
+
+/** What a tree object lists: "mode name", a zero byte, and the `size` bytes of the hash. */
+function parseTree(tree: string, size: number): [name: string, entry: Entry][] {
+  const found: [string, Entry][] = []
+  for (let at = 0; at < tree.length; ) {
+    const space = tree.indexOf(' ', at)
+    const zero = tree.indexOf('\0', space)
+    const blob = Buffer.from(tree.slice(zero + 1, zero + 1 + size), 'latin1').toString('hex')
+    found.push([utf8(tree.slice(space + 1, zero)), { mode: tree.slice(at, space), blob }])
+    at = zero + 1 + size
+  }
+  return found
 }
 
 // `--name-status -z` emits alternating `<code>\0<path>\0` fields.

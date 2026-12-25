@@ -1576,17 +1576,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const current = await this.checkpoints.snapshot(message)
       const { paths, inferred, turns } = await this.changedPaths(undone, current)
       const how: RestoreOptions = { since: baseline?.sha, undo: turns }
-      const edited = baseline
-        ? await this.checkpoints.changedAmong(baseline.sha, current, paths)
-        : []
-      // Paths only attributed to a turn by diffing may hold the user's edits too.
-      const touched = [...new Set([...edited, ...inferred])]
       const certain = baseline?.complete === true && inferred.length === 0
-      if (!(await this.confirmOverwrite('Undo', before, paths, how, touched, certain))) return
-      if (!this.live(epoch)) return
-      // Record the way back first, so a restore that fails halfway can still be redone. Taken
-      // again because files may have been saved while the confirmation was open.
-      const latest = await this.checkpoints.snapshot(message)
+      const answer = await this.confirmOverwrite('Undo', before, paths, how, inferred, certain)
+      if (answer === 'no' || !this.live(epoch)) return
+      // The way back, recorded first so a restore that fails halfway can still be redone. Files
+      // may have been saved while the question was open.
+      const latest = answer === 'yes' ? await this.checkpoints.snapshot(message) : current
       if (!this.live(epoch)) return
       const turnIds = undone.map((r) => r.turn.id)
       // Later turns already undone and waiting to be redone: undoing further back keeps them,
@@ -1697,17 +1692,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const paths = this.restorable(point.paths)
       const how: RestoreOptions = {}
       if (restored) {
-        const current = await this.checkpoints.snapshot('before redo')
+        await this.checkpoints.snapshot('before redo')
         const { turns } = await this.changedPaths(undone, point.sha)
         how.since = restored
         how.redo = turns
-        const edited: string[] = []
-        const rest = new Set(paths)
-        for (const turn of [...turns, { before: restored, paths }]) {
-          const its = turn.paths.filter((path) => rest.delete(path))
-          edited.push(...(await this.checkpoints.changedAmong(turn.before, current, its)))
-        }
-        if (!(await this.confirmOverwrite('Redo', point.sha, paths, how, edited, true))) return
+        const answer = await this.confirmOverwrite('Redo', point.sha, paths, how, [], true)
+        if (answer === 'no') return
+        if (answer === 'yes') await this.checkpoints.snapshot('before redo')
         if (!this.live(epoch)) return
       }
       const alone = await this.checkpoints.restore(point.sha, paths, how)
@@ -3127,22 +3118,23 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /**
    * Undo and redo rewrite whole files, so they'd silently discard edits made outside
-   * Gui (e.g. in the user's editor) since Gui last recorded those files: the ones among
-   * `touched`, for certain or perhaps. Asks first. `to`, `paths` and `how` are what the files
-   * are restored with: what that leaves alone isn't overwritten.
+   * Gui (e.g. in the user's editor) since Gui last recorded those files. Asks first. `to`,
+   * `paths` and `how` are what the files are restored with: what that leaves alone isn't
+   * overwritten. `inferred` ones, only attributed to a turn by diffing, may hold the user's
+   * edits too. 'unasked' when there is nothing to ask.
    */
   private async confirmOverwrite(
     action: 'Undo' | 'Redo',
     to: string,
     paths: string[],
     how: RestoreOptions,
-    touched: string[],
+    inferred: string[],
     certain: boolean,
-  ) {
-    if (touched.length === 0) return true
-    const alone = new Set(await this.checkpoints.leftAlone(to, paths, how))
-    const changed = touched.filter((path) => !alone.has(path))
-    if (changed.length === 0) return true
+  ): Promise<'yes' | 'no' | 'unasked'> {
+    const { all, edited } = await this.checkpoints.changes(to, paths, how)
+    const touched = new Set([...edited, ...inferred])
+    const changed = all.filter((path) => touched.has(path))
+    if (changed.length === 0) return 'unasked'
     const listed = changed.slice(0, OVERWRITE_LIST_MAX).map((path) => `  ${path}`)
     const more = changed.length - listed.length
     if (more > 0) listed.push(`  and ${more} more`)
@@ -3162,7 +3154,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const { response } = parent
       ? await dialog.showMessageBox(parent, options)
       : await dialog.showMessageBox(options)
-    return response === 0 && !this.disposed
+    return response === 0 && !this.disposed ? 'yes' : 'no'
   }
 
   /**
