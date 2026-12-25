@@ -9,6 +9,9 @@ Var pid
 # names: nobody has a folder of their own called that.
 !define NEW_VERSION "$INSTDIR.${APP_ID}-new"
 !define OLD_VERSION "$INSTDIR.${APP_ID}-old"
+# How long NEW_VERSION may be: of the 247 characters that Windows allows for a folder, 167 are left
+# for the paths in Gui's. scripts/check-windows-update.ts fails when one of them is longer.
+!define NEW_VERSION_MAX_LENGTH 80
 
 !macro customInit
   # Quitting Gui with an update waiting starts its installer with `--updated /S` (electron-updater's
@@ -63,25 +66,52 @@ Var pid
   ${if} ${isUpdated}
   ${andIf} ${FileExists} "$appExe"
   ${andIf} $perUserInstallationFolder == $INSTDIR
-    # A disk without room for the archive would leave this installer waiting after NSIS's own error.
-    System::Call 'kernel32::GetDiskFreeSpaceExW(w "$PLUGINSDIR", *l .r0, p 0, p 0)i.r1'
-    System::Int64Op $0 / 1024
-    Pop $0
-    ${if} $1 <> 0
-    ${andIf} $0 L< ${APP_64_UNPACKED_SIZE}
+    # The archive is nearly all of this installer. Without room for it an update can't work, but
+    # electron-builder's steps would remove the old version first and leave half of the new one.
+    FileOpen $1 "$EXEPATH" r
+    FileSeek $1 0 END $2
+    FileClose $1
+    IntOp $2 $2 / 1024
+    !insertmacro freeSpace "$PLUGINSDIR"
+    ${if} $0 L< $2
       !insertmacro keepOldVersion
+    ${endIf}
+
+    # Two versions side by side need more than electron-builder's steps do: a longer path, a folder
+    # beside Gui's, and more room. Nothing has changed yet, so an update that lacks one of them goes
+    # on with those steps.
+    StrLen $1 "${NEW_VERSION}"
+    ${if} $1 > ${NEW_VERSION_MAX_LENGTH}
+      Goto notSwapped
+    ${endIf}
+
+    CreateDirectory "${NEW_VERSION}"
+    ${ifNot} ${FileExists} "${NEW_VERSION}\*.*"
+      # Whoever may not make that folder couldn't make Gui's again either, once electron-builder's
+      # steps have removed it. Windows keeps a folder that is a program's current one.
+      SetOutPath $INSTDIR
+      Goto notSwapped
     ${endIf}
 
     # As electron-builder has it, so that the installer holds these files once, not twice
     SetCompress off
     !insertmacro x64_app_files
     SetCompress "${COMPRESS}"
+    # Looked at with the archive in place, which may be on the same disk. Files take a bit more room
+    # than their size: 32 MB is plenty for that.
+    IntOp $2 ${APP_64_UNPACKED_SIZE} + 32768
+    !insertmacro freeSpace "$INSTDIR"
+    ${if} $0 L< $2
+      Delete "$PLUGINSDIR\app-64.${COMPRESSION_METHOD}"
+      Goto notSwapped
+    ${endIf}
     SetOutPath "${NEW_VERSION}"
     Nsis7z::Extract "$PLUGINSDIR\app-64.${COMPRESSION_METHOD}"
     # Windows doesn't rename a folder that a program, this one included, has as its current one.
     SetOutPath "$PLUGINSDIR"
 
-    # Nsis7z doesn't say when it failed, on a full disk for one. The old version stays then.
+    # Nsis7z doesn't say when it failed. The old version stays then: with an archive that can't be
+    # unpacked, electron-builder's steps would remove it and have nothing to put in its place.
     StrCpy $0 "${NEW_VERSION}"
     Call folderSize
     ${if} $0 != ${APP_64_UNPACKED_SIZE}
@@ -90,13 +120,10 @@ Var pid
 
     # For up to 5 seconds, because a virus scanner may have one of the files open for a moment
     ${for} $1 1 10
-      Rename "$INSTDIR" "${OLD_VERSION}"
-      Rename "${NEW_VERSION}" "$INSTDIR"
+      Call swapFolders
       ${ifNot} ${FileExists} "${NEW_VERSION}\*.*"
         Goto swapped
       ${endIf}
-      # Only the first one worked, or neither, and then this one doesn't either.
-      Rename "${OLD_VERSION}" "$INSTDIR"
       Sleep 500
     ${next}
 
@@ -114,6 +141,17 @@ Var pid
     # Another program uses the folder. electron-builder's steps can often do without the renames,
     # and ask for help when they can't.
     RMDir /r "${NEW_VERSION}"
+    notSwapped:
+  ${endIf}
+!macroend
+
+# Sets $0 to the KB free on the disk of FOLDER, or to a lot if Windows doesn't say
+!macro freeSpace FOLDER
+  System::Call 'kernel32::GetDiskFreeSpaceExW(w "${FOLDER}", *l .r0, p 0, p 0)i.r1'
+  System::Int64Op $0 / 1024
+  Pop $0
+  ${if} $1 = 0
+    StrCpy $0 0x7fffffff
   ${endIf}
 !macroend
 
@@ -173,6 +211,14 @@ Function folderSize
   ${loop}
   System::Free $1
   IntOp $0 $0 / 1024
+FunctionEnd
+
+# Also a function for its speed: between the first two renames there is no Gui.
+Function swapFolders
+  Rename "$INSTDIR" "${OLD_VERSION}"
+  Rename "${NEW_VERSION}" "$INSTDIR"
+  # Puts the old version back if only the first one worked. Otherwise there is a Gui, and it fails.
+  Rename "${OLD_VERSION}" "$INSTDIR"
 FunctionEnd
 !endif
 
