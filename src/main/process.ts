@@ -9,6 +9,7 @@ import {
   type SpawnOptions,
 } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { pipeline, Readable } from 'node:stream'
 import type { Worker } from 'node:worker_threads'
 import type { UtilityProcess } from 'electron'
 import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty'
@@ -331,10 +332,15 @@ export const execFileSync: typeof nodeExecFileSync = ((
 /**
  * Writes a child's whole stdin and closes it. A child that exits without reading it (git
  * failing on its arguments, a missing repo) closes the pipe, and the write's EPIPE would be
- * an uncaught error in main; the child's own exit already says it failed.
+ * an uncaught error in main; the child's own exit already says it failed. Input in pieces is
+ * asked for as the child reads it.
  */
-export function endInput(child: ChildProcess, input = '') {
+export function endInput(child: ChildProcess, input: string | AsyncIterable<Buffer> = '') {
   if (!child.stdin) return
+  if (typeof input !== 'string') {
+    pipeline(Readable.from(input, { highWaterMark: 1 }), child.stdin, () => undefined)
+    return
+  }
   child.stdin.on('error', () => undefined)
   child.stdin.end(input)
 }
