@@ -6,6 +6,8 @@ import type { EncodableImage } from '../src/main/agent-image'
 
 /** A stand-in image whose encodings shrink with it: PNG 4 bytes a pixel, JPEG by quality. */
 class FakeImage implements EncodableImage {
+  /** How many times one was encoded */
+  static encoded = 0
   constructor(
     readonly width: number,
     readonly height: number,
@@ -14,9 +16,11 @@ class FakeImage implements EncodableImage {
     return { width: this.width, height: this.height }
   }
   toPNG() {
+    FakeImage.encoded++
     return Buffer.alloc(this.width * this.height * 4)
   }
   toJPEG(quality: number) {
+    FakeImage.encoded++
     return Buffer.alloc(Math.round((this.width * this.height * quality) / 100))
   }
   resize({ width, height }: { width: number; height: number }) {
@@ -611,6 +615,25 @@ describe("screenshots of the page in sight are copied from the screen, so the pr
       area: { x: 0, y: 0, width: 800, height: 600 },
       cutAt: null,
     })
+  })
+
+  test("a thumbnail's is the copy itself: none of it is encoded", async () => {
+    const { tools, copies } = page({ shown: true })
+    FakeImage.encoded = 0
+    const { picture, area } = await tools.shown().picture({ selector: 'button' })
+    expect(FakeImage.encoded).toBe(0)
+    expect(picture).toBeInstanceOf(FakeImage)
+    expect(copies).toHaveLength(1)
+    expect(area).toEqual({ x: 24, y: 84, width: 132, height: 82 })
+    await tools.shown().screenshot({ selector: 'button' })
+    expect(FakeImage.encoded).toBe(1)
+  })
+
+  test("a thumbnail of what's out of sight is made from what Chromium drew", async () => {
+    const { tools, captures } = page({ shown: false })
+    const { picture } = await tools.shown().picture({})
+    expect(captures).toHaveLength(1)
+    expect(picture).toMatchObject({ mimeType: 'image/png' })
   })
 
   test("an element in a device frame: its part of the frame as drawn, at the screen's resolution", async () => {

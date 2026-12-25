@@ -6735,11 +6735,11 @@ export class ProjectTab implements ChatPanelOwner {
     const options = isRegion(shown)
       ? { area: crop?.area, fallbackToVisible: !!otherFrame }
       : { selector: shown.selector, matching: crop ?? undefined }
-    const shot = await tools.screenshot(options).catch(() => null)
+    const shot = await tools.picture(options).catch(() => null)
     if (chat !== this.resources.chat || board?.openId !== openFrame) return
     const frame =
       shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
-    chat.setPreviewAfter(turnId, thumbnail(shot), frame)
+    chat.setPreviewAfter(turnId, thumbnail(shot?.picture ?? null), frame)
   }
 
   private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
