@@ -4,10 +4,12 @@ import { stat } from 'node:fs/promises'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ReadableStream } from 'node:stream/web'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { net } from 'electron'
 import { isLocalName, isPrivateIp } from './public-address'
 
 const DOWNLOAD_STALL_MS = 60_000
+const STALLED = 'The download stopped responding. Check your connection and try again.'
 
 export interface DownloadProgress {
   received: number
@@ -83,6 +85,77 @@ export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
     })
     request.end()
   })
+
+/**
+ * Asks as `askDirectly` does. When the connection then breaks partway, or brings nothing for a
+ * while, the answer goes on with the rest of the file from a new one, so whoever reads it sees
+ * one whole file. It keeps asking until `download` gives up, a minute after the last byte. Given
+ * anything but exactly the rest, it fails as the lost connection did. Only for files whose hash
+ * the caller checks: that, not the server's word, is what tells the parts make up the file.
+ */
+export const askForTheRest =
+  ({ quietMs = 30_000, pauseMs = 1_000 } = {}): Ask =>
+  async (url, options) => {
+    const answer = await askDirectly(url, options)
+    const { status, headers, body } = answer
+    const total = Number(headers.get('content-length'))
+    const inParts = headers.get('accept-ranges') === 'bytes' && !headers.has('content-encoding')
+    if (status !== 200 || !body || !total || !inParts) return answer
+
+    const over = new AbortController()
+    const signal = AbortSignal.any([options.signal, over.signal])
+    let reader = body.getReader()
+    let at = 0
+
+    const read = async () => {
+      // Cancelled, a read ends with nothing.
+      const quiet = setTimeout(() => void reader.cancel().catch(() => undefined), quietMs)
+      const { value } = await reader.read().finally(() => clearTimeout(quiet))
+      if (!value && at < total) throw new Error(STALLED)
+      return value
+    }
+    const rest = async (lost: unknown) => {
+      const range = `bytes ${at}-${total - 1}/${total}`
+      for (;;) {
+        await sleep(pauseMs, undefined, { signal }).catch(() => {
+          throw lost
+        })
+        const more = await askDirectly(url, {
+          signal,
+          headers: { ...options.headers, Range: `bytes=${at}-` },
+        }).catch(() => null)
+        if (!more) continue
+        const isRest =
+          more.status === 206 &&
+          more.headers.get('content-range') === range &&
+          more.headers.get('etag') === headers.get('etag') &&
+          !more.headers.has('content-encoding')
+        if (isRest && more.body) return more.body.getReader()
+        await more.body?.cancel()
+        throw lost
+      }
+    }
+    const whole = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        for (;;) {
+          try {
+            const value = await read()
+            if (!value) return controller.close()
+            at += value.length
+            return controller.enqueue(value)
+          } catch (error) {
+            reader = await rest(error)
+          }
+        }
+      },
+      async cancel(reason) {
+        over.abort()
+        // The last connection may be the one that broke.
+        await reader.cancel(reason).catch(() => undefined)
+      },
+    })
+    return new Response(whole as unknown as BodyInit, { status, headers })
+  }
 
 /** Downloads under way */
 let downloads = 0
@@ -183,9 +256,7 @@ async function downloadFile(
     await pipeline(body, meter, out, { signal: AbortSignal.any([signal, stalled.signal]) })
   } catch (error) {
     if (stalled.signal.aborted && !signal.aborted) {
-      throw new NoConnection(
-        'The download stopped responding. Check your connection and try again.',
-      )
+      throw new NoConnection(STALLED)
     }
     throw error
   } finally {

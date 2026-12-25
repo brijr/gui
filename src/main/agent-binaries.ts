@@ -8,7 +8,7 @@ import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import { type AgentBinarySource, type AgentId, agentName } from '../shared/types'
 import { replaceFile } from './atomic-file'
-import { type DownloadProgress, download } from './download'
+import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { tarPath } from './os'
 import { execFile } from './process'
@@ -299,6 +299,7 @@ export async function installAgentBinary(
       what: agentName(id),
       algorithm: 'sha512',
       encoding: 'base64',
+      ask: askForTheRest(),
       onProgress,
       signal,
     })
