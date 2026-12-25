@@ -13,7 +13,7 @@ const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
 export async function runInTerminal(command: string, intro: string) {
   const dir = join(app.getPath('userData'), 'terminal')
   await mkdir(dir, { recursive: true, mode: 0o700 })
-  const name = `sign-in-${randomBytes(6).toString('hex')}`
+  const name = `gui-${randomBytes(6).toString('hex')}`
   const file = join(dir, IS_MAC ? `${name}.command` : `${name}.sh`)
   const script = IS_MAC
     ? [
@@ -40,7 +40,7 @@ export async function runInTerminal(command: string, intro: string) {
     const error = await openPath(file)
     if (!error) return
     await rm(file, { force: true })
-    throw new Error(`Couldn't open Terminal: ${error}`)
+    throw new Error(`Couldn’t open Terminal: ${error}`)
   }
   const env = await getShellEnv()
   try {

@@ -7,6 +7,7 @@ import {
   clearArea,
   dragFrom,
   dragOffset,
+  fitAround,
   fitIn,
   inMarquee,
   marqueeRect,
@@ -205,6 +206,85 @@ describe('the area the floating chat leaves clear', () => {
       boardViewRect(0, 0, 800, 800),
     )
     expect(clearArea(size, boardViewRect(0, 0, 400, 800))).toEqual(boardViewRect(400, 0, 800, 800))
+  })
+})
+
+describe('fitting around the floating chat', () => {
+  const size = { width: 1200, height: 800 }
+  const plainFit = (bounds: ReturnType<typeof boardRect>) =>
+    fitIn(bounds, boardViewRect(0, 0, size.width, size.height))
+  const under = (
+    bounds: ReturnType<typeof boardRect>,
+    camera: { x: number; y: number; zoom: number },
+    chat: ReturnType<typeof boardViewRect>,
+  ) => {
+    const drawn = boardViewRectFromBoard(bounds, camera)
+    return (
+      drawn.x < chat.x + chat.width &&
+      chat.x < drawn.x + drawn.width &&
+      drawn.y < chat.y + chat.height &&
+      chat.y < drawn.y + drawn.height
+    )
+  }
+
+  test('the plain fit when there is no chat, or the plain fit already misses it', () => {
+    const bounds = boardRect(0, 0, 1000, 1000)
+    const plain = plainFit(bounds)
+    expect(fitAround(bounds, size, null)).toEqual(plain)
+    const corner = boardViewRect(960, 700, 220, 90)
+    expect(under(bounds, plain, corner)).toBe(false)
+    expect(fitAround(bounds, size, corner)).toEqual(plain)
+  })
+
+  test('beside the chat when the plain fit leaves some under it, as large as that allows', () => {
+    // A short chat in the bottom corner, an eighth of the height: the plain fit reaches under it.
+    const bounds = boardRect(0, 0, 2000, 1300)
+    const chat = boardViewRect(820, 690, 360, 90)
+    const plain = plainFit(bounds)
+    expect(under(bounds, plain, chat)).toBe(true)
+    const camera = fitAround(bounds, size, chat)
+    expect(under(bounds, camera, chat)).toBe(false)
+    // Above it shows larger than left of it, and it stays centred across.
+    expect(camera.zoom).toBe(fitIn(bounds, boardViewRect(0, 0, 1200, 690)).zoom)
+    expect(camera.zoom).toBeGreaterThan(fitIn(bounds, boardViewRect(0, 0, 820, 800)).zoom)
+    expect(camera.zoom).toBeLessThan(plain.zoom)
+    const drawn = boardViewRectFromBoard(bounds, camera)
+    expect(drawn.x + drawn.width / 2).toBeCloseTo(600)
+    expect(drawn.y + drawn.height).toBeCloseTo(690 - 64)
+  })
+
+  test('moved from the plain fit only as far as clears the chat', () => {
+    // Beside a tall chat, as large as the plain fit when the height is what holds it, and
+    // moved left only until it keeps the fit's margin from the chat: not centred left of it.
+    const square = boardRect(0, 0, 1000, 1000)
+    const tall = boardViewRect(900, 0, 300, 800)
+    const beside = fitAround(square, size, tall)
+    expect(under(square, beside, tall)).toBe(false)
+    expect(beside.zoom).toBe(plainFit(square).zoom)
+    const drawn = boardViewRectFromBoard(square, beside)
+    expect(drawn.x + drawn.width).toBeCloseTo(900 - 64)
+    expect(drawn.y + drawn.height / 2).toBeCloseTo(400)
+  })
+
+  test('of two sides it shows as large in, the one it moves less to', () => {
+    const bounds = boardRect(0, 0, 300, 1000)
+    const chat = boardViewRect(450, 0, 200, 800)
+    const camera = fitAround(bounds, size, chat)
+    expect(camera.zoom).toBe(plainFit(bounds).zoom)
+    // Right of the chat, at the fit's margin from it.
+    expect(boardViewRectFromBoard(bounds, camera).x).toBeCloseTo(650 + 64)
+  })
+
+  test('the plain fit when the chat leaves no side with room, and closer up for a selection', () => {
+    const bounds = boardRect(0, 0, 1000, 1000)
+    expect(fitAround(bounds, size, boardViewRect(100, 100, 1000, 600))).toEqual(plainFit(bounds))
+    const small = boardRect(0, 0, 100, 100)
+    const chat = boardViewRect(500, 0, 700, 800)
+    const camera = fitAround(small, size, chat, true)
+    expect(camera.zoom).toBe(ZOOM_MAX)
+    const drawn = boardViewRectFromBoard(small, camera)
+    expect(drawn.x + drawn.width).toBeCloseTo(500 - 64)
+    expect(drawn.y + drawn.height / 2).toBeCloseTo(400)
   })
 })
 

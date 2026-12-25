@@ -11,6 +11,7 @@ import {
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
 } from '../shared/types'
+import { AgentMissingError } from './agent-binaries'
 import { writeFileAtomic } from './atomic-file'
 import { openPath } from './desktop-open'
 import { type CommandFallback, findAgentCommand } from './executables'
@@ -36,7 +37,7 @@ export type AgentLaunch =
       /** Another name the CLI may be installed under, tried when `command` isn't found */
       fallback?: CommandFallback
       /**
-       * The oldest version Gui runs, read from `<command> --version` before each start, and
+       * The oldest version Gui runs, checked before each start (agent.ts `requireVersion`), and
        * the command that updates it
        */
       minVersion?: { version: string; update: string }
@@ -67,6 +68,11 @@ export interface AgentDefinition extends AgentInfo {
    * its own settings decide what it asks; the Ask or Auto control says so instead.
    */
   ownPermissions?: true
+  /**
+   * A session no message goes to leaves nothing in the agent's own history, so it can start
+   * while the first one is typed. Only where the agent's adapter says so.
+   */
+  startsEarly?: true
   /** How to sign in, shown when the agent reports the user isn't signed in */
   signIn: string | null
   /** Gui can run this agent's ACP sign-in flow itself (it opens the browser) */
@@ -149,6 +155,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     // Manual asks before every change. Auto lets Claude decide; models without it get
     // Accept edits, which the adapter also falls back to by itself.
     permissions: { mode: { ask: ['default'], auto: ['auto', 'acceptEdits'] } },
+    // "Claude Code writes the conversation at the first prompt" (claude-agent-acp).
+    startsEarly: true,
   },
   codex: {
     // Its CLI path (CODEX_PATH) comes from agent-binaries.ts, like Claude Code's.
@@ -158,6 +166,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     // Read-only asks before editing files or using the network; Auto review asks only
     // about actions it flags as unsafe.
     permissions: { mode: { ask: ['read-only'], auto: ['agent'] } },
+    // "Codex writes a thread's rollout file on its first user message" (codex-acp).
+    startsEarly: true,
   },
   grok: {
     launch: cli('grok', 'agent', 'stdio'),
@@ -203,10 +213,15 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     ownPermissions: true,
   },
   opencode: {
-    launch: cli('opencode', 'acp'),
+    launch: {
+      ...cli('opencode', 'acp'),
+      // 0.15.0 and older have no `acp` command: they take the word as a folder to open, and quit.
+      minVersion: { version: '1.0.0', update: 'opencode upgrade' },
+    },
     signIn: 'Sign in from Settings → Agents, or run `opencode auth login` in a terminal.',
     inAppSignIn: false,
-    installUrl: 'https://opencode.ai/docs/',
+    // The terminal CLI's install page: the curl script, npm, bun and brew commands.
+    installUrl: 'https://opencode.ai/terminal',
     terminalSignIn: {
       command: 'opencode auth login',
       hint: 'Pick a provider, then follow the steps.',
@@ -280,6 +295,10 @@ const BUILT_IN: readonly AgentDefinition[] = AGENTS.map((agent) => ({
 /** The agent's own settings decide what it asks (AgentDefinition.ownPermissions). */
 export const declaresOwnPermissions = (id: AgentId) =>
   BUILT_IN.some((agent) => agent.id === id && agent.ownPermissions === true)
+
+/** The agent may start while its first message is typed (AgentDefinition.startsEarly). */
+export const startsEarly = (id: AgentId) =>
+  BUILT_IN.some((agent) => agent.id === id && agent.startsEarly === true)
 
 /**
  * Whether the agent is offered preview_open_website. Opening a website asks first
@@ -379,7 +398,7 @@ async function readCustomFile() {
   try {
     parsed = JSON.parse(text)
   } catch {
-    throw new Error("agents.json isn't valid JSON. Fix it with Edit agents.json first.")
+    throw new Error('agents.json isn’t valid JSON. Fix it with Edit agents.json first.')
   }
   if (!isRecord(parsed)) {
     throw new Error('agents.json should hold an object of agents by name. Fix it first.')
@@ -412,7 +431,7 @@ export async function saveCustomAgent(originalName: string | null, entry: Custom
   }
   const file = await readCustomFile()
   if (name !== originalName && name in file.servers) {
-    throw new Error(`There's already an agent called ${name}.`)
+    throw new Error(`There’s already an agent called ${name}.`)
   }
   const previous =
     originalName !== null && isRecord(file.servers[originalName]) ? file.servers[originalName] : {}
@@ -439,14 +458,22 @@ export async function deleteCustomAgent(name: string) {
   await writeCustomFile(file, next)
 }
 
+/** The CLI of the user's that the agent runs on, or null: Claude Code and Codex, which Gui pins. */
+const requiredCli = (launch: AgentLaunch) =>
+  launch.kind === 'command' ? launch.command : (launch.requires ?? null)
+
+const standInsFile = () => (app.isPackaged ? undefined : process.env.GUI_AGENT_STAND_INS)
+
 /**
  * The built-in agents. Unpackaged builds (dev, e2e) may launch any of them as another
  * command through GUI_AGENT_STAND_INS, a JSON file of `{ "<id>": { "command", "args",
  * "env" } }` read fresh each time, so a stand-in gets that agent's own settings (like
- * `permissions`); packaged builds never do.
+ * `permissions`); packaged builds never do. While it's set, the file there or not, an installed
+ * agent without a stand-in is never started (resolveAgent): a test run would use the
+ * developer's own login.
  */
 async function builtInAgents(): Promise<readonly AgentDefinition[]> {
-  const file = !app.isPackaged ? process.env.GUI_AGENT_STAND_INS : undefined
+  const file = standInsFile()
   const text = file ? await readFile(file, 'utf8').catch(() => null) : null
   if (text === null) return BUILT_IN
   const standIns: unknown = JSON.parse(text)
@@ -463,7 +490,13 @@ async function builtInAgents(): Promise<readonly AgentDefinition[]> {
 /** The agent's full definition; throws a message fit for the user when it can't be found. */
 export async function resolveAgent(id: AgentId): Promise<AgentDefinition> {
   const builtIn = (await builtInAgents()).find((agent) => agent.id === id)
-  if (builtIn) return builtIn
+  if (builtIn) {
+    const standsIn = !BUILT_IN.includes(builtIn)
+    if (standInsFile() && !standsIn && requiredCli(builtIn.launch) !== null) {
+      throw new AgentMissingError(`${builtIn.name} has no stand-in in this test run.`)
+    }
+    return builtIn
+  }
   if (!id.startsWith(CUSTOM_AGENT_PREFIX)) throw new Error(`Unknown agent: ${id}`)
   const { agents, error } = await loadCustomAgents()
   const custom = agents.find((agent) => agent.id === id)
@@ -471,7 +504,7 @@ export async function resolveAgent(id: AgentId): Promise<AgentDefinition> {
   const name = id.slice(CUSTOM_AGENT_PREFIX.length)
   throw new Error(
     error
-      ? `Couldn't read agents.json: ${error}`
+      ? `Couldn’t read agents.json: ${error}`
       : `${name} is no longer in agents.json. Pick another agent or add it back.`,
   )
 }
@@ -485,7 +518,7 @@ export async function listAgents(): Promise<AgentListing> {
   ])
   const agents = await Promise.all(
     [...builtIn, ...custom.agents].map(async ({ id, name, launch, installUrl, terminalSignIn }) => {
-      const wanted = launch.kind === 'command' ? launch.command : (launch.requires ?? null)
+      const wanted = requiredCli(launch)
       const fallback = launch.kind === 'command' ? launch.fallback : undefined
       const found = wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH)
       const command = found?.command ?? wanted
@@ -531,9 +564,11 @@ function statusNote(agent: AgentHealth) {
     ? 'Not installed'
     : agent.status === 'signed-out'
       ? 'Not signed in'
-      : agent.status === 'error'
-        ? 'Unavailable'
-        : null
+      : agent.status === 'too-old'
+        ? 'Update needed'
+        : agent.status === 'error'
+          ? 'Unavailable'
+          : null
 }
 
 /** The agents a chat on `current` can switch to (ChatMeta.agents): built in first, then custom. */
@@ -589,7 +624,7 @@ export function agentMenuItems(
       submenu: missing.map((agent) => ({
         label: agent.name,
         sublabel: agent.command
-          ? `Can't find the ${agent.command} command on ${THIS_COMPUTER}`
+          ? `Can’t find the ${agent.command} command on ${THIS_COMPUTER}`
           : undefined,
         enabled: false,
       })),

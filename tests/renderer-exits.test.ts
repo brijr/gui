@@ -40,12 +40,15 @@ test('a page ended for not answering is reported with how it looked, and comes b
     ms: 30_000,
     page: 0.98,
     rest: 0.04,
+    memory: { workingSetSize: 212 * 1024, peakWorkingSetSize: 240 * 1024 },
+    machine: 0.31,
+    free: 2048 * 1024,
     heldUp: 0,
     after: null,
   })
   gone('chat.html', { reason, exitCode: 2 })
   expect(reports).toEqual([
-    'chat.html renderer gone (stopped responding to a key: busy 30 s, page cpu 98%, main+gpu cpu 4%, exit code 2)',
+    'chat.html renderer gone (stopped responding to a key: busy 30 s, page cpu 98%, main+gpu cpu 4%, page 212 of 240 MB in memory, machine cpu 31%, 2048 MB free, exit code 2)',
   ])
   expect(recovered).toEqual(['chat.html'])
 })

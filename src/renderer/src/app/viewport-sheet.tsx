@@ -84,7 +84,7 @@ function Sheet({
         label={label}
         htmlFor={`${id}-${label}`}
         hint={RANGE}
-        error={sideFits(value) ? undefined : `Between ${RANGE}`}
+        error={sideFits(value) ? undefined : `Must be ${RANGE}`}
       >
         <Input
           inputMode="numeric"
@@ -103,7 +103,6 @@ function Sheet({
       open={open}
       onClose={close}
       heading="Custom size"
-      className="px-4 py-3"
       footer={
         <>
           <Button variant="ghost" onClick={close}>

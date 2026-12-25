@@ -1,7 +1,7 @@
 import { basename, delimiter, join } from 'node:path'
 import type { BrowserWindowConstructorOptions } from 'electron'
 import { TRAFFIC_LIGHTS } from '../shared/layout'
-import { IS_MAC, IS_WINDOWS } from '../shared/platform'
+import { IS_LINUX, IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { findExecutable } from './executables'
 import { comSpec } from './windows-cmd'
 
@@ -109,8 +109,34 @@ export function commandShell(
   return { file: comSpec(env), args: `/d /s /c "${command}"`, env: path }
 }
 
-export function windowChrome(): BrowserWindowConstructorOptions {
-  return IS_MAC
-    ? { titleBarStyle: 'hiddenInset', trafficLightPosition: TRAFFIC_LIGHTS }
-    : { autoHideMenuBar: true }
+export function windowChrome(
+  platform: { mac: boolean; linux: boolean } = { mac: IS_MAC, linux: IS_LINUX },
+): BrowserWindowConstructorOptions {
+  if (platform.mac) return { titleBarStyle: 'hiddenInset', trafficLightPosition: TRAFFIC_LIGHTS }
+  if (platform.linux) return { titleBarStyle: 'hidden' }
+  return { autoHideMenuBar: true }
+}
+
+/**
+ * Which platform title-bar controls sit in the chat header: macOS traffic lights when popped out
+ * or docked on the left, or Linux window controls when popped out or docked on the right (outside
+ * full screen). Windows keeps the system title bar.
+ */
+export function chatTitleBarChrome({
+  docked,
+  side,
+  popped,
+  fullScreen,
+  platform = { mac: IS_MAC, linux: IS_LINUX },
+}: {
+  docked: boolean
+  side: 'left' | 'right'
+  popped: boolean
+  fullScreen: boolean
+  platform?: { mac: boolean; linux: boolean }
+}): { trafficLights: boolean; windowControls: boolean } {
+  return {
+    trafficLights: platform.mac && (popped || (docked && side === 'left' && !fullScreen)),
+    windowControls: platform.linux && (popped || (docked && side === 'right' && !fullScreen)),
+  }
 }

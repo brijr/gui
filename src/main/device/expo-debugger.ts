@@ -8,7 +8,7 @@ import { readCapped } from '../capped-body'
  * debugger, isn't disturbed, and Gui hears that it has been replaced (`taken`).
  */
 
-const EXPO_GO = 'host.exp.Exponent'
+const EXPO_GO_IDS = new Set(['host.exp.Exponent', 'host.exp.exponent'])
 const LIST_MS = 3000
 const MAX_LIST = 256 * 1024
 const CONNECT_MS = 3000
@@ -33,7 +33,10 @@ interface Target {
  */
 export function debuggerUrl(list: unknown, port: number, device: string): string | null {
   const targets: Target[] = Array.isArray(list) ? list : []
-  const target = targets.findLast((each) => each?.appId === EXPO_GO && each.deviceName === device)
+  const target = targets.findLast(
+    (each) =>
+      typeof each?.appId === 'string' && EXPO_GO_IDS.has(each.appId) && each.deviceName === device,
+  )
   const address = target?.webSocketDebuggerUrl
   if (typeof address !== 'string' || !URL.canParse(address)) return null
   const { protocol, pathname, search } = new URL(address)

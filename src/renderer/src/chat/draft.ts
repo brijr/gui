@@ -3,6 +3,7 @@ import { closeHistory, history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { Fragment, type Node, Schema, Slice } from 'prosemirror-model'
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
+import { fileLink, fileLinkParts } from '../../../shared/file-links'
 import { imageRef, pickRef } from '../../../shared/image-refs'
 
 /**
@@ -11,12 +12,16 @@ import { imageRef, pickRef } from '../../../shared/image-refs'
  * picked in the preview) by that thing's id, never by a number: numbers are given only when the message is sent (`serializeDraft`),
  * in the order the pieces appear in the text. Text the user types is only ever text.
  *
+ * A file or folder's id is its path, which is all there is to it: its label is a link to it
+ * (file-links.ts).
+ *
  * Another kind of piece is one more entry in PIECES: its label for the sent message.
  */
 export const PIECES = {
   image: { label: imageRef },
   pick: { label: pickRef },
-} satisfies Record<string, { label: (n: number) => string }>
+  file: { label: (_n: number, path: string) => fileLink(path) ?? path },
+} satisfies Record<string, { label: (n: number, id: string) => string }>
 
 export type PieceKind = keyof typeof PIECES
 
@@ -106,6 +111,9 @@ export const draftText = (doc: Node) => doc.textBetween(0, doc.content.size, '\n
 /** Whether anything is written besides pieces and space. */
 export const hasWords = (doc: Node) => draftText(doc).replaceAll(OBJECT, '').trim() !== ''
 
+/** Whether there's a message in it: words, or a file, which is as good as named in words. */
+export const hasMessage = (doc: Node) => hasWords(doc) || pieceIds(doc, 'file').length > 0
+
 const idsByDoc = new WeakMap<Node, Record<PieceKind, string[]>>()
 
 /** The ids of the pieces of `kind`, in the order the text has them; once per document. */
@@ -164,8 +172,8 @@ export function caretOffset(state: EditorState) {
 
 /**
  * The message as sent: each piece written as its label, numbered per kind in the order the
- * pieces first appear in the text, and those ids in that order. Nothing written but pieces
- * sends no text, as a message of images alone always has.
+ * pieces first appear in the text, and those ids in that order. Nothing written but images or
+ * picks sends no text, as a message of images alone always has.
  */
 export function serializeDraft(doc: Node) {
   const order = Object.fromEntries(
@@ -182,11 +190,11 @@ export function serializeDraft(doc: Node) {
       const kind = child.attrs.kind as PieceKind
       const ids = order[kind]
       if (!ids.includes(child.attrs.id)) ids.push(child.attrs.id)
-      line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1)
+      line += PIECES[kind].label(ids.indexOf(child.attrs.id) + 1, child.attrs.id)
     })
     lines.push(line)
   })
-  return { text: hasWords(doc) ? lines.join('\n').trim() : '', order }
+  return { text: hasMessage(doc) ? lines.join('\n').trim() : '', order }
 }
 
 /** `ids` put in the order the message names them, then those it doesn't name, as they were. */
@@ -292,9 +300,15 @@ export function appendText(state: EditorState, text: string): Transaction {
   return closed(state.tr.insertText(`${gap}${text}`, end))
 }
 
-/** The whole draft replaced by `text`, caret at its end: one step to undo. */
+/** The whole draft replaced by `text`, its files as pieces, caret at its end: one step to undo. */
 export function setText(state: EditorState, text: string): Transaction {
-  const tr = state.tr.replaceWith(0, state.doc.content.size, paragraphs(text))
+  const files: Node[] = []
+  const words = fileLinkParts(text).map((part) => {
+    if (typeof part === 'string') return part.replaceAll(OBJECT, '')
+    files.push(pieceNode('file', part.path))
+    return OBJECT
+  })
+  const tr = state.tr.replaceWith(0, state.doc.content.size, paragraphs(words.join(''), files))
   tr.setSelection(Selection.atEnd(tr.doc))
   return closed(tr)
 }

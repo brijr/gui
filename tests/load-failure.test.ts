@@ -10,9 +10,22 @@ describe('preview load failures', () => {
     expect(failure.detail).toBe('ERR_CONNECTION_REFUSED — http://localhost:5173/')
   })
 
+  test('a dropped connection reads the same whatever the computer calls it', () => {
+    for (const code of [
+      'ERR_CONNECTION_RESET',
+      'ERR_CONNECTION_CLOSED',
+      'ERR_CONNECTION_ABORTED',
+      'ERR_SOCKET_NOT_CONNECTED',
+      'ERR_EMPTY_RESPONSE',
+    ])
+      expect(loadFailure(code, 'http://localhost:5173/').message).toBe(
+        'localhost:5173 stopped answering. Your app may have restarted or stopped.',
+      )
+  })
+
   test('an unknown code still reads plainly', () => {
     expect(loadFailure('ERR_SOMETHING_NEW', 'https://example.com/a').message).toBe(
-      "Couldn't load example.com.",
+      'Couldn’t load example.com.',
     )
   })
 

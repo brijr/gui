@@ -44,8 +44,6 @@ export interface Prefs {
   drawerHeight: number
   /** The canvas corner the floating chat panel was last dropped in; new tabs start there */
   chatCorner: PanelCorner
-  /** The page corner the variations bar was last dropped in; new tabs start there */
-  variationsCorner: PanelCorner
   /** The app each monorepo previews: project root → app dir relative to it */
   apps: Record<string, string>
   /** Agents switched off in Settings; everything installed is on by default */
@@ -56,6 +54,8 @@ export interface Prefs {
   recentModels: RecentModel[]
   /** Project roots the user switched Auto mode off for; every other project is in Auto (see ChatMeta.autoApprove) */
   askRoots: string[]
+  /** Linked worktrees the user explicitly switched to Auto mode, overriding an Ask-mode main checkout */
+  autoRoots: string[]
   /**
    * The user has had Auto mode explained in full, under the message box, as they sent their
    * first message with it on. From then on the Auto control's tooltip explains it.
@@ -86,6 +86,11 @@ export interface Prefs {
   trustedRemoteOrigins: string[]
   /** Where the last new canvas went, where New Canvas's sheet starts; null for Gui's own data */
   canvasFolder: string | null
+  /**
+   * Canvases opened from a project's menu that are kept outside the project, by project root,
+   * newest first; its menu lists them with the ones in its folder (project-canvases.ts)
+   */
+  projectCanvases: Record<string, string[]>
   /** Canvases (their folders) committed to their git repo after each turn, without asking */
   commitAfterTurn: string[]
   /** A system notification when a card waits on the user away from its chat (waiting-notice.ts) */
@@ -101,6 +106,8 @@ export interface Prefs {
   idleQuitFor: string | null
   /** The user said Not Now to moving Gui to the Applications folder (move-to-applications.ts) */
   moveDeclined: boolean
+  /** The user continued without a Gui account, so the start screen doesn't ask for one (account.ts) */
+  withoutAccount: boolean
 }
 
 const DEFAULTS: Prefs = {
@@ -111,12 +118,12 @@ const DEFAULTS: Prefs = {
   chatSidebarWidth: 380,
   drawerHeight: DRAWER_HEIGHT.default,
   chatCorner: { x: 'left', y: 'bottom' },
-  variationsCorner: { x: 'left', y: 'bottom' },
   apps: {},
   disabledAgents: [],
   agentSettings: {},
   recentModels: [],
   askRoots: [],
+  autoRoots: [],
   autoNoteSeen: false,
   crashReports: true,
   shareUsage: true,
@@ -131,15 +138,19 @@ const DEFAULTS: Prefs = {
   outsideAgentsTailscaleTrustSelf: false,
   trustedRemoteOrigins: [],
   canvasFolder: null,
+  projectCanvases: {},
   commitAfterTurn: [],
   notifyWhenWaiting: true,
   notifyWhenDone: true,
   soundEffects: true,
   idleQuitFor: null,
   moveDeclined: false,
+  withoutAccount: false,
 }
 /** More guides than anyone draws; keeps a damaged file from making thousands of views. */
 export const MAX_GUIDES = 50
+/** The canvases kept outside a project that its menu goes on listing. */
+const MAX_KEPT_CANVASES = 10
 /** Anything outside this isn't a size a window could have set. */
 const MAX_LENGTH = 10_000
 const file = () => join(app.getPath('userData'), 'prefs.json')
@@ -223,6 +234,15 @@ function guides(value: unknown): Prefs['guides'] {
   )
 }
 
+function projectCanvases(value: unknown): Prefs['projectCanvases'] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([root]) => isAbsolute(root))
+      .map(([root, list]) => [root, roots(list).slice(0, MAX_KEPT_CANVASES)]),
+  )
+}
+
 function previewTargets(value: unknown): Prefs['previewTargets'] {
   return Object.fromEntries(
     Object.entries(stringRecord(value)).filter(
@@ -290,7 +310,6 @@ export function getPrefs(): Prefs {
       chatSidebarWidth: length(parsed.chatSidebarWidth, DEFAULTS.chatSidebarWidth),
       drawerHeight: length(parsed.drawerHeight, DEFAULTS.drawerHeight),
       chatCorner: panelCorner(parsed.chatCorner, DEFAULTS.chatCorner),
-      variationsCorner: panelCorner(parsed.variationsCorner, DEFAULTS.variationsCorner),
       apps: stringRecord(parsed.apps),
       disabledAgents: Array.isArray(parsed.disabledAgents)
         ? parsed.disabledAgents.filter(isAgentId)
@@ -298,6 +317,7 @@ export function getPrefs(): Prefs {
       agentSettings: agentSettings(parsed.agentSettings),
       recentModels: parseRecents(parsed.recentModels),
       askRoots: roots(parsed.askRoots),
+      autoRoots: roots(parsed.autoRoots),
       autoNoteSeen: parsed.autoNoteSeen === true,
       crashReports:
         typeof parsed.crashReports === 'boolean' ? parsed.crashReports : DEFAULTS.crashReports,
@@ -318,6 +338,7 @@ export function getPrefs(): Prefs {
         typeof parsed.canvasFolder === 'string' && isAbsolute(parsed.canvasFolder)
           ? parsed.canvasFolder
           : null,
+      projectCanvases: projectCanvases(parsed.projectCanvases),
       commitAfterTurn: roots(parsed.commitAfterTurn),
       notifyWhenWaiting:
         typeof parsed.notifyWhenWaiting === 'boolean'
@@ -331,6 +352,7 @@ export function getPrefs(): Prefs {
         typeof parsed.soundEffects === 'boolean' ? parsed.soundEffects : DEFAULTS.soundEffects,
       idleQuitFor: typeof parsed.idleQuitFor === 'string' ? parsed.idleQuitFor : null,
       moveDeclined: parsed.moveDeclined === true,
+      withoutAccount: parsed.withoutAccount === true,
     }
   } catch (error) {
     // A damaged file would otherwise be replaced by defaults on the next save, losing (among
@@ -348,13 +370,15 @@ export function getPrefs(): Prefs {
       ...DEFAULTS,
       chatSize: { ...DEFAULTS.chatSize },
       chatCorner: { ...DEFAULTS.chatCorner },
-      variationsCorner: { ...DEFAULTS.variationsCorner },
       apps: {},
       agentSettings: {},
       recentModels: [],
+      askRoots: [],
+      autoRoots: [],
       viewportPresets: [],
       guides: {},
       previewTargets: {},
+      projectCanvases: {},
       trustedRemoteOrigins: [],
     }
   }
@@ -420,6 +444,15 @@ export function recordRecentModel(entry: RecentModel) {
 
 export function savePreviewTarget(root: string, target: PreviewTarget) {
   setPrefs({ previewTargets: { ...getPrefs().previewTargets, [root]: target } })
+}
+
+/** The project's menu lists `canvas`, a canvas kept outside its folder, from now on. */
+export function keepProjectCanvas(project: string, canvas: string) {
+  const all = getPrefs().projectCanvases
+  const rest = (all[project] ?? []).filter((root) => root !== canvas)
+  setPrefs({
+    projectCanvases: { ...all, [project]: [canvas, ...rest].slice(0, MAX_KEPT_CANVASES) },
+  })
 }
 
 export function isTrustedRemoteOrigin(origin: string): boolean {

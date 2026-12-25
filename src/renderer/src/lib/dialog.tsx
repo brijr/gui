@@ -1,7 +1,6 @@
 import { type MouseEvent, type ReactNode, useEffect, useId, useRef } from 'react'
 import { cn } from './cn'
 import { X } from './icons'
-import { PanelHeader } from './surface'
 import { IconButton, TIGHT_HIT_AREA } from './ui'
 
 interface DialogProps {
@@ -17,8 +16,8 @@ interface DialogProps {
   heading: ReactNode
   /** More actions in the header, before Close */
   actions?: ReactNode
-  /** md: text and lists (512px). lg: media (672px). */
-  size?: 'md' | 'lg'
+  /** md: text and lists (512px). lg: media (672px). xl: images to look closely at (896px). */
+  size?: 'md' | 'lg' | 'xl'
   /** Buttons along the bottom, primary last */
   footer?: ReactNode
   /**
@@ -26,14 +25,19 @@ interface DialogProps {
    * no button starts with a focus ring (a sheet that's only read)
    */
   focusSelf?: boolean
-  /** The body's insets and layout; px-4 py-3 by default */
+  /**
+   * The body's layout, merged with its 16px insets: p-0 for something that runs to the edges
+   * (a video)
+   */
   className?: string
   children: ReactNode
 }
 
 /**
  * The one modal: a sheet over the window with a header (heading, actions, Close), a body that
- * scrolls under it, and an optional footer. It grows in from 97% and fades on
+ * scrolls under it, and an optional footer. 16px on every side: the title starts on the body's
+ * edge, the footer's buttons end on it, and nothing is ruled off between them (the body fades
+ * where it scrolls under the header or over the footer). It grows in from 97% and fades on
  * --motion-panel, over a fading scrim, and goes back the way it came; with reduced motion it
  * only fades. Focus returns to what opened it. Main hides the preview and chat views while
  * one is open in the window's own page, since they sit on top of it.
@@ -85,7 +89,7 @@ export function Dialog({
       onClose={onClosed}
       className={cn(
         'no-drag m-auto flex w-full flex-col overflow-hidden rounded-xl border border-line bg-overlay p-0 text-fg shadow-sheet outline-none not-open:hidden backdrop:bg-scrim',
-        size === 'md' ? 'max-w-lg' : 'max-w-2xl',
+        size === 'md' ? 'max-w-lg' : size === 'lg' ? 'max-w-2xl' : 'max-w-4xl',
         // In and out: the dialog and its backdrop stay in the top layer while they fade.
         'transition-[opacity,scale,display,overlay] transition-discrete duration-(--motion-panel) ease-out',
         'opacity-0 open:opacity-100 starting:open:opacity-0',
@@ -96,36 +100,34 @@ export function Dialog({
         'motion-reduce:duration-(--motion-fade) motion-reduce:ease-linear motion-reduce:backdrop:duration-(--motion-fade) motion-reduce:backdrop:ease-linear',
       )}
     >
-      <PanelHeader
-        heading={<h2 className="min-w-0 truncate font-semibold">{heading}</h2>}
-        titleId={titleId}
-        actions={
-          <>
-            {actions}
-            <IconButton
-              className={TIGHT_HIT_AREA}
-              label="Close"
-              title="Close (Esc)"
-              icon={X}
-              onClick={onClose}
-            />
-          </>
-        }
-      />
+      {/* The title 16px in from the top and the start; Close as far from the top as from the end. */}
+      <header className="flex shrink-0 items-center gap-1.5 pt-3 pr-3 pl-4">
+        <h2 id={titleId} className="min-w-0 flex-1 truncate text-title font-semibold">
+          {heading}
+        </h2>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {actions}
+          <IconButton
+            className={TIGHT_HIT_AREA}
+            label="Close"
+            title="Close (Esc)"
+            icon={X}
+            onClick={onClose}
+          />
+        </div>
+      </header>
       <div
         ref={body}
         tabIndex={focusSelf ? -1 : undefined}
         className={cn(
-          'min-h-0 flex-1 overflow-y-auto scroll-stable overscroll-contain scroll-fade outline-none',
-          className ?? 'px-3 py-3',
+          'min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-fade pt-2 pb-4 pl-4 scroll-stable-4 outline-none',
+          className,
         )}
       >
         {children}
       </div>
       {footer && (
-        <footer className="flex shrink-0 items-center justify-end gap-2 border-t-hairline border-line px-3 py-2.5">
-          {footer}
-        </footer>
+        <footer className="flex shrink-0 items-center justify-end gap-2 px-4 pb-4">{footer}</footer>
       )}
     </dialog>
   )

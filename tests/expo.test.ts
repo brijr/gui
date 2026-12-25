@@ -26,11 +26,13 @@ import {
   expoGoArgs,
   expoSdk,
   expoUrl,
+  isApkFile,
   mayFetchExpoGo,
   openExpoApp,
   safeArchive,
   unzip,
 } from '../src/main/device/expo'
+import { debuggerUrl } from '../src/main/device/expo-debugger'
 import { RunError, run } from '../src/main/device/simulators'
 import { download } from '../src/main/download'
 import { EXPO_ENV, expoServerAt, takeExpoPort } from '../src/main/expo-server'
@@ -505,7 +507,9 @@ describe.skipIf(!onMac)('Expo Go’s copies', () => {
     const closed = new AbortController()
     const first = go.get(58, { signal: closed.signal, busy() {} })
     const second = go.get(58, expo.asker)
-    while (!expo.said.length) await new Promise((resolve) => setTimeout(resolve, 5))
+    // Not just said to be under way: an abort before it's asked for would go unheard, and Bun
+    // never leaves a `rejects` that nothing settles.
+    while (hangs) await new Promise((resolve) => setTimeout(resolve, 5))
     closed.abort()
     await expect(first).rejects.toThrow()
     expect((await second).app.version).toBe('58.0.7')
@@ -762,5 +766,103 @@ describe.skipIf(!onMac)('a hostile archive', () => {
     await refused(await packed((folder) => symlink('/etc', join(folder, 'link'))))
     await rm(join(home, 'hostile'), { recursive: true })
     await refused(await packed((folder) => link(join(folder, 'Expo Go'), join(folder, 'again'))))
+  })
+})
+
+describe('Android Expo Go APK', () => {
+  test('reads androidClientUrl and matches lowercase host.exp.exponent in ExpoDebugger', () => {
+    const answer = {
+      data: {
+        sdkVersions: {
+          '58.0.0': {
+            iosClientUrl:
+              'https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.7/Expo-Go-58.0.7.tar.gz',
+            iosClientVersion: '58.0.7',
+            androidClientUrl:
+              'https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.7/Expo-Go-58.0.7.apk',
+            androidClientVersion: '58.0.7',
+          },
+        },
+      },
+    }
+    expect(buildFor(58, answer, 'android')).toEqual({
+      url: new URL(
+        'https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.7/Expo-Go-58.0.7.apk',
+      ),
+      version: '58.0.7',
+    })
+    expect(
+      debuggerUrl(
+        [
+          {
+            appId: 'host.exp.exponent',
+            deviceName: 'sdk_gphone64_x86_64 - 15 - API 35',
+            webSocketDebuggerUrl: 'ws://localhost:8081/inspector/device?page=1',
+          },
+        ],
+        8081,
+        'sdk_gphone64_x86_64 - 15 - API 35',
+      ),
+    ).toBe('ws://127.0.0.1:8081/inspector/device?page=1')
+  })
+
+  test('downloads, validates ZIP magic, caches, and rejects corrupt Android APKs', async () => {
+    const validApk = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00])
+    let apkBytes: Buffer = validApk
+    let hits = 0
+    const port = await serve((request, response) => {
+      if (request.url === '/versions') {
+        response.end(
+          JSON.stringify({
+            data: {
+              sdkVersions: {
+                '58.0.0': {
+                  androidClientUrl: `http://127.0.0.1:${port}/expo.apk`,
+                  androidClientVersion: '58.0.7',
+                },
+                '59.0.0': {
+                  androidClientUrl: `http://127.0.0.1:${port}/bad.apk`,
+                  androidClientVersion: '59.0.3',
+                },
+              },
+            },
+          }),
+        )
+        return
+      }
+      hits++
+      response.end(request.url === '/bad.apk' ? Buffer.from('not a zip') : apkBytes)
+    })
+
+    const folder = join(home, 'expo-go')
+    const copies = new ExpoGo({
+      run,
+      folder,
+      versions: `http://127.0.0.1:${port}/versions`,
+      mayFetch: ({ origin }) => origin === `http://127.0.0.1:${port}`,
+      download,
+    })
+
+    const asked = { signal: new AbortController().signal, busy: () => {} }
+    const first = await copies.get(58, asked, 'android')
+    expect(first.app).toMatchObject({
+      id: 'host.exp.exponent',
+      version: '58.0.7',
+      path: join(folder, '58-58.0.7.apk'),
+    })
+    expect(await isApkFile(first.app.path)).toBe(true)
+    expect(hits).toBe(1)
+    first.done()
+
+    // Cached copy is reused without re-downloading.
+    const second = await copies.get(58, asked, 'android')
+    expect(second.app.path).toBe(first.app.path)
+    expect(hits).toBe(1)
+    second.done()
+
+    // Corrupt non-ZIP download is rejected and cleaned up.
+    apkBytes = Buffer.from('corrupt')
+    await expect(copies.get(59, asked, 'android')).rejects.toThrow('wasn’t what Gui expected')
+    expect(await isApkFile(join(folder, '59-59.0.3.apk'))).toBe(false)
   })
 })

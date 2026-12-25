@@ -34,8 +34,9 @@ interface FindBarProps {
 }
 
 /**
- * Edit → Find's field, its count, the previous and next match, and Done: ↩ is the next match,
- * ⇧↩ the previous one, Esc closes it. Laid out by its place: the preview's bar or a terminal's.
+ * Edit → Find's field, its count, the previous and next match, then Done at the end: ↩ is the
+ * next match, ⇧↩ the previous one, Esc closes it. Laid out by its place: the preview's bar or
+ * a terminal's.
  */
 function FindControls({
   label,
@@ -77,10 +78,10 @@ function FindControls({
           }
         }}
       />
-      <span role="status" className="shrink-0 text-small text-subtle tabular-nums">
+      {/* As wide as "No matches" and most counts, so the arrows after it stay put. */}
+      <span role="status" className="min-w-18 shrink-0 pl-1 text-small text-subtle tabular-nums">
         {status}
       </span>
-      <span className="flex-1" />
       <IconButton
         className={TIGHT_HIT_AREA}
         label="Previous match"
@@ -99,6 +100,7 @@ function FindControls({
         disabled={!found}
         onClick={() => onStep(1)}
       />
+      <span className="flex-1" />
       <IconButton
         className={TIGHT_HIT_AREA}
         label="Done"

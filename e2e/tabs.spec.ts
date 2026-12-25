@@ -159,8 +159,13 @@ function clickMenu(session: GuiSession, label: string) {
 async function windowInfo({ BrowserWindow, WebContentsView }: typeof import('electron/main')) {
   const win = BrowserWindow.getAllWindows()[0]
   if (!win) return null
-  const views = win.contentView.children.filter(
-    (child): child is InstanceType<typeof WebContentsView> => child instanceof WebContentsView,
+  const views = win.contentView.children.flatMap((child) =>
+    child instanceof WebContentsView
+      ? [child]
+      : child.children.filter(
+          (inner): inner is InstanceType<typeof WebContentsView> =>
+            inner instanceof WebContentsView,
+        ),
   )
   const pages = views.map((view) => view.webContents)
   const chats = pages.filter((wc) => wc.getURL().endsWith('/chat.html'))

@@ -25,7 +25,7 @@ test('New chat asks in the picker’s words, about this agent', () => {
   expect(stopQuestion(meta('working'), null)).toEqual({
     title: 'Stop Claude Code and start a new chat?',
     detail: 'Claude Code is still working. This chat is archived with what it has done so far.',
-    confirm: 'Stop and Start New Chat',
+    confirm: 'Stop and start new chat',
   })
 })
 
@@ -33,7 +33,7 @@ test('the picker names the agent and model it switches to', () => {
   const next = { agentName: 'Codex', modelName: 'GPT-5' }
   expect(stopQuestion(meta('working'), next)).toMatchObject({
     title: 'Stop Claude Code and start a new chat with Codex on GPT-5?',
-    confirm: 'Stop and Switch',
+    confirm: 'Stop and switch',
   })
   expect(stopQuestion(meta('working'), { agentName: 'Codex', modelName: null }).title).toBe(
     'Stop Claude Code and start a new chat with Codex?',

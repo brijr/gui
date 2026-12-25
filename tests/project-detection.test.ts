@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
@@ -11,6 +11,7 @@ import {
   stripJsonComments,
 } from '../src/main/project'
 import type { ProjectInfo } from '../src/shared/types'
+import { CAN_SYMLINK_FILES } from './symlinks'
 
 const roots: string[] = []
 
@@ -482,6 +483,73 @@ describe('detecting a project', () => {
     expect(picked.choosing).toBe(false)
     expect(picked.project.appDir).toBe('apps/docs')
   })
+
+  test('detects a plain HTML project with root index.html and no package.json', async () => {
+    const root = project({
+      'index.html': '<!doctype html><h1>Hello</h1>',
+      'css/style.css': 'body {}',
+    })
+    const { project: info, apps, choosing } = await detectProject(root)
+    expect(info.devCommand).toBeNull()
+    expect(info.staticSite).toBe(true)
+    expect(apps).toEqual([])
+    expect(choosing).toBe(false)
+    expect(startFramework(info, false)).toBe('other')
+  })
+
+  test('detects a plain HTML project when package.json has no dev or production script', async () => {
+    const root = project({
+      'package.json': { name: 'static-site' },
+      'index.html': '<h1>Static</h1>',
+    })
+    const { project: info } = await detectProject(root)
+    expect(info.devCommand).toBeNull()
+    expect(info.staticSite).toBe(true)
+  })
+
+  test('notes a folder with no package.json, whose index.html is not at the root', async () => {
+    const root = project({ 'docs/index.html': '<h1>Docs</h1>' })
+    const { project: info } = await detectProject(root)
+    expect(info.devCommand).toBeNull()
+    expect(info.staticSite).toBeUndefined()
+    expect(info.noPackageJson).toBe(true)
+
+    const withPackage = project({
+      'package.json': { name: 'docs' },
+      'docs/index.html': '<h1>Docs</h1>',
+    })
+    expect((await detectProject(withPackage)).project.noPackageJson).toBeUndefined()
+  })
+
+  test('does not mark as staticSite when a dev script or production start exists', async () => {
+    const withDev = project({
+      'package.json': { scripts: { dev: 'vite' } },
+      'index.html': '<h1>Vite</h1>',
+    })
+    expect((await detectProject(withDev)).project.staticSite).toBeUndefined()
+
+    const withProd = project({
+      'package.json': { scripts: { start: 'next start' }, dependencies: { next: '16' } },
+      'index.html': '<h1>Next</h1>',
+    })
+    const prod = (await detectProject(withProd)).project
+    expect(prod.productionScript).toBe('start')
+    expect(prod.staticSite).toBeUndefined()
+  })
+
+  test.skipIf(!CAN_SYMLINK_FILES)(
+    'ignores an index.html symlink pointing outside the project or to a dotfile',
+    async () => {
+      const outside = project({ 'secret.html': '<h1>Secret</h1>' })
+      const escaping = project({})
+      symlinkSync(join(outside, 'secret.html'), join(escaping, 'index.html'))
+      expect((await detectProject(escaping)).project.staticSite).toBeUndefined()
+
+      const hidden = project({ '.secret.html': '<h1>Hidden</h1>' })
+      symlinkSync(join(hidden, '.secret.html'), join(hidden, 'index.html'))
+      expect((await detectProject(hidden)).project.staticSite).toBeUndefined()
+    },
+  )
 })
 
 describe('turbo.json comments', () => {

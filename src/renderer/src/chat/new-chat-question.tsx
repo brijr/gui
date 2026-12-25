@@ -2,7 +2,6 @@ import { type FocusEvent, type KeyboardEvent, useEffect, useId, useRef, useState
 import { createPortal } from 'react-dom'
 import type { ChatMeta } from '../../../shared/types'
 import { gui } from '../lib/api'
-import { SquarePen } from '../lib/icons'
 import { motionMs, usePresence } from '../lib/motion'
 import { Popover, type PopoverPlacement, placePopover } from '../lib/surface'
 import { whenSettled } from './model-picker'
@@ -106,7 +105,6 @@ export function NewChatQuestion({ meta }: { meta: ChatMeta }) {
               id={questionId}
               meta={meta}
               next={null}
-              to={<SquarePen className="size-4 text-muted" aria-hidden="true" />}
               cancel={cancel}
               onCancel={() => close(true)}
               onConfirm={() => {

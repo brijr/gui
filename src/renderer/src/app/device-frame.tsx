@@ -5,10 +5,12 @@ import { cn } from '../lib/cn'
 
 /**
  * The edge and shadow around a device's screen on the canvas, at `rect`, and its name above,
- * with a control at the name's end when it has one.
+ * with a control at the name's end when it has one. `label`: where the name goes, when the
+ * frame is zoomed in past the canvas and the label stays in sight.
  */
 export function DeviceFrame({
   rect,
+  label,
   name,
   detail,
   trailing,
@@ -17,6 +19,8 @@ export function DeviceFrame({
   agentViewport = false,
 }: {
   rect: Rect
+  /** The label's place, in the same coordinates as `rect`; above the frame when absent */
+  label?: Rect
   name: string
   detail?: string
   trailing?: ReactNode
@@ -31,6 +35,12 @@ export function DeviceFrame({
     width: rect.width + 2,
     height: rect.height + 2,
     borderRadius: radius ? radius + 1 : undefined,
+  }
+  const caption = label ?? {
+    x: rect.x,
+    y: rect.y - FRAME_LABEL_HEIGHT,
+    width: rect.width,
+    height: FRAME_LABEL_HEIGHT,
   }
   return (
     <>
@@ -55,11 +65,11 @@ export function DeviceFrame({
       <p
         className="absolute flex items-center justify-between gap-2 text-caption whitespace-nowrap text-subtle tabular-nums"
         style={{
-          left: rect.x,
-          top: rect.y - FRAME_LABEL_HEIGHT,
-          height: FRAME_LABEL_HEIGHT,
-          // As wide as the screen, so what's at its end is at the screen's.
-          minWidth: trailing ? rect.width : undefined,
+          left: caption.x,
+          top: caption.y,
+          height: caption.height,
+          // Keep `minWidth` when unclipped so a trailing control (e.g. phone Home) never clips.
+          ...(label ? { width: caption.width } : { minWidth: trailing ? rect.width : undefined }),
         }}
       >
         <span>

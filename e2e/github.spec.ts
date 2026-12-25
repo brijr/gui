@@ -145,9 +145,20 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
     const userData = await session.app.evaluate(({ app }) => app.getPath('userData'))
     expect(readFileSync(join(userData, 'github-session')).toString()).toContain('test-encrypted:')
     const cloneParent = session.fixture.base
-    await session.app.evaluate(({ dialog }, parent) => {
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [parent] })
-    }, cloneParent)
+    /** Answers the folder picker from now on: `folder`, or null to cancel it. */
+    const answerPicker = (folder: string | null) =>
+      session.app.evaluate(({ dialog }, folder) => {
+        Object.assign(globalThis, { guiPickerAsked: false })
+        dialog.showOpenDialog = async () => {
+          Object.assign(globalThis, { guiPickerAsked: true })
+          return { canceled: folder === null, filePaths: folder === null ? [] : [folder] }
+        }
+      }, folder)
+    const pickerAsked = () =>
+      session.app.evaluate(
+        () => (globalThis as unknown as { guiPickerAsked: boolean }).guiPickerAsked,
+      )
+    await answerPicker(null)
     const destination = join(cloneParent, 'private-project')
     // Replace only git clone, so the test can inspect credentials and fail without contacting GitHub.
     await session.app.evaluate(() => {
@@ -185,7 +196,7 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
     const preview = await session.previewPage()
     expect(await preview.evaluate(() => 'gui' in window)).toBe(false)
 
-    // The start screen's Clone… lists the connected repositories above the address field.
+    // The start screen's Clone… lists the connected repositories under the address field.
     await session.chrome.evaluate(() => window.gui.newTab())
     await session.chrome.getByRole('button', { name: 'Clone…', exact: true }).click()
     const privateRow = session.chrome
@@ -193,29 +204,40 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
       .filter({ hasText: 'gui-tester/private-project' })
     await expect(privateRow.getByText('Private', { exact: true })).toBeVisible()
     const repositoryRows = session.chrome
-      .getByRole('list')
-      .filter({ has: session.chrome.getByRole('button', { name: 'Clone…', exact: true }) })
+      .getByRole('list', { name: 'Your GitHub repositories' })
       .getByRole('listitem')
-    await expect(repositoryRows).toHaveCount(50)
+    const more = session.chrome.getByText(/more\. Type to narrow the list\.$/)
+    await expect(repositoryRows).toHaveCount(8)
+    await expect(more).toHaveText('112 more. Type to narrow the list.')
     const repositoryFilter = session.chrome.getByLabel('GitHub repository', { exact: true })
     await repositoryFilter.fill('sample-118')
     await expect(repositoryRows).toHaveCount(1)
+    await expect(more).toBeHidden()
     await expect(session.chrome.getByText('gui-tester/sample-118', { exact: true })).toBeVisible()
     await repositoryFilter.fill('')
-    await expect(repositoryRows).toHaveCount(50)
-    console.log('[repositories] 120 matches mount 50 rows; filtering reaches the final match')
+    await expect(repositoryRows).toHaveCount(8)
+    console.log('[repositories] 120 matches list 8 rows; filtering reaches the final match')
     await expect(session.chrome.getByLabel('GitHub repository', { exact: true })).toBeVisible()
     await session.chrome.screenshot({ path: test.info().outputPath('github-clone-form.png') })
+    // Cancelling where it goes leaves the form as it was, for the clones that follow.
+    await repositoryFilter.fill('private-project')
+    await privateRow.getByRole('button', { name: 'Clone…' }).click()
+    await expect.poll(pickerAsked).toBe(true)
+    await answerPicker(cloneParent)
+    await expect(repositoryFilter).toBeEditable()
+    await expect(repositoryFilter).toHaveValue('private-project')
     // Existing folders survive a rejected clone.
     mkdirSync(destination)
     writeFileSync(join(destination, 'keep.txt'), 'existing project')
     await privateRow.getByRole('button', { name: 'Clone…' }).click()
-    await expect(privateRow.getByRole('alert')).toContainText('EEXIST')
+    await expect(privateRow.getByRole('alert')).toHaveText(
+      'There’s already a folder named private-project there. Move it, or pick another place.',
+    )
     expect(readFileSync(join(destination, 'keep.txt'), 'utf8')).toBe('existing project')
     rmSync(destination, { recursive: true })
     await privateRow.getByRole('button', { name: 'Clone…' }).click()
     await expect(privateRow.getByRole('alert')).toContainText(
-      "Couldn't clone gui-tester/private-project",
+      'Couldn’t clone gui-tester/private-project',
     )
     await expect(privateRow.getByRole('alert')).not.toContainText('test-provider-secret')
     const inspection = await session.app.evaluate(

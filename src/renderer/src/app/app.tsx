@@ -7,11 +7,15 @@ import { playGuiSound } from '../lib/sounds'
 import { useWindowTooltips } from '../lib/tooltips'
 import { Button } from '../lib/ui'
 import { useWindowState } from '../lib/use-window-state'
+import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { Canvas, DeveloperToolsBanner, EnvBanner } from './canvas'
+import { ComparisonSheet } from './comparison-sheet'
 import { Drawer } from './drawer'
 import { PreviewFind } from './find-bar'
 import { useLayoutMorphs, useLayoutSlide, useSidebarSlides } from './layout-morph'
+import { SheetStills } from './sheet-stills'
 import { ShortcutsSheet } from './shortcuts-sheet'
+import { SpeechSheet } from './speech-sheet'
 import { TabStrip } from './tab-strip'
 import { focusAddressBar, PreviewAgentPill, Toolbar } from './toolbar'
 import { ViewportSheet } from './viewport-sheet'
@@ -23,6 +27,8 @@ export function App() {
   const focusMode = state?.focusMode ?? false
   const sheet = state?.shortcutsOpen ?? false
   const viewportSheet = state?.viewportSheetOpen ?? false
+  const speechSheet = !!state?.speechSheet
+  const comparison = state?.comparison !== null && state?.comparison !== undefined
   const bars = useRef<HTMLDivElement>(null)
   const morphs = useRef<HTMLDivElement>(null)
   // Focus mode slides the tab strip and the toolbar up out of the window as the preview grows
@@ -67,13 +73,13 @@ export function App() {
   // Esc ends focus mode here; on the page, main sees it first (tab.ts). The sheet's own Esc
   // only closes the sheet.
   useEffect(() => {
-    if (!focusMode || sheet || viewportSheet) return
+    if (!focusMode || sheet || viewportSheet || speechSheet || comparison) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) gui.setFocusMode(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [focusMode, sheet, viewportSheet])
+  }, [focusMode, sheet, viewportSheet, speechSheet, comparison])
 
   return (
     // Clipped, never scrolled: the drawer and the bars slide in from past the window's edges,
@@ -90,6 +96,9 @@ export function App() {
           canvas's own content moving, not chrome, so it takes the layer below chrome's: the
           bars and the drawer slide over the snapshot as they would over the preview. */}
       <div ref={morphs} aria-hidden="true" className="pointer-events-none fixed inset-0 z-sticky" />
+      {/* The tab's views pictured under a sheet, where the views are: over everything else here,
+          as they are, and under the sheet's scrim. */}
+      <SheetStills />
       {!state ? (
         <div className="drag h-dvh bg-surface" />
       ) : (
@@ -121,10 +130,20 @@ export function App() {
           </div>
           {!state.project && state.tabs.length === 1 && (
             <div
-              aria-hidden="true"
-              className="drag absolute inset-x-0 top-0 z-chrome"
+              aria-hidden={!state.windowControls || undefined}
+              className={cn(
+                'drag absolute inset-x-0 top-0 z-chrome',
+                state.windowControls && 'flex items-center justify-between px-2',
+              )}
               style={{ height: TOOLBAR_HEIGHT }}
-            />
+            >
+              {state.windowControls && (
+                <>
+                  <AppMenuButton />
+                  <WindowControls maximized={state.maximized} />
+                </>
+              )}
+            </div>
           )}
           <Fragment key={state.activeTab}>
             <Canvas state={state} />
@@ -136,6 +155,8 @@ export function App() {
             viewport={state.preview.viewport}
             forFrame={state.board !== null && !state.board.open}
           />
+          <SpeechSheet model={state.speechSheet} />
+          <ComparisonSheet view={state.comparison} />
           {/* The bars run under the chat sidebar to slide with it, and they drag the window.
               macOS takes this page's drag areas as the window's, over the sidebar's own view,
               so its buttons would drag instead of click. This keeps that strip out of them.
@@ -169,10 +190,11 @@ function FocusBar({ state }: { state: WindowState }) {
       className={cn(
         'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-2 transition-colors duration-(--motion-pop)',
         agentEdge && 'preview-agent-bar',
-        state.trafficLights ? 'pl-20' : 'pl-3',
+        state.trafficLights ? 'pl-20' : state.windowControls ? 'pl-1.5' : 'pl-3',
       )}
       style={{ height: FOCUS_BAR_HEIGHT }}
     >
+      {state.windowControls && <AppMenuButton size="xs" />}
       {/* After the traffic lights, left-aligned like every other title in Gui */}
       <p className="pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle">
         {state.project?.name}
@@ -187,6 +209,7 @@ function FocusBar({ state }: { state: WindowState }) {
       >
         Exit focus mode
       </Button>
+      {state.windowControls && <WindowControls maximized={state.maximized} size="xs" divider />}
     </header>
   )
 }

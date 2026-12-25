@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app } from 'electron'
+import { app, BrowserWindow, clipboard } from 'electron'
 import { agentBinaries } from './agent-binaries'
 
 // Bundled into out/windows-checks/.
@@ -21,6 +21,8 @@ const root = join(import.meta.dirname, '..', '..')
 const installed = process.argv.slice(2).find((arg) => arg.toLowerCase().endsWith('.exe'))
 const data = mkdtempSync(join(tmpdir(), 'gui-windows-checks-'))
 app.setPath('userData', join(data, 'Gui'))
+// Without a listener, Electron quits once a check closes its window, and the run passes.
+app.on('window-all-closed', () => undefined)
 ;(globalThis as { __GUI_AGENT_BINARIES__?: unknown }).__GUI_AGENT_BINARIES__ = agentBinaries(root)
 
 const results: { name: string; ok: boolean; ms: number; detail: string }[] = []
@@ -98,6 +100,54 @@ const AWKWARD = [
   'unicode é ☃',
   '  leading and trailing  ',
 ]
+
+const COPIED = 'Handed over late'
+
+/**
+ * For PowerShell: an app that's slow to hand over what was copied from it. It promises the
+ * clipboard a text, and gives it 12 s after a paste asks for it. It says `ready` once the
+ * clipboard is its own, and `asked` when the paste asks.
+ */
+const SLOW_APP = `
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition '
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+public class SlowApp : Form {
+  [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] static extern bool CloseClipboard();
+  [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+  [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format, IntPtr data);
+  const uint CF_UNICODETEXT = 13;
+  const int WM_RENDERFORMAT = 0x0305;
+
+  public bool Copy() {
+    if (!OpenClipboard(Handle)) return false;
+    EmptyClipboard();
+    SetClipboardData(CF_UNICODETEXT, IntPtr.Zero);
+    CloseClipboard();
+    return GetClipboardOwner() == Handle;
+  }
+
+  protected override void WndProc(ref Message m) {
+    if (m.Msg != WM_RENDERFORMAT) {
+      base.WndProc(ref m);
+      return;
+    }
+    Console.WriteLine("asked");
+    Thread.Sleep(12000);
+    SetClipboardData(CF_UNICODETEXT, Marshal.StringToHGlobalUni("${COPIED}"));
+  }
+}'
+$app = New-Object SlowApp
+while (-not $app.Copy()) { Start-Sleep -Milliseconds 100 }
+[Console]::WriteLine('ready')
+[System.Windows.Forms.Application]::Run()
+`
 
 // Not awaited at the top: Electron holds back `ready` until an ES module entry's top-level
 // awaits settle, so awaiting it there never ends.
@@ -440,6 +490,81 @@ async function main() {
       return 'PTY-OK'
     })
   }
+
+  // Waiting for the text, the page is as idle as one that froze, which Gui ends and loads again
+  // after 10 s, unless it was pasted into (src/main/frozen-page.ts). Nothing is reported from
+  // here: only an official build does that.
+  await check('a page waits 12 s for the text of a paste, and is not ended as frozen', async () => {
+    const { guardAppContents } = await import('../src/main/renderer')
+    const file = join(data, 'paste.html')
+    writeFileSync(
+      file,
+      `<!doctype html><textarea id="box" onkeydown="window.keyed = true"></textarea><script>
+        box.focus()
+        window.pasted = new Promise((resolve) => {
+          box.addEventListener('input', () => resolve(box.value))
+        })
+      </script>`,
+    )
+    const win = new BrowserWindow()
+    const wc = win.webContents
+    await win.loadFile(file)
+    // Keys sent to a page reach it once it's drawn, whether or not Windows lets its window in
+    // front: Ctrl goes down until the page sees it.
+    await until('the page to have the keyboard', 15_000, async () => {
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'Control' })
+      return (await wc.executeJavaScript('window.keyed')) ?? null
+    })
+
+    const slowApp = process_.spawnProcess(
+      'powershell.exe',
+      ['-NoProfile', '-STA', '-Command', SLOW_APP],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    let said = ''
+    const hear = (words: unknown) => {
+      said += String(words)
+    }
+    slowApp.stdout?.on('data', hear)
+    slowApp.stderr?.on('data', hear)
+    slowApp.on('error', hear)
+    const says = (word: string, what: string) =>
+      until(what, 60_000, () => {
+        if (slowApp.exitCode !== null) throw new Error(`the slow app ended by itself: ${said}`)
+        // A line of its own: PowerShell's errors quote the script.
+        return said.split(/\r?\n/).includes(word) ? true : null
+      })
+    try {
+      await says('ready', 'the slow app to have the clipboard')
+      // Watched only from here on, so Ctrl+V is the first thing Gui asks the page after.
+      guardAppContents(wc)
+      const pid = wc.getOSProcessId()
+      /** The text once it's there; null if the page is ended first. */
+      const pasted = Promise.race<string | null>([
+        wc.executeJavaScript('window.pasted'),
+        new Promise((resolve) => wc.once('render-process-gone', () => resolve(null))),
+      ]).catch(() => null)
+      const started = performance.now()
+      wc.sendInputEvent({ type: 'keyDown', keyCode: 'V', modifiers: ['control'] })
+      wc.sendInputEvent({ type: 'keyUp', keyCode: 'V', modifiers: ['control'] })
+      await says('asked', 'Ctrl+V to ask the slow app for the text')
+      const text = await within(30_000, 'pasting the text', pasted)
+      const ms = Math.round(performance.now() - started)
+      assert(text !== null, `the page was ended ${ms} ms after Ctrl+V, waiting for the text`)
+      assert(text === COPIED, `the page got ${JSON.stringify(text)}`)
+      assert(wc.getOSProcessId() === pid, 'the page is in another process')
+      assert(
+        ms > 11_000,
+        `the text took only ${ms} ms: something else asked for it before the page`,
+      )
+      return `the text was there after ${ms} ms`
+    } finally {
+      // First of all: what an app only promised goes with it, so nothing waits for it any more.
+      if (slowApp.pid) await process_.killProcessTree(slowApp.pid)
+      win.destroy()
+      clipboard.clear()
+    }
+  })
 
   const failed = results.filter((result) => !result.ok)
   log(`\n${results.length - failed.length} of ${results.length} Windows checks passed.`)

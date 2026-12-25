@@ -1,6 +1,7 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
+import type { SketchStroke } from './sketch'
 
 /** A built-in agent's id, or `custom:<name>` for one the user added in agents.json */
 export type AgentId = string
@@ -68,6 +69,8 @@ export interface AgentHealth {
     | 'signing-in'
     | 'ready'
     | 'signed-out'
+    | 'too-old'
+    | 'updating'
     | 'error'
   message: string | null
   /** Technical detail behind `message` (exit code, stderr), shown on request */
@@ -84,6 +87,11 @@ export interface AgentHealth {
   install: 'install' | 'update' | null
   /** Download progress while installing: bytes so far and total (null when unknown) */
   progress: { received: number; total: number | null } | null
+  /**
+   * The user's own CLI is older than Gui runs: its version, the command that updates it, and
+   * whether Gui can run that in the user's terminal (on Windows its button copies it)
+   */
+  update: { version: string; command: string; inTerminal: boolean } | null
   /** The CLI Gui runs for this agent, once found */
   binary: { source: AgentBinarySource; version: string } | null
   /** Its models and effort levels, as its last check reported them (before the user's choice) */
@@ -122,8 +130,8 @@ export interface RecentModel {
 }
 
 /**
- * The agent can't take a message until the user sets it up: it isn't installed or signed in,
- * or it's being installed or signed in to right now. A chat holds messages until it's ready.
+ * The agent can't take a message until the user sets it up: it isn't installed or signed in or is
+ * too old, or that's being dealt with right now. A chat holds messages until it's ready.
  */
 export function needsSetup(health: AgentHealth | null) {
   const status = health?.status
@@ -131,7 +139,9 @@ export function needsSetup(health: AgentHealth | null) {
     status === 'not-installed' ||
     status === 'installing' ||
     status === 'signed-out' ||
-    status === 'signing-in'
+    status === 'signing-in' ||
+    status === 'too-old' ||
+    status === 'updating'
   )
 }
 
@@ -148,9 +158,9 @@ export const PROJECT_TEMPLATES: readonly { id: ProjectTemplate; name: string }[]
   { id: 'blank', name: 'Blank' },
 ]
 
-/** The ones to offer on a machine that can show these phones: a mobile app needs an iPhone. */
+/** The ones to offer on a machine that can show these phones: a mobile app needs a phone preview. */
 export function projectTemplates(devices: readonly DeviceKind[]) {
-  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.includes('iphone'))
+  return PROJECT_TEMPLATES.filter(({ id }) => id !== 'mobile' || devices.length > 0)
 }
 
 export function isProjectTemplate(value: unknown): value is ProjectTemplate {
@@ -177,6 +187,12 @@ export interface ProjectInfo {
   productionScript: string | null
   /** An Expo app, which a phone shows in Expo Go: how its server is started. Null for any other. */
   expo: ExpoStart | null
+  /**
+   * A plain HTML folder (`index.html` at the root and no dev script): Gui serves it directly
+   * with its built-in static server, without needing Node.js or a package.json.
+   */
+  staticSite?: boolean
+  noPackageJson?: boolean
 }
 
 export interface ExpoStart {
@@ -190,7 +206,8 @@ export interface ExpoStart {
  * How Gui starts a project when what it detects isn't right: set by the user, or by their
  * agent with the user's approval. Kept in Gui's own data, never in the project.
  */
-export interface StartCommand {
+export interface SpawnStartCommand {
+  mode?: 'spawn'
   /** Run in the user's login shell, like a package.json script */
   command: string
   /** The folder it runs in (POSIX path relative to the root); null for the root */
@@ -199,11 +216,45 @@ export interface StartCommand {
   url: string | null
 }
 
+/**
+ * Attaches a local project's preview to a loopback dev server managed outside Gui.
+ * Kept in Gui's own data, never in the project.
+ */
+export interface AttachStartCommand {
+  mode: 'attach'
+  /** The loopback address where the external server runs */
+  url: string
+  /** Optional log file path to tail for output; null when unconfigured */
+  logFile: string | null
+  /** The start command this took the place of, for the form to offer again */
+  previous?: SpawnStartCommand
+}
+
+export type StartCommand = SpawnStartCommand | AttachStartCommand
+
 /** A start command as the user or agent gives it, before Gui checks it (`validateStartCommand`) */
 export interface StartCommandInput {
-  command: string
+  mode?: 'spawn' | 'attach'
+  command?: string
   dir?: string | null
   url?: string | null
+  logFile?: string | null
+}
+
+export function isAttachStartCommand(
+  start: StartCommand | null | undefined,
+): start is AttachStartCommand {
+  return start?.mode === 'attach'
+}
+
+export function isAttachedProject(
+  project: ProjectInfo | null | undefined,
+): project is ProjectInfo & { custom: AttachStartCommand } {
+  return project?.custom?.mode === 'attach'
+}
+
+export function hasDevServerConfig(project: ProjectInfo | null | undefined): boolean {
+  return Boolean(project?.devCommand) || isAttachedProject(project)
 }
 
 /** An app inside a monorepo that Gui can preview */
@@ -233,6 +284,23 @@ export interface NodeSetup {
   newer?: { needs: string; has: string } | null
 }
 
+/**
+ * The speech model Record with Voice needs where the system has none (Windows), as the sheet
+ * that offers it shows it (main/speech-model.ts)
+ */
+export interface SpeechModelState {
+  status: 'missing' | 'downloading' | 'failed' | 'ready'
+  /** Bytes here so far, and of the whole model */
+  received: number
+  total: number
+  error: string | null
+  /** The computer's language, by name, when the model doesn't know it */
+  unknownLanguage: string | null
+}
+
+/** What the sheet's buttons do: `record` closes it and starts recording with your voice. */
+export type SpeechSheetAction = 'download' | 'cancel' | 'record' | 'close'
+
 export interface ProjectSetup {
   /** Set when a monorepo has several apps and none is chosen yet (see `chooseApp`) */
   apps: WorkspaceApp[] | null
@@ -260,8 +328,18 @@ export interface SetupConsent {
   action: 'install' | 'start' | 'trust'
   /** A trusted project whose scripts changed since the user agreed to them */
   changed: boolean
-  /** What runs, cleaned up and cut short (`promptText`), behind the card's disclosure */
-  details: string
+  /** What runs, in order, behind the card's disclosure */
+  details: ConsentLine[]
+}
+
+/**
+ * One line of what the setup card says will run: Gui's own words, or the project's script they
+ * lead to. Main says which, since a script is the project's to write and can read like Gui's.
+ */
+export interface ConsentLine {
+  text: string
+  /** The project's script, cleaned up and cut short (main/trust.ts `scriptLines`) */
+  script?: boolean
 }
 
 export interface RecentProject {
@@ -276,6 +354,8 @@ export interface RecentProject {
 export interface BranchStatus {
   /** Null when no branch is checked out */
   branch: string | null
+  /** The project is trusted and its repository has another worktree: its name opens the menu */
+  worktrees: boolean
 }
 
 /** An archived chat, as a project's list of them shows it */
@@ -313,6 +393,8 @@ export interface DevServerState {
    * start, whatever its exit code.
    */
   cameUp: boolean
+  /** True while attached to a loopback server managed outside Gui (no child process owned). */
+  attached: boolean
 }
 
 /** One of a project's terminals: the user's own shell, in the drawer under the canvas */
@@ -482,17 +564,23 @@ export function frameViewport(frame: { width: number; height: number }): Viewpor
 }
 
 /**
- * The line above a device frame: its name, then "· 1440 × 900", and "· 80%" when it's drawn
- * smaller (floored, so a frame drawn even slightly smaller never reads 100%).
+ * The line above a device frame: its name, then "· 1440 × 900", and the percent when it's
+ * drawn smaller than 100% or not at its fit scale (zoomed in, or out past fitting; floored, so
+ * a frame drawn even slightly smaller never reads 100%).
  */
-export function frameLabel(id: Viewport, scale: number, presets: readonly ViewportPreset[] = []) {
+export function frameLabel(
+  id: Viewport,
+  scale: number,
+  presets: readonly ViewportPreset[] = [],
+  zoomed = false,
+) {
   const { name, size } = viewportSpec(id, presets)
   const percent = Math.floor(scale * 100)
   // A frame's own size is named by its size alone; a preset the user named, by its name first.
   const custom = isCustomViewport(id)
   const named = custom && presetName(presets, id) !== null
   const dimensions = size && (!custom || named) ? ` · ${size.width} × ${size.height}` : ''
-  const detail = `${dimensions}${percent < 100 ? ` · ${percent}%` : ''}`
+  const detail = `${dimensions}${zoomed || percent < 100 ? ` · ${percent}%` : ''}`
   return { name, detail }
 }
 
@@ -505,10 +593,16 @@ export function viewportKey(id: DeviceViewport) {
 export interface ViewportFrame {
   /** The device, which the label names (the viewport it was drawn for, mid-change) */
   viewport: Viewport
-  /** Where the preview is, in the canvas's own coordinates */
+  /** Where the page is drawn, in the canvas's own coordinates: may reach past the canvas when zoomed in */
   rect: Rect
   /** How large the page is drawn: 1 at its CSS size, less when scaled down to fit */
   scale: number
+  /** Where the label goes, in the canvas's own coordinates: kept in sight when the frame is larger than the canvas */
+  label: Rect
+  /** What the chrome clips the frame to, in the canvas's own coordinates: the preview's area, less the rulers */
+  clip: Rect
+  /** The frame is not at its fit scale: the label shows the percent even above 100% */
+  zoomed: boolean
 }
 
 /**
@@ -595,8 +689,8 @@ export interface PreviewState {
   /** The device frame the preview is shown in; null for Desktop, which fills the canvas */
   frame: ViewportFrame | null
   /**
-   * Desktop's page zoom, 1 at 100% (View → Zoom In, Zoom Out, Actual Size). A device frame's
-   * zoom is its `frame.scale`.
+   * Desktop's zoom, 1 at 100% (the camera's zoom; Ctrl+scroll, View → Zoom In, Zoom Out,
+   * Actual Size). A device frame's zoom is its `frame.scale`.
    */
   zoom: number
   selecting: boolean
@@ -634,8 +728,8 @@ export interface PreviewState {
 /**
  * A change that moves or resizes the preview, which resizes the live page into its new layout
  * rather than jumping there (main/preview-morph.ts, renderer app/layout-morph.ts): another
- * viewport, a zoom step, the drawer opening or closing, the chat docking (or a docked chat
- * showing or hiding), focus mode.
+ * viewport, the drawer opening or closing, the chat docking (or a docked chat showing or
+ * hiding), focus mode. (Zooming the preview's camera lands at once, as on the board.)
  */
 export type MorphKind = 'viewport' | 'zoom' | 'drawer' | 'dock' | 'focus'
 
@@ -806,14 +900,22 @@ export interface WindowState {
   focusMode: boolean
   /** Help → Keyboard Shortcuts is open over the window */
   shortcutsOpen: boolean
+  /** A change's before and after images, open over the window to compare; null otherwise */
+  comparison: ComparisonView | null
   /** The window's traffic lights show: macOS, and not in full screen */
   trafficLights: boolean
+  /** Custom window controls and app menu show: Linux frameless title bar, outside full screen */
+  windowControls: boolean
+  /** The window is maximized (for the Maximize / Restore button in custom title bars) */
+  maximized: boolean
   /** The drawer's terminal area as tall as the user left it (prefs); the window clamps it to fit */
   drawerHeight: number
   /** Preview sizes the user added (Custom Size…), in the order added (prefs) */
   viewportPresets: ViewportPreset[]
   /** Custom Size…'s sheet is open over the window, to add one */
   viewportSheetOpen: boolean
+  /** The sheet that offers Record with Voice's speech model, open over the window; null otherwise */
+  speechSheet: SpeechModelState | null
 }
 
 /** A frame on a canvas, as the board draws it. */
@@ -1036,6 +1138,8 @@ export interface RegionContext {
   } | null
   /** Optional inline design note attached to this pick in Design mode */
   note?: string
+  /** Optional freehand strokes drawn directly on this selected area (normalized [0, 1]) */
+  sketch?: SketchStroke[]
 }
 
 /** Something the user picked in the preview to talk about: an element, or an area. */
@@ -1068,7 +1172,7 @@ export interface PickOverlayState {
    * Explicit overlay mode so the overlay never falls through to Design Mode's crosshair
    * while idle or before a guide state arrives.
    */
-  mode: 'idle' | 'pick' | 'guide' | 'variations'
+  mode: 'idle' | 'pick' | 'guide'
   /** The element under the pointer: what it is (`name`, h1), its component, size, and parent box */
   hover: {
     rect: Rect
@@ -1077,7 +1181,15 @@ export interface PickOverlayState {
     component: string | null
     size: string
   } | null
-  picked: { id: string; rect: Rect; kind: 'element' | 'region'; note?: string }[]
+  /** `number`: its badge, its place in the whole selection (as the message box numbers it) */
+  picked: {
+    id: string
+    rect: Rect
+    kind: 'element' | 'region'
+    number: number
+    note?: string
+    sketch?: SketchStroke[]
+  }[]
   /** Picks just resolved or delivered by an agent: shown briefly with a green check before fading */
   resolved?: { id: string; rect: Rect; note?: string }[]
   /** Open the inline note popover automatically when a new pick lands (remote preview tabs) */
@@ -1100,8 +1212,6 @@ export interface PickOverlayState {
   run: number
   /** The agent walking the user through the page (preview_point); never while picking */
   guide?: GuideOverlay | null
-  /** The versions of an element to flip through (preview_variations); never while picking */
-  variations?: VariationsBar | null
   /**
    * While picking: how soon a second click on the spot of the last makes it a double-click,
    * which edits the text there rather than picking (the system's own interval)
@@ -1137,21 +1247,18 @@ export interface Variant {
   name: string
 }
 
-/** The variations bar, as the overlay draws it. */
-export interface VariationsBar {
-  /** Its top-left corner, in the overlay's coordinates */
-  at: Point
-  /** The widest it may be, to fit the preview: the name shortens first */
-  room: number
-  /** What each version is called, the original first: "Original", "1 of 3 · Bold", … */
-  labels: string[]
-  /** The one showing */
-  index: number
+/**
+ * A set of versions the agent showed (docs/variations.md), as the chat's row above the message
+ * box shows it while the set is up.
+ */
+export interface VariationsShown {
+  /** The version showing: "Original", or "3 of 15 · Tighter hierarchy" */
+  label: string
   /** Why the last action didn't happen */
   error: string | null
 }
 
-/** What the user did in the variations bar. */
+/** What the user did in the chat's versions row. */
 export const VARIATION_ACTIONS = ['previous', 'next', 'use', 'close'] as const
 export type VariationAction = (typeof VARIATION_ACTIONS)[number]
 
@@ -1195,6 +1302,9 @@ export interface AgentSetting {
   options: { value: string; name: string; group: string | null }[]
 }
 
+/** Codex's Fast mode, as its adapter names the setting and its two choices */
+export const FAST_MODE = { id: 'fast-mode', on: 'on', off: 'off' } as const
+
 /** The agent's model, and its effort (reasoning) level and model provider when it has them */
 export interface ModelSettings {
   model: AgentSetting
@@ -1204,6 +1314,11 @@ export interface ModelSettings {
    * Grok). The model list is that provider's: switching it changes the list.
    */
   provider: AgentSetting | null
+  /**
+   * Codex's Fast mode (FAST_MODE), while the model has one: quicker replies that use more of
+   * the user's plan. Only ever on because the user, or their own Codex settings, turned it on.
+   */
+  fast: AgentSetting | null
 }
 
 /** A slash command the agent offers (ACP `available_commands_update`), e.g. `compact` */
@@ -1331,7 +1446,7 @@ export interface ChatMeta {
   /** Technical detail behind `error` (exit code, stderr), shown on request */
   errorDetail: string | null
   /**
-   * The agent's install and sign-in state, so the chat can set it up in place: while it
+   * The agent's install, sign-in and update state, so the chat can set it up in place: while it
    * `needsSetup`, messages wait in the queue (paused for 'setup') and go out once it's ready
    */
   agent: AgentHealth | null
@@ -1376,6 +1491,10 @@ export interface ChatMeta {
   sidebarSide: 'left' | 'right'
   /** The window's traffic lights sit in the chat's header (the sidebar, outside full screen) */
   trafficLights: boolean
+  /** Custom Linux window controls sit in the chat's header (popped out, or docked on the right) */
+  windowControls: boolean
+  /** The window hosting this chat is maximized */
+  maximized: boolean
   /**
    * Docked beside the window's tab row: the header is as tall as the tab row and the bar
    * under it as tall as the toolbar, so their edges line up across the window
@@ -1385,7 +1504,7 @@ export interface ChatMeta {
   popped: boolean
   /** Turns the pending redo would bring back; empty when there's nothing to redo */
   redoTurnIds: string[]
-  /** The latest turn, failed, which Retry sends again with what it carried; null otherwise */
+  /** The latest turn, failed or never started (the folder isn't trusted), which Retry sends again with what it carried; null otherwise */
   retryTurnId: string | null
   /** The latest turn, cut short when Gui closed, which Resume asks the agent to finish; null otherwise */
   resumeTurnId: string | null
@@ -1396,6 +1515,11 @@ export interface ChatMeta {
   archived: { id: string; agentName: string } | null
   /** Current errors in the preview and dev server */
   problems: Problem[]
+  /**
+   * The versions the agent showed in the preview to choose from (preview_variations), which
+   * the row above the message box flips through; null when no set is up
+   */
+  variations: VariationsShown | null
   /**
    * A canvas kept in a git repo, changed by the turn just ended (or asked for from the
    * canvas's menu): the line under it that commits the canvas's folder. Null otherwise.
@@ -1551,6 +1675,51 @@ export interface PreviewFrame {
   before: Rect
 }
 
+/** Which of a change's two images (`Turn.preview`) */
+export type ComparisonSide = 'before' | 'after'
+
+/**
+ * A turn's before and after images (`Turn.preview`), open over the window, larger than the
+ * chat shows them, to flip between (WindowState.comparison).
+ */
+export interface ComparisonView {
+  /** New with each opening, so the viewer starts over from `show` */
+  id: number
+  /** The image shown first: the one that was clicked */
+  show: ComparisonSide
+  before: string | null
+  after: string
+  size: { width: number; height: number } | null
+  frame: PreviewFrame | null
+  fill: string | null
+}
+
+/**
+ * A picture of one of the tab's views, which the chrome draws under a sheet where the view is
+ * (main/sheet-stills.ts): `rect` in window DIPs, the chrome page's CSS pixels; `data` at the
+ * screen's resolution, a JPEG of a page, which fills its rect, or a PNG of a view that's
+ * see-through around what it draws (the floating chat and its shadow, an overlay).
+ */
+export interface SheetStill {
+  rect: Rect
+  type: 'image/jpeg' | 'image/png'
+  data: Uint8Array
+}
+
+/**
+ * Main to the chrome over a sheet's port: the pictures to draw, bottom to top, which it
+ * answers once they're on screen (`SheetStillsAnswer`); then to let them go, at once (the
+ * views are back over them) or fading out (they no longer match the window under the sheet).
+ */
+export type SheetStillsMessage =
+  | { type: 'show'; stills: SheetStill[] }
+  | { type: 'drop'; fade: boolean }
+
+/** The chrome's answer: the pictures are on screen, or they couldn't be drawn. */
+export interface SheetStillsAnswer {
+  type: 'painted' | 'failed'
+}
+
 export interface Turn {
   id: string
   index: number
@@ -1581,6 +1750,8 @@ export interface Turn {
   changesUnknown?: boolean
   /** Gui closed while the agent worked on it, so its reply stopped partway (`ChatMeta.resumeTurnId`) */
   interrupted?: boolean
+  /** The user stopped it (Stop), not Gui on its way to a new chat: its message goes back in the box */
+  stoppedByUser?: boolean
   /** Reference images the user attached; thumbnails only (the full images went to the agent) */
   attachments?: { name: string; thumbnail: string }[]
   recordings?: RecordingAttachment[]
@@ -1705,7 +1876,7 @@ export interface CustomAgentEntry {
   env: Record<string, string>
 }
 
-export type StorageKind = 'chats' | 'checkpoints' | 'previewData'
+export type StorageKind = 'chats' | 'checkpoints' | 'previewData' | 'speechModel'
 
 /** Bytes on disk per kind; null while it's being measured. */
 export type StorageUsage = Record<StorageKind, number | null>
@@ -1724,6 +1895,10 @@ export function isKeepAwakeMode(value: unknown): value is KeepAwakeMode {
 export interface SettingsState {
   /** Section requested when this Settings window opened. */
   initialSection?: SettingsSection
+  /** Custom Linux window controls show in the Settings header */
+  windowControls: boolean
+  /** The Settings window is maximized */
+  maximized: boolean
 
   /** Every known agent, enabled or not */
   agents: AgentHealth[]

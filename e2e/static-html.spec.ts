@@ -1,0 +1,169 @@
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test as base, expect } from '@playwright/test'
+import { waitFor } from './helpers/env'
+import { FIXTURES, type FixtureCopy, git } from './helpers/fixtures'
+import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
+import { type GuiSession, launchGui } from './helpers/session'
+import { ask, installToolAgent } from './helpers/tool-agent'
+
+interface StaticFixture {
+  openStatic: (files: Record<string, string>) => Promise<{ session: GuiSession; root: string }>
+  keepTemp: boolean
+}
+
+function makeStaticCopy(files: Record<string, string>): FixtureCopy {
+  const base = mkdtempSync(join(realpathSync(tmpdir()), 'gui-e2e-static-'))
+  const root = join(base, 'plain-html')
+  const userData = join(base, 'user-data')
+  mkdirSync(root, { recursive: true })
+  mkdirSync(userData, { recursive: true })
+  for (const [rel, body] of Object.entries(files)) {
+    const file = join(root, rel)
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, body)
+  }
+  git(root, 'init', '--quiet')
+  git(root, 'add', '-A')
+  git(root, 'commit', '--quiet', '-m', 'static fixture')
+  return { spec: FIXTURES[0], base, root, userData }
+}
+
+const test = base.extend<StaticFixture>({
+  keepTemp: [process.env.GUI_E2E_KEEP === '1', { option: true }],
+
+  openStatic: async ({ keepTemp }, use, testInfo) => {
+    const copies: FixtureCopy[] = []
+    const sessions: GuiSession[] = []
+
+    await use(async (files) => {
+      const copy = makeStaticCopy(files)
+      copies.push(copy)
+      const session = await launchGui(copy, { fixture: copy.spec.name }, testInfo)
+      sessions.push(session)
+      return { session, root: copy.root }
+    })
+
+    const failed = testInfo.status !== testInfo.expectedStatus
+    for (const session of sessions) {
+      if (failed) await session.captureDiagnostics()
+      await session.close()
+    }
+    const problems: string[] = []
+    for (const copy of copies) {
+      const gone = async () => devServerPids(copy.root).length === 0
+      await waitFor(gone, 'dev server shutdown', { timeout: 15_000 }).catch(() => undefined)
+      const left = devServerPids(copy.root)
+      if (left.length > 0) problems.push(`Dev server still listening after quit (pids ${left})`)
+      killAll(pidsInDirectory(copy.root))
+      if (keepTemp) console.log(`[e2e] kept ${copy.base}`)
+      else spawn('rm', ['-rf', copy.base], { detached: true, stdio: 'ignore' }).unref()
+    }
+    if (problems.length > 0) throw new Error(problems.join('\n'))
+  },
+})
+
+test('plain HTML folder serves statically, reloads on CSS edit, and switches to a new package.json dev script', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({
+    'index.html': `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Plain Static</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <h1>Hello plain HTML</h1>
+  </body>
+</html>
+`,
+    'styles.css': 'h1 { color: rgb(200, 0, 0); }\n',
+  })
+
+  const state = await session.waitForPreview()
+  expect(state.project?.staticSite).toBe(true)
+  expect(state.project?.devCommand).toBeNull()
+  expect(state.devServer.status).toBe('running')
+  expect(state.devServer.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/)
+
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('Hello plain HTML', { timeout: 30_000 })
+  await expect
+    .poll(() => preview.locator('h1').evaluate((el) => getComputedStyle(el).color), {
+      timeout: 15_000,
+    })
+    .toBe('rgb(200, 0, 0)')
+
+  // Edit CSS on disk: the static server watches the folder and reloads the preview.
+  writeFileSync(join(root, 'styles.css'), 'h1 { color: rgb(0, 128, 0); }\n')
+  await expect
+    .poll(() => preview.locator('h1').evaluate((el) => getComputedStyle(el).color), {
+      timeout: 15_000,
+    })
+    .toBe('rgb(0, 128, 0)')
+
+  // Add a package.json with a dev script: Gui switches over from the static server to it.
+  writeFileSync(
+    join(root, 'server.js'),
+    `const server = Bun.serve({
+  port: 0,
+  fetch: () =>
+    new Response('<!doctype html><title>Dev Server</title><h1>From dev script</h1>', {
+      headers: { 'content-type': 'text/html' },
+    }),
+})
+console.log('Local: ' + server.url)
+`,
+  )
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify(
+      {
+        name: 'upgraded-static',
+        private: true,
+        packageManager: 'bun@1.2.0',
+        scripts: { dev: 'bun server.js' },
+      },
+      null,
+      2,
+    ),
+  )
+
+  await waitFor(
+    async () => {
+      const next = await session.state()
+      return next.project?.devCommand === 'bun run dev' &&
+        !next.project?.staticSite &&
+        next.devServer.status === 'running' &&
+        next.preview.visible
+        ? next
+        : null
+    },
+    'Gui to move from the static server to the new package.json dev script',
+    { timeout: 60_000 },
+  )
+
+  const upgraded = await session.previewPage()
+  await expect(upgraded.locator('h1')).toHaveText('From dev script', { timeout: 30_000 })
+})
+
+test('a folder with no package.json and its index.html only in docs/ says why nothing starts', async ({
+  openStatic,
+}) => {
+  const { session } = await openStatic({ 'docs/index.html': '<!doctype html><h1>Docs</h1>\n' })
+  const opened = async () => (await session.state()).project ?? null
+  const project = await waitFor(opened, 'the project to open')
+  expect(project.devCommand).toBeNull()
+  expect(project.staticSite).toBeUndefined()
+
+  await installToolAgent(session)
+  const [restarted] = await ask(session, [{ name: 'dev_server_restart' }])
+  const text = restarted.content.map((item) => item.text ?? '').join('\n')
+  expect(text).toContain(
+    'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
+  )
+})

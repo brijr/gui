@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import {
   ASK_FIRST_TOOLS,
   GUI_TOOL_TITLES,
+  observeMcpRequests,
   type RunningMcpServer,
   sessionToolNames,
   startMcpServer,
@@ -23,6 +24,7 @@ async function start() {
   return server.session().config()
 }
 afterEach(() => {
+  observeMcpRequests(null)
   for (const server of servers.splice(0)) server.close()
 })
 
@@ -170,4 +172,82 @@ test('each session has its own token, and tells only of its own first request', 
   two.close()
   expect((await call(two.config(), 'tools/list')).status).toBe(401)
   expect(reached).toEqual(['one'])
+})
+
+test('rejects browser Origin headers on MCP POST even with a valid bearer token', async () => {
+  const config = await start()
+  const { headers } = endpoint(config)
+  const crossOrigin = await call(config, 'tools/list', {
+    ...headers,
+    Origin: 'https://evil.example',
+  })
+  expect(crossOrigin.status).toBe(403)
+})
+
+test('caps observed MCP request body size at 4 MiB', async () => {
+  const seen: unknown[] = []
+  observeMcpRequests((message) => seen.push(message))
+  const config = await start()
+  const { url, headers } = endpoint(config)
+  const huge = 'a'.repeat(4 * 1024 * 1024 + 64)
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      ...headers,
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { pad: huge } }),
+  })
+  expect(response.status).toBe(413)
+  expect(seen).toHaveLength(0)
+})
+
+test('set_start_command supports mode: attach and validates required arguments', async () => {
+  const { registerPreviewTools } = await import('../src/main/mcp-preview-tools')
+  const registered = new Map<
+    string,
+    (args: Record<string, unknown>) => Promise<{ isError?: boolean; content: { text?: string }[] }>
+  >()
+  const fakeServer = {
+    registerTool(
+      name: string,
+      _spec: unknown,
+      handler: (args: Record<string, unknown>) => Promise<{
+        isError?: boolean
+        content: { text?: string }[]
+      }>,
+    ) {
+      registered.set(name, handler)
+    },
+  }
+  const calls: unknown[] = []
+  registerPreviewTools(
+    fakeServer as never,
+    {
+      setStartCommand: async (input: unknown) => {
+        calls.push(input)
+        return 'ok'
+      },
+    } as never,
+    unused,
+  )
+  const setStart = registered.get('set_start_command')
+  expect(setStart).toBeDefined()
+
+  const missingUrl = await setStart?.({ mode: 'attach' })
+  expect(missingUrl?.isError).toBe(true)
+  expect(missingUrl?.content[0]?.text).toContain('url')
+
+  const missingCmd = await setStart?.({ mode: 'spawn' })
+  expect(missingCmd?.isError).toBe(true)
+  expect(missingCmd?.content[0]?.text).toContain('command')
+
+  const attached = await setStart?.({
+    mode: 'attach',
+    url: 'http://127.0.0.1:4006',
+    logFile: 'log/dev.log',
+  })
+  expect(attached?.isError).not.toBe(true)
+  expect(calls).toEqual([{ mode: 'attach', url: 'http://127.0.0.1:4006', logFile: 'log/dev.log' }])
 })

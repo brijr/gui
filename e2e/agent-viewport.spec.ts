@@ -52,10 +52,14 @@ type ElectronModule = typeof import('electron/main')
  * under test is one colour edge to edge, so a page drawn smaller than its view shows white.
  */
 async function drawnColours({ BrowserWindow, WebContentsView }: ElectronModule) {
-  const view = BrowserWindow.getAllWindows()[0]?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
-  )
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) return null
+  const view = win.contentView.children
+    .flatMap((child) => (child instanceof WebContentsView ? [child] : child.children))
+    .find(
+      (child): child is InstanceType<typeof WebContentsView> =>
+        child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+    )
   if (!view) return null
   const image = await view.webContents.capturePage()
   const { width, height } = image.getSize()
@@ -71,10 +75,13 @@ async function drawnColours({ BrowserWindow, WebContentsView }: ElectronModule) 
 
 /** Runs in main: the preview reloads the moment its next page capture is under way. */
 function reloadDuringNextCapture({ BrowserWindow, WebContentsView }: ElectronModule) {
-  const view = BrowserWindow.getAllWindows()[0]?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
-  )
+  const win = BrowserWindow.getAllWindows()[0]
+  const view = win?.contentView.children
+    .flatMap((child) => (child instanceof WebContentsView ? [child] : child.children))
+    .find(
+      (child): child is InstanceType<typeof WebContentsView> =>
+        child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+    )
   if (!view) throw new Error('No preview')
   const { webContents } = view
   const dbg = webContents.debugger
@@ -94,10 +101,13 @@ function reloadDuringNextCapture({ BrowserWindow, WebContentsView }: ElectronMod
  * (`guiDrawnCaptures`); whether the preview is in sight, where captures copy it instead.
  */
 function countDrawnCaptures({ BrowserWindow, WebContentsView }: ElectronModule) {
-  const view = BrowserWindow.getAllWindows()[0]?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
-  )
+  const win = BrowserWindow.getAllWindows()[0]
+  const view = win?.contentView.children
+    .flatMap((child) => (child instanceof WebContentsView ? [child] : child.children))
+    .find(
+      (child): child is InstanceType<typeof WebContentsView> =>
+        child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+    )
   if (!view) throw new Error('No preview')
   const counted = globalThis as { guiDrawnCaptures?: number }
   counted.guiDrawnCaptures = 0

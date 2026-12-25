@@ -1,34 +1,33 @@
 // Sends www.usegui.com and http:// to https://usegui.com, so search engines see one site.
 // /releases/ is the app's update feed and builds, from the gui-releases R2 bucket
-// (scripts/release.sh, scripts/publish-linux.sh and scripts/publish-windows.sh publish there),
-// and /download is the newest DMG on macOS or installer on Windows (falling back to /#windows
-// until a Windows build is published), counted in the gui-www D1 database; on Linux it is the
-// download page, whose /download/<file> links are counted the same way. Both send the part of a
-// file a Range header asks for, so
-// an update downloads only what changed and an interrupted download can resume. /downloads is
-// that count as one number, for the homepage. /waitlist adds an address to the Windows
-// waitlist in the same database, and /crash keeps the crash reports installed copies send
-// (src/main/crash-reports.ts). /t/v1 takes the app's usage events (src/main/analytics.ts) and
-// passes the ones it knows on to PostHog, so where they are kept can change here without a
-// new app; update feed requests are counted the same way. Everything else is the static site in dist/ (with dist/404.html
-// for pages that don't exist); its videos are sent in parts too, and /install.sh, the Linux
-// install script, is sent as plain text. /crash, /waitlist and /t/v1 refuse an address that
-// sends more than the limits in wrangler.jsonc allow; downloads and feed requests past a limit
-// are still sent, just not counted.
+// (scripts/release.sh, scripts/publish-linux.sh and scripts/publish-windows.sh publish there).
+// /download is the static download page where visitors pick any platform, and /download/<file>
+// serves the newest build for each platform (stable once published, else alpha), counted in the
+// gui-www D1 database. Both send the part of a file a Range header asks for, so an update
+// downloads only what changed and an interrupted download can resume. /downloads is that count
+// as one number, for the homepage. /waitlist adds an address to the Windows waitlist in the same
+// database, and /crash keeps the crash reports installed copies send (src/main/crash-reports.ts).
+// /t/v1 takes the app's usage events (src/main/analytics.ts) and passes the ones it knows on to
+// PostHog, so where they are kept can change here without a new app; update feed requests are
+// counted the same way. Everything else is the static site in dist/ (with dist/404.html for
+// pages that don't exist); its videos are sent in parts too, and /install.sh, the Linux install
+// script, is sent as plain text. /crash, /waitlist and /t/v1 refuse an address that sends more
+// than the limits in wrangler.jsonc allow; downloads and feed requests past a limit are still
+// sent, just not counted.
 
 /**
- * What /download serves: the newest stable release's DMG. Until a stable release has uploaded
- * it, the newest alpha's, Gui-alpha-arm64.dmg (`newest`).
+ * The direct downloads served at /download/<key>, mapped to the attachment filename browsers
+ * save them as. Each serves the newest stable release's file, falling back to Gui-alpha-* until
+ * a stable release uploads it (`newest`).
  */
-const DOWNLOAD = 'Gui-arm64.dmg'
-const WINDOWS_DOWNLOAD = 'Gui-x64-setup.exe'
-/** The Linux and Windows builds served directly at /download/<name>, chosen the same way. */
-const DIRECT_DOWNLOADS = new Set([
-  'Gui-x86_64.AppImage',
-  'Gui-arm64.AppImage',
-  'Gui-amd64.deb',
-  'Gui-arm64.deb',
-  WINDOWS_DOWNLOAD,
+const DIRECT_DOWNLOADS = new Map([
+  ['Gui-arm64.dmg', 'Gui.dmg'],
+  ['Gui-x64.dmg', 'Gui-Intel.dmg'],
+  ['Gui-x64-setup.exe', 'Gui-setup.exe'],
+  ['Gui-x86_64.AppImage', 'Gui-x86_64.AppImage'],
+  ['Gui-arm64.AppImage', 'Gui-arm64.AppImage'],
+  ['Gui-amd64.deb', 'Gui-amd64.deb'],
+  ['Gui-arm64.deb', 'Gui-arm64.deb'],
 ])
 
 /**
@@ -77,31 +76,9 @@ export default {
       url.protocol = 'https:'
       return Response.redirect(url.toString(), 301)
     }
-    if (url.pathname === '/download') {
-      const agent = request.headers.get('user-agent') ?? ''
-      // Gui is for Macs and Linux computers. A phone goes back to the page, which says so, and
-      // is not counted. (iPadOS says it is a Mac; the page's script handles it.)
-      if (/iPhone|iPod|Android/.test(agent)) {
-        return Response.redirect(new URL('/#mac-only', request.url).toString(), 303)
-      }
-      // On Windows, serve the newest installer once one has been published; until then, go back
-      // to the page (which offers the waitlist) without counting a download. Tools like curl say
-      // nothing about Windows and still get the DMG.
-      if (/Windows/.test(agent)) {
-        const win = await newest(request, env, ctx, WINDOWS_DOWNLOAD, 'Gui-setup.exe')
-        if (win.status !== 404) return win
-        return Response.redirect(new URL('/#windows', request.url).toString(), 303)
-      }
-      // Linux gets the download page for its processor. Chrome always says x86_64, so that is
-      // the default, and the page links to the other.
-      if (/Linux/.test(agent)) {
-        const page = /aarch64|arm64/i.test(agent) ? '/download/linux-arm64' : '/download/linux'
-        return Response.redirect(new URL(page, request.url).toString(), 303)
-      }
-      return newest(request, env, ctx, DOWNLOAD, 'Gui.dmg')
-    }
     const direct = url.pathname.match(/^\/download\/([\w.-]+)$/)?.[1]
-    if (direct && DIRECT_DOWNLOADS.has(direct)) return newest(request, env, ctx, direct, direct)
+    const filename = direct ? DIRECT_DOWNLOADS.get(direct) : undefined
+    if (direct && filename) return newest(request, env, ctx, direct, filename)
     if (url.pathname === '/downloads') return countedDownloads(request, env, ctx)
     if (url.pathname === '/waitlist' && request.method === 'POST') return waitlist(request, env)
     if (url.pathname === '/crash' && request.method === 'POST') return crash(request, env)
@@ -492,6 +469,8 @@ const DEVICE_KINDS = ['iphone', 'android']
 const DEVICE_REASONS = [
   'no_xcode',
   'no_runtime',
+  'no_android_sdk',
+  'no_avd',
   'licence',
   'helper_missing',
   'unsupported_os',

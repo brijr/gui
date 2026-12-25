@@ -119,14 +119,14 @@ export const SHORTCUTS = {
     accelerator: 'CmdOrCtrl+Z',
     menu: 'edit',
     group: 'app',
-    description: "Undo typing, or with the chat showing, the agent's last change",
+    description: 'Undo typing, or with the chat showing, the agent’s last change',
   },
   redo: {
     label: 'Redo',
     accelerator: 'Shift+CmdOrCtrl+Z',
     menu: 'edit',
     group: 'app',
-    description: "Redo typing, or with the chat showing, the agent's change you undid",
+    description: 'Redo typing, or with the chat showing, the agent’s change you undid',
   },
   find: {
     label: 'Find…',
@@ -182,7 +182,7 @@ export const SHORTCUTS = {
     accelerator: 'Alt+CmdOrCtrl+J',
     menu: 'view',
     group: 'app',
-    description: "Inspect Gui's own window",
+    description: 'Inspect Gui’s own window',
   },
 
   focusAddress: {
@@ -190,7 +190,7 @@ export const SHORTCUTS = {
     accelerator: 'Shift+CmdOrCtrl+L',
     menu: 'view',
     group: 'preview',
-    description: "Edit the preview's address",
+    description: 'Edit the preview’s address',
   },
   reload: {
     label: 'Reload Preview',
@@ -231,21 +231,21 @@ export const SHORTCUTS = {
     alternates: ['CmdOrCtrl+='],
     menu: 'view',
     group: 'preview',
-    description: 'Zoom in: the page, or a device frame up to the size that fits',
+    description: 'Zoom in on the preview (Ctrl+scroll zooms around the pointer too)',
   },
   zoomOut: {
     label: 'Zoom Out',
     accelerator: 'CmdOrCtrl+-',
     menu: 'view',
     group: 'preview',
-    description: 'Zoom out',
+    description: 'Zoom out of the preview',
   },
   actualSize: {
     label: 'Actual Size',
     accelerator: 'CmdOrCtrl+0',
     menu: 'view',
     group: 'preview',
-    description: 'Page at 100%, or a device frame back to fit',
+    description: 'Preview at 100%',
   },
   selectElement: {
     label: 'Design Mode',
@@ -307,7 +307,7 @@ export const SHORTCUTS = {
     accelerator: 'Alt+CmdOrCtrl+I',
     menu: 'view',
     group: 'preview',
-    description: "Inspect your app's page",
+    description: 'Inspect your app’s page',
   },
 
   toggleChat: {
@@ -368,7 +368,7 @@ export const SHORTCUTS = {
     accelerator: 'Shift+CmdOrCtrl+M',
     menu: 'agent',
     group: 'chat',
-    description: "Choose the agent's model and effort",
+    description: 'Choose the agent’s model and effort',
   },
   newChat: {
     label: 'New Chat',
@@ -389,21 +389,21 @@ export const SHORTCUTS = {
     accelerator: 'Shift+CmdOrCtrl+A',
     menu: 'agent',
     group: 'chat',
-    description: "Auto or Ask for the agent's permission requests",
+    description: 'Auto or Ask for the agent’s permission requests',
   },
   allow: {
     label: 'Allow',
     accelerator: 'CmdOrCtrl+Enter',
     menu: 'agent',
     group: 'chat',
-    description: "Allow what the agent's waiting to do",
+    description: 'Allow what the agent’s waiting to do',
   },
   dontAllow: {
-    label: "Don't Allow",
+    label: 'Don’t Allow',
     accelerator: 'CmdOrCtrl+Backspace',
     menu: 'agent',
     group: 'chat',
-    description: "Don't allow what the agent's waiting to do",
+    description: 'Don’t allow what the agent’s waiting to do',
   },
 
   // The canvas's own keys, while it has the keyboard (board.tsx).
@@ -493,7 +493,7 @@ export const SHORTCUTS = {
     accelerator: 'Shift+F10',
     menu: null,
     group: 'canvas',
-    description: "Show the selected frame's or section's menu",
+    description: 'Show the selected frame’s or section’s menu',
   },
   canvasNudge: {
     label: 'Nudge Frames',
@@ -575,7 +575,7 @@ export const SHORTCUTS = {
     accelerator: 'CmdOrCtrl+J',
     menu: 'view',
     group: 'terminal',
-    description: "Show or hide the terminal and the dev server's logs",
+    description: 'Show or hide the terminal and the dev server’s logs',
   },
   clearTerminal: {
     label: 'Clear Terminal',
@@ -589,7 +589,7 @@ export const SHORTCUTS = {
     accelerator: IS_MAC ? 'CmdOrCtrl+Backspace' : 'CmdOrCtrl+Shift+Backspace',
     menu: null,
     group: 'terminal',
-    description: "Delete the line you're typing (in a terminal)",
+    description: 'Delete the line you’re typing (in a terminal)',
   },
 
   newTab: {

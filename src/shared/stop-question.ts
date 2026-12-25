@@ -28,7 +28,7 @@ export function stopQuestion(
   return {
     title: `Stop ${meta.agentName} and start a new chat${on}?`,
     detail: whyAsked(meta),
-    confirm: next ? 'Stop and Switch' : 'Stop and Start New Chat',
+    confirm: next ? 'Stop and switch' : 'Stop and start new chat',
   }
 }
 

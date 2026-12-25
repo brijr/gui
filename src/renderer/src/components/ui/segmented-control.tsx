@@ -6,11 +6,12 @@ import {
 } from '@ui-sdk/react/segmented-control'
 import type { ComponentProps, ReactElement, ReactNode } from 'react'
 import { cn } from '../../lib/cn'
-import { PRESS } from '../../lib/ui'
+import { PRESS, THUMB, THUMB_MOTION } from '../../lib/ui'
 
 /**
  * brijr/ui SegmentedControl built on `@ui-sdk/react/segmented-control` with a sliding indicator
  * and roving radio-group keyboard navigation, tuned to Gui's compact 28px Mac control height.
+ * Its indicator is lib/ui.tsx's thumb, so both kits' segmented controls look and move alike.
  */
 function SegmentedControl<T extends string = string>({
   className,
@@ -50,12 +51,14 @@ function SegmentedControlIndicator({
   return (
     <SegmentedControlIndicatorPrimitive
       className={cn(
-        'absolute top-(--segmented-control-indicator-top) left-(--segmented-control-indicator-left) -z-1',
+        // Moved by transform from the track's start, and sized by width (THUMB_MOTION). From the
+        // keyboard (an item focused with it) and on first placement, simply there.
+        'absolute top-(--segmented-control-indicator-top) left-0 -z-1 translate-x-(--segmented-control-indicator-left)',
         'h-(--segmented-control-indicator-height) w-(--segmented-control-indicator-width)',
-        'rounded-sm bg-raised shadow-control',
-        'transition-[top,left,width,height] duration-(--duration-layout) ease-(--easing-move)',
+        THUMB,
+        THUMB_MOTION,
         'not-data-visible:hidden group-has-focus-visible/segmented-control:transition-none',
-        'data-[activation-direction=none]:transition-none motion-reduce:transition-none',
+        'data-[activation-direction=none]:transition-none',
         className,
       )}
       {...props}
@@ -72,9 +75,9 @@ function SegmentedControlItem({
   return (
     <SegmentedControlItemPrimitive
       className={cn(
-        'relative inline-flex h-full flex-1 items-center justify-center gap-1.5 rounded-sm px-2.5 text-small font-medium whitespace-nowrap text-muted transition-[color,opacity] outline-none select-none',
-        'not-data-disabled:hover:text-fg focus-visible:ring-3 focus-visible:ring-line-strong',
-        'data-checked:text-fg data-disabled:cursor-not-allowed data-disabled:opacity-40',
+        'relative inline-flex h-full flex-1 items-center justify-center gap-1.5 rounded-sm px-2.5 text-small font-medium whitespace-nowrap text-muted transition-[color,opacity] select-none',
+        'not-data-disabled:hover:text-fg',
+        'data-checked:text-fg data-disabled:cursor-not-allowed data-disabled:opacity-50',
         '[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-3.5',
         PRESS,
         className,

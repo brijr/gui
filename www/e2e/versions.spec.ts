@@ -129,7 +129,7 @@ test.describe('Compare versions', () => {
 })
 
 test.describe('v1 sections, stages, and docs anchors', () => {
-  test('renders the 10 section headings in order and all StepUI stages fit at 390px', async ({
+  test('renders the section headings in order and all StepUI stages fit at 390px', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 })
@@ -138,13 +138,17 @@ test.describe('v1 sections, stages, and docs anchors', () => {
     const headings = await page.locator('main > section > h2').allInnerTexts()
     expect(headings).toEqual([
       'How it works',
+      'Point at an element. Write a note. Measure the space.',
       'Compare versions',
       'On the iPhone',
+      'Every screen size, with rulers and guides',
       'The agent examines its work',
       'Show the agent how it moves',
       'Design on a canvas',
       'You decide what it does',
+      'Your dev server, logs, and terminal',
       'Bring your own agent',
+      'Other agents, on this computer or your tailnet',
       'Questions',
       'Tell us what to fix',
     ])

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AccountState } from '../../../shared/account'
 import { gui } from './api'
 
-/** Whether Gui needs an account and has one; null until main answers. Follows sign-in and out. */
+/** Whether Gui asks for an account and has one; null until main answers. Follows each change. */
 export function useAccount() {
   const [state, setState] = useState<AccountState | null>(null)
   useEffect(() => {
@@ -22,5 +22,5 @@ export function useAccount() {
   return state
 }
 
-/** The start screen asks for an account before anything else. */
+/** The start screen asks for an account before anything else, until the user goes without. */
 export const needsSignIn = (state: AccountState) => state.required && !state.signedIn

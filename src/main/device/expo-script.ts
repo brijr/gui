@@ -1,3 +1,5 @@
+import type { DeviceKind } from '../../shared/device'
+
 /**
  * What Gui runs in an Expo app, and all it ever runs there: it reads what's under a point and
  * changes nothing. Its answers come from the app, so they're data to check (expo-answer.ts).
@@ -18,7 +20,7 @@ export const RUN_SCRIPT = String.raw`(() => {
   return '{}'
 })()`
 
-const VIEW_SCRIPT = String.raw`(x, y) => {
+const VIEW_SCRIPT = String.raw`(x, y, android) => {
   const FIBERS = 60, FRAMES = 20, FILES = 60, TEXT = 300
   const HOST = 5, HOST_TEXT = 6
   const hook = globalThis.__REACT_DEVTOOLS_GLOBAL_HOOK__
@@ -73,20 +75,24 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
     const same = (element) => element._owner === owner || element._owner === owner.alternate
     return each(fiber.memoizedProps.children, same, 0)
   }
-  const boxOf = (fiber) => {
+  const rectOf = (host) => {
+    const { node, canonical } = host.stateNode || {}
+    if (node && globalThis.nativeFabricUIManager) return nativeFabricUIManager.getBoundingClientRect(node, true)
+    if (canonical && canonical.publicInstance && canonical.publicInstance.getBoundingClientRect) {
+      const b = canonical.publicInstance.getBoundingClientRect()
+      return [b.x, b.y, b.width, b.height]
+    }
+    return null
+  }
+  const boxOf = (fiber, ox, oy) => {
     let box = null
     const add = (host) => {
-      const { node, canonical } = host.stateNode || {}
-      let at = null
-      if (node && globalThis.nativeFabricUIManager) at = nativeFabricUIManager.getBoundingClientRect(node, true)
-      else if (canonical && canonical.publicInstance && canonical.publicInstance.getBoundingClientRect) {
-        const b = canonical.publicInstance.getBoundingClientRect()
-        at = [b.x, b.y, b.width, b.height]
-      }
+      const at = rectOf(host)
       if (!at || !(at[2] > 0) || !(at[3] > 0)) return
+      const x0 = at[0] + ox, y0 = at[1] + oy
       box = box
-        ? [Math.min(box[0], at[0]), Math.min(box[1], at[1]), Math.max(box[2], at[0] + at[2]), Math.max(box[3], at[1] + at[3])]
-        : [at[0], at[1], at[0] + at[2], at[1] + at[3]]
+        ? [Math.min(box[0], x0), Math.min(box[1], y0), Math.max(box[2], x0 + at[2]), Math.max(box[3], y0 + at[3])]
+        : [x0, y0, x0 + at[2], y0 + at[3]]
     }
     let seen = 0
     const walk = (node) => {
@@ -130,6 +136,11 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
       let data = null
       at(view, x, y, (got) => { data = got })
       if (!data || !data.closestInstance) continue
+      // Android edge-to-edge roots can report negative viewport offsets (subtracted system-bar
+      // insets) from getBoundingClientRect while findNodeAtPoint stays in screen coordinates.
+      const rootBox = android && rectOf(host)
+      const ox = rootBox && rootBox[0] < 0 ? -rootBox[0] : 0
+      const oy = rootBox && rootBox[1] < 0 ? -rootBox[1] : 0
       const fibers = []
       for (let fiber = data.closestInstance, n = 0; fiber && n < FIBERS; fiber = fiber.return, n++) {
         if (!fiber._debugStack) continue
@@ -141,7 +152,7 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
           current: !!element,
           frames: framesOf((element || fiber)._debugStack),
           child: child && framesOf(child._debugStack),
-          box: boxOf(fiber),
+          box: boxOf(fiber, ox, oy),
           text: textOf(fiber),
         })
       }
@@ -152,5 +163,5 @@ const VIEW_SCRIPT = String.raw`(x, y) => {
 }`
 
 /** Asks what's at a point of the screen, in points. */
-export const viewScript = ({ x, y }: { x: number; y: number }) =>
-  `(${VIEW_SCRIPT})(${Number(x)}, ${Number(y)})`
+export const viewScript = ({ x, y }: { x: number; y: number }, kind: DeviceKind) =>
+  `(${VIEW_SCRIPT})(${Number(x)}, ${Number(y)}, ${kind === 'android'})`

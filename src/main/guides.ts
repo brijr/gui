@@ -21,6 +21,7 @@ import type { GuideStrips, Point, Rect, RulerGuide, RulersView } from '../shared
 import type { Inspector } from './inspector'
 import { getPrefs, MAX_GUIDES, prefsEvents, setPrefs } from './prefs'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
+import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 
 /** A guide's grab strip across the page, in the view's pixels; its line is the middle one. */
 const STRIP = 7
@@ -72,6 +73,17 @@ export interface GuidesHost {
 }
 
 /**
+ * Where the preview's page is drawn: its view's origin in the window (the page's top-left, at
+ * the camera's offset), how large it is drawn, and its layout size in CSS pixels.
+ */
+export interface GuideView {
+  origin: Point
+  zoom: number
+  pageWidth: number
+  pageHeight: number
+}
+
+/**
  * Rulers and guides over the preview (⇧R), like Figma's. The chrome draws the rulers beside
  * the page (app/rulers.tsx); main keeps the guides, in page CSS pixels, per project in prefs.
  *
@@ -93,6 +105,8 @@ export class Guides {
   private scroll: Point = { x: 0, y: 0 }
   /** The page in the window; null while it's out of sight (or not the app's page) */
   private bounds: Rect | null = null
+  /** Where the page is drawn for the camera there is; null with `bounds` */
+  private view: GuideView | null = null
   private canvas: Rect = { x: 0, y: 0, width: 0, height: 0 }
   /** The window's content view while the tab is in it */
   private host: View | null = null
@@ -109,8 +123,8 @@ export class Guides {
   private disposed = false
 
   constructor(
-    /** The preview view: the strips lie just above it */
-    private readonly anchor: View,
+    /** The view in the window that holds the preview (the clip View while zoomed in): the strips lie just above it */
+    private readonly anchor: () => View,
     private readonly deps: GuidesHost,
   ) {
     prefsEvents.on('change', this.onPrefs)
@@ -129,9 +143,10 @@ export class Guides {
 
   /**
    * Where the page is now: `bounds` in the window (null: not on screen), the canvas it's in,
-   * the window's content view while the tab is in it. The tab calls this as it lays out.
+   * the window's content view while the tab is in it, and where the page is drawn for the
+   * camera there is. The tab calls this as it lays out.
    */
-  place(host: View | null, bounds: Rect | null, canvas: Rect) {
+  place(host: View | null, bounds: Rect | null, canvas: Rect, view: GuideView | null = null) {
     this.loadProject()
     if (host !== this.host) {
       this.unmount()
@@ -139,6 +154,7 @@ export class Guides {
       for (const strip of this.strips.values()) this.mount(strip)
     }
     this.bounds = bounds
+    this.view = bounds ? view : null
     this.canvas = canvas
     if (!bounds) this.endDrag(null)
     this.syncStrips()
@@ -180,17 +196,28 @@ export class Guides {
       if (this.drag) return
       const box = strip.getBounds()
       const origin = { x: box.x - this.bounds.x, y: box.y - this.bounds.y }
-      const start = { x: origin.x + at.x, y: origin.y + at.y }
+      const offset = this.offset()
+      const start = { x: origin.x + at.x - offset.x, y: origin.y + at.y - offset.y }
       this.select(id)
       this.startDrag({ id, axis: guide.axis, at: guide.at, origin, start })
       return
     }
     const drag = this.drag
     if (drag?.id !== id) return
-    const point = { x: drag.origin.x + at.x, y: drag.origin.y + at.y }
+    const offset = this.offset()
+    const point = { x: drag.origin.x + at.x - offset.x, y: drag.origin.y + at.y - offset.y }
     if (phase === 'move') this.moveDrag(point)
     else if (phase === 'up') this.endDrag(point)
     else this.endDrag(null)
+  }
+
+  /** The page's view origin relative to the visible preview's: page-view pixels at its top-left. */
+  private offset(): Point {
+    const view = this.view
+    const bounds = this.bounds
+    return view && bounds
+      ? { x: view.origin.x - bounds.x, y: view.origin.y - bounds.y }
+      : { x: 0, y: 0 }
   }
 
   /**
@@ -292,7 +319,7 @@ export class Guides {
     this.hover = null
     this.selected = null
     this.scroll = { x: 0, y: 0 }
-    const saved = root ? (getPrefs().guides[root] ?? []) : []
+    const saved = root ? (lookupProjectSetting(getPrefs().guides, root) ?? []) : []
     this.guides = saved.map((guide) => ({ ...guide, id: String(this.nextId++) }))
   }
 
@@ -302,7 +329,7 @@ export class Guides {
    * other's guides. Guides that stay keep their ids, and so their strips. True when any changed.
    */
   private reload() {
-    const saved = this.root ? (getPrefs().guides[this.root] ?? []) : []
+    const saved = this.root ? (lookupProjectSetting(getPrefs().guides, this.root) ?? []) : []
     const same = (a: RulerGuide, b: RulerGuide) => a.axis === b.axis && a.at === b.at
     const mine = [...this.guides]
     if (saved.length === mine.length && saved.every((guide, i) => same(guide, mine[i]))) {
@@ -393,7 +420,10 @@ export class Guides {
     if (!root) return
     const { [root]: _old, ...others } = getPrefs().guides
     const guides = this.guides.map(({ axis, at }) => ({ axis, at }))
-    setPrefs({ guides: guides.length ? { ...others, [root]: guides } : others })
+    // None left in a linked worktree is its own choice, kept as an empty list: with no entry it
+    // would take up its main checkout's guides again.
+    const keep = guides.length > 0 || mainWorktreeRoot(root) !== null
+    setPrefs({ guides: keep ? { ...others, [root]: guides } : others })
   }
 
   private startDrag(drag: Pick<Drag, 'id' | 'axis' | 'at' | 'origin' | 'start'>) {
@@ -463,14 +493,21 @@ export class Guides {
    * the pointer is over its ruler, left of or above the page.
    */
   private async position(axis: Axis, at: Point): Promise<{ at: number; removing: boolean }> {
-    const scale = this.deps.scale()
+    const scale = this.view?.zoom ?? this.deps.scale()
     const viewport = viewportFromView(viewPoint(at.x, at.y), scale)
     const scroll = pagePoint(this.scroll.x, this.scroll.y)
     const raw = pageFromViewport(viewport, scroll)[axis]
-    const removing = at[axis] < 0
+    // Where the pointer is relative to the visible preview (the page may be panned past it).
+    const offset = this.offset()
+    const visible = { x: at.x + offset.x, y: at.y + offset.y }
+    const removing = visible[axis] < 0
     const bounds = this.bounds
     const inside =
-      bounds !== null && at.x >= 0 && at.y >= 0 && at.x < bounds.width && at.y < bounds.height
+      bounds !== null &&
+      visible.x >= 0 &&
+      visible.y >= 0 &&
+      visible.x < bounds.width &&
+      visible.y < bounds.height
     if (removing || !inside) return { at: Math.round(raw), removing }
     const box = await this.deps.inspector
       .nodeAt(viewport)
@@ -534,11 +571,12 @@ export class Guides {
 
   /** A guide's strip in the window, or null when its line is off the page. */
   private stripRect({ axis, at }: RulerGuide, bounds: Rect): Rect | null {
-    const scale = this.deps.scale()
+    const scale = this.view?.zoom ?? this.deps.scale()
     const scroll = pagePoint(this.scroll.x, this.scroll.y)
     const onPage = axis === 'x' ? pagePoint(at, scroll.y) : pagePoint(scroll.x, at)
     const view = viewFromViewport(viewportFromPage(onPage, scroll), scale)
-    const offset = view[axis]
+    // The page may be panned past the visible preview: the line is where it falls in sight.
+    const offset = view[axis] + this.offset()[axis]
     const length = axis === 'x' ? bounds.width : bounds.height
     if (offset < 0 || offset >= length) return null
     const line = Math.floor(offset)
@@ -596,7 +634,7 @@ export class Guides {
   private mount(strip: WebContentsView) {
     const host = this.host
     if (!host) return
-    const index = host.children.indexOf(this.anchor)
+    const index = host.children.indexOf(this.anchor())
     if (index === -1) return
     host.addChildView(strip, index + 1)
   }
@@ -624,14 +662,16 @@ export class Guides {
         : !drag && pointed
           ? { axis: pointed.axis, at: pointed.at, removing: false }
           : null
+    const view = this.view
+    const origin = view && bounds ? view.origin : bounds
     return {
       page: {
-        x: bounds.x - this.canvas.x,
-        y: bounds.y - this.canvas.y,
-        width: bounds.width,
-        height: bounds.height,
+        x: origin.x - this.canvas.x,
+        y: origin.y - this.canvas.y,
+        width: view ? view.pageWidth * view.zoom : bounds.width,
+        height: view ? view.pageHeight * view.zoom : bounds.height,
       },
-      scale: this.deps.scale(),
+      scale: view?.zoom ?? this.deps.scale(),
       scroll: { ...this.scroll },
       guides: this.guides.map(({ axis, at }) => ({ axis, at })),
       active,

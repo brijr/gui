@@ -42,7 +42,10 @@ const NO_MICROPHONE = 'Gui can’t find a microphone.'
 const MICROPHONE_FAILED = 'The microphone didn’t start. Try again.'
 const NOT_HEARD = 'Gui couldn’t hear that. Try again.'
 const GETTING_MODEL = `Getting the speech model ready. It downloads once from Apple and stays on ${THIS_COMPUTER}.`
-const MODEL_READY = 'The speech model is ready. Click again to talk.'
+const MODEL_READY = 'The speech model is ready. Click an element or drag an area to talk.'
+/** Reopening Gui gets the model again: it's got once a launch (`prepareTranscription`). */
+const MODEL_STUCK =
+  'macOS still says the speech model isn’t ready. Quit and reopen Gui, then try again.'
 const NO_MODEL = 'Gui couldn’t get the speech model. Check the connection, then try again.'
 /** Under the e2e tests without both test doors (below): they never hear the microphone. */
 const OFF_IN_TESTS = 'Voice mode is off in tests without a recorded voice.'
@@ -394,6 +397,8 @@ let holds = 0
  */
 export class VoiceMode {
   private comment: Comment | null = null
+  /** The field said the model is ready, and nothing has listened since. */
+  private saidReady = false
 
   constructor(
     private readonly host: VoiceHost,
@@ -552,6 +557,7 @@ export class VoiceMode {
   private ready(comment: Comment) {
     if (!this.current(comment) || comment.stage !== 'starting') return
     comment.stage = 'listening'
+    this.saidReady = false
     this.quietAfter(comment, VOICE_FIRST_MS)
   }
 
@@ -635,11 +641,19 @@ export class VoiceMode {
     if (comment.due) this.deliver(comment)
   }
 
-  /** The language's speech model isn't here yet: get it, and say so until it is. */
+  /**
+   * The language's speech model isn't here yet: get it, and say so until it is. Still missing
+   * after the field said it's ready, getting it again wouldn't help.
+   */
   private getModel(comment: Comment) {
+    if (this.saidReady) {
+      this.note(comment, MODEL_STUCK)
+      return
+    }
     this.note(comment, GETTING_MODEL)
     void this.deps.prepare().then((ready) => {
       if (!this.current(comment) || comment.stage !== 'note') return
+      this.saidReady = ready
       this.host.show({ state: 'note', message: ready ? MODEL_READY : NO_MODEL })
     })
   }

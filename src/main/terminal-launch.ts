@@ -53,7 +53,7 @@ export async function launchTerminal(
   }
   throw new Error(
     failed.length > 0
-      ? `Couldn't open a terminal: ${failed.join(', ')} failed to start.`
-      : "Couldn't find a terminal app.",
+      ? `Couldn’t open a terminal: ${failed.join(', ')} failed to start.`
+      : 'Couldn’t find a terminal app.',
   )
 }

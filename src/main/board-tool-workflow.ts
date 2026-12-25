@@ -144,6 +144,18 @@ function boardTools(
 ): BoardTools {
   const where = (frame: { id: string; width: number; height: number; x: number; y: number }) =>
     `frames/${frame.id}.html, ${frame.width}×${frame.height} at (${frame.x}, ${frame.y})`
+  const frameHint = () => {
+    const ids = board.frames.map((frame) => frame.id)
+    if (!ids.length) return 'The canvas has no frames yet; create one with canvas_create_frame.'
+    return ids.length <= 10
+      ? `Valid frames: ${ids.join(', ')}.`
+      : 'Call canvas_list_frames to see valid frame IDs.'
+  }
+  const missingNote = (missing: string[]) =>
+    missing.length ? `\nIgnored unknown frame IDs: ${missing.join(', ')} (${frameHint()})` : ''
+  const noFrame = (id: string) => new Error(`There's no frame ${id}. ${frameHint()}`)
+  const noSection = (id: string) =>
+    new Error(`There's no section ${id}. Call canvas_list_frames to see valid section IDs.`)
   return {
     list: async () => {
       const listed = describeBoard(
@@ -160,21 +172,28 @@ function boardTools(
       return `Created frame ${frame.id} "${frame.name}": ${where(frame)}.${html === undefined ? ' It has a placeholder page: write the whole page to that file.' : ''}`
     },
     duplicate: async (ids) => {
+      const missing = ids.filter((id) => !board.has(id))
       const made = await board.duplicate(ids, false)
-      if (!made.length) throw new Error('None of those frames are on the canvas.')
-      return made.map((frame) => `Created ${frame.id} "${frame.name}": ${where(frame)}`).join('\n')
+      if (!made.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
+      return (
+        made.map((frame) => `Created ${frame.id} "${frame.name}": ${where(frame)}`).join('\n') +
+        missingNote(missing)
+      )
     },
     arrange: async (moves) => {
       const updates = moves.filter((move) => board.has(move.id))
-      if (!updates.length) throw new Error('None of those frames are on the canvas.')
+      const missing = moves.filter((move) => !board.has(move.id)).map((move) => move.id)
+      if (!updates.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       await board.arrange(updates, false, false)
-      return updates
-        .map((update) => board.frame(update.id))
-        .map((frame) => (frame ? `${frame.id}: ${where(frame)}` : ''))
-        .join('\n')
+      return (
+        updates
+          .map((update) => board.frame(update.id))
+          .map((frame) => (frame ? `${frame.id}: ${where(frame)}` : ''))
+          .join('\n') + missingNote(missing)
+      )
     },
     rename: async (id, input) => {
-      if (!board.has(id)) throw new Error(`There's no frame ${id}.`)
+      if (!board.has(id)) throw noFrame(id)
       const name = cleanName(input)
       if (!name) throw new Error("A frame's name can't be blank.")
       await board.rename(id, name, false)
@@ -182,12 +201,13 @@ function boardTools(
     },
     remove: async (ids) => {
       const found = ids.filter((id) => board.has(id))
-      if (!found.length) throw new Error('None of those frames are on the canvas.')
+      const missing = ids.filter((id) => !board.has(id))
+      if (!found.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       await board.remove(found, false)
-      return `Deleted ${found.join(', ')}.`
+      return `Deleted ${found.join(', ')}.${missingNote(missing)}`
     },
     screenshot: async (id) => {
-      if (!board.has(id)) throw new Error(`There's no frame ${id}.`)
+      if (!board.has(id)) throw noFrame(id)
       return fitForAgent(await board.screenshot(id))
     },
     screenshotUrl: async ({ saveAs, ...options }) => {
@@ -214,7 +234,7 @@ function boardTools(
       }
     },
     open: async (id) => {
-      if (id !== null && !board.has(id)) throw new Error(`There's no frame ${id}.`)
+      if (id !== null && !board.has(id)) throw noFrame(id)
       await host.open(id)
       return id
         ? `Frame ${id} is open in the preview; the preview tools work on it.`
@@ -222,13 +242,14 @@ function boardTools(
     },
     createSection: async (name, ids) => {
       const found = ids.filter((id) => board.has(id))
-      if (!found.length) throw new Error('None of those frames are on the canvas.')
+      const missing = ids.filter((id) => !board.has(id))
+      if (!found.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       const section = await board.addSection(found, name, false)
       if (!section) throw new Error("Couldn't make the section.")
-      return `Created section ${section.id} "${section.name}" with ${section.frames.join(', ')}.`
+      return `Created section ${section.id} "${section.name}" with ${section.frames.join(', ')}.${missingNote(missing)}`
     },
     updateSection: async (id, change) => {
-      if (!board.section(id)) throw new Error(`There's no section ${id}.`)
+      if (!board.section(id)) throw noSection(id)
       await board.updateSection(id, change, false)
       const section = board.section(id)
       return section
@@ -236,7 +257,7 @@ function boardTools(
         : `Section ${id} has no frames left, so it's gone.`
     },
     removeSection: async (id) => {
-      if (!board.section(id)) throw new Error(`There's no section ${id}.`)
+      if (!board.section(id)) throw noSection(id)
       await board.removeSection(id, false)
       return `Deleted section ${id}; its frames stay on the canvas.`
     },

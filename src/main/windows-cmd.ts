@@ -26,7 +26,7 @@ export function quoteArgument(arg: string) {
 /** `arg` quoted for the program and escaped for cmd.exe, once per time cmd.exe reads it. */
 export function cmdArgument(arg: string, reads = 2) {
   if (/[\r\n\0]/.test(arg)) {
-    throw new Error("A batch file can't be given an argument with a line break in it.")
+    throw new Error('A batch file can’t be given an argument with a line break in it.')
   }
   let text = quoteArgument(arg)
   for (let i = 0; i < reads; i++) text = text.replace(CMD_META, '^$1')
@@ -38,6 +38,9 @@ export function cmdArgument(arg: string, reads = 2) {
  * file `file` with exactly `args`.
  */
 export function batchCommandLine(file: string, args: readonly string[]): string[] {
+  if (/[\r\n\0]/.test(file)) {
+    throw new Error('A batch file path can’t contain a line break.')
+  }
   // cmd.exe takes `/` in a command name as a switch delimiter, so normalize to `\`.
   const command = file.replaceAll('/', '\\').replace(CMD_META, '^$1')
   const line = [command, ...args.map((arg) => cmdArgument(arg))].join(' ')

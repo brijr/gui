@@ -25,8 +25,9 @@ export interface TranscriptSegment {
 
 /** Times are ms from the clip's start, the frames' and the timeline's clock. */
 export interface Transcript {
-  engine: 'apple'
-  locale: string
+  engine: 'apple' | 'parakeet'
+  /** Apple's transcriber listens for one language; Parakeet (speech.ts) tells them apart itself. */
+  locale?: string
   segments: TranscriptSegment[]
 }
 
@@ -39,21 +40,29 @@ const ms = z
   .min(0)
   .max(24 * 60 * 60 * 1000)
 const word = z.object({ start: ms, end: ms, text: z.string().max(200) })
-const output = z.object({
-  locale: z.string().max(40),
-  segments: z
-    .array(
-      z.object({
-        start: ms,
-        end: ms,
-        text: z.string().max(10_000),
-        words: z.array(word).max(5000).default([]),
-      }),
-    )
-    .max(5000),
-})
+const segments = z
+  .array(
+    z.object({
+      start: ms,
+      end: ms,
+      text: z.string().max(10_000),
+      words: z.array(word).max(5000).default([]),
+    }),
+  )
+  .max(5000)
+const output = z.object({ locale: z.string().max(40), segments: z.unknown() })
 
 export class TranscribeError extends Error {}
+
+/** What a transcriber answered with, checked, in the order it was said. */
+export function transcriptSegments(answer: unknown): TranscriptSegment[] {
+  const parsed = segments.safeParse(answer)
+  if (!parsed.success) throw new TranscribeError('Couldn’t read the transcript.')
+  return parsed.data
+    .map((segment) => ({ ...segment, text: segment.text.trim() }))
+    .filter((segment) => segment.text)
+    .sort((a, b) => a.start - b.start)
+}
 
 export function transcriberPath() {
   return app.isPackaged
@@ -115,7 +124,7 @@ export const TRANSCRIBER_MISSING = 'The transcriber is missing from this copy of
 
 const EXIT_MESSAGES: Record<number, string> = {
   3: `Speech transcription is unavailable on ${THIS_COMPUTER}.`,
-  4: `Speech transcription doesn't support ${YOUR_COMPUTER}'s language yet.`,
+  4: `Speech transcription doesn’t support ${YOUR_COMPUTER}’s language yet.`,
 }
 
 /** What the transcriber's exit `code` means for the user, when it says it can't hear at all */
@@ -170,18 +179,15 @@ export async function transcribe(
     throw new TranscribeError(
       (code !== null && EXIT_MESSAGES[code]) ||
         (stderr
-          ? `Couldn't transcribe: ${stderr.split('\n')[0].slice(0, 200)}`
-          : "Couldn't transcribe the recording."),
+          ? `Couldn’t transcribe: ${stderr.split('\n')[0].slice(0, 200)}`
+          : 'Couldn’t transcribe the recording.'),
     )
   }
   const parsed = output.safeParse(JSON.parse(stdout || 'null'))
-  if (!parsed.success) throw new TranscribeError("Couldn't read the transcript.")
+  if (!parsed.success) throw new TranscribeError('Couldn’t read the transcript.')
   return {
     engine: 'apple',
     locale: parsed.data.locale,
-    segments: parsed.data.segments
-      .map((segment) => ({ ...segment, text: segment.text.trim() }))
-      .filter((segment) => segment.text)
-      .sort((a, b) => a.start - b.start),
+    segments: transcriptSegments(parsed.data.segments),
   }
 }

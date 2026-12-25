@@ -1,5 +1,11 @@
 import { type BoardCamera, clampZoom, fitCamera, ZOOM_MAX } from '../../../shared/board'
 import {
+  cameraAt as cameraAtPoint,
+  scrollBy as scrollCamera,
+  wheelZoomFactor,
+  zoomAbout as zoomCamera,
+} from '../../../shared/camera'
+import {
   type BoardPoint,
   type BoardRect,
   type BoardViewPoint,
@@ -22,19 +28,17 @@ import {
 
 /** The camera at `zoom` that shows board point `point` at view point `at`. */
 export function cameraAt(point: BoardPoint, at: BoardViewPoint, zoom: number): BoardCamera {
-  // The board point at the view's top-left corner is `point`, less `at` in board pixels.
-  const offset = boardFromBoardView(at, { x: 0, y: 0, zoom })
-  return { x: point.x - offset.x, y: point.y - offset.y, zoom }
+  return cameraAtPoint(point, at, zoom)
 }
 
 /** Zoomed by `factor` (within the board's range) around `at`: what's under it stays under it. */
 export function zoomAbout(camera: BoardCamera, factor: number, at: BoardViewPoint): BoardCamera {
-  return cameraAt(boardFromBoardView(at, camera), at, clampZoom(camera.zoom * factor))
+  return zoomCamera(camera, factor, at)
 }
 
 /** Scrolled by `delta` board-view pixels (a wheel's), at the zoom there is. */
 export function scrollBy(camera: BoardCamera, delta: BoardViewPoint): BoardCamera {
-  return cameraAt(boardFromBoardView(delta, camera), boardViewPoint(0, 0), camera.zoom)
+  return scrollCamera(camera, delta)
 }
 
 /** Dragged from `start` to `at`, from where the drag began: the board follows the pointer. */
@@ -49,12 +53,15 @@ export function dragOffset(start: BoardViewPoint, at: BoardViewPoint, camera: Bo
   return { dx: to.x - from.x, dy: to.y - from.y }
 }
 
+/** How far in from its area's edges a fit keeps what it shows. */
+const FIT_MARGIN = 64
+
 /**
  * Everything in `bounds` shown within `area` of the view, with a margin, at most 100%; or up
  * to the board's closest zoom with `closeUp`, as zooming to the selection does in Figma.
  */
 export function fitIn(bounds: BoardRect | null, area: BoardViewRect, closeUp = false): BoardCamera {
-  const fitted = fitCamera(bounds, area, undefined, closeUp ? ZOOM_MAX : 1)
+  const fitted = fitCamera(bounds, area, FIT_MARGIN, closeUp ? ZOOM_MAX : 1)
   // fitCamera fits a view whose corner is the board element's; this one's is `area`'s.
   return cameraAt(boardPoint(fitted.x, fitted.y), boardViewPoint(area.x, area.y), fitted.zoom)
 }
@@ -122,8 +129,67 @@ export function inMarquee(rect: BoardRect, marquee: BoardViewRect, camera: Board
   )
 }
 
-/** The floating chat is framed around only when what it leaves clear is at least this wide. */
+/** Room the floating chat leaves beside it counts only this wide (and, above or below it, tall). */
 export const CLEAR_MIN_WIDTH = 320
+
+/**
+ * Everything in `bounds` fitted in a view of `size` as `fitIn` fits it, clear of the floating
+ * chat where it covers the view (`cover`, in board-view pixels). The plain fit when that
+ * already misses the chat. Or else as large as it shows beside the chat, left, right, above or
+ * below it, moved from where the plain fit puts it only as far as that takes; of sides that
+ * show it as large, the one it moves least for. Beside a chat that leaves no side
+ * CLEAR_MIN_WIDTH across, the plain fit.
+ */
+export function fitAround(
+  bounds: BoardRect | null,
+  size: { width: number; height: number },
+  cover: BoardViewRect | null,
+  closeUp = false,
+): BoardCamera {
+  const plain = fitIn(bounds, boardViewRect(0, 0, size.width, size.height), closeUp)
+  if (!bounds || !cover) return plain
+  const left = Math.max(0, cover.x)
+  const top = Math.max(0, cover.y)
+  const right = Math.min(size.width, cover.x + cover.width)
+  const bottom = Math.min(size.height, cover.y + cover.height)
+  const drawn = boardViewRectFromBoard(bounds, plain)
+  const misses =
+    right <= left ||
+    bottom <= top ||
+    drawn.x + drawn.width <= left ||
+    drawn.x >= right ||
+    drawn.y + drawn.height <= top ||
+    drawn.y >= bottom
+  if (misses) return plain
+  const sides = [
+    boardViewRect(0, 0, left, size.height),
+    boardViewRect(right, 0, size.width - right, size.height),
+    boardViewRect(0, 0, size.width, top),
+    boardViewRect(0, bottom, size.width, size.height - bottom),
+  ].filter((side) => Math.min(side.width, side.height) >= CLEAR_MIN_WIDTH)
+  // The plain fit centres it in the view; beside the chat it stays as near there as it can.
+  const middle = boardPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)
+  let best: { camera: BoardCamera; moved: number } | null = null
+  for (const side of sides) {
+    const { zoom } = fitIn(bounds, side, closeUp)
+    const x = nearest(size.width / 2, side.x, side.width, bounds.width * zoom)
+    const y = nearest(size.height / 2, side.y, side.height, bounds.height * zoom)
+    const moved = Math.hypot(x - size.width / 2, y - size.height / 2)
+    if (!best || zoom > best.camera.zoom || (zoom === best.camera.zoom && moved < best.moved))
+      best = { camera: cameraAt(middle, boardViewPoint(x, y), zoom), moved }
+  }
+  return best?.camera ?? plain
+}
+
+/**
+ * Where along a side (from `start`, `extent` long) to centre something `length` long: at `at`,
+ * or as near it as leaves FIT_MARGIN at both ends; the side's middle when nothing does.
+ */
+function nearest(at: number, start: number, extent: number, length: number) {
+  const low = start + FIT_MARGIN + length / 2
+  const high = start + extent - FIT_MARGIN - length / 2
+  return low > high ? start + extent / 2 : Math.min(high, Math.max(low, at))
+}
 
 /**
  * The part of a view of `size` the floating chat leaves clear, given where it covers the view
@@ -165,8 +231,7 @@ export function menuPoint(
   }
 }
 
-/** A pinch's ⌃-wheel deltas are small; a mouse wheel's are ~100 a notch. One notch, one step. */
-export const PINCH_DELTA_MAX = 22
+export { PINCH_DELTA_MAX } from '../../../shared/camera'
 
 /**
  * Where a wheel event at `at` takes the camera: scrolling pans; ⌘ or a pinch (which arrives as
@@ -179,9 +244,5 @@ export function wheelBy(
 ): BoardCamera {
   if (!wheel.ctrlKey && !wheel.metaKey)
     return scrollBy(camera, boardViewPoint(wheel.deltaX, wheel.deltaY))
-  // A mouse wheel with ⌃ held turns in big notches: each is one step, as ⌘+ is.
-  const delta = wheel.ctrlKey
-    ? Math.max(-PINCH_DELTA_MAX, Math.min(PINCH_DELTA_MAX, wheel.deltaY))
-    : wheel.deltaY
-  return zoomAbout(camera, Math.exp(-delta * (wheel.ctrlKey ? 0.01 : 0.002)), at)
+  return zoomAbout(camera, wheelZoomFactor(wheel.deltaY, wheel.ctrlKey, wheel.metaKey), at)
 }

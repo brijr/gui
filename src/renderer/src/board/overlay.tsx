@@ -1,5 +1,5 @@
 import { type CSSProperties, memo, type RefObject, useEffect, useRef, useState } from 'react'
-import type { BoardCamera, BoardSection } from '../../../shared/board'
+import { type BoardCamera, type BoardSection, SECTION_PAD } from '../../../shared/board'
 import { boardPoint, boardViewFromBoard } from '../../../shared/coords'
 import type { BoardFrame, BoardState } from '../../../shared/types'
 import { cn } from '../lib/cn'
@@ -119,8 +119,8 @@ export function BoardOverlay({
   selected: ReadonlySet<string>
   /** The one frame selected, which has the resize handle */
   single: string | null
-  /** The section picked by its name */
-  picked: BoardSection | undefined
+  /** Sections picked by name */
+  picked: readonly string[]
   renaming: string | null
   renamingSection: string | null
   /** The frame a screen reader is on, whose tile stays mounted wherever it is */
@@ -179,7 +179,7 @@ export function BoardOverlay({
             x={area.x}
             y={area.y}
             width={area.width}
-            picked={picked?.id === section.id}
+            picked={picked.includes(section.id)}
             hand={hand}
             renaming={renamingSection === section.id}
             onDone={labels.renamedSection}
@@ -301,8 +301,9 @@ const FrameTile = memo(
         style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}
       >
         {!frame.captured ? (
+          // Where the words stand on the chip below, when the frame renders again.
           <div
-            className="p-3 text-caption whitespace-nowrap text-subtle"
+            className="px-4 py-3 text-caption whitespace-nowrap text-subtle"
             style={pinned({ x: 0, y: 0 })}
           >
             Rendering…
@@ -349,8 +350,9 @@ const FrameLabel = memo(
     /** The Hand or the Zoom tool is on: a press here pans or zooms the board like anywhere else */
     hand: boolean
   }) {
+    const at = { x: frame.x, y: frame.y }
     const style = {
-      ...pinned({ x: frame.x, y: frame.y }, { x: 0, y: -LABEL_HEIGHT }),
+      ...pinned(at, { x: 0, y: -LABEL_HEIGHT }),
       height: LABEL_HEIGHT,
       // No wider than the frame: zoomed out, neighbours' names would run into each other.
       maxWidth: `max(${onScreen(frame.width)}, 24px)`,
@@ -369,8 +371,15 @@ const FrameLabel = memo(
           aria-label="Frame name"
           spellCheck={false}
           defaultValue={frame.name}
-          className={`${FIELD_LOOK} px-1 text-caption`}
-          style={{ ...style, width: `max(${onScreen(frame.width)}, 160px)` }}
+          className={`${FIELD_LOOK} px-1 text-caption font-medium`}
+          style={{
+            ...style,
+            // Out by its border and padding at both ends, so the name's text stays where it
+            // was; and wide enough to type in, however small the frame shows.
+            ...pinned(at, { x: -5, y: -LABEL_HEIGHT }),
+            width: `calc(max(${onScreen(frame.width)}, 160px) + 10px)`,
+            maxWidth: 'none',
+          }}
           onFocus={(event) => {
             finished.current = false
             event.currentTarget.select()
@@ -428,8 +437,9 @@ const FrameLabel = memo(
 )
 
 /**
- * A section's name in its top-left corner: press it to pick the section and drag its frames,
- * double-click to rename, right-click for its menu (the board handles all three).
+ * A section's name in its top-left corner, plain until pointed at: press it to pick the
+ * section and drag its frames, double-click to rename, right-click for its menu (the board
+ * handles all three).
  */
 const SectionLabel = memo(function SectionLabel({
   id,
@@ -453,10 +463,17 @@ const SectionLabel = memo(function SectionLabel({
   renaming: boolean
   onDone: (id: string, name: string | null) => void
 }) {
+  /**
+   * How far in from the section's left edge, on screen: its text (8px into its fill) on the
+   * edge where the first frames and their names start, and zoomed far out no nearer the
+   * edge than the name is to the top.
+   */
+  const inset = `max(${onScreen(SECTION_PAD)} - 8px, ${SECTION_INSET}px)`
   /** As wide as the section leaves room for on screen, and never too narrow to read */
-  const maxWidth = `max(calc(${onScreen(width)} - ${SECTION_INSET * 2}px), 120px)`
+  const maxWidth = `max(calc(${onScreen(width)} - 2 * ${inset}), 120px)`
   const style = {
-    ...pinned({ x, y }, { x: SECTION_INSET, y: SECTION_INSET }),
+    ...pinned({ x, y }, { x: 0, y: SECTION_INSET }),
+    left: `calc(${x}px + ${inset} * var(--board-unzoom))`,
     height: SECTION_LABEL_HEIGHT,
     maxWidth,
   }
@@ -474,7 +491,8 @@ const SectionLabel = memo(function SectionLabel({
         aria-label="Section name"
         spellCheck={false}
         defaultValue={name}
-        className={`${FIELD_LOOK} px-2 text-small font-medium`}
+        // 1px of border and 7px of padding: the name's text stays where it was.
+        className={`${FIELD_LOOK} px-1.75 text-small font-medium`}
         style={{ ...style, width: `min(${maxWidth}, 240px)` }}
         onFocus={(event) => {
           finished.current = false
@@ -495,9 +513,9 @@ const SectionLabel = memo(function SectionLabel({
       data-section={id}
       className={cn(
         'flex items-center truncate rounded-md px-2 text-small font-medium whitespace-nowrap transition-colors',
-        picked ? 'bg-accent-soft text-accent-text' : 'bg-raised text-fg shadow-raised',
+        picked ? 'bg-accent-soft text-accent-text' : 'text-fg',
         !hand && 'cursor-default',
-        !hand && !picked && 'hover:bg-overlay',
+        !hand && !picked && 'hover:bg-hover',
       )}
       style={style}
     >

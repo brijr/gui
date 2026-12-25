@@ -1,29 +1,23 @@
-import {
-  type PointerEvent as ReactPointerEvent,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react'
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react'
+import type { SketchStroke } from '../../../shared/sketch'
 import {
   type GuideOverlay,
   noteFieldMode,
   type PickOverlayState,
   type Point,
   type Rect,
-  type VariationsBar,
 } from '../../../shared/types'
 import type { PickVoice } from '../../../shared/voice'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { ChevronLeft, ChevronRight, X } from '../lib/icons'
-import { trackDrag } from '../lib/pointer-drag'
-import { Button, IconButton, Kbd } from '../lib/ui'
+import { motionMs, usePresence } from '../lib/motion'
+import { Kbd } from '../lib/ui'
 import {
   AreaLabel,
   DRAG_THRESHOLD,
   DraggedArea,
   isArea,
+  isDrawable,
   Outline,
   PickedOutline,
   place,
@@ -31,7 +25,8 @@ import {
   rectBetween,
 } from './area'
 import { measureSpacing, type SpacingMeasurement, sameBox } from './measure'
-import { fieldHasWords, PickNoteField } from './note-field'
+import { fieldHasWords, PickNoteField, voiceFieldView } from './note-field'
+import { RegionSketch, RegionSketchEditor } from './sketch'
 
 const within = (at: Point, rect: Rect) =>
   at.x >= rect.x && at.y >= rect.y && at.x <= rect.x + rect.width && at.y <= rect.y + rect.height
@@ -61,18 +56,29 @@ export function PickOverlay() {
   const [state, setState] = useState<PickOverlayState>(IDLE)
   const [drag, setDrag] = useState<{ start: Point; end: Point } | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const [drawingId, setDrawingId] = useState<string | null>(null)
+  /**
+   * What's been drawn here, by pick. Drawing happens nowhere else, so this wins over the copy in
+   * main's state, which may still be on its way back from an earlier stroke.
+   */
+  const [sketches, setSketches] = useState<ReadonlyMap<string, SketchStroke[]>>(new Map())
   const [draft, setDraft] = useState('')
   const [altHeld, setAltHeld] = useState(false)
   const editingRef = useRef<{ id: string | null; draft: string }>({ id: null, draft: '' })
   editingRef.current = { id: editingId, draft }
+  const drawingRef = useRef<string | null>(null)
+  drawingRef.current = drawingId
   const seenPromptSeq = useRef(0)
   const sentNoteEditing = useRef(false)
+  const sentDrawing = useRef(false)
   /** A comment on its way into the chat: Return again doesn't send it twice */
   const sendingComment = useRef(false)
   /** Voice mode's comment, said into a pick's field (main/voice.ts) */
   const [voice, setVoice] = useState<PickVoice | null>(null)
   const voiceRef = useRef(voice)
   voiceRef.current = voice
+  /** Pick whose Voice listening the user took over by typing, so late IPC doesn't overwrite edits */
+  const heldLocallyRef = useRef<string | null>(null)
   /**
    * Without the tab's chat, an open field with words in it keeps the page: a press elsewhere
    * only closes it, and nothing under the pointer is outlined. An empty field never stops the
@@ -91,6 +97,15 @@ export function PickOverlay() {
     return current.field.state === 'listening' || current.field.state === 'sending'
   }
   const press = useRef<{ start: Point; dragging: boolean; second: boolean } | null>(null)
+  const pan = useRef<{
+    id: number
+    x: number
+    y: number
+    cx: number
+    cy: number
+    mode: 'detect' | 'screen' | 'client'
+  } | null>(null)
+  const [panning, setPanning] = useState(false)
   /**
    * Where a click last picked, and when: a second click there within the double-click
    * interval makes it a double-click, which edits the text there.
@@ -116,11 +131,26 @@ export function PickOverlay() {
   useEffect(
     () =>
       gui.onPickVoice((next) => {
-        const open = next !== null && next.id === editingRef.current.id
+        const currentId = editingRef.current.id
+        const open = next !== null && next.id === currentId
         if (next?.field.state === 'closed') {
+          heldLocallyRef.current = null
           setVoice(null)
           if (open) dismissNote(false)
           return
+        }
+        // User already took over by typing: don't let late pre-hold audio or main's hold echo
+        // overwrite what they're editing.
+        if (currentId !== null && heldLocallyRef.current === currentId) {
+          if (next === null) return
+          if (
+            next.id === currentId &&
+            (next.field.state === 'listening' ||
+              next.field.state === 'sending' ||
+              next.field.state === 'held')
+          ) {
+            return
+          }
         }
         setVoice(next)
         if (open && next.field.state === 'held') setDraft(next.field.text)
@@ -134,9 +164,15 @@ export function PickOverlay() {
     void state.run
     clicked.current = null
     if (state.mode !== 'pick') {
+      if (pan.current) {
+        pan.current = null
+        setPanning(false)
+        gui.panPreview({ phase: 'end', dx: 0, dy: 0 })
+      }
       press.current = null
       setDrag(null)
       setEditingId(null)
+      setDrawingId(null)
       setAltHeld(false)
     }
   }, [state.mode, state.run])
@@ -162,18 +198,28 @@ export function PickOverlay() {
     const target = state.picked.find((each) => each.id === prompt.id)
     if (!target) return
     seenPromptSeq.current = prompt.seq
+    heldLocallyRef.current = null
     if (!state.chat) clicked.current = null
     hover(null)
     setEditingId(target.id)
     setDraft(target.note ?? '')
   }, [state.mode, state.notePrompt, state.picked])
 
-  // Close the popover if the pick it's attached to was removed externally (e.g. Clear button).
+  // Close the popover or draw mode if the pick it's attached to was removed externally.
   useEffect(() => {
     if (editingId && !state.picked.some((each) => each.id === editingId)) {
       setEditingId(null)
     }
-  }, [editingId, state.picked])
+    if (
+      drawingId &&
+      !state.picked.some((each) => each.id === drawingId && each.kind === 'region')
+    ) {
+      setDrawingId(null)
+    }
+    // A pick that's gone may come back with its marker, and then main has its drawing.
+    const gone = [...sketches.keys()].filter((id) => !state.picked.some((each) => each.id === id))
+    if (gone.length > 0) setSketches(new Map([...sketches].filter(([id]) => !gone.includes(id))))
+  }, [editingId, drawingId, sketches, state.picked])
 
   // Keep main aware of whether the note popover is open (focus + Escape ownership).
   useEffect(() => {
@@ -182,6 +228,14 @@ export function PickOverlay() {
     sentNoteEditing.current = editing
     gui.setPickNoteEditing(editing)
   }, [state.mode, editingId])
+
+  // Keep main aware of whether freehand drawing on a selected area is active (focus + Escape).
+  useEffect(() => {
+    const drawing = state.mode === 'pick' && drawingId !== null
+    if (drawing === sentDrawing.current) return
+    sentDrawing.current = drawing
+    gui.setPickDrawing(drawing)
+  }, [state.mode, drawingId])
 
   // What's typed and not saved yet goes to main for the toolbar's Send, apart from the saved
   // note: Esc still leaves that as it was.
@@ -204,19 +258,35 @@ export function PickOverlay() {
     }
     const target = state.picked.find((each) => each.id === id)
     if (!target) return
+    setDrawingId(null)
+    heldLocallyRef.current = null
     clicked.current = null
     hover(null)
     setEditingId(id)
     setDraft(target.note ?? '')
   }
 
+  const toggleDraw = (id: string) => {
+    if (id === 'pending') return
+    if (drawingRef.current === id) {
+      setDrawingId(null)
+      return
+    }
+    if (editingRef.current.id !== null) dismissNote(true)
+    clicked.current = null
+    hover(null)
+    setDrawingId(id)
+  }
+
   const saveNote = (id: string, value: string) => {
+    heldLocallyRef.current = null
     gui.setPickNoteDraft(null)
     gui.setPickNote(id, value)
     setEditingId(null)
   }
 
   const submitNote = (id: string, value: string) => {
+    heldLocallyRef.current = null
     gui.setPickNoteDraft(null)
     gui.setPickNote(id, value)
     gui.submitPickFeedback()
@@ -235,14 +305,28 @@ export function PickOverlay() {
     void gui
       .sendPageComment(value, { other, spoken })
       .then((taken) => {
-        if (taken && editingRef.current.id === id) setEditingId(null)
+        if (taken && editingRef.current.id === id) {
+          heldLocallyRef.current = null
+          setEditingId(null)
+        }
       })
       .finally(() => {
         sendingComment.current = false
       })
   }
 
+  const holdVoiceForTyping = (id: string, nextText: string) => {
+    const currentVoice = voiceRef.current?.id === id ? voiceRef.current.field : null
+    const hadWords = voiceFieldView(currentVoice, editingRef.current.draft).text.trim() !== ''
+    heldLocallyRef.current = id
+    gui.voiceComment('hold')
+    setDraft(nextText)
+    gui.setPickNoteDraft({ id, text: nextText })
+    setVoice(hadWords ? { id, field: { state: 'held', text: nextText } } : null)
+  }
+
   const dismissNote = (saveChanges: boolean) => {
+    heldLocallyRef.current = null
     gui.setPickNoteDraft(null)
     const current = editingRef.current
     if (saveChanges && current.id) {
@@ -259,8 +343,39 @@ export function PickOverlay() {
     y: Math.min(Math.max(event.clientY, 0), window.innerHeight),
   })
 
+  const endPan = () => {
+    if (!pan.current) return
+    pan.current = null
+    setPanning(false)
+    gui.panPreview({ phase: 'end', dx: 0, dy: 0 })
+  }
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button === 1) {
+      event.preventDefault()
+      pan.current = {
+        id: event.pointerId,
+        x: event.screenX,
+        y: event.screenY,
+        cx: event.clientX,
+        cy: event.clientY,
+        mode: 'detect',
+      }
+      setPanning(true)
+      hover(null)
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // Non-primary or synthetic pointers may decline capture; root div still receives moves.
+      }
+      gui.panPreview({ phase: 'start', dx: 0, dy: 0 })
+      return
+    }
     if (event.button !== 0) return
+    if (drawingRef.current !== null) {
+      setDrawingId(null)
+      return
+    }
     const start = pointAt(event)
     const second = secondClick(start)
     const open = editingRef.current.id
@@ -283,7 +398,33 @@ export function PickOverlay() {
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (fieldKeeps) return
+    const activePan = pan.current
+    if (activePan && activePan.id === event.pointerId) {
+      event.preventDefault()
+      if ((event.buttons & 4) === 0) {
+        endPan()
+        return
+      }
+      const sdx = event.screenX - activePan.x
+      const sdy = event.screenY - activePan.y
+      const cdx = event.clientX - activePan.cx
+      const cdy = event.clientY - activePan.cy
+      if (activePan.mode === 'detect') {
+        if (sdx !== 0 || sdy !== 0) activePan.mode = 'screen'
+        else if (cdx !== 0 || cdy !== 0) activePan.mode = 'client'
+        else return
+      }
+      activePan.x = event.screenX
+      activePan.y = event.screenY
+      activePan.cx = event.clientX
+      activePan.cy = event.clientY
+      const dx = activePan.mode === 'screen' ? sdx : cdx
+      const dy = activePan.mode === 'screen' ? sdy : cdy
+      if (dx === 0 && dy === 0) return
+      gui.panPreview({ phase: 'move', dx, dy })
+      return
+    }
+    if (fieldKeeps || drawingRef.current !== null) return
     if (event.altKey !== altHeld) setAltHeld(event.altKey)
     const at = pointAt(event)
     const pressed = press.current
@@ -299,6 +440,11 @@ export function PickOverlay() {
   }
 
   const onPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (pan.current?.id === event.pointerId) {
+      event.preventDefault()
+      endPan()
+      return
+    }
     const pressed = press.current
     press.current = null
     setDrag(null)
@@ -330,6 +476,10 @@ export function PickOverlay() {
       }
       if (event.key !== 'Escape') return
       event.preventDefault()
+      if (drawingRef.current !== null) {
+        setDrawingId(null)
+        return
+      }
       if (editingRef.current.id !== null) {
         dismissNote(false)
         return
@@ -356,20 +506,22 @@ export function PickOverlay() {
     }
   }, [state.mode])
 
+  const drawingPick =
+    drawingId !== null
+      ? (state.picked.find((each) => each.id === drawingId && each.kind === 'region') ?? null)
+      : null
+  // The pick last drawn on: its toolbar shows until it has closed.
+  const [lastDrawing, setLastDrawing] = useState(drawingPick)
+  if (drawingPick && drawingPick !== lastDrawing) setLastDrawing(drawingPick)
+  const toolsShown = usePresence(drawingPick !== null, motionMs('--motion-exit'))
+  const drawnOn = drawingPick ?? (toolsShown ? lastDrawing : null)
+  const sketchOf = (picked: PickOverlayState['picked'][number]) =>
+    sketches.get(picked.id) ?? picked.sketch ?? []
+
   // Render strictly by explicit overlay mode so idle or pre-guide frames never fall through to
   // Design Mode's crosshair.
-  const variations = state.variations && <Variations bar={state.variations} />
   if (state.mode === 'idle') return null
-  if (state.mode === 'variations') return variations
-  if (state.mode === 'guide')
-    return state.guide ? (
-      <>
-        <Guide guide={state.guide} />
-        {variations}
-      </>
-    ) : (
-      variations
-    )
+  if (state.mode === 'guide') return state.guide ? <Guide guide={state.guide} /> : null
   const area = drag ? rectBetween(drag.start, drag.end) : null
   const view = { width: window.innerWidth, height: window.innerHeight }
   const editingIndex =
@@ -379,7 +531,7 @@ export function PickOverlay() {
   // What's under the pointer, outlined under what's picked, so a badge there stays whole.
   // With a field open it still shows what a click would pick next, unless the field keeps the
   // page; under an empty field too, which the pointer goes through.
-  const hovered = area || fieldKeeps ? null : (state.hover ?? null)
+  const hovered = area || fieldKeeps || drawingPick ? null : (state.hover ?? null)
   // Something picked has its badge here and its marker in the message box. The label is for
   // what a click would pick; over what's picked it would only cover the badge.
   const hoveringPicked =
@@ -390,7 +542,7 @@ export function PickOverlay() {
       : undefined
   const measureTarget = pickedRef?.rect ?? state.hover?.parentRect ?? null
   const spacing =
-    altHeld && state.hover && measureTarget && !area && !fieldKeeps
+    altHeld && state.hover && measureTarget && !area && !fieldKeeps && !drawingPick
       ? measureSpacing(state.hover.rect, measureTarget, state.scale)
       : null
   const showTargetOutline = spacing !== null && !pickedRef
@@ -399,18 +551,41 @@ export function PickOverlay() {
     <div
       role="application"
       aria-label="Design mode"
+      onMouseDown={(event) => {
+        // Prevent middle-click autoscroll on Windows/Linux.
+        if (event.button === 1) event.preventDefault()
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={() => {
+        endPan()
         press.current = null
         setDrag(null)
       }}
+      onLostPointerCapture={() => {
+        endPan()
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1) event.preventDefault()
+      }}
       onPointerLeave={() => {
-        if (!press.current) hover(null)
+        if (!press.current && !pan.current) hover(null)
       }}
       onWheel={(event) => {
         const lines = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1
+        // Ctrl/⌘ + wheel zooms the preview's camera around the pointer, as over the page.
+        if (event.ctrlKey || event.metaKey) {
+          const deltaY = event.deltaY * lines
+          if (deltaY !== 0)
+            gui.zoomPreviewAt(
+              { x: event.clientX, y: event.clientY },
+              deltaY,
+              event.ctrlKey,
+              event.metaKey,
+            )
+          return
+        }
         gui.pickWheel(
           { x: event.clientX, y: event.clientY },
           event.deltaX * lines,
@@ -420,23 +595,50 @@ export function PickOverlay() {
       onContextMenu={(event) => event.preventDefault()}
       className={cn(
         'fixed inset-0 overflow-hidden outline-none',
-        area ? 'cursor-crosshair' : 'cursor-default',
+        panning ? 'cursor-grabbing' : area ? 'cursor-crosshair' : 'cursor-default',
       )}
     >
       {state.resolved?.map((item) => (
         <ResolvedOutline key={item.id} id={item.id} rect={item.rect} note={item.note} />
       ))}
       {hovered && <Outline rect={hovered.rect} kind="hover" />}
-      {state.picked.map((picked, i) => (
+      {state.picked.map((picked) => (
         <PickedOutline
           key={picked.id}
           rect={picked.rect}
-          number={i + 1}
+          number={picked.number}
           note={picked.note}
+          drawn={sketchOf(picked).length > 0}
           editing={picked.id === editingId}
+          drawing={picked.id === drawingId}
           onEditNote={picked.id === 'pending' ? undefined : () => openNote(picked.id)}
+          onDraw={
+            picked.kind === 'region' &&
+            picked.id !== 'pending' &&
+            (isDrawable(picked.rect) || sketchOf(picked).length > 0)
+              ? () => toggleDraw(picked.id)
+              : undefined
+          }
         />
       ))}
+      {state.picked.map((picked) => (
+        <RegionSketch key={picked.id} rect={picked.rect} strokes={sketchOf(picked)} />
+      ))}
+      {drawnOn && (
+        <RegionSketchEditor
+          key={drawnOn.id}
+          open={drawingPick !== null}
+          number={drawnOn.number}
+          rect={drawnOn.rect}
+          room={view}
+          strokes={sketchOf(drawnOn)}
+          onChange={(strokes) => {
+            setSketches((now) => new Map(now).set(drawnOn.id, strokes))
+            gui.setPickSketch(drawnOn.id, strokes)
+          }}
+          onDone={() => setDrawingId(null)}
+        />
+      )}
       {hovered && !hoveringPicked && (
         <AreaLabel rect={hovered.rect} room={view}>
           {hovered.name && <span className="shrink-0 font-medium">{hovered.name}</span>}
@@ -453,7 +655,7 @@ export function PickOverlay() {
       {editingPick && (
         <PickNoteField
           key={editingPick.id}
-          number={editingIndex + 1}
+          number={editingPick.number}
           rect={editingPick.rect}
           room={view}
           value={draft}
@@ -474,6 +676,7 @@ export function PickOverlay() {
             )
           }
           onVoice={(action) => gui.voiceComment(action)}
+          onHoldType={(nextText) => holdVoiceForTyping(editingPick.id, nextText)}
           onCancel={() => dismissNote(false)}
           onRemove={() => {
             gui.setPickNoteDraft(null)
@@ -527,12 +730,25 @@ function Guide({ guide }: { guide: GuideOverlay }) {
   return (
     <div
       onPointerDown={(event) => {
+        if (event.button === 1) return
         if (!guide.held) return gui.endGuide()
         setHeldNote({ x: event.clientX, y: event.clientY })
       }}
       data-guide={guide.held ? 'held' : ''}
       onWheel={(event) => {
         const lines = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerHeight : 1
+        // Ctrl/⌘ + wheel zooms the preview's camera around the pointer, as over the page.
+        if (event.ctrlKey || event.metaKey) {
+          const deltaY = event.deltaY * lines
+          if (deltaY !== 0)
+            gui.zoomPreviewAt(
+              { x: event.clientX, y: event.clientY },
+              deltaY,
+              event.ctrlKey,
+              event.metaKey,
+            )
+          return
+        }
         gui.pickWheel(
           { x: event.clientX, y: event.clientY },
           event.deltaX * lines,
@@ -668,110 +884,6 @@ function useClickRing(clicks: number) {
     return () => clearTimeout(timer)
   }, [clicks])
   return ring
-}
-
-/**
- * The versions the agent wrote of an element (preview_variations), in a corner of the preview
- * that the user can drag or throw it to: ‹ › flip them, as do ← and → here or in the preview,
- * and the page shows each at once, never animated. Use this asks the agent to keep the one
- * showing; × or Esc closes the bar and changes nothing else (undoing the message in the chat
- * takes the versions out). Main places it and fits the overlay to it, so it reports its size.
- */
-function Variations({ bar }: { bar: VariationsBar }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) return
-    const report = () => {
-      const { width, height } = element.getBoundingClientRect()
-      gui.variationsSize(width, height)
-    }
-    report()
-    const observer = new ResizeObserver(report)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [])
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        event.preventDefault()
-        gui.variations(event.key === 'ArrowLeft' ? 'previous' : 'next')
-      } else if (event.key === 'Escape') {
-        event.preventDefault()
-        gui.variations('close')
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-  return (
-    <div
-      ref={ref}
-      role="toolbar"
-      aria-label="Versions"
-      data-variations=""
-      // A walkthrough's overlay ends on a click; one here is the bar's.
-      onPointerDown={(event) => {
-        event.stopPropagation()
-        if (event.button !== 0 || (event.target as HTMLElement).closest('button')) return
-        gui.grabVariations()
-        trackDrag(
-          event,
-          (dx, dy) => gui.dragVariations(dx, dy),
-          (velocity) => gui.endDragVariations(velocity),
-        )
-      }}
-      className="absolute flex w-max cursor-grab touch-none select-none flex-col rounded-lg border border-line bg-overlay p-1 text-small text-fg shadow-popover active:cursor-grabbing [&_button]:cursor-default"
-      style={{ left: bar.at.x, top: bar.at.y, maxWidth: bar.room }}
-    >
-      <div className="flex items-center gap-1">
-        <IconButton
-          icon={ChevronLeft}
-          label="Previous version"
-          title="Previous version (←)"
-          onClick={() => gui.variations('previous')}
-        />
-        <IconButton
-          icon={ChevronRight}
-          label="Next version"
-          title="Next version (→)"
-          onClick={() => gui.variations('next')}
-        />
-        {/* Every label in one cell, so the bar is as wide as the longest and never jumps. */}
-        <span aria-live="polite" className="grid min-w-0 px-1.5 tabular-nums">
-          {bar.labels.map((label, i) => (
-            <span
-              // biome-ignore lint/suspicious/noArrayIndexKey: the versions don't change order
-              key={i}
-              aria-hidden={i !== bar.index}
-              data-variation-label={i === bar.index ? '' : undefined}
-              className={cn(
-                'col-start-1 row-start-1 max-w-56 truncate',
-                i !== bar.index && 'invisible',
-              )}
-            >
-              {label}
-            </span>
-          ))}
-        </span>
-        <Button variant="primary" className="shrink-0" onClick={() => gui.variations('use')}>
-          Use this
-        </Button>
-        <IconButton
-          icon={X}
-          label="Close versions"
-          title="Close (Esc)"
-          onClick={() => gui.variations('close')}
-        />
-      </div>
-      {bar.error && (
-        <p role="alert" className="max-w-72 px-2 pt-1 pb-1.5 text-pretty text-danger">
-          {bar.error}
-        </p>
-      )}
-    </div>
-  )
 }
 
 /** Beside the user's pointer, kept inside the view. */

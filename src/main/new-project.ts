@@ -1,6 +1,7 @@
 import { cp, lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProjectTemplate } from '../shared/types'
+import { folderTaken } from './clone'
 import { writeTemplate } from './templates'
 import { trust } from './trust'
 
@@ -36,7 +37,7 @@ export async function createProjectFromFrame(
     await writeFile(join(dest, '.gitignore'), 'node_modules\ndist\n')
     await copyAssets(assets, join(dest, 'public', 'assets')).catch((error: unknown) => {
       const reason = error instanceof Error ? error.message : String(error)
-      throw new Error(`Couldn't copy the canvas's assets: ${reason}`, { cause: error })
+      throw new Error(`Couldn’t copy the canvas’s assets: ${reason}`, { cause: error })
     })
   } catch (error) {
     await rm(dest, { recursive: true, force: true }).catch(() => undefined)
@@ -94,7 +95,7 @@ async function makeProject(name: string, parent: string, template: ProjectTempla
     await mkdir(dest)
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
-    throw new Error(code === 'EEXIST' ? `${dest} already exists.` : `Couldn't create ${dest}.`)
+    throw new Error(code === 'EEXIST' ? folderTaken(name) : `Couldn’t create ${dest}.`)
   }
   try {
     await writeTemplate(dest, template, name)
@@ -102,7 +103,7 @@ async function makeProject(name: string, parent: string, template: ProjectTempla
     console.error('[gui] failed to write the project template', error)
     // Gui made the folder a moment ago: nothing in it is anyone else's.
     await rm(dest, { recursive: true, force: true }).catch(() => undefined)
-    throw new Error(`Couldn't set up ${dest}.`)
+    throw new Error(`Couldn’t set up ${dest}.`)
   }
   return dest
 }

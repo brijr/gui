@@ -10,14 +10,16 @@ import {
   useRef,
   useState,
 } from 'react'
-import { MAX_IMAGES } from '../../../shared/bounded'
+import { withFileNames } from '../../../shared/file-links'
 import { matchesShortcut, shortcutText } from '../../../shared/shortcuts'
-import type { ChatMeta, Problem } from '../../../shared/types'
+import type { ChatMeta, Problem, VariationAction, VariationsShown } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { TechnicalDetails, useReveal } from '../lib/disclosure'
 import {
   ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   type IconComponent,
   Info,
@@ -43,7 +45,7 @@ import { AgentSetup, shouldShowAgentSetup } from './agent-setup'
 import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
 import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
-import { imageFiles, sentAsset } from './images'
+import { sentAsset, transferredFiles } from './images'
 import { ModelButton } from './model-picker'
 import { NewChatQuestion } from './new-chat-question'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
@@ -63,6 +65,7 @@ import {
   useChat,
 } from './store'
 import { NOTE_INSET } from './turn-view'
+import { variationsKey } from './variations-keys'
 
 const NOTICE_MS = 5000
 
@@ -86,7 +89,8 @@ export function useImageDrop(canvas: boolean) {
       if (!hasFiles(event)) return
       event.preventDefault()
       setDropping(false)
-      void attachFiles([...event.dataTransfer.files], canvas)
+      const { files, folders } = transferredFiles(event.dataTransfer)
+      void attachFiles(files, canvas, folders)
     },
   }
   return { dropping, handlers }
@@ -100,7 +104,7 @@ export function ImageDropOverlay() {
       className="pointer-events-none absolute inset-2 z-chrome flex items-center gap-2 rounded-lg border border-dashed border-muted px-3 text-small font-medium text-muted"
     >
       <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
-      Drop images to attach
+      Drop files to attach
     </div>
   )
 }
@@ -112,8 +116,6 @@ interface ComposerProps {
   formRef?: Ref<HTMLFormElement>
   /** Its tallest, in px, with the rest scrolling; otherwise three fifths of the panel */
   maxHeight?: number
-  /** The floating panel is the message box alone: no divider over it */
-  alone?: boolean
   /**
    * While it's alone with a conversation to show: a quiet control in the message box's top
    * corner, in line with Send, that grows the panel to show it.
@@ -131,7 +133,6 @@ export function Composer({
   running,
   formRef,
   maxHeight,
-  alone = false,
   onShowConversation,
   onGrab,
 }: ComposerProps) {
@@ -195,8 +196,6 @@ export function Composer({
       : transcribing
         ? 'Wait for the narration to be transcribed'
         : 'Write a message first'
-
-  const attach = (files: Iterable<File>) => attachFiles(files, meta.canvas)
 
   // While the agent works, Enter queues the message or steers its reply, as Settings says,
   // and ⌘↩ does the other. Steering needs a reply that can take it (`canSteer`): without
@@ -282,10 +281,11 @@ export function Composer({
   }
 
   const onPaste = (event: ClipboardEvent) => {
-    const files = [...(event.clipboardData?.files ?? [])]
-    if (imageFiles(files).images.length === 0) return false
-    void attach(files)
-    const names = new Set(files.map((file) => file.name))
+    const { files, folders } = transferredFiles(event.clipboardData)
+    if (files.length === 0) return false
+    void attachFiles(files, meta.canvas, folders)
+    // Copied files come with their names as text, or their paths.
+    const names = new Set(files.flatMap((file) => [file.name, gui.filePathOf(file)]))
     const lines = (event.clipboardData?.getData('text/plain') ?? '').split(/[\r\n]+/)
     if (!lines.every((line) => !line.trim() || names.has(line.trim()))) return false
     event.preventDefault()
@@ -301,11 +301,11 @@ export function Composer({
         onSubmit={(event) => void submit(event, steers(false))}
         onPointerDown={(event) => event.target === event.currentTarget && onGrab?.(event)}
         style={maxHeight ? { maxHeight } : undefined}
+        // No line above it: the transcript fades out at its bottom edge instead (scroll-fade).
         className={cn(
-          'flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto border-t-hairline p-2 transition-colors',
+          'flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto p-2',
           !maxHeight && 'max-h-3/5',
           onGrab && 'cursor-grab active:cursor-grabbing *:cursor-auto',
-          alone ? 'border-transparent' : 'border-line',
         )}
       >
         {/* Setting the agent up is the next step; it stands in for an error saying it isn't */}
@@ -328,7 +328,7 @@ export function Composer({
         {followUp && (
           <FollowUpCard
             number={followUp.index + 1}
-            prompt={followUp.prompt}
+            prompt={withFileNames(followUp.prompt)}
             onRemove={() => {
               setFollowUp(null)
               input.current?.focus({ preventScroll: true })
@@ -339,12 +339,20 @@ export function Composer({
         <div role="status" className="empty:-mt-2">
           {notice && <Line tone="info">{notice}</Line>}
         </div>
+        {meta.variations && (
+          <VariationsRow
+            shown={meta.variations}
+            onDone={() => input.current?.focus({ preventScroll: true })}
+          />
+        )}
         {commands.element}
-        {/* The field's focus look on a frame of several controls, which takes a card's radius.
-          Popovers from the controls in it open off its edge (data-popover-anchor), not over it. */}
+        {/* A soft fill that reads as a field without an outline; with the caret in it, a quiet
+          hairline comes in. It takes a card's radius, as the cards stacked on it and the
+          bubbles above it do. Popovers from the controls in it open off its edge
+          (data-popover-anchor), not over it. */}
         <div
           data-popover-anchor=""
-          className="relative rounded-lg border border-edge bg-raised transition-[border-color,box-shadow] focus-within:border-accent focus-within:ring-3 focus-within:ring-accent-soft"
+          className="relative rounded-lg border-hairline border-transparent bg-fill transition-colors focus-within:border-line-strong"
         >
           {onShowConversation && (
             // Centered on the same line as Send below it, level with the first line of text.
@@ -388,9 +396,11 @@ export function Composer({
           {recordings.length > 0 && (
             <fieldset
               aria-label="Attached recordings"
+              // A slim scrollbar, so the clips sit 8px in on both sides as the images do;
+              // clear of Show conversation as they are (cornered).
               className={cn(
-                'scroll-stable flex max-h-36 flex-col gap-2 overflow-y-auto px-2 pt-2',
-                cornered,
+                'flex max-h-36 flex-col gap-2 overflow-y-auto scrollbar-slim pt-2 pl-2 scroll-stable-2',
+                onShowConversation && 'scroll-stable-8',
               )}
             >
               {recordings.map((clip) => (
@@ -429,11 +439,11 @@ export function Composer({
                   : `Ask ${meta.agentName}…`
             }
             className={cn(
-              'scroll-stable block max-h-40 min-h-8.5 w-full overflow-y-auto bg-transparent px-2.5 pt-1.5 pb-1 text-fg',
+              'block max-h-40 min-h-8.5 w-full overflow-y-auto bg-transparent pt-1.5 pb-1 pl-2.5 scroll-stable-2.5 text-fg',
               // Clear of Show conversation only where it sits: on the first line.
               onShowConversation &&
                 attachments.length + pending + recordings.length === 0 &&
-                'pr-8',
+                'scroll-stable-10',
             )}
           />
           {/* Said in full once, before the first message with Auto on; then the Auto control's
@@ -455,27 +465,20 @@ export function Composer({
           <div className="@container flex items-center gap-1 px-2 pb-2">
             <IconButton
               className={HIT_AREA}
-              label="Attach images"
+              label="Attach files"
               icon={Paperclip}
-              disabled={attachments.length + pending >= MAX_IMAGES}
-              title={
-                attachments.length + pending >= MAX_IMAGES
-                  ? `Up to ${MAX_IMAGES} images per message`
-                  : undefined
-              }
               onClick={() => picker.current?.click()}
             />
             <input
               ref={picker}
               type="file"
-              accept="image/*"
               multiple
               hidden
               onChange={(event) => {
                 const files = [...(event.target.files ?? [])]
                 // Cleared so choosing the same file again still fires a change.
                 event.target.value = ''
-                void attach(files)
+                void attachFiles(files, meta.canvas)
               }}
             />
             <AutoToggle meta={meta} />
@@ -613,6 +616,86 @@ function FollowUpCard({
         onClick={onRemove}
       />
     </Card>
+  )
+}
+
+/**
+ * The versions the agent showed in the preview to choose from (preview_variations,
+ * docs/variations.md), right above the message box while the set is up: ‹ › flip them in the
+ * page, as do ← and → while the row has the keyboard (in the page they stay the page's). Use
+ * this asks the agent to keep the one showing; × or Esc closes the row and changes nothing
+ * else. Either way the keyboard goes back to the message box (`onDone`).
+ */
+function VariationsRow({ shown, onDone }: { shown: VariationsShown; onDone: () => void }) {
+  const arrive = useArrive()
+  const act = (action: VariationAction) => {
+    gui.variations(action)
+    if (action === 'use' || action === 'close') onDone()
+  }
+  return (
+    <div className={cn(arrive, 'flex flex-col gap-1')}>
+      <Card
+        tone="inset"
+        padding="none"
+        role="group"
+        aria-label="Versions"
+        aria-keyshortcuts="ArrowLeft ArrowRight Escape"
+        data-variations=""
+        // A click on the name gives the row the keyboard, for ← → and Esc.
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          const action = variationsKey(event.nativeEvent)
+          if (!action) return
+          event.preventDefault()
+          event.stopPropagation()
+          act(action)
+        }}
+        className="flex items-center gap-1 p-1 outline-none"
+      >
+        <span className="flex shrink-0 items-center gap-0.5">
+          <IconButton
+            size="sm"
+            className={TIGHT_HIT_AREA}
+            icon={ChevronLeft}
+            label="Previous version"
+            title="Previous version (←)"
+            onClick={() => act('previous')}
+          />
+          <IconButton
+            size="sm"
+            className={TIGHT_HIT_AREA}
+            icon={ChevronRight}
+            label="Next version"
+            title="Next version (→)"
+            onClick={() => act('next')}
+          />
+        </span>
+        <span
+          data-variation-label=""
+          aria-live="polite"
+          title={shown.label}
+          className="min-w-0 flex-1 truncate px-1 text-small tabular-nums"
+        >
+          {shown.label}
+        </span>
+        <Button size="sm" className="shrink-0" onClick={() => act('use')}>
+          Use this
+        </Button>
+        <IconButton
+          size="sm"
+          className={TIGHT_HIT_AREA}
+          icon={X}
+          label="Close versions"
+          title="Close (Esc)"
+          onClick={() => act('close')}
+        />
+      </Card>
+      {shown.error && (
+        <Line tone="error" role="alert">
+          {shown.error}
+        </Line>
+      )}
+    </div>
   )
 }
 

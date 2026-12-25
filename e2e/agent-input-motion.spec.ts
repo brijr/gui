@@ -23,9 +23,11 @@ export default function App() {
   </main>
 }`
 
+/** Opens the project with APP as its app, and an agent whose tools the test calls. */
 async function setup(session: GuiSession) {
-  await session.waitForPreview()
   writeFileSync(join(session.fixture.root, 'src', 'App.tsx'), APP)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), session.fixture.root)
+  await session.waitForPreview()
   const page = await session.previewPage()
   await expect(page.locator('h1')).toHaveText('Motion fixture')
   await installToolAgent(session)
@@ -64,7 +66,7 @@ const values = (page: Page) =>
 test('watched, the agent scrolls to a target, types and wheels over several frames', async ({
   launch,
 }) => {
-  const session = await launch({ fixture: 'vite' })
+  const session = await launch({ fixture: 'vite', open: 'recent' })
   const page = await setup(session)
 
   const [clicked] = await ask(session, [{ name: 'preview_click', args: { selector: '#far' } }])
@@ -89,14 +91,27 @@ test('watched, the agent scrolls to a target, types and wheels over several fram
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(before + 900)
   expect(await between(page, before, before + 900)).toBeGreaterThan(3)
 
-  // A key the agent presses shows on its pointer.
+  // A key the agent presses shows on its pointer, for less than a second: noted as it shows.
   const overlay = await session.pickPage()
-  await ask(session, [{ name: 'preview_press', args: { key: 'Escape' } }])
-  await expect(overlay.locator('[data-guide-key]')).toHaveText('Esc')
+  await overlay.evaluate(() => {
+    const record = window as unknown as { keys: string[] }
+    record.keys = []
+    new MutationObserver(() => {
+      const key = document.querySelector('[data-guide-key]')?.textContent
+      if (key) record.keys.push(key)
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  // Right after a click, while the pointer is there.
+  await ask(session, [
+    { name: 'preview_click', args: { selector: '#field' } },
+    { name: 'preview_press', args: { key: 'Escape' } },
+  ])
+  const keys = () => overlay.evaluate(() => (window as unknown as { keys: string[] }).keys)
+  await expect.poll(keys).toContain('Esc')
 })
 
 test('with Reduce motion, each input lands at once', async ({ launch }) => {
-  const session = await launch({ fixture: 'vite', reducedMotion: 'reduce' })
+  const session = await launch({ fixture: 'vite', open: 'recent', reducedMotion: 'reduce' })
   const page = await setup(session)
 
   await ask(session, [{ name: 'preview_click', args: { selector: '#far' } }])

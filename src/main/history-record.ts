@@ -193,7 +193,7 @@ function settleNarration(value: unknown, id: string): RecordingNarration | undef
       : undefined
   if (data.status === 'done' && text) return { status: 'done', text, captions }
   const error = typeof data.error === 'string' ? data.error.slice(0, 300) : undefined
-  return { status: 'failed', error: error ?? "The recording wasn't transcribed." }
+  return { status: 'failed', error: error ?? 'The recording wasn’t transcribed.' }
 }
 
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])

@@ -10,15 +10,24 @@ fail() {
 }
 
 [ -f electron-builder.yml ] || fail "electron-builder.yml is missing."
+[ -f scripts/before-pack.cjs ] || fail "scripts/before-pack.cjs is missing."
 [ -f scripts/release.sh ] || fail "scripts/release.sh is missing."
-bash -n scripts/release.sh || fail "scripts/release.sh does not parse."
+for sh_script in scripts/release.sh scripts/build-native.sh scripts/check-packaged-app.sh scripts/install-app.sh; do
+  bash -n "$sh_script" || fail "$sh_script does not parse."
+done
 
 node --input-type=module -e '
 import { readFileSync } from "node:fs"
 const yml = readFileSync("electron-builder.yml", "utf8")
-for (const key of ["appId:", "mac:", "publish:", "productName:"]) {
+for (const key of ["appId:", "mac:", "publish:", "productName:", "beforePack:"]) {
   if (!yml.includes(key)) {
     console.error("electron-builder.yml is missing " + key.slice(0, -1))
+    process.exit(1)
+  }
+}
+for (const arch of ["- arm64", "- x64"]) {
+  if (!yml.includes(arch)) {
+    console.error("electron-builder.yml is missing mac target arch " + arch)
     process.exit(1)
   }
 }

@@ -1,11 +1,9 @@
 import { Input as InputPrimitive } from '@ui-sdk/react/input'
 import type { ComponentProps } from 'react'
 import { cn } from '../../lib/cn'
+import { FIELD, useField } from '../../lib/field'
 
-const inputClassName =
-  'h-7 w-full min-w-0 rounded-md border border-edge bg-raised px-2.5 text-body text-fg outline-none transition-[border-color,box-shadow] placeholder:text-subtle focus-visible:border-muted focus-visible:ring-3 focus-visible:ring-line-strong aria-invalid:border-danger disabled:pointer-events-none disabled:opacity-40'
-
-/** brijr/ui Input built on `@ui-sdk/react/input`, styled with Gui's compact 28px field tokens. */
+/** brijr/ui Input built on `@ui-sdk/react/input`, in lib/field.tsx's one field look, 28px tall. */
 function Input({
   className,
   mono,
@@ -14,12 +12,20 @@ function Input({
   className?: string
   mono?: boolean
 }) {
+  // Inside a lib `Field`: its id, its hint or error, and the red edge when it's wrong.
+  const field = useField()
   return (
     <InputPrimitive
-      className={cn(inputClassName, mono && 'font-mono text-small', className)}
+      {...field}
+      className={cn(
+        FIELD,
+        'h-7 w-full min-w-0 text-body',
+        mono && 'font-mono text-small',
+        className,
+      )}
       {...props}
     />
   )
 }
 
-export { Input, inputClassName }
+export { Input }

@@ -3,7 +3,6 @@
 Moving the canvas board's drawing from DOM to WebGL. A prototype measured it and settled the
 decisions below; all seven stages of the plan are done, so the board is drawn with WebGL in
 `src/renderer/src/board/`, with a DOM overlay, and nothing else.
-[inventory.md](inventory.md) lists everything the DOM board did and where each part went.
 The prototype itself, its probe and its raw results are on the branch
 `brijr/webgl-board-prototype` (commit `e9f7d31`). Since then the texture policy moved out of
 `gl/` (to `board/textures.ts`, `sharp-textures.ts`, `draw-plan.ts`, behind `board/backend.ts`),

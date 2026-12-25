@@ -20,7 +20,7 @@ import { FIXTURES, lineOf } from './helpers/fixtures'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
 
-// "Let other agents use Gui" (Settings → Agents): an agent outside Gui reaches Gui's tools at
+// "Let other agents use Gui" (Settings → Connect): an agent outside Gui reaches Gui's tools at
 // a fixed loopback address with the token from Settings, and its calls act on the canvas open
 // in Gui's front window. Talked to over fetch, as Claude Code would: no agent, no usage.
 
@@ -515,8 +515,8 @@ exit 1
     expect(headerOff.status).toBe(403)
     expect(existsSync(serveStateFile)).toBe(false)
 
-    // Turn on "Allow over Tailscale": auto-starts serve, detects host + login, shows "Live on your tailnet",
-    // and auto-selects "Over Tailscale" for setup.
+    // Turn on "Allow over Tailscale": auto-starts serve, detects host + login, shows "Live at" its
+    // address, and auto-selects "Tailscale" for setup.
     const tsToggle = settings.getByRole('switch', { name: 'Allow over Tailscale' })
     await tsToggle.click()
     const tsOn = await settingsWhere(
@@ -537,11 +537,8 @@ exit 1
     expect(upstream.pathname).toMatch(/^\/ts\/[a-f0-9]{32}$/)
     const servePath = `${upstream.pathname}/mcp`
 
-    await expect(settings.getByText('Live on your tailnet')).toBeVisible()
-    await expect(
-      settings.getByText(`https://${fakeHost}:${port2}/mcp`, { exact: true }),
-    ).toBeVisible()
-    // Connection was auto-selected to "Over Tailscale" without needing an extra click!
+    await expect(settings.getByText(`Live at https://${fakeHost}:${port2}/mcp`)).toBeVisible()
+    // Connection was auto-selected to "Tailscale" without needing an extra click!
     const readClipboard = () => tsSession.app.evaluate(({ clipboard }) => clipboard.readText())
     await settings.getByRole('button', { name: 'Copy Tailscale setup' }).click()
     await expect
@@ -837,7 +834,7 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
       root: '/home/remote/app',
     })
     await expect(session.chrome.getByText(app1.origin)).toBeVisible({ timeout: 15_000 })
-    await session.chrome.getByRole('button', { name: 'Don’t Open' }).click()
+    await session.chrome.getByRole('button', { name: 'Don’t open' }).click()
     const declinedResult = await declinedCall
     expect(declinedResult.isError).toBe(true)
     expect(declinedResult.text).toContain('declined')
@@ -850,7 +847,7 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
       root: '/home/remote/app',
     })
     await expect(session.chrome.getByText(app1.origin)).toBeVisible({ timeout: 15_000 })
-    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    await session.chrome.getByRole('button', { name: 'Open', exact: true }).click()
     const opened = await approvedCall
     expect(opened.isError).toBe(false)
     expect(opened.text).toContain('remote preview “Origin One”')
@@ -877,7 +874,11 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
       ({ BrowserWindow, WebContentsView, session: electronSession }, expectedOrigin) => {
         const expectedSess = electronSession.fromPartition('persist:remote-preview')
         const views = BrowserWindow.getAllWindows().flatMap((win) =>
-          win.contentView.children.filter((v) => v instanceof WebContentsView),
+          win.contentView.children.flatMap((v) =>
+            v instanceof WebContentsView
+              ? [v]
+              : v.children.filter((c) => c instanceof WebContentsView),
+          ),
         )
         const view = views.find((v) => v.webContents.getURL().startsWith(expectedOrigin))
         if (!view) return null
@@ -995,7 +996,7 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
       title: 'Origin Two',
     })
     await expect(session.chrome.getByText(app2.origin)).toBeVisible({ timeout: 15_000 })
-    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    await session.chrome.getByRole('button', { name: 'Open', exact: true }).click()
     const opened2 = await openApp2
     expect(opened2.isError).toBe(false)
     const state2 = await waitFor(async () => {
@@ -1062,7 +1063,7 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
       root: '/home/remote/app',
     })
     await expect(session.chrome.getByText(appOrigin)).toBeVisible({ timeout: 15_000 })
-    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    await session.chrome.getByRole('button', { name: 'Open', exact: true }).click()
     const opened = await openCall
     expect(opened.isError).toBe(false)
     const tabId = /Tab:\s*(\S+)/.exec(opened.text)?.[1] ?? ''
@@ -1121,7 +1122,7 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
       timeoutSeconds: 1,
     })
     expect(afterRead.isError).toBe(false)
-    expect(afterRead.text).toContain('No feedback sent within 1s.')
+    expect(afterRead.text).toContain('No feedback sent within 1s')
     expect((await session.state()).remote?.pickedCount).toBe(1)
 
     // Click the note pill to edit the note, press Enter -> gui_selection returns the updated note.
@@ -1215,7 +1216,7 @@ test('gui_wait_for_feedback delivers Enter-to-send notes and Shift+Enter batched
       root: '/home/remote/app',
     })
     await expect(session.chrome.getByText(appOrigin)).toBeVisible({ timeout: 15_000 })
-    await session.chrome.getByRole('button', { name: 'Open Preview' }).click()
+    await session.chrome.getByRole('button', { name: 'Open', exact: true }).click()
     const opened = await openCall
     expect(opened.isError).toBe(false)
     const tabId = /Tab:\s*(\S+)/.exec(opened.text)?.[1] ?? ''
@@ -1420,7 +1421,7 @@ test('gui_resolve_picks, async feedbackUrl delivery, and gui_close_tab work end-
       url: remoteUrl,
       title: 'Resolve QA',
     })
-    const approve = session.chrome.getByRole('button', { name: 'Open Preview' })
+    const approve = session.chrome.getByRole('button', { name: 'Open', exact: true })
     await expect(approve).toBeVisible({ timeout: 10_000 })
     await approve.click()
 

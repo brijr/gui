@@ -1,7 +1,7 @@
 User-agent: *
 Allow: /
-# The DMG and the app's update feed: files, not pages.
-Disallow: /download
+# Direct installers and the app's update feed: files, not pages.
+Disallow: /download/Gui-
 Disallow: /releases/
 
 Sitemap: https://usegui.com/sitemap.xml

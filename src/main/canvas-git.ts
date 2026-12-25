@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
+import { withFileNames } from '../shared/file-links'
 import { IS_WINDOWS } from '../shared/platform'
 import { findGit } from './executables'
 import { execFile } from './process'
@@ -174,8 +175,8 @@ function failed({ out }: GitResult): CommitOutcome {
 /** A commit message from the turn's request: its first line, short, after the canvas's name. */
 export function commitMessage(canvas: string, prompt: string | null) {
   const line =
-    prompt
-      ?.split('\n')
+    withFileNames(prompt ?? '')
+      .split('\n')
       .map((text) => text.trim())
       .find(Boolean) ?? ''
   const subject = line ? `${canvas}: ${line}` : `Update ${canvas}`

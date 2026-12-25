@@ -176,7 +176,7 @@ export class Terminals extends EventEmitter<TerminalsEvents> {
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      shell.output.append(`${ESC}[31mCouldn't start your shell: ${message}${ESC}[0m\r\n`)
+      shell.output.append(`${ESC}[31mCouldn’t start your shell: ${message}${ESC}[0m\r\n`)
       shell.exited = true
       this.emit('change')
       return

@@ -45,7 +45,7 @@ export function SFSymbol({
   name: SymbolName
   fallback: IconComponent
 }) {
-  const { images, settled } = useSyncExternalStore(subscribe, snapshot)
+  const { images, settled } = useSyncExternalStore(subscribe, snapshot, snapshot)
   const symbol = images[name]
   // While main answers, an empty box of the icon's size: drawing the fallback first would
   // show one icon on the first frame and swap it for another.
@@ -98,11 +98,13 @@ export const ChevronDown = icon(SYMBOLS.ChevronDown, Lucide.ChevronDown)
 export const ChevronLeft = icon(SYMBOLS.ChevronLeft, Lucide.ChevronLeft)
 export const ChevronRight = icon(SYMBOLS.ChevronRight, Lucide.ChevronRight)
 export const ChevronUp = icon(SYMBOLS.ChevronUp, Lucide.ChevronUp)
+export const ChevronsUpDown = icon(SYMBOLS.ChevronsUpDown, Lucide.ChevronsUpDown)
 export const Circle = icon(SYMBOLS.Circle, Lucide.Circle)
 export const CircleDot = icon(SYMBOLS.CircleDot, Lucide.CircleDot)
 export const CircleSlash = icon(SYMBOLS.CircleSlash, Lucide.CircleSlash)
 export const CircleUser = icon(SYMBOLS.CircleUser, Lucide.CircleUser)
 export const Clock = icon(SYMBOLS.Clock, Lucide.Clock)
+export const Copy = icon(SYMBOLS.Copy, Lucide.Copy)
 export const Crop = icon(SYMBOLS.Crop, Lucide.Crop)
 export const Ellipsis = icon(SYMBOLS.Ellipsis, Lucide.Ellipsis)
 export const ExternalLink = icon(SYMBOLS.ExternalLink, Lucide.ExternalLink)
@@ -125,6 +127,7 @@ export const Info = icon(SYMBOLS.Info, Lucide.Info)
 export const KeyRound = icon(SYMBOLS.KeyRound, Lucide.KeyRound)
 export const Laptop = icon(SYMBOLS.Laptop, Lucide.Laptop)
 export const Maximize2 = icon(SYMBOLS.Maximize2, Lucide.Maximize2)
+export const Menu: IconComponent = Lucide.Menu
 export const MessageSquare = icon(SYMBOLS.MessageSquare, Lucide.MessageSquare)
 export const Mic = icon(SYMBOLS.Mic, Lucide.Mic)
 export const MicOff = icon(SYMBOLS.MicOff, Lucide.MicOff)

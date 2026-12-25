@@ -3,6 +3,7 @@ import { type FSWatcher, watch } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import {
   app,
   ClipboardItem,
@@ -10,12 +11,12 @@ import {
   dialog,
   type Event,
   type Input,
-  Menu,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
   nativeImage,
   screen,
   shell,
+  View,
   type WebContents,
   WebContentsView,
   type WebFrameMain,
@@ -33,6 +34,7 @@ import {
   parseManifest,
 } from '../shared/board'
 import { MAX_FEEDBACK_WAITERS, MAX_REMOTE_PICKS, normalizePickNote } from '../shared/bounded'
+import { wheelZoomFactor, ZOOM_STEP } from '../shared/camera'
 import {
   type DevicePoint,
   type DeviceRect,
@@ -58,27 +60,35 @@ import {
   type FrameArrangement,
   type GuidePointerPhase,
 } from '../shared/ipc'
-import { placeFrame, RULER_SIZE } from '../shared/layout'
+import { FRAME_LABEL_HEIGHT, placeFrame, RULER_SIZE } from '../shared/layout'
 import { REVEAL_IN_FILES, THIS_COMPUTER, YOUR_COMPUTER } from '../shared/platform'
 import { PreviewText } from '../shared/preview-text'
+import type { PreviewPan, PreviewWheel } from '../shared/preview-view'
 import { SHORTCUTS } from '../shared/shortcuts'
+import { normalizeSketch, sameSketch } from '../shared/sketch'
 import type { GuiSound } from '../shared/sounds'
 import { replyRunning } from '../shared/stop-question'
 import type { TooltipRequest } from '../shared/tooltip'
 import {
   type AgentId,
   agentName,
+  type BranchStatus,
   type CanvasCommit,
   type ChatForm,
   type ChatGrab,
   type ChatSnapshot,
+  type ComparisonSide,
+  type ConsentLine,
   customSize,
   type DevServerState,
   type DrawerState,
   type DrawerTab,
   drawerNeighbor,
   frameViewport,
+  hasDevServerConfig,
   type ImageAttachment,
+  isAttachedProject,
+  isAttachStartCommand,
   isCustomViewport,
   isRegion,
   isTerminalId,
@@ -115,12 +125,15 @@ import {
   type WorkspaceApp,
 } from '../shared/types'
 import type { VoiceAction, VoiceCaptureFailure } from '../shared/voice'
+import { agentPointer, tabSeen } from './agent-pointer'
 import { QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
 import { declaresOwnPermissions } from './agents'
 import { track } from './analytics'
 import type { AppStartFailure } from './analytics-queue'
+import { portOf } from './app-address'
+import { AppWait, nothingAnswered } from './app-wait'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
 import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
@@ -134,7 +147,7 @@ import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
 import { Checkpoints } from './checkpoints'
 import { openExternal } from './desktop-open'
-import { DevServer } from './dev-server'
+import { anyLoopbackOpen, DevServer } from './dev-server'
 import { type DeveloperToolsStatus, developerTools } from './developer-tools'
 import { openExpoApp } from './device/expo'
 import { ExpoViews } from './device/expo-views'
@@ -146,6 +159,7 @@ import { Guides } from './guides'
 import {
   chatReferences,
   claimHistoryFile,
+  historyFile,
   listArchived,
   loadHistory,
   releaseHistoryFile,
@@ -153,10 +167,10 @@ import {
   renameArchived,
   retireHistoryFile,
 } from './history'
-import { DWELL_MS } from './input-pace'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
+import { sameLoopbackOrigin } from './loopback'
 import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
@@ -165,10 +179,10 @@ import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-v
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
-import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
-import { type Outlined, Picker } from './picker'
+import { type NumberedOutline, type Outlined, Picker } from './picker'
+import { menuLabel, popupMenu } from './popup-menu'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
@@ -177,6 +191,7 @@ import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { detectProject, startFramework } from './project'
+import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './project-canvases'
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
 import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
@@ -184,6 +199,7 @@ import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
 import { RecordingTrace } from './recording-trace'
 import { Recordings } from './recordings'
+import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
 import {
@@ -200,9 +216,11 @@ import {
   recordInstalled,
   settleSetup,
 } from './setup'
+import type { StillView } from './sheet-stills'
 import { getShellEnv } from './shell-env'
 import {
   MAX_START_COMMAND,
+  REMOTE_PREVIEW_HINT,
   resolveProject,
   saveStartCommand,
   validateStartCommand,
@@ -212,6 +230,7 @@ import {
   agreedScripts,
   type CurrentScripts,
   changedInstalls,
+  isOwnAppPick,
   scriptsOf,
   startChanged,
 } from './start-scripts'
@@ -225,12 +244,14 @@ import {
   cropScreen,
   frameError,
   inCanvas,
+  isAllowedPreviewFrameUrl,
   needsNode,
   originOf,
   previewFrame,
+  resolveBoardFrameFile,
+  resolveEditableSource,
   screenshotName,
   shownTools,
-  sourceInProject,
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
@@ -241,22 +262,36 @@ import { hideWindowTooltip, windowTooltip } from './tooltip'
 import {
   agreeTo,
   askToTrust,
+  consentText,
   isTrusted,
   promptName,
   promptText,
   recordTrustedScripts,
+  scriptLines,
   type TrustedScripts,
   trust,
   trustedScripts,
 } from './trust'
 import { currentOffer, updateOffer } from './updates'
 import { Variations } from './variations'
-import { placePreview, ViewportEmulation, type Zoom, zoomed } from './viewport'
+import {
+  actualSizePreviewCamera,
+  type Emulation,
+  fitPreviewCamera,
+  type PreviewCamera,
+  panPreviewCamera,
+  placePreview,
+  resolvePreviewCamera,
+  ViewportEmulation,
+  zoomPreviewCamera,
+} from './viewport'
 import { onVoiceAvailability, sendCapture, sendSpoken, VoiceMode, voiceUnavailable } from './voice'
 import { recordTestSound, WaitingNotice } from './waiting-notice'
 import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
 import { Website, type WebsiteHooks } from './website'
 import { focusWindow, showWindow } from './window-presentation'
+import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
+import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
 
 export type { TabHost, TabState } from './tab-host'
 
@@ -268,6 +303,10 @@ export interface OpeningOptions {
 
 /** Wait for hot reload to apply before re-finding the element a turn edited. */
 const REHIGHLIGHT_DELAY_MS = 900
+/** How often the chrome's Desktop zoom or device-frame scale is patched while zooming. */
+const ZOOM_PATCH_MS = 80
+/** How long after a camera pan settles before committing the device frame rect into WindowState. */
+const FRAME_PATCH_MS = 120
 /** The id a pick goes by in the overlay while it's read, before it has its own */
 const PENDING_PICK = 'pending'
 /** Dropped picks kept to come back with their markers (`droppedPicks`) */
@@ -336,8 +375,13 @@ const CHROME_ESC_FREE = `(() => {
 })()`
 /** What the setup card shows to agree to, before main gives it an id */
 type ShownConsent = Omit<SetupConsent, 'id'>
+/** The worktree menu opens within this, saying so when the list isn't there (a dead network disk) */
+const WORKTREES_WAIT_MS = 6000
+/** Why the agent working in a folder needs the user's agreement, for what's in it. */
+const agentSettings = (what: 'project' | 'canvas') =>
+  `the ${what}’s own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}`
 /** One agreement covers the agent too: the card says so under what runs. */
-const AGENT_TOO = `Your agent will work in this folder too. It loads the project's own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}. Only start projects you trust.`
+const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
 /** A project trusted to run a start command set in Gui, and nothing of its own yet */
 const NOTHING_AGREED: TrustedScripts = { starts: {}, installs: null }
 /** The package.json a script is in, as the trust prompt names it: the app's folder's or the root's. */
@@ -370,6 +414,9 @@ const sameRect = (a: Rect, b: Rect) =>
 /** Why nothing was picked, as the chat says it. */
 class NotPicked extends Error {}
 
+/** The phones this machine can show. */
+const availableDevices = () => DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind))
+
 /** The app's address, once its server is up and until it isn't. */
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
@@ -382,7 +429,11 @@ const idleDevServer = (): DevServerState => ({
   errorLine: '',
   slow: false,
   cameUp: false,
+  attached: false,
 })
+
+/** Passed uncalled: it waits for the login shell, which most projects needn't (project.ts). */
+const defaultPm = () => nodeRuntime.defaultPackageManager()
 
 const closedDrawer = (): DrawerState => ({ open: false, tab: null, terminals: [] })
 
@@ -499,18 +550,49 @@ export class ProjectTab implements ChatPanelOwner {
   readonly id = `tab-${++lastTabId}`
   host: TabHost
   private preview: WebContentsView
+  /**
+   * Holds the preview always: the canvas-sized View clips it when it is drawn larger than the
+   * canvas, so the page never covers the toolbar, chat or drawer, and keeping the preview in
+   * it throughout means zooming and panning never move the view between parents (which
+   * flashed it). A View clips its children only with a compositing layer of its own (Electron
+   * 42 to 45); a zero-duration bounds animation in the constructor creates that layer once,
+   * without moving anything.
+   */
+  private readonly previewClip: View
+  /** The latest placement waiting for its emulation to land, and whether the pump is running */
+  private placementWanted: { rect: Rect; emulation: Emulation | null } | null = null
+  private placing = false
+  /** Desktop's zoom as the chrome knows it, patched at most this often while the camera moves */
+  private zoomWanted: number | null = null
+  private zoomPatchTimer: NodeJS.Timeout | null = null
+  private zoomPatchedAt = 0
+  /** Device frame geometry deferred to WindowState after live Events.previewFrame updates */
+  private frameWanted: ViewportFrame | null = null
+  private framePatchTimer: NodeJS.Timeout | null = null
+  private framePatchedAt = 0
+  /** The canvas's preview area (window coordinates), as last laid out */
+  private clipRect: Rect = { x: 0, y: 0, width: 0, height: 0 }
+  /** The preview view's full rect in the window (page size × zoom), as last laid out */
+  private viewPlacement: Rect = { x: 0, y: 0, width: 0, height: 0 }
+  /** Whether the preview was shown at the last layout (what mid-morph frames keep) */
+  private previewShown = false
+  /** What the preview clip and view were last given natively, so a pan only moves the view */
+  private appliedClip: Rect | null = null
+  private appliedView: Rect | null = null
+  private appliedClipVisible: boolean | null = null
+  private appliedPreviewVisible: boolean | null = null
   private previewPartition: string
   /** Last remote origin loaded in `preview` while on REMOTE_PREVIEW_PARTITION, even after closeProject(). */
   private lastRemoteOrigin: string | null = null
   readonly chatView: WebContentsView
   private inspector: Inspector
-  /** The page at its viewport's size: a device frame's or zoomed Desktop's; none at 100%. */
+  /** The page at its viewport's size: a device frame's, or a zoomed Desktop's; none at 100%. */
   private emulation: ViewportEmulation
   /**
-   * Each viewport's zoom, Desktop's at 100% and the frames (a canvas frame's own size too)
-   * fitting until the user zooms.
+   * Each viewport's camera (Ctrl+scroll zoom, middle-button pan), the same as the design
+   * board's; absent means fitting the canvas, and following it as it resizes.
    */
-  private zooms: Partial<Record<Viewport, Zoom>> = { desktop: 1 }
+  private cameras: Partial<Record<Viewport, PreviewCamera>> = {}
   /** Resizes the live preview into a new layout, like a window being resized (preview-morph.ts). */
   readonly morph: PreviewMorph
   /** The viewport the agent's width checks show for a moment, in place of the user's */
@@ -581,12 +663,19 @@ export class ProjectTab implements ChatPanelOwner {
   traceRecording(onCursor: (frame: CursorFrame) => void) {
     const contents = this.preview.webContents
     const trace = new RecordingTrace(contents)
+    this.recordingTrace = trace
     const cursor = new CursorTrack(contents, {
       pointer: () => {
         const at = this.cursorOverPreview()
-        return at && viewPointFrom(at)
+        if (!at) return null
+        // The view's own pixels: the pointer is measured from the visible preview's corner,
+        // and a zoomed-in view's top-left is panned away from it.
+        return viewPointFrom({
+          x: at.x + this.placement.x - this.viewPlacement.x,
+          y: at.y + this.placement.y - this.viewPlacement.y,
+        })
       },
-      size: () => ({ width: this.placement.width, height: this.placement.height }),
+      size: () => ({ width: this.viewPlacement.width, height: this.viewPlacement.height }),
       scale: () => this.emulation.scale,
       locate: (x, y) => trace.locate(x, y),
       onFrame: onCursor,
@@ -598,6 +687,7 @@ export class ProjectTab implements ChatPanelOwner {
     contents.on('did-start-navigation', onStart)
     contents.on('dom-ready', onLoad)
     const detach = () => {
+      if (this.recordingTrace === trace) this.recordingTrace = null
       if (contents.isDestroyed()) return
       contents.off('did-start-navigation', onStart)
       contents.off('dom-ready', onLoad)
@@ -623,6 +713,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.focusChat()
   }
   private readonly problems = new Problems()
+  /** The trace of the recording under way, if the preview is being recorded */
+  private recordingTrace: RecordingTrace | null = null
   /** Picking over the preview: the overlay Gui draws it in, over the page. */
   private picker: Picker
   /** Rulers and guides over the preview (⇧R) */
@@ -651,12 +743,11 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingFeedback: { ids: Set<string>; expiresAt: number } | null = null
   /** Each picked element's node (by pick id), to outline it; an area has none. */
   private readonly pickedNodes = new Map<string, number>()
+  /** Decoded unannotated base screenshot per sketched region, so undoing avoids re-decoding PNG. */
+  private readonly cleanRegionShots = new Map<string, CleanRegionShot | string>()
   /** Picked on the phone since selecting started, and whether one is being read */
   private readonly phonePicked = new Set<string>()
   private phonePickBusy = false
-  /** The phone's new pick whose field opens (`PhonePicks.prompt`) */
-  private phonePrompt: { id: string; seq: number } | null = null
-  private phonePromptSeq = 0
   /** Ends what's being found on the phone, once selecting ends. */
   private phonePicking = new AbortController()
   /**
@@ -733,11 +824,42 @@ export class ProjectTab implements ChatPanelOwner {
    * once it's trusted and checked, as it opens and after each turn.
    */
   private canvasInRepo = false
+  /** The latest `refreshBranch`: an earlier one that ends after it is out of date */
+  private branchReads = 0
+  /** The worktree menu is on its way: a second click waits for that one */
+  private listingWorktrees = false
+  /** The project's menu is on its way, once its canvases are found. */
+  private listingCanvases = false
   /**
-   * The preview's current page is Chromium's error page for a load that failed. It fires
-   * dom-ready like any page, which must not take the failure back.
+   * The preview's current page isn't the app's: it's Chromium's error page for a load that
+   * failed, which fires dom-ready like any page and must not take the failure back; or it came
+   * without its scripts, and is waited for (`scriptFailure`).
    */
   private loadFailed = false
+  /** Why a script of the current page's own got no answer (a net error), if one didn't. */
+  private scriptFailure: string | null = null
+  /**
+   * The page on its way is from a run of the app's server that's over (`dropAppLoad`): its
+   * failing isn't news.
+   */
+  private loadDropped = false
+  /**
+   * The app's page, which nothing answered as its server restarted, waited for (app-wait.ts):
+   * the preview loads it once the app answers, saying it couldn't only after GIVE_UP_MS.
+   */
+  private readonly appWait = new AppWait({
+    answers: (url) => anyLoopbackOpen(portOf(url)),
+    // Never `loadPreview`, which would take the message back each time it looks.
+    load: (url) => this.preview.webContents.loadURL(url),
+    // A page on its way, not the error page of a load that failed (which takes a moment too).
+    busy: () => this.preview.webContents.isLoading() && !this.loadFailed,
+    giveUp: (url, failure) => this.showLoadFailure(url, failure),
+    now: () => Date.now(),
+    setTimer: (run, ms) => {
+      const timer = setTimeout(run, ms)
+      return () => clearTimeout(timer)
+    },
+  })
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
   private keyboardBeforeLoad: WebContents | null = null
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
@@ -810,6 +932,13 @@ export class ProjectTab implements ChatPanelOwner {
   private startedSignature: string | null = null
   /** Its start files changed mid-turn: restart once the turn is over. */
   private restartAfterTurn = false
+  /** Settles once an in-flight static-site reload (and any queued follow-up) finishes. */
+  private staticReload: Promise<void> | null = null
+  private staticReloadQueued = false
+  /** One-shot URL from `gui --url <url-with-path>` to navigate once attached. */
+  private pendingAttachUrl: string | null = null
+  /** A `gui --url` re-attach arrived while setup or retryStartup was already in flight. */
+  private pendingCliReattach = false
   /** When Gui last restarted the app by itself, for MAX_AUTO_RESTARTS */
   private autoRestarts: number[] = []
 
@@ -827,7 +956,7 @@ export class ProjectTab implements ChatPanelOwner {
         canGoForward: false,
         error: null,
         ...WEB_TARGET,
-        devices: DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)),
+        devices: availableDevices(),
         viewport: 'desktop',
         frame: null,
         zoom: 1,
@@ -862,6 +991,9 @@ export class ProjectTab implements ChatPanelOwner {
 
     this.previewPartition = PREVIEW_PARTITION
     this.preview = this.createPreviewView(PREVIEW_PARTITION)
+    this.previewClip = new View()
+    this.previewClip.setBounds({ x: 0, y: 0, width: 0, height: 0 }, { animate: { duration: 0 } })
+    this.previewClip.addChildView(this.preview)
 
     this.chatView = new WebContentsView({
       webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
@@ -876,8 +1008,7 @@ export class ProjectTab implements ChatPanelOwner {
       send: (event) => this.send(Events.morph, event),
       layout: () => this.layout(),
       apply: ({ rect, emulation }) => {
-        this.preview.setBounds(rect)
-        this.emulation.set(emulation)
+        this.placePreviewView(rect, emulation)
       },
       moving: (reduced) => {
         this.panel.slideDock(reduced)
@@ -908,8 +1039,8 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     this.panel = new ChatPanel(this)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
-    this.guides = this.createGuides(this.preview, this.inspector)
+    this.picker = this.newPicker()
+    this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.problems.on('change', (problems) => {
       this.resources.chat?.setProblems(problems)
@@ -952,14 +1083,31 @@ export class ProjectTab implements ChatPanelOwner {
       },
     })
     view.setVisible(false)
+    // The preview's zoom is Gui's camera (Ctrl+scroll, the View menu, the toolbar), never
+    // Chromium's own per-origin page zoom, which Ctrl+wheel would otherwise turn.
+    view.webContents.setZoomMode('manual')
     // Start from a committed blank page when idle; skip when a caller loads a URL right away
     // so Chromium doesn't swap renderers mid-commit.
     if (loadBlank) view.webContents.loadURL('about:blank').catch(() => undefined)
     return view
   }
 
-  private createGuides(preview: WebContentsView, inspector: Inspector) {
-    return new Guides(preview, {
+  /** The view in the window that holds the preview: always the clipping View. */
+  private previewHost(): View {
+    return this.previewClip
+  }
+
+  /** Shows or hides the preview (and its clipping View). */
+  private setPreviewVisible(visible: boolean) {
+    this.previewShown = visible
+    this.appliedClipVisible = visible
+    this.appliedPreviewVisible = visible
+    this.previewClip.setVisible(visible)
+    this.preview.setVisible(visible)
+  }
+
+  private createGuides(inspector: Inspector) {
+    return new Guides(() => this.previewHost(), {
       inspector,
       scale: () => this.emulation.scale,
       root: () => this.state.remote?.origin ?? this.state.project?.root ?? null,
@@ -971,7 +1119,7 @@ export class ProjectTab implements ChatPanelOwner {
       focusPage: () => this.focusPage(),
       showMenu: (template, closed) => {
         hideWindowTooltip(this.host.win)
-        Menu.buildFromTemplate(template).popup({ window: this.host.win, callback: closed })
+        popupMenu(template, { window: this.host.win, callback: closed })
       },
     })
   }
@@ -983,9 +1131,13 @@ export class ProjectTab implements ChatPanelOwner {
       generation: () => this.resources.generation,
       stillCurrent: (generation) => this.resources.stillCurrent(generation),
       onApp: () => !this.website && this.isAllowedPreviewUrl(this.preview.webContents.getURL()),
-      setBar: (bar) => {
-        this.placeBar()
-        this.picker.setBar(bar)
+      setShown: (shown) => {
+        const chat = this.resources.chat
+        const comingUp = shown !== null && !chat?.meta.variations
+        chat?.setVariations(shown)
+        // The row to choose with is in the chat: a set that comes up while the floating chat
+        // is tucked into its bubble brings it back (while the user picks, it waits for that).
+        if (comingUp && this.panel.untuck()) this.layout()
       },
       send: (text) => this.sendChatMessage(text, []),
     })
@@ -1002,7 +1154,7 @@ export class ProjectTab implements ChatPanelOwner {
     const active = this.host.isActive(this)
     if (active) {
       const { contentView } = this.host.win
-      contentView.removeChildView(this.preview)
+      contentView.removeChildView(this.previewClip)
       this.guides.unmount()
       contentView.removeChildView(this.picker.view)
     }
@@ -1010,6 +1162,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.picker.dispose()
     this.guides.dispose()
     this.inspector.dispose()
+    this.previewClip.removeChildView(this.preview)
     const oldWc = this.preview.webContents
     if (!oldWc.isDestroyed()) {
       // Detach bindPreview() listeners before closing so render-process-gone / did-fail-load
@@ -1021,10 +1174,14 @@ export class ProjectTab implements ChatPanelOwner {
     this.previewPartition = partition
     if (partition !== REMOTE_PREVIEW_PARTITION) this.lastRemoteOrigin = null
     this.preview = this.createPreviewView(partition, loadBlank)
+    this.previewClip.addChildView(this.preview)
+    // A fresh view has no bounds or visibility of its own yet.
+    this.appliedView = null
+    this.appliedPreviewVisible = null
     this.inspector = new Inspector(this.preview.webContents, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
-    this.picker = new Picker(this.preview.webContents, this.inspector, () => this.emulation.scale)
-    this.guides = this.createGuides(this.preview, this.inspector)
+    this.picker = this.newPicker()
+    this.guides = this.createGuides(this.inspector)
     this.variations = this.createVariations(this.inspector)
     this.bindPreview()
 
@@ -1032,10 +1189,10 @@ export class ProjectTab implements ChatPanelOwner {
       const { contentView } = this.host.win
       const chatIndex = contentView.children.indexOf(this.chatView)
       if (chatIndex === -1) {
-        contentView.addChildView(this.preview)
+        contentView.addChildView(this.previewClip)
         contentView.addChildView(this.picker.view)
       } else {
-        contentView.addChildView(this.preview, chatIndex)
+        contentView.addChildView(this.previewClip, chatIndex)
         contentView.addChildView(this.picker.view, chatIndex + 1)
       }
     }
@@ -1063,6 +1220,18 @@ export class ProjectTab implements ChatPanelOwner {
     } catch {
       return undefined
     }
+  }
+
+  /**
+   * A script didn't load, and why (a net error), in the page `webContentsId`. In this tab's
+   * preview, one from the page's own address that nothing answered for says its server went
+   * away as the page came: the page isn't all there (`dom-ready`).
+   */
+  scriptFailed(webContentsId: number, url: string, failure: string) {
+    if (this.disposed || this.preview.webContents.isDestroyed()) return
+    const wc = this.preview.webContents
+    if (wc.id !== webContentsId || !nothingAnswered(failure)) return
+    if (originOf(url) === originOf(wc.getURL())) this.scriptFailure = failure
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -1110,7 +1279,7 @@ export class ProjectTab implements ChatPanelOwner {
   /** Puts the tab's views in its window, over the chrome, and lays them out. */
   activate() {
     const { contentView } = this.host.win
-    contentView.addChildView(this.preview)
+    contentView.addChildView(this.previewHost())
     contentView.addChildView(this.picker.view)
     if (this.website) {
       contentView.addChildView(this.website.view)
@@ -1141,10 +1310,13 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type !== 'keyDown' || input.key !== 'Escape' || input.isAutoRepeat) return
       const board = this.resources.board
       if (!board?.openId || wc !== this.host.win.webContents || !this.host.isActive(this)) return
-      if (this.picker.noteEditing && this.picker.view.webContents.isFocused()) return
+      if (
+        (this.picker.noteEditing || this.picker.sketchDrawing) &&
+        this.picker.contents?.isFocused()
+      )
+        return
       if (this.state.preview.selecting) {
-        // The comment being said goes first; Esc again ends Design mode, and Voice mode.
-        if (!this.cancelVoice()) void this.setSelecting(false)
+        this.escapePicking()
         return
       }
       if (this.textEdit || this.host.focusMode) return
@@ -1159,6 +1331,20 @@ export class ProjectTab implements ChatPanelOwner {
     }
     wc.on('before-input-event', listener)
     this.chromeKeys = { wc, listener }
+  }
+
+  /** The comment being said goes first; Esc again ends Design mode, and Voice mode. */
+  private escapePicking() {
+    if (!this.cancelVoice()) void this.setSelecting(false)
+  }
+
+  private newPicker() {
+    return new Picker(
+      this.preview.webContents,
+      this.inspector,
+      () => this.emulation.scale,
+      () => this.escapePicking(),
+    )
   }
 
   private stopListeningToChrome() {
@@ -1182,7 +1368,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.morph.finish(false)
     this.panel.deactivate()
     const { contentView } = this.host.win
-    contentView.removeChildView(this.preview)
+    contentView.removeChildView(this.previewHost())
     this.guides.unmount()
     contentView.removeChildView(this.picker.view)
     if (this.website) {
@@ -1266,6 +1452,8 @@ export class ProjectTab implements ChatPanelOwner {
         docked: getPrefs().chatSidebar,
         sidebarSide: getPrefs().chatSidebarSide,
         trafficLights: false,
+        windowControls: false,
+        maximized: false,
         tabRow: false,
         popped: false,
         redoTurnIds: [],
@@ -1273,6 +1461,7 @@ export class ProjectTab implements ChatPanelOwner {
         resumeTurnId: null,
         archived: null,
         problems: [],
+        variations: null,
         queue: [],
         queuePaused: false,
         queuePauseReason: null,
@@ -1330,23 +1519,45 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const [{ project, apps, choosing }, saved] = await Promise.all([
-        resolveProject(root, getPrefs().apps[root] ?? null),
+      const mainRoot = mainWorktreeRoot(root)
+      const [{ project, apps, choosing }, saved, branch] = await Promise.all([
+        resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
         loadHistory(file),
+        this.readBranch(root),
       ])
+      if (!current()) return
+      // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
+      let inheritedAgent: AgentId | null = null
+      if (!saved && mainRoot) {
+        const mainSaved = await loadHistory(await historyFile(mainRoot)).catch(() => null)
+        if (mainSaved?.agentId && !getPrefs().disabledAgents.includes(mainSaved.agentId)) {
+          inheritedAgent = mainSaved.agentId
+        }
+      }
       // Several apps and none picked yet: nothing runs until the user chooses one.
-      const setup = await detectSetup(project, choosing ? apps : null)
+      const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
       if (!current()) return
 
-      if (!(await this.attachChat(root, file, saved, resources, current, null, holdChat))) return
-      const branch = await branchStatus(root)
-      if (!current()) return
+      if (
+        !(await this.attachChat(
+          root,
+          file,
+          saved,
+          resources,
+          current,
+          null,
+          holdChat,
+          inheritedAgent,
+        ))
+      )
+        return
 
       // The agent, checkpoints and history stay at the root; only the dev server moves into the app.
       const devServer = new DevServer(appRoot(project))
       devServer.on('data', (chunk) => this.send(Events.logs, chunk))
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
+      devServer.on('staticChange', () => this.onStaticFilesChanged())
       this.resources.devServer = devServer
       this.apps = apps
 
@@ -1361,12 +1572,14 @@ export class ProjectTab implements ChatPanelOwner {
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
-      if (!project.devCommand && !choosing) this.watchForApp(project.root)
+      if (!hasDevServerConfig(project) && !project.staticSite && !choosing) {
+        this.watchForApp(project.root)
+      }
 
+      void this.setUpAndStart()
       const recent = await withChats(await addRecent({ root, name: project.name }))
       if (!current()) return
       this.host.shareRecent(recent)
-      void this.setUpAndStart()
     } catch (error) {
       // A failed setup must not leave a hidden chat or server running. A superseded
       // opening disposes only its own lifetime, never the replacement project's UI.
@@ -1413,9 +1626,14 @@ export class ProjectTab implements ChatPanelOwner {
         if (this.resources.board === board) this.syncBoard()
       })
       board.on('frameChanged', (frame) => {
-        // A page has no hot reload: the one in sight loads again as it's rewritten.
-        if (this.resources.board === board && board.openId === frame && this.state.preview.url)
-          this.preview.webContents.reload()
+        // A page has no hot reload: the one in sight loads again as it's rewritten. Not one still
+        // on its way in (`frameLoading`): Chromium reloads what's committed, the page before it
+        // (about:blank, or the frame it replaces), and drops its load. The board hears of a write
+        // 250 ms after it settles, so on a slow machine a frame the agent opens just after making
+        // it can still be on its way in then.
+        if (this.resources.board !== board || board.openId !== frame || !this.state.preview.url)
+          return
+        if (this.frameLoading !== board.frameUrl(frame)) this.preview.webContents.reload()
       })
       if (!(await this.attachChat(root, file, saved, resources, current, board, holdChat))) return
       this.patch({
@@ -1714,9 +1932,11 @@ export class ProjectTab implements ChatPanelOwner {
     height: number,
     at: { x: number; y: number } | null,
   ) {
-    const board = this.resources.board
+    const { resources } = this
+    const { board, generation } = resources
     if (!board) return Promise.resolve()
     const added = this.addingFrames.then(async () => {
+      if (!resources.stillCurrent(generation)) return
       const frame = await board.create({
         name: nextFrameName(name, board.frames),
         width,
@@ -1724,14 +1944,31 @@ export class ProjectTab implements ChatPanelOwner {
         at: at ?? undefined,
         after: [...board.selected],
       })
-      board.select([frame.id])
+      resources.ifCurrent(generation, () => board.select([frame.id]))
     })
-    this.addingFrames = added.catch(() => undefined)
-    return added
+    this.addingFrames = added.catch((error) =>
+      this.frameAdditionError(board, 'Couldn’t add the frame', error),
+    )
+    return this.addingFrames
+  }
+
+  private frameAdditionError(board: BoardSession, message: string, error: unknown) {
+    if (this.disposed || this.resources.board !== board || !this.host.isActive(this)) return
+    void dialog.showMessageBox(this.host.win, {
+      type: 'warning',
+      message,
+      detail: error instanceof Error ? error.message : String(error),
+    })
   }
 
   async boardDuplicate(ids: string[]) {
-    await this.resources.board?.duplicate(ids)
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.duplicate(ids)
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t duplicate the selection', error)
+    }
   }
 
   async boardDelete(ids: string[]) {
@@ -1765,8 +2002,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
       await board.paste(pasted.copied, pasted.assets)
     } catch (error) {
-      console.error('[gui] pasting frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, 'Couldn’t paste the selection', error)
     }
   }
 
@@ -1891,8 +2127,7 @@ export class ProjectTab implements ChatPanelOwner {
       { label: 'Hide', click: () => this.resources.chat === chat && chat.setCanvasCommit(null) },
     ]
     const targetWin = this.panel.popoutWindow ?? this.host.win
-    hideWindowTooltip(targetWin)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: targetWin,
       ...this.inWindow(this.chatView.webContents, at),
     })
@@ -1983,17 +2218,13 @@ export class ProjectTab implements ChatPanelOwner {
     return frame !== null && frameViewport(frame) === viewport
   }
 
-  private zoomOf(viewport: Viewport): Zoom {
-    return this.zooms[viewport] ?? (viewport === 'desktop' ? 1 : null)
-  }
-
   /** Back to the board: the preview hides and unloads, and its picking ends. */
   private closeFrame() {
     this.clearFrameCheck()
     this.frameLoading = null
     this.reloadingFrame = null
     if (this.state.preview.selecting) void this.setSelecting(false)
-    this.preview.setVisible(false)
+    this.setPreviewVisible(false)
     if (this.state.preview.url !== null)
       this.preview.webContents.loadURL('about:blank').catch(() => undefined)
     this.patchPreview({ url: null, error: null, visible: false, loading: false })
@@ -2096,6 +2327,7 @@ export class ProjectTab implements ChatPanelOwner {
       problems: this.problems,
       live: current,
       origins: () => this.appOrigins(),
+      loopbackAliases: () => this.loopbackAliases(),
       remoteOrigin: () => remoteOrigin,
       elsewhere: board
         ? 'No frame is open in the preview. Open a frame with canvas_open_frame first.'
@@ -2110,6 +2342,7 @@ export class ProjectTab implements ChatPanelOwner {
       devOrigin: () => this.devOrigin(),
       currentUrl: () => this.state.preview.url,
       navigate: (url) => this.loadPreview(url),
+      loaded: () => this.pageFailure(),
       openFrame: board ? (url) => this.navigateToFrame(board, url) : undefined,
       logs: () => this.getLogs(),
       viewScale: () => this.emulation.scale,
@@ -2165,6 +2398,7 @@ export class ProjectTab implements ChatPanelOwner {
     current: () => boolean,
     board: BoardSession | null,
     holdChat: boolean,
+    inheritedAgent: AgentId | null = null,
   ) {
     const tools = this.createPreviewTools(resources, current, board)
     this.resources.previewTools = tools
@@ -2206,7 +2440,7 @@ export class ProjectTab implements ChatPanelOwner {
     // Made now, or once the user shows the chat of an opening that began without one.
     const startChat = () => {
       if (!current()) return
-      this.startChat(root, file, saved, resources, recordings, current, board)
+      this.startChat(root, file, saved, resources, recordings, current, board, inheritedAgent)
     }
     if (holdChat) {
       resources.heldChat = startChat
@@ -2232,6 +2466,7 @@ export class ProjectTab implements ChatPanelOwner {
     recordings: Recordings,
     current: () => boolean,
     board: BoardSession | null,
+    inheritedAgent: AgentId | null = null,
   ) {
     // Opening doesn't wait for the shell's environment, still loading just after launch:
     // checkpoints' git, the agent and the dev server each wait for it before they spawn.
@@ -2242,17 +2477,19 @@ export class ProjectTab implements ChatPanelOwner {
       keepDirs: board ? [FRAMES_DIR, 'assets'] : undefined,
     })
     const chat = new ChatController(root, checkpoints, {
-      agentId: this.state.agentId,
+      agentId: inheritedAgent ?? this.state.agentId,
       docked: getPrefs().chatSidebar,
       saved,
       historyFile: file,
       recordings,
       toolAccess: (onReach) => resources.mcp?.session(onReach) ?? null,
       viewport: () => this.promptViewport(),
+      undrawnShot: (picked) => this.undrawnShot(picked.id),
       guides: () => this.promptGuides(),
       board: board ? () => this.promptBoard() : undefined,
       startupReport: (tools) => startupReport(this.state, this.getLogs(), tools),
       layout: board ? boardLayout(board, checkpoints, current) : undefined,
+      askTrust: board ? () => this.confirmCanvas(board, resources) : undefined,
     })
     this.bindChat(chat, this.waitingNotice(chat, root, resources))
     resources.chat = chat
@@ -2538,7 +2775,8 @@ export class ProjectTab implements ChatPanelOwner {
         await this.keepScripts(project.root, agreedScripts(now, true, null))
         return this.agreed()
       }
-      const picked = !!project.appDir && getPrefs().apps[project.root] === project.appDir
+      // Only an app pick made on this checkout itself counts as consent to run its script.
+      const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
       const changed = startChanged(project, now, saved, picked)
       const installsChanged = installing ? changedInstalls(saved.installs, now.installs) : []
       if (!changed && installsChanged.length === 0) {
@@ -2548,37 +2786,41 @@ export class ProjectTab implements ChatPanelOwner {
         }
         return this.agreed()
       }
-      const changes = [
-        ...(changed
-          ? [`The dev server, ${this.startDescription(project)}:\n${this.startScript(project)}`]
-          : []),
-        ...installsChanged.map((key) => this.installScript(project, now, key)),
+      const many = (changed ? 1 : 0) + installsChanged.length > 1
+      const details: ConsentLine[] = [
+        { text: `Since you last started it, ${many ? 'these changed' : 'this changed'}:` },
       ]
-      const install = installing
-        ? `\n\nGui will install dependencies (${this.installDescription(installs)}) and start it.`
-        : ''
+      if (changed) {
+        details.push({ text: `The dev server, ${this.startDescription(project)}:` })
+        details.push(...this.startScript(project))
+      }
+      for (const key of installsChanged) details.push(...this.installScript(project, now, key))
+      if (installing) {
+        const installed = this.installDescription(installs)
+        details.push({ text: `Gui will install dependencies (${installed}) and start it.` })
+      }
       return ask(
-        {
-          action: installing ? 'install' : 'start',
-          changed: true,
-          details: `Since you last started it, ${changes.length > 1 ? 'these changed' : 'this changed'}:\n\n${changes.join('\n\n')}${install}`,
-        },
+        { action: installing ? 'install' : 'start', changed: true, details },
         agreedScripts(now, installing, saved),
       )
     }
 
     // Scripts and folder names come from the project: shown cleaned up and cut short.
-    const start = `Then it starts the dev server, ${this.startDescription(project)}:\n\n${this.startScript(project)}`
-    const scripts = Object.keys(now.installs).map((key) => this.installScript(project, now, key))
-    const install = installing
-      ? `Gui installs dependencies (${this.installDescription(installs)}).${scripts.length ? ` Installing runs:\n\n${scripts.join('\n\n')}` : ''}\n\n`
-      : ''
+    const details: ConsentLine[] = []
+    if (installing) {
+      const keys = Object.keys(now.installs)
+      const runs = keys.length > 0 ? ' Installing runs:' : ''
+      details.push({
+        text: `Gui installs dependencies (${this.installDescription(installs)}).${runs}`,
+      })
+      for (const key of keys) details.push(...this.installScript(project, now, key))
+    }
+    details.push({
+      text: `${installing ? 'Then it' : 'Gui'} starts the dev server, ${this.startDescription(project)}:`,
+    })
+    details.push(...this.startScript(project), { text: AGENT_TOO })
     return ask(
-      {
-        action: installing ? 'install' : 'start',
-        changed: false,
-        details: `${install}${installing ? start : start.replace('Then it starts', 'Gui starts')}\n\n${AGENT_TOO}`,
-      },
+      { action: installing ? 'install' : 'start', changed: false, details },
       agreedScripts(now, installing, null),
     )
   }
@@ -2590,8 +2832,37 @@ export class ProjectTab implements ChatPanelOwner {
   private async confirmFolder(project: ProjectInfo, agreed: string | null) {
     if (await isTrusted(project.root)) return this.agreed()
     const scripts = (await trustedScripts(project.root)) ?? NOTHING_AGREED
-    const consent: ShownConsent = { action: 'trust', changed: false, details: AGENT_TOO }
+    const consent: ShownConsent = {
+      action: 'trust',
+      changed: false,
+      details: [{ text: AGENT_TOO }],
+    }
     return this.askOnCard(project, consent, scripts, agreed, null)
+  }
+
+  /**
+   * A canvas Gui didn't make here (written by another tool, cloned, moved) opens to look at
+   * without asking. It has no card, so the first message asks, in a sheet only the user can
+   * answer, about the canvas this opening is on. As in `confirmFolder`, agreeing keeps nothing
+   * as agreed to run: the folder opened as a project one day still asks before its scripts run.
+   */
+  private async confirmCanvas(board: BoardSession, resources: ProjectResources) {
+    const { generation, signal } = resources
+    const scripts = (await trustedScripts(board.root)) ?? NOTHING_AGREED
+    if (!resources.stillCurrent(generation)) return false
+    return this.askToTrust(
+      board.root,
+      {
+        message: `Let your agent work in ${promptName(board.name)}?`,
+        // The canvas names itself, so the folder is there too, in full.
+        detail: `Your agent loads ${agentSettings('canvas')}. Only continue with canvases you trust.\n\n${promptName(board.root, board.root.length)}`,
+        buttons: ['Continue', 'Not Now'],
+        // Return just sent the message: a second press mustn't be what agrees.
+        defaultId: 1,
+        signal,
+      },
+      scripts,
+    )
   }
 
   /**
@@ -2621,8 +2892,8 @@ export class ProjectTab implements ChatPanelOwner {
       const yes = await this.askToTrust(
         project.root,
         {
-          message: `${name}'s scripts changed`,
-          detail: `Your agent is restarting your app. ${consent.details}\n\nIt runs code on ${YOUR_COMPUTER}. Only start projects you trust.`,
+          message: `${name}’s scripts changed`,
+          detail: `Your agent is restarting your app. ${consentText(consent.details)}\n\nIt runs code on ${YOUR_COMPUTER}. Only start projects you trust.`,
           buttons: [
             consent.action === 'install' ? 'Install and Start' : 'Start Dev Server',
             'Not Now',
@@ -2651,6 +2922,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.consent = null
     this.declinedStart = null
     if (this.state.setup?.consent) this.patchSetup({ consent: null })
+    // Trusted now, if it wasn't: the branch's name may open the worktree menu.
+    void this.refreshBranch()
     return true
   }
 
@@ -2661,15 +2934,15 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private startScript(project: ProjectInfo) {
     const text = project.devScript ?? project.devCommand ?? ''
-    if (project.custom) return promptText(text, MAX_START_COMMAND)
-    return promptText(text, undefined, packageFile(project.appDir))
+    if (project.custom) return scriptLines(text, { max: MAX_START_COMMAND })
+    return scriptLines(text, { file: packageFile(project.appDir) })
   }
 
   /** "postinstall: patch-package", an install script for the trust prompt, as `startScript`. */
   private installScript(project: ProjectInfo, now: CurrentScripts, key: string) {
     // The app's own are keyed "folder: name" (`installScriptsOf`); the root's by name alone.
     const file = packageFile(key.includes(': ') ? project.appDir : null)
-    return `${promptName(key)}: ${promptText(now.installs[key] ?? '', undefined, file)}`
+    return scriptLines(now.installs[key] ?? '', { label: `${promptName(key)}: `, file })
   }
 
   /** "bun run dev in apps/web", project text cleaned up. */
@@ -2708,12 +2981,13 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * A project with no dev script yet, like a new empty one, gets one once the agent (or the
-   * user) writes its package.json. Gui starts it then, instead of waiting for a reopen.
+   * user) writes its package.json or an index.html. Gui starts it then, instead of waiting for
+   * a reopen.
    */
   private watchForApp(root: string) {
     try {
       this.appWatcher = watch(root, (_event, name) => {
-        if (name && name !== 'package.json') return
+        if (name && name !== 'package.json' && name !== 'index.html') return
         if (this.appCheckTimer) clearTimeout(this.appCheckTimer)
         this.appCheckTimer = setTimeout(() => {
           this.appCheckTimer = null
@@ -2741,9 +3015,13 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     const root = this.state.project?.root
     if (!devServer || !root || this.resources.chat?.turnRunning) return
-    const { project, apps, choosing } = await resolveProject(root, getPrefs().apps[root] ?? null)
-    if (!project.devCommand && !choosing) return
-    const setup = await detectSetup(project, choosing ? apps : null)
+    const { project, apps, choosing } = await resolveProject(
+      root,
+      lookupProjectSetting(getPrefs().apps, root) ?? null,
+      defaultPm,
+    )
+    if (!project.devCommand && !project.staticSite && !choosing) return
+    const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer || !this.appWatcher) return
     this.stopWatchingForApp()
     this.apps = apps
@@ -2770,10 +3048,15 @@ export class ProjectTab implements ChatPanelOwner {
     this.clearFeedbackNotice()
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
+    this.appWait.stop()
     this.declinedStart = null
     this.consent = null
     this.startedSignature = null
     this.restartAfterTurn = false
+    this.staticReload = null
+    this.staticReloadQueued = false
+    this.pendingAttachUrl = null
+    this.pendingCliReattach = false
     this.autoRestarts = []
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
@@ -2792,9 +3075,9 @@ export class ProjectTab implements ChatPanelOwner {
     this.phonePicking.abort()
     this.phonePicking = new AbortController()
     this.phonePicked.clear()
-    this.phonePrompt = null
     this.shownSelection = []
     this.pickedNodes.clear()
+    this.cleanRegionShots.clear()
     this.droppedPicks.clear()
     this.remoteSelection = []
     this.activeNoteDraft = null
@@ -2809,7 +3092,7 @@ export class ProjectTab implements ChatPanelOwner {
     const closed = this.disposeProjectResources()
     this.problems.clear()
     void this.inspector.clearHighlight()
-    this.preview.setVisible(false)
+    this.setPreviewVisible(false)
     // For remote previews, switch back to the local partition (destroying the remote WebContents)
     // so a `beforeunload` handler on an untrusted page cannot block teardown or outlive revocation.
     if (wasRemote) {
@@ -2883,10 +3166,11 @@ export class ProjectTab implements ChatPanelOwner {
     const generation = resources.generation
     const held = this.heldExit
     // A phone shows in the page's place, so there's no picture of the page to leave.
+    const crop = this.previewVisibleRegion()?.crop
     const image =
       shown && !this.showsPhone
         ? await Promise.race([
-            this.preview.webContents.capturePage().catch(() => null),
+            this.preview.webContents.capturePage(crop).catch(() => null),
             sleep(STILL_CAPTURE_MS, null),
           ])
         : null
@@ -3043,20 +3327,34 @@ export class ProjectTab implements ChatPanelOwner {
 
   private onDevServer(state: DevServerState) {
     this.sendPhoneUrl(state)
+    if (state.status !== 'running') this.dropAppLoad()
     const held = this.heldExit
-    if (held?.generation === this.resources.generation && state.status === 'exited') {
+    const hadHeldStarting =
+      held?.generation === this.resources.generation && held.state.status === 'starting'
+    if (
+      held?.generation === this.resources.generation &&
+      (state.status === 'exited' || (state.attached && state.status === 'starting'))
+    ) {
       held.state = state
       return
     }
     this.heldExit = null
-    const was = this.state.devServer.status
+    const was = hadHeldStarting ? 'starting' : this.state.devServer.status
     const wasRunning = was === 'running'
+    const wasCameUp = this.state.devServer.cameUp
+    if (!state.attached || state.status === 'exited' || state.status === 'idle') {
+      this.pendingAttachUrl = null
+    }
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
       this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
     }
-    // Its page on screen: the card that says it stopped comes with the picture of the page.
-    if (state.status === 'exited' && wasRunning && this.appPageShown()) {
+    // Its page on screen: the card that says it stopped/waiting comes with the picture of the page.
+    if (
+      (state.status === 'exited' || (state.attached && state.status === 'starting')) &&
+      wasRunning &&
+      this.appPageShown()
+    ) {
       this.heldExit = { state, generation: this.resources.generation }
       void this.stillPreview()
       return
@@ -3065,7 +3363,15 @@ export class ProjectTab implements ChatPanelOwner {
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
       track('preview_opened')
-      if (!this.inExpoGo) void this.loadPreview(state.url)
+      const requested = state.attached ? this.pendingAttachUrl : null
+      this.pendingAttachUrl = null
+      const currentUrl = this.state.preview.url
+      const targetUrl =
+        requested ??
+        (state.attached && wasCameUp && currentUrl && sameLoopbackOrigin(currentUrl, state.url)
+          ? currentUrl
+          : state.url)
+      if (!this.inExpoGo) void this.loadPreview(targetUrl)
       // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
       else if (this.state.preview.url) {
         this.preview.webContents.loadURL('about:blank').catch(() => undefined)
@@ -3127,6 +3433,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
     } else this.preview.webContents.reload()
+    this.showReloading()
   }
 
   /** Reloads without the cache, for a change a normal reload keeps serving stale. */
@@ -3137,6 +3444,12 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
     } else this.preview.webContents.reloadIgnoringCache()
+    this.showReloading()
+  }
+
+  /** Over Gui's own quiet load behind the message (`appWait`), nothing else says it's loading. */
+  private showReloading() {
+    if (this.appWait.loadingBehind) this.patchPreview({ loading: true })
   }
 
   /** Agent-callable preview device switch/query, respecting project lifetime and simulator boot. */
@@ -3177,11 +3490,16 @@ export class ProjectTab implements ChatPanelOwner {
     this.layout()
   }
 
-  /** What the project's preview was last chosen to be; until then, an Expo app is on an iPhone. */
+  /**
+   * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
+   * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
+   */
   private showSavedTarget() {
     const { project, preview } = this.state
     if (!project) return
-    const target = getPrefs().previewTargets[project.root] ?? (project.expo ? 'iphone' : 'web')
+    const target =
+      lookupProjectSetting(getPrefs().previewTargets, project.root) ??
+      (project.expo ? 'iphone' : 'web')
     if (target !== preview.target) this.showTarget(target)
   }
 
@@ -3218,7 +3536,7 @@ export class ProjectTab implements ChatPanelOwner {
     const open: OpenApp = async (url, phone) => {
       const { project } = this.state
       if (!project?.expo) return openPage(url, phone)
-      const driver = await openExpoApp(url, phone, project)
+      const driver = await openExpoApp(url, phone, project, undefined, target)
       const device = driver?.named()
       if (!device || phone.signal.aborted) return
       let views = resources.expoViews
@@ -3227,7 +3545,7 @@ export class ProjectTab implements ChatPanelOwner {
         phone.signal.addEventListener('abort', () => opened.close(), { once: true })
         resources.expoViews = views = opened
       }
-      views.open(Number(new URL(url).port) || 80, device)
+      views.open(Number(new URL(url).port) || 80, device, target)
     }
     showDevice(resources, target, createDriver(target), changed, track, open)
   }
@@ -3361,10 +3679,11 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * View → Zoom In (`step` 1), Zoom Out (-1) or Actual Size (0), for the viewport shown: the
-   * page, or a device frame's scale. The page keeps its CSS size either way. `morph` false (a
-   * keyboard shortcut) lands it at once, unless a morph is already under way.
+   * same camera as the design board's (Ctrl+scroll zooms around the pointer, the middle button
+   * pans). The page keeps its layout size: Desktop lays out at the canvas's size, a device
+   * frame at its own, and the camera magnifies it.
    */
-  zoom(step: 1 | -1 | 0, morph = true) {
+  zoom(step: 1 | -1 | 0, _morph = true) {
     // On a canvas's board, the board zooms.
     if (this.resources.board && !this.resources.board.openId) {
       this.send(Events.board, { type: 'zoom', step })
@@ -3372,13 +3691,109 @@ export class ProjectTab implements ChatPanelOwner {
     }
     if (this.showsPhone) return shell.beep()
     const { viewport } = this.state.preview
-    const zoom = this.zoomOf(viewport)
-    const next = zoomed(viewport, this.previewArea(), zoom, step)
-    if (next === undefined) return shell.beep()
-    if (next !== zoom && morph) this.morphLayout('zoom')
-    this.zooms = { ...this.zooms, [viewport]: next }
-    this.patchPreview({ zoom: this.zoomOf('desktop') ?? 1 })
-    this.layout()
+    const area = this.previewArea()
+    if (area.width <= 0 || area.height <= 0) return
+    if (step === 0) {
+      this.setCamera(viewport, actualSizePreviewCamera(viewport, area))
+      return
+    }
+    const current = this.cameras[viewport] ?? fitPreviewCamera(viewport, area)
+    const factor = step === 1 ? ZOOM_STEP : 1 / ZOOM_STEP
+    const at = { x: area.width / 2, y: area.height / 2 }
+    const next = zoomPreviewCamera(viewport, area, current, factor, at)
+    if (next.zoom === current.zoom) return shell.beep()
+    this.setCamera(viewport, next)
+  }
+
+  /** Fits the viewport shown in the canvas again (the address bar's percent pill). */
+  fitPreview() {
+    if (this.showsPhone || (this.resources.board && !this.resources.board.openId)) return
+    this.setCamera(this.state.preview.viewport, null)
+  }
+
+  /** Ctrl/⌘ + wheel over the app's page (its CSS pixels), from the preview's preload. */
+  previewWheel(wheel: PreviewWheel) {
+    if (this.showsPhone || this.website) return
+    const { viewport } = this.state.preview
+    const area = this.previewArea()
+    if (area.width <= 0 || area.height <= 0) return
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
+    // The pointer in view pixels from `area`'s top-left (where `camera` is anchored): the page's
+    // CSS pixel under it, drawn at the camera's zoom, offset by where the view sits in `area`.
+    const at = {
+      x: wheel.x * placed.scale + (placed.bounds.x - area.x),
+      y: wheel.y * placed.scale + (placed.bounds.y - area.y),
+    }
+    this.zoomWheelAt(viewport, area, placed.camera, at, wheel.deltaY, wheel.ctrlKey, wheel.metaKey)
+  }
+
+  /** Ctrl/⌘ + wheel over the pick overlay at `at` (the overlay's pixels, from the visible top-left). */
+  previewZoomAt(at: Point, deltaY: number, ctrlKey: boolean, metaKey: boolean) {
+    if (this.showsPhone || this.website) return
+    const { viewport } = this.state.preview
+    const area = this.previewArea()
+    if (area.width <= 0 || area.height <= 0) return
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
+    // Convert overlay-local pixels (origin at `placed.visible`) into `area`-local pixels.
+    const inArea = {
+      x: at.x + (placed.visible.x - area.x),
+      y: at.y + (placed.visible.y - area.y),
+    }
+    this.zoomWheelAt(viewport, area, placed.camera, inArea, deltaY, ctrlKey, metaKey)
+  }
+
+  /** The middle button dragging the page around: `dx`, `dy` in screen pixels since the last move. */
+  previewPan(pan: PreviewPan) {
+    if (pan.phase === 'end') {
+      this.flushFramePatch()
+      return
+    }
+    if (this.showsPhone || this.website) return
+    if (pan.phase !== 'move' || (pan.dx === 0 && pan.dy === 0)) return
+    const { viewport } = this.state.preview
+    const area = this.previewArea()
+    if (area.width <= 0 || area.height <= 0) return
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
+    this.setCamera(viewport, panPreviewCamera(viewport, area, placed.camera, pan.dx, pan.dy))
+  }
+
+  private zoomWheelAt(
+    viewport: Viewport,
+    area: Rect,
+    camera: PreviewCamera,
+    at: Point,
+    deltaY: number,
+    ctrlKey: boolean,
+    metaKey: boolean,
+  ) {
+    const factor = wheelZoomFactor(deltaY, ctrlKey, metaKey)
+    if (factor === 1) return
+    this.setCamera(viewport, zoomPreviewCamera(viewport, area, camera, factor, at))
+  }
+
+  /**
+   * Sets a viewport's camera (null: fit) and lays the preview out again if it moved. A camera
+   * that fits is dropped, so the view follows the canvas as it resizes; one that doesn't is
+   * kept per viewport, as the board keeps its own.
+   */
+  private setCamera(viewport: Viewport, camera: PreviewCamera | null) {
+    const area = this.previewArea()
+    if (area.width <= 0 || area.height <= 0) return
+    const had = this.cameras[viewport]
+    const next = camera ? resolvePreviewCamera(viewport, area, camera) : null
+    if (!next || next.fit) {
+      if (!had) return
+      delete this.cameras[viewport]
+    } else {
+      const same =
+        had &&
+        Math.abs(had.x - next.camera.x) < 0.001 &&
+        Math.abs(had.y - next.camera.y) < 0.001 &&
+        Math.abs(had.zoom - next.camera.zoom) < 0.0005
+      if (same) return
+      this.cameras[viewport] = next.camera
+    }
+    this.layout(true)
   }
 
   toggleDevTools() {
@@ -3421,7 +3836,7 @@ export class ProjectTab implements ChatPanelOwner {
   focusPage() {
     if (!this.host.isActive(this) || !this.host.win.isFocused()) return
     if (this.picker.picking && this.picker.view.getVisible()) {
-      this.picker.view.webContents.focus()
+      this.picker.focus()
       return
     }
     if (this.showsPhone) {
@@ -3439,8 +3854,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** What takes the keyboard for the page: a website's overlay while the agent's turn holds it. */
   private pageKeyboard() {
     const website = this.website
-    if (website?.picker.holding && website.picker.view.getVisible())
-      return website.picker.view.webContents
+    const overlay = website?.picker.contents
+    if (overlay && website.picker.holding && website.picker.view.getVisible()) return overlay
     return (website?.view ?? this.preview).webContents
   }
 
@@ -3463,12 +3878,79 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private async loadPreview(url: string) {
+    // A load of its own, from the user, the agent or Gui: whatever the preview waited for is
+    // behind it.
+    this.appWait.stop()
     this.patchPreview({ url, error: null })
     try {
       await this.preview.webContents.loadURL(url)
     } catch {
       // did-fail-load reports the error state
     }
+  }
+
+  /** The card that says the page at `url` couldn't load, and why (`failure`, a net error). */
+  private showLoadFailure(url: string, failure: string) {
+    // The address is the one that failed, which Try again (a reload) loads again.
+    this.patchPreview({ url, error: loadFailure(failure, url), visible: false, loading: false })
+  }
+
+  /**
+   * `url` is the app's own, from its server on this computer, which is running: when nothing
+   * answers there, the preview waits for it. Not a remote preview's, a canvas's, nor another
+   * address the user typed. (A website the agent opened, and a phone, have pages of their own.)
+   */
+  private waitsForApp(url: string) {
+    // Its own state: a quit held back from the UI (`heldExit`) has stopped it all the same.
+    return this.resources.devServer?.state.status === 'running' && this.isAppPage(url)
+  }
+
+  /** `url` is on the app's own server, on this computer. */
+  private isAppPage(url: string) {
+    if (this.state.remote || this.resources.board) return false
+    const origin = originOf(url)
+    if (origin === null) return false
+    const same = this.loopbackAliases() ? sameLoopbackOrigin : Object.is
+    return this.appOrigins().some((allowed) => same(origin, allowed))
+  }
+
+  /** Ends a wait for the app's page: the page it showed on its way isn't, unless it is. */
+  private endAppWait() {
+    const silent = this.appWait.silent
+    this.appWait.stop()
+    if (silent && !this.preview.webContents.isLoading()) this.patchPreview({ loading: false })
+  }
+
+  /**
+   * The app's server stopped, or starts over: if the app's page isn't on screen yet (it's on its
+   * way, waited for, or failed), it won't come from that run. The canvas says how the server is
+   * doing, rather than that the app couldn't load.
+   */
+  private dropAppLoad() {
+    this.endAppWait()
+    const { url, visible, error } = this.state.preview
+    if (this.state.devServer.status !== 'running' || visible) return
+    if (!url || !this.isAppPage(url)) return
+    this.loadDropped = this.preview.webContents.isLoading()
+    if (error) this.patchPreview({ error: null })
+  }
+
+  /**
+   * Once a load in the preview is over, and Gui done waiting for an app whose server was
+   * restarting (app-wait.ts): why the page isn't there, for the agent, or null when it is.
+   */
+  private async pageFailure(): Promise<string | null> {
+    const outcome = await this.appWait.settled()
+    const { visible, error, url } = this.state.preview
+    if (visible && !error) return null
+    if (outcome === 'gave-up' && url) {
+      return `Nothing is answering at ${new URL(url).host} yet, so the page isn't loaded. Gui loads it in the preview once the app answers; dev_server_logs shows what its server is doing.`
+    }
+    if (error) return `The page didn't load: ${error.message}`
+    if (outcome === 'ended' || this.loadDropped) {
+      return "The page didn't load. dev_server_logs shows what the app's server is doing."
+    }
+    return null
   }
 
   private bindPreview() {
@@ -3481,13 +3963,15 @@ export class ProjectTab implements ChatPanelOwner {
       this.host.sendChrome(this, Events.findResult, result)
     })
     wc.on('did-start-loading', () => {
-      if (activeWc()) this.patchPreview({ loading: true })
+      // Gui's own look behind the message that the app couldn't load (app-wait.ts) isn't shown.
+      if (activeWc() && !this.appWait.loadingBehind) this.patchPreview({ loading: true })
     })
     wc.on('did-stop-loading', () => {
       if (!activeWc()) return
       this.keepKeyboard()
       this.keyboardBeforeLoad = null
-      this.patchPreview({ loading: false })
+      // Waiting for the app before saying it couldn't load, the page is still on its way.
+      if (!this.appWait.silent) this.patchPreview({ loading: false })
       // The open frame's page loaded: it didn't hang the preview on its way in.
       const board = this.resources.board
       if (board?.openId && board.frameAt(this.committedUrl) === board.openId) this.clearFrameCheck()
@@ -3497,6 +3981,9 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-start-navigation', (event) => {
       if (!activeWc() || !event.isMainFrame || event.isSameDocument) return
       this.loadFailed = false
+      this.loadDropped = false
+      // Somewhere else (Back, a link): the page the preview waited for isn't wanted any more.
+      if (event.url !== this.appWait.url) this.endAppWait()
       // An edit in place goes with its page.
       this.textEdit = null
       this.keyboardBeforeLoad = this.keyboardOwner()
@@ -3510,6 +3997,11 @@ export class ProjectTab implements ChatPanelOwner {
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
       if (this.agentInput) return
       if (USER_GESTURES.has(input.type)) this.externalOpens.userInput()
+      // The middle button drags the preview's camera (src/preload/preview.ts): the preview's
+      // own gesture, not using the app, so it leaves the floating chat where it is (and the
+      // keyboard where it was). Electron's InputEvent type leaves `button` out, but mouse
+      // events carry it.
+      if (input.type === 'mouseDown' && (input as { button?: string }).button === 'middle') return
       if (input.type === 'mouseDown') this.keyboardBeforeLoad = null
       // Using the app: the floating chat can get out of its way.
       if (input.type === 'mouseDown' || input.type === 'keyDown') this.panel.leftChat(true)
@@ -3521,12 +4013,22 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('dom-ready', () => {
       if (!activeWc()) return
       this.keepKeyboard()
-      if (this.loadFailed || wc.getURL() === 'about:blank') return
+      const url = wc.getURL()
+      if (this.loadFailed || url === 'about:blank') return
+      // The app's server went away between the page and its scripts: still on its way, then.
+      const cut = this.waitsForApp(url) ? this.scriptFailure : null
+      if (cut && this.appWait.cutShort(url, cut)) {
+        this.loadFailed = true
+        this.patchPreview({ visible: false, loading: true })
+        return
+      }
+      this.appWait.shown()
       this.patchPreview({ visible: true, error: null })
     })
     wc.on('did-navigate', (_event, url) => {
       if (!activeWc()) return
       this.committedUrl = url
+      this.scriptFailure = null
       // A page committed: the process Gui was ending, if it was, is a new one by now.
       this.stopping = null
       this.reloadingFrame = null
@@ -3546,13 +4048,19 @@ export class ProjectTab implements ChatPanelOwner {
       // -3 is ERR_ABORTED, which fires for superseded navigations.
       if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
       this.loadFailed = true
-      // The address is the one that failed, which Try again (a reload) loads again.
-      this.patchPreview({
-        url,
-        error: loadFailure(description, url),
-        visible: false,
-        loading: false,
-      })
+      // Its server was stopped, or started over, meanwhile: the canvas says so.
+      if (this.loadDropped) return
+      // Nothing answered at the app's own address while its server runs: it's restarting, most
+      // likely, so the preview waits for it (app-wait.ts) and the page stays on its way.
+      if (nothingAnswered(description) && this.waitsForApp(url)) {
+        this.appWait.failed(url, description)
+        if (this.appWait.silent) {
+          this.patchPreview({ url, error: null, visible: false, loading: true })
+        }
+        return
+      }
+      this.appWait.stop()
+      this.showLoadFailure(url, description)
     })
     wc.on('render-process-gone', (_event, details) => {
       if (!activeWc()) return
@@ -3571,6 +4079,7 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       this.clearFrameCheck()
+      this.appWait.stop()
       this.patchPreview({
         error: stopping?.hung ? HUNG_FRAME : crashFailure(details.reason),
         visible: false,
@@ -3593,7 +4102,11 @@ export class ProjectTab implements ChatPanelOwner {
       // Esc in text being edited in place puts it back; the page has it (src/preload/preview.ts).
       if (this.textEdit) return
       // Esc while editing an inline pick note closes only the note popover in pick.html.
-      if (this.picker.noteEditing && this.picker.view.webContents.isFocused()) return
+      if (
+        (this.picker.noteEditing || this.picker.sketchDrawing) &&
+        this.picker.contents?.isFocused()
+      )
+        return
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
       if (this.state.preview.selecting) {
         event.preventDefault()
@@ -3609,7 +4122,11 @@ export class ProjectTab implements ChatPanelOwner {
     })
     wc.setWindowOpenHandler(({ url }) => {
       const origin = this.devOrigin()
-      if (origin && originOf(url) === origin) void this.loadPreview(url)
+      if (
+        origin &&
+        (this.loopbackAliases() ? sameLoopbackOrigin(url, origin) : originOf(url) === origin)
+      )
+        void this.loadPreview(url)
       // In the browser only right after the user's click or key, as a pop-up rule would.
       else if (/^https?:/.test(url) && this.externalOpens.take())
         openExternal(url).catch(() => undefined)
@@ -3627,12 +4144,22 @@ export class ProjectTab implements ChatPanelOwner {
       }
     })
     wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
-      if (!isMainFrame) return
+      if (!isMainFrame) {
+        if (!isAllowedPreviewFrameUrl(url, this.remoteOrigin)) event.preventDefault()
+        return
+      }
       if (!/^(https?|about):/i.test(url)) {
         event.preventDefault()
         return
       }
       if (this.remoteOrigin && url !== 'about:blank' && !this.isAllowedPreviewUrl(url)) {
+        event.preventDefault()
+      }
+    })
+    wc.on('will-frame-navigate', (event) => {
+      // Main-frame navigations are governed by `will-navigate` above.
+      if (event.isMainFrame) return
+      if (!isAllowedPreviewFrameUrl(event.url, this.remoteOrigin)) {
         event.preventDefault()
       }
     })
@@ -3792,6 +4319,11 @@ export class ProjectTab implements ChatPanelOwner {
 
   // Selection
 
+  /** Design mode may be about to start: its overlay loads now. A phone is picked in the chrome. */
+  readyPick() {
+    if (!this.showsPhone) this.picker.load()
+  }
+
   async toggleSelect() {
     const id = this.frameToPick()
     if (id) {
@@ -3892,15 +4424,84 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * A comment typed at the page in Design mode: `text` goes into this tab's chat as a message,
+   * Attaches or clears freehand sketch strokes on a selected area, recompositing its screenshot
+   * from the original clean capture so undoing stays lossless.
+   */
+  setPickSketch(id: string, rawStrokes: unknown) {
+    const strokes = normalizeSketch(rawStrokes)
+    const updateRegion = (picked: Picked): { next: Picked; changed: boolean } => {
+      if (picked.id !== id || !isRegion(picked)) return { next: picked, changed: false }
+      if (sameSketch(picked.sketch, strokes)) return { next: picked, changed: false }
+      const cached = this.cleanRegionShots.get(id)
+      const baseDataUrl = this.undrawnShot(id) ?? picked.screenshot
+      if (!strokes) {
+        this.cleanRegionShots.delete(id)
+        const { sketch: _removed, ...rest } = picked
+        return { next: { ...rest, screenshot: baseDataUrl }, changed: true }
+      }
+      let shot = typeof cached === 'object' && cached ? cached : null
+      if (!shot && baseDataUrl) {
+        shot = decodeCleanRegionShot(baseDataUrl)
+        this.cleanRegionShots.set(id, shot ?? baseDataUrl)
+      }
+      const screenshot = shot ? compositeCachedShot(shot, strokes) : baseDataUrl
+      return { next: { ...picked, sketch: strokes, screenshot }, changed: true }
+    }
+    if (this.state.remote) {
+      let changed = false
+      const next = this.remoteSelection.map((picked) => {
+        const res = updateRegion(picked)
+        if (res.changed) changed = true
+        return res.next
+      })
+      if (changed) {
+        this.remoteSelection = next
+        this.syncRemoteSelection()
+      }
+      return
+    }
+    const chat = this.resources.chat
+    const target = chat?.meta.selection.find((picked) => picked.id === id)
+    if (!chat || !target || !isRegion(target)) return
+    const res = updateRegion(target)
+    if (!res.changed || !isRegion(res.next)) return
+    chat.setPickSketch(id, res.next.sketch, res.next.screenshot)
+    this.syncOutlined()
+  }
+
+  /** An area's screenshot without the user's drawing; null when nothing is drawn on it. */
+  private undrawnShot(id: string): string | null {
+    const shot = this.cleanRegionShots.get(id)
+    return typeof shot === 'string' ? shot : (shot?.dataUrl ?? null)
+  }
+
+  setPickDrawing(drawing: boolean) {
+    const ended = this.picker.sketchDrawing && !drawing
+    this.picker.setDrawing(drawing)
+    // The keyboard goes back to the message box, as after a pick; not from a note's field, or
+    // the page in Voice mode, which keep it.
+    if (ended && !this.picker.noteEditing && !this.state.preview.voice) this.panel.focusAfterPick()
+  }
+
+  /**
+   * A comment from Voice mode at the page: `text` goes into this tab's chat as a message,
    * with everything picked (each with its note), as the chat's box would send it
    * (ChatController.sendComment). `other` (⌘↩) does the other of queue or steer; `spoken`: it
    * was said aloud. False when the chat didn't take it: a remote tab, whose picks are for
-   * outside agents, or Design mode is off, as it is once the opening it was typed in closes.
+   * outside agents, or Voice mode / Design mode is off, as it is once the opening it was
+   * started in closes.
    */
   sendPageComment(text: string, { other = false, spoken = false }: PageCommentOptions): boolean {
     const chat = this.resources.chat
-    if (this.disposed || this.state.remote || !chat || !this.state.preview.selecting) return false
+    if (
+      this.disposed ||
+      this.state.remote ||
+      !chat ||
+      !this.state.preview.selecting ||
+      !this.state.preview.voice
+    ) {
+      return false
+    }
     if (!text.trim()) return false
     // The field's words are the message: a note its pick held goes in their place, so the
     // agent doesn't read them twice.
@@ -4198,7 +4799,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.highlightedPick = null
     void this.inspector.clearHighlight()
     this.syncOutlined()
-    this.picker.start(this.placement, this.cursorOverPreview())
+    this.picker.start(this.placement, this.cursorOverPreview(), this.previewOffset())
     // Picking has its own bubble, and the panel comes back once it ends.
     if (!isRemote) this.panel.untuck()
     this.patchPreview({ selecting: true })
@@ -4345,8 +4946,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const file = board?.openId
-        ? board.framePath(board.openId)
-        : element?.source && sourceInProject(project.root, element.source.file)
+        ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
+        : element?.source
+          ? await resolveEditableSource(project.root, element.source.file)
+          : null
+      if (chat !== this.resources.chat) return
       const line = board?.openId ? null : (element?.source?.line ?? null)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
@@ -4560,7 +5164,10 @@ export class ProjectTab implements ChatPanelOwner {
   private guideStep(picker: Picker, node: number | null, caption: string | null) {
     if (!this.inSight(picker)) return false
     this.clearGuideEnd()
-    return picker.guide(this.placement, node, caption)
+    // The app's overlay is laid over the visible preview, which a zoomed-in view pans under;
+    // a website's lies over its whole view, at fit.
+    const offset = picker === this.picker ? this.previewOffset() : { x: 0, y: 0 }
+    return picker.guide(this.placement, node, caption, offset)
   }
 
   /** The user can see `picker`'s page (the app's, or a website's) and isn't picking there. */
@@ -4577,64 +5184,20 @@ export class ProjectTab implements ChatPanelOwner {
     return this.placement.width > 0
   }
 
-  /**
-   * The agent's pointer over `picker`'s page: every click, hover and keystroke the agent makes
-   * shows it, so the user can follow along, walkthrough or not, at a pace they can follow. Not
-   * while the page is out of sight or they're picking: then the input goes at once.
-   */
+  /** The agent's pointer over `picker`'s page, the app's or a website's (agent-pointer.ts). */
   private agentPointer(picker: Picker): AgentPointer {
-    return {
-      paced: () => !prefersReducedMotion() && (picker.guiding || this.inSight(picker)),
-      move: async (at, { click = false, ms, passing = false } = {}) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        // With Reduce motion it's there at once, and rests as long.
-        const glide = picker.guideCursor(at, prefersReducedMotion() ? 0 : ms)
-        await new Promise((resolve) => setTimeout(resolve, glide + (passing ? 0 : DWELL_MS)))
-        // Once the pointer is there, as the click it shows goes through
-        if (click) picker.guideClick()
-      },
-      showAt: (at) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        picker.guideShowAt(at)
-      },
-      scroll: (ms) => picker.followScroll(ms),
-      key: (label) => picker.guideKey(label),
-    }
+    return agentPointer({
+      picker,
+      inSight: () => this.inSight(picker),
+      // A recording shows the pace of what's typed and scrolled, even of a hidden window.
+      watched: () => this.recordingTrace !== null || tabSeen(this.host, this),
+      begin: () => this.guideStep(picker, null, null),
+    })
   }
 
-  /** The variations bar's buttons and keys. */
+  /** The chat's versions row: its buttons and keys. */
   variationsAction(action: VariationAction) {
     void this.variations.act(action)
-  }
-
-  variationsSize(width: number, height: number) {
-    this.picker.setBarSize(width, height)
-  }
-
-  grabVariations() {
-    this.picker.grabBar()
-  }
-
-  dragVariations(dx: number, dy: number) {
-    this.picker.dragBar(dx, dy)
-  }
-
-  endDragVariations(velocity: Point) {
-    this.picker.endDragBar(velocity)
-  }
-
-  /**
-   * The variations bar goes in its corner of the app's page while it's in sight (a device
-   * frame's page, beside a docked chat), beside a floating chat in that corner.
-   */
-  chatPlaced() {
-    this.placeBar()
-  }
-
-  private placeBar() {
-    const shown =
-      this.pageShown && !this.website && !this.host.sheetShown && this.placement.width > 0
-    this.picker.placeBar(shown ? this.placement : null, this.panel.floatingChat())
   }
 
   /** The user clicked the walkthrough away, or it ran its course. A held website keeps its own. */
@@ -4754,27 +5317,25 @@ export class ProjectTab implements ChatPanelOwner {
       this.cancelRehighlight()
       this.addPick(picked)
       if (!isRemote) {
-        this.panel.showAfterPick()
-        if (pending) this.panel.dodge(picked.rect, this.placement, this.emulation.scale)
+        if (this.state.preview.voice && pending) this.panel.showAfterPick()
+        else this.panel.focusAfterPick()
+        if (pending) this.panel.dodge(picked.rect, this.viewPlacement, this.emulation.scale)
         else if (picked.phone) {
           const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
           this.panel.dodge(picked.rect, bounds, scale)
         }
       }
-      if (pending) {
+      if (pending && (isRemote || this.state.preview.voice)) {
         this.picker.requestNote(picked.id)
-        // The phone's picks are typed: Voice mode hears the page's.
+        // The phone's picks stay in the chat box: Voice mode hears the page's.
         if (this.state.preview.voice) void this.beginVoice(picked.id, elementNode)
-      } else if (this.phonePicked.has(picked.id)) {
-        this.phonePrompt = { id: picked.id, seq: ++this.phonePromptSeq }
-        this.syncPhonePicks()
       }
     } catch (error) {
       if (isRemote || !chat || chat !== this.resources.chat || dropped()) return
       const message = error instanceof Error ? error.message : String(error)
       if (error instanceof NotPicked) return chat.setSelectionError(message)
       const what = pending?.kind === 'element' ? 'element' : 'area'
-      chat.setSelectionError(`Couldn't read that ${what}: ${message}`)
+      chat.setSelectionError(`Couldn’t read that ${what}: ${message}`)
     } finally {
       this.pendingPick = null
       this.picker.setBusy(false)
@@ -4914,6 +5475,9 @@ export class ProjectTab implements ChatPanelOwner {
     }
     this.shownSelection = selection
     for (const id of this.pickedNodes.keys()) if (!ids.has(id)) this.pickedNodes.delete(id)
+    for (const id of this.cleanRegionShots.keys()) {
+      if (!ids.has(id) && !this.droppedPicks.has(id)) this.cleanRegionShots.delete(id)
+    }
     if (this.hoveredPick && !ids.has(this.hoveredPick)) this.hoveredPick = null
     this.syncOutlined()
     this.syncHighlight()
@@ -4921,21 +5485,36 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What the overlay outlines while the user picks: the selection, and a pick being read. */
   private syncOutlined() {
-    const outlined = this.currentSelection().flatMap((picked): Outlined[] => {
+    const selection = this.currentSelection()
+    // Each keeps its number in the whole selection, so one with nothing to outline (its node
+    // gone after a reload) doesn't shift the badges after it off their markers.
+    const outlined = selection.flatMap((picked, i): NumberedOutline[] => {
       const note = normalizePickNote(picked.note)
+      const number = i + 1
       if (isRegion(picked)) {
         return picked.crop && !picked.phone
-          ? [{ id: picked.id, kind: 'region', area: picked.crop.area, ...(note ? { note } : {}) }]
+          ? [
+              {
+                id: picked.id,
+                kind: 'region',
+                number,
+                area: picked.crop.area,
+                ...(note ? { note } : {}),
+                ...(picked.sketch?.length ? { sketch: picked.sketch } : {}),
+              },
+            ]
           : []
       }
       const node = this.pickedNodes.get(picked.id)
       return node === undefined
         ? []
-        : [{ id: picked.id, kind: 'element', node, ...(note ? { note } : {}) }]
+        : [{ id: picked.id, kind: 'element', number, node, ...(note ? { note } : {}) }]
     })
-    if (this.pendingPick) outlined.push(this.pendingPick)
+    if (this.pendingPick) outlined.push({ ...this.pendingPick, number: selection.length + 1 })
     this.picker.setAutoNote(this.state.remote !== null)
-    this.picker.setComments(this.state.remote === null && this.resources.chat !== null)
+    this.picker.setComments(
+      this.state.preview.voice && this.state.remote === null && this.resources.chat !== null,
+    )
     this.picker.setOutlined(outlined)
     this.syncPhonePicks()
   }
@@ -4949,13 +5528,12 @@ export class ProjectTab implements ChatPanelOwner {
       const kind = isRegion(each) ? ('region' as const) : ('element' as const)
       return [{ id: each.id, number: i + 1, rect: each.rect, kind, ...(note ? { note } : {}) }]
     })
-    if (!picked.some(({ id }) => id === this.phonePrompt?.id)) this.phonePrompt = null
     const { phonePicks } = this.state.preview
     const next: PhonePicks = {
       picked,
       busy: this.phonePickBusy && this.state.preview.selecting,
-      prompt: this.phonePrompt,
-      chat: this.state.remote === null && this.resources.chat !== null,
+      prompt: null,
+      chat: false,
       feedbackListening: this.feedbackWaiters.size > 0 || this.feedbackCallback !== null,
     }
     if (JSON.stringify(next) !== JSON.stringify(phonePicks)) this.patchPreview({ phonePicks: next })
@@ -5019,7 +5597,10 @@ export class ProjectTab implements ChatPanelOwner {
         source: { ...element.source, file: posix.join(appDir, element.source.file) },
       }
     }
-    const { source } = await this.inspector.inspect(nodeId, root, origin, { screenshot: false })
+    const { source } = await this.inspector.inspect(nodeId, root, origin, {
+      screenshot: false,
+      waitForReact: false,
+    })
     return { ...element, source }
   }
 
@@ -5056,12 +5637,12 @@ export class ProjectTab implements ChatPanelOwner {
       getPrefs().viewportPresets,
     )
     if (size) return { name, ...size, fixed: true }
-    const zoom = this.zoomOf('desktop') ?? 1
-    const { width, height } = placePreview('desktop', this.previewArea(), zoom).bounds
+    // Desktop lays out at the canvas's size (at any camera zoom): the width the agent is told.
+    const area = this.previewArea()
     return {
       name,
-      width: Math.round(width / zoom),
-      height: Math.round(height / zoom),
+      width: Math.max(1, Math.round(area.width)),
+      height: Math.max(1, Math.round(area.height)),
       fixed: false,
     }
   }
@@ -5079,6 +5660,14 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.state.remote) return this.state.remote.origin
     if (this.resources.board) return this.resources.board.origin
     return this.state.devServer.url ? originOf(this.state.devServer.url) : null
+  }
+
+  /**
+   * `localhost`, 127.0.0.1 and [::1] on the app's port are the app: only for a server the user
+   * attached. Beside one Gui started, another project's may hold the port on the other family.
+   */
+  private loopbackAliases() {
+    return !this.state.remote && !this.resources.board && isAttachedProject(this.state.project)
   }
 
   /**
@@ -5143,11 +5732,18 @@ export class ProjectTab implements ChatPanelOwner {
   async refreshBranch() {
     const root = this.state.project?.root
     if (!root || this.resources.board || this.state.remote) return
-    const branch = await branchStatus(root)
-    if (this.disposed || this.state.project?.root !== root) return
-    const now = this.state.branch
-    if (now?.branch === branch?.branch && (now === null) === (branch === null)) return
+    const read = ++this.branchReads
+    const branch = await this.readBranch(root)
+    if (this.disposed || this.state.project?.root !== root || read !== this.branchReads) return
+    if (isDeepStrictEqual(this.state.branch, branch)) return
     this.patch({ branch })
+  }
+
+  private async readBranch(root: string): Promise<BranchStatus | null> {
+    const status = await branchStatus(root)
+    if (!status) return null
+    // Git lists the worktrees, and it only runs for a project the user trusts.
+    return { ...status, worktrees: (await isTrusted(root)) && (await hasOtherWorktree(root)) }
   }
 
   // Project setup (WindowState.setup)
@@ -5194,7 +5790,7 @@ export class ProjectTab implements ChatPanelOwner {
       .then(openAsText)
       .catch((error: unknown) =>
         dialog.showErrorBox(
-          "Couldn't open the env file",
+          'Couldn’t open the env file',
           error instanceof Error ? error.message : String(error),
         ),
       )
@@ -5216,6 +5812,13 @@ export class ProjectTab implements ChatPanelOwner {
     this.settingUp = devServer
     this.missingCommand = false
     try {
+      if (isAttachedProject(project)) {
+        if (this.state.setup?.node) this.patchSetup({ node: null })
+        if (!(await this.confirmFolder(project, agreed))) return
+        if (devServer !== this.resources.devServer) return
+        await devServer.attach(project.custom.url, project.custom.logFile)
+        return
+      }
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -5232,7 +5835,16 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer || pathFirst === 'installing') return
       devServer.setPathFirst(pathFirst)
       if (this.state.setup?.node) this.patchSetup({ node: null })
-      if (!project.devCommand) return void (await this.confirmFolder(project, agreed))
+      if (!project.devCommand) {
+        if (!(await this.confirmFolder(project, agreed))) return
+        if (!project.staticSite || devServer !== this.resources.devServer) return
+        this.watchStartFiles(project)
+        const signature = await startSignature(project)
+        if (devServer !== this.resources.devServer) return
+        this.startedSignature = signature
+        await devServer.startStatic(appRoot(project))
+        return
+      }
       if (project.custom?.url && !project.expo) {
         const checked = validateStartCommandUrl(project.custom.url)
         if ('error' in checked) return devServer.fail(checked.error)
@@ -5258,6 +5870,10 @@ export class ProjectTab implements ChatPanelOwner {
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
     } finally {
       if (this.settingUp === devServer) this.settingUp = null
+      if (this.pendingCliReattach && !this.disposed && devServer === this.resources.devServer) {
+        this.pendingCliReattach = false
+        void this.retryStartup()
+      }
     }
   }
 
@@ -5298,13 +5914,21 @@ export class ProjectTab implements ChatPanelOwner {
     if (!nodeMissing && !this.missingCommand) return
     if (devServer.status === 'running' || devServer.status === 'starting') return
     this.missingCommand = false
-    void (nodeMissing ? this.setUpAndStart() : this.retryStartup())
+    void this.retryStartup()
+  }
+
+  /** The login shell's environment is known, and may have Android's tools: a phone to preview on. */
+  devicesFound() {
+    const devices = availableDevices()
+    if (this.disposed || devices.length === this.state.preview.devices.length) return
+    this.patchPreview({ devices })
+    if (!this.state.remote) this.showSavedTarget()
   }
 
   /** What to install before starting: after a failed install, all of it again. */
   private async installsFor(project: ProjectInfo) {
-    if (this.state.setup?.dependencies === 'failed') return installTargets(project)
-    return installsNeeded(project)
+    if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
+    return installsNeeded(project, defaultPm)
   }
 
   /**
@@ -5332,7 +5956,7 @@ export class ProjectTab implements ChatPanelOwner {
       } catch (error) {
         console.error('[gui] failed to clear the installed dependencies', error)
         if (current()) {
-          devServer.print("Gui couldn't record the dependency setup. Try installing again.")
+          devServer.print('Gui couldn’t record the dependency setup. Try installing again.')
           this.patchSetup({ dependencies: 'failed' })
         }
         return false
@@ -5354,11 +5978,11 @@ export class ProjectTab implements ChatPanelOwner {
         return false
       }
       try {
-        await recordInstalled(project, target.dir)
+        await recordInstalled(project, target.dir, await nodeRuntime.defaultPackageManager())
       } catch (error) {
         console.error('[gui] failed to record the installed dependencies', error)
         if (current()) {
-          devServer.print("Gui couldn't record the installed dependencies. Try installing again.")
+          devServer.print('Gui couldn’t record the installed dependencies. Try installing again.')
           this.patchSetup({ dependencies: 'failed' })
         }
         return false
@@ -5390,6 +6014,96 @@ export class ProjectTab implements ChatPanelOwner {
     })
   }
 
+  /**
+   * A visible file in a plain HTML project changed: reload the preview right away (including
+   * during an agent turn, like a dev server's HMR) while keeping the scroll position.
+   * Serializes overlapping changes so a second reload never reads scroll `[0, 0]` mid-load.
+   */
+  private onStaticFilesChanged() {
+    if (this.disposed || !this.state.project?.staticSite || !this.appPageShown()) return
+    if (this.staticReload) {
+      this.staticReloadQueued = true
+      return
+    }
+    const resources = this.resources
+    const generation = resources.generation
+    const run = (async () => {
+      do {
+        this.staticReloadQueued = false
+        await this.reloadStaticPreservingScroll(resources, generation)
+      } while (
+        this.staticReloadQueued &&
+        !this.disposed &&
+        resources.stillCurrent(generation) &&
+        this.state.project?.staticSite &&
+        this.appPageShown()
+      )
+    })().finally(() => {
+      if (this.staticReload === run) {
+        this.staticReload = null
+        this.staticReloadQueued = false
+      }
+    })
+    this.staticReload = run
+  }
+
+  private async reloadStaticPreservingScroll(resources: ProjectResources, generation: number) {
+    const wc = this.preview.webContents
+    if (wc.isDestroyed() || !resources.stillCurrent(generation)) return
+    const scroll = await wc
+      .executeJavaScriptInIsolatedWorld(1001, [{ code: '[window.scrollX, window.scrollY]' }])
+      .catch(() => null)
+    if (
+      wc.isDestroyed() ||
+      !resources.stillCurrent(generation) ||
+      !this.state.project?.staticSite ||
+      !this.appPageShown()
+    ) {
+      return
+    }
+    const loaded = new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => {
+        clearTimeout(timer)
+        wc.removeListener('did-finish-load', onFinish)
+        wc.removeListener('did-fail-load', onFail)
+        wc.removeListener('destroyed', onFail)
+        resolve(ok)
+      }
+      const onFinish = () => done(true)
+      const onFail = () => done(false)
+      const timer = setTimeout(() => done(false), 5000)
+      wc.once('did-finish-load', onFinish)
+      wc.once('did-fail-load', onFail)
+      wc.once('destroyed', onFail)
+    })
+    wc.reloadIgnoringCache()
+    const ok = await loaded
+    if (
+      !ok ||
+      wc.isDestroyed() ||
+      !resources.stillCurrent(generation) ||
+      !this.appPageShown() ||
+      !Array.isArray(scroll)
+    ) {
+      return
+    }
+    const [x, y] = scroll
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      Number.isFinite(x) &&
+      Number.isFinite(y)
+    ) {
+      if (x > 0 || y > 0) {
+        await wc
+          .executeJavaScriptInIsolatedWorld(1001, [
+            { code: `window.scrollTo(${Math.round(x)}, ${Math.round(y)})` },
+          ])
+          .catch(() => undefined)
+      }
+    }
+  }
+
   /** The app's start files changed: restart it, once any turn in progress is over. */
   private onStartFilesChanged() {
     if (this.resources.chat?.turnRunning) {
@@ -5407,8 +6121,9 @@ export class ProjectTab implements ChatPanelOwner {
     const resources = this.resources
     const generation = resources.generation
     const { project, devServer, setup } = this.state
-    if (!project?.devCommand || this.resources.chat?.turnRunning) {
-      if (project?.devCommand) this.restartAfterTurn = true
+    const runnable = !!(project?.devCommand || project?.staticSite)
+    if (!runnable || this.resources.chat?.turnRunning) {
+      if (runnable) this.restartAfterTurn = true
       return
     }
     // Busy starting or installing: look again once that's done.
@@ -5436,7 +6151,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.switchingApp = devServer
     try {
       await devServer.stopAndWait()
-      const { project } = await detectProject(root, dir)
+      const { project } = await detectProject(root, dir, defaultPm)
       const env = await detectEnv(root, project.appDir)
       if (devServer !== this.resources.devServer) return
       devServer.setCwd(appRoot(project))
@@ -5452,7 +6167,7 @@ export class ProjectTab implements ChatPanelOwner {
   private showAppChooser() {
     void this.resources.devServer?.stop()
     void this.inspector.clearHighlight()
-    this.preview.setVisible(false)
+    this.setPreviewVisible(false)
     this.preview.webContents.loadURL('about:blank').catch(() => undefined)
     this.patchPreview({ url: null, error: null, visible: false, selecting: false })
     this.patchSetup({ apps: this.apps })
@@ -5494,6 +6209,10 @@ export class ProjectTab implements ChatPanelOwner {
   retryStartup(): Promise<void> {
     this.retrying ??= this.restartFromTop().finally(() => {
       this.retrying = null
+      if (this.pendingCliReattach && !this.disposed && this.resources.devServer) {
+        this.pendingCliReattach = false
+        void this.retryStartup()
+      }
     })
     return this.retrying
   }
@@ -5506,10 +6225,16 @@ export class ProjectTab implements ChatPanelOwner {
     // This reads the project as it is now: a restart waiting on the turn's end would only
     // ask about the same change again.
     this.restartAfterTurn = false
+    this.staticReload = null
+    this.staticReloadQueued = false
     devServer.clearExit()
     await devServer.stopAndWait()
-    const { project, apps, choosing } = await resolveProject(root, getPrefs().apps[root] ?? null)
-    const setup = await detectSetup(project, choosing ? apps : null)
+    const { project, apps, choosing } = await resolveProject(
+      root,
+      lookupProjectSetting(getPrefs().apps, root) ?? null,
+      defaultPm,
+    )
+    const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer) return
     this.apps = apps
     devServer.setCwd(appRoot(project))
@@ -5531,7 +6256,11 @@ export class ProjectTab implements ChatPanelOwner {
     this.showSavedTarget()
     // The page's error was about the old server; the canvas follows the new one.
     if (this.state.preview.error) this.patchPreview({ error: null })
-    if (project.devCommand || choosing) this.stopWatchingForApp()
+    if (isAttachedProject(project)) {
+      this.resources.startWatch?.close()
+      this.resources.startWatch = null
+    }
+    if (hasDevServerConfig(project) || project.staticSite || choosing) this.stopWatchingForApp()
     else if (!this.appWatcher) this.watchForApp(root)
     await this.setUpAndStart()
   }
@@ -5549,19 +6278,45 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /** Re-attaches an already-open tab after `gui --url`, picking up any changed URL or log file. */
+  attachFromCli(url: string) {
+    this.pendingAttachUrl = url
+    if (
+      this.retrying ||
+      (this.resources.devServer && this.settingUp === this.resources.devServer)
+    ) {
+      this.pendingCliReattach = true
+      return
+    }
+    void this.retryStartup()
+  }
+
   /** How getting the app going went, for the agent: the headline, the state, the output. */
   private startOutcome() {
-    const { devServer, preview } = this.state
+    const { devServer, preview, project } = this.state
     const { device } = preview
+    const attached = devServer.attached || isAttachedProject(project)
     const headline =
       startupFailure(this.state) ??
-      (devServer.status === 'running' && 'message' in device
-        ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
-        : devServer.status === 'running' && this.appShown
-          ? `The app is running at ${devServer.url}, and the preview shows it.`
-          : devServer.status === 'starting' || devServer.status === 'running'
-            ? 'Still starting. Check again in a moment with dev_server_logs.'
-            : "The app isn't running.")
+      (attached
+        ? devServer.status === 'running' && this.appShown
+          ? `Connected to the user's dev server at ${devServer.url}, and the preview shows it. (Gui doesn’t start or stop it.)`
+          : devServer.status === 'running'
+            ? `Connected to the user's dev server at ${devServer.url}; the preview is still loading. (Gui doesn’t start or stop it.)`
+            : devServer.status === 'starting'
+              ? `Waiting for the user's dev server at ${devServer.url ?? (isAttachedProject(project) ? project.custom.url : 'the configured address')}. (Gui doesn’t start or stop it.)`
+              : devServer.status === 'exited'
+                ? devServer.errorLine
+                  ? `Couldn’t connect: ${devServer.errorLine}`
+                  : 'Couldn’t connect to the dev server.'
+                : 'Disconnected from the dev server.'
+        : devServer.status === 'running' && 'message' in device
+          ? `The app is running at ${devServer.url}, but not on the phone. ${device.message}`
+          : devServer.status === 'running' && this.appShown
+            ? `The app is running at ${devServer.url}, and the preview shows it.`
+            : devServer.status === 'starting' || devServer.status === 'running'
+              ? 'Still starting. Check again in a moment with dev_server_logs.'
+              : "The app isn't running.")
     const output = logTail(this.getLogs(), AGENT_LOG_LINES)
     return [headline, describeServer(this.state), `Latest output:\n${output || '(none)'}`].join(
       '\n\n',
@@ -5600,7 +6355,32 @@ export class ProjectTab implements ChatPanelOwner {
       await saveStartCommand(project.root, null)
       return this.restartForAgent()
     }
+    const checked = input.url?.trim() ? validateStartCommandUrl(input.url) : null
+    if (checked && 'error' in checked) throw new Error(`${checked.error} ${REMOTE_PREVIEW_HINT}`)
     const start = await validateStartCommand(project.root, input)
+    if (start.mode === 'attach') {
+      if (this.disposed) return 'The project was closed.'
+      const logLine = start.logFile
+        ? `\n\nYour agent will also see the output in this log file:\n\n${promptText(start.logFile, 1000)}`
+        : ''
+      // Attach mode does not execute code from the project, so ask for confirmation without
+      // persisting local code-execution trust via askToTrust().
+      const { response } = await dialog.showMessageBox(this.host.win, {
+        type: 'question',
+        message: `Connect ${promptName(project.name)} to a dev server you already run?`,
+        detail: `Your agent wants Gui to show this project at ${promptText(start.url, 500)}.${logLine}\n\nGui won’t start or stop that server. You can go back in Settings.`,
+        buttons: ['Connect', 'Cancel'],
+        // The agent asked, not the user: Return mustn't be what agrees.
+        defaultId: 1,
+        cancelId: 1,
+      })
+      if (this.disposed) return 'The project was closed.'
+      if (response !== 0)
+        return 'The user declined. Gui kept the existing dev server configuration.'
+      if (this.state.project?.root !== project.root) throw new Error('The project was closed')
+      await saveStartCommand(project.root, start)
+      return this.restartForAgent()
+    }
     const where = start.dir ? ` in the ${promptName(start.dir)} folder` : ''
     const address = start.url ? `, at ${promptName(start.url)}` : ''
     const agreed = await this.askToTrust(
@@ -5631,8 +6411,9 @@ export class ProjectTab implements ChatPanelOwner {
     if (!root) return
     const start = input ? await validateStartCommand(root, input) : null
     await saveStartCommand(root, start)
-    // They wrote it: it runs without asking. Install scripts they haven't seen still ask.
-    if (start) await this.trustCommand(root)
+    // They wrote it: a spawn command runs without asking. Install scripts they haven't seen
+    // still ask. Attaching does not run project code, so it never grants execution trust.
+    if (start && !isAttachStartCommand(start)) await this.trustCommand(root)
     // Not waited on: installing can take minutes, and the canvas follows it.
     if (this.state.project?.root === root) void this.retryStartup()
   }
@@ -5750,6 +6531,10 @@ export class ProjectTab implements ChatPanelOwner {
 
   restoreTurn(turnId: string) {
     return this.resources.chat?.restoreTurn(turnId)
+  }
+
+  copyReply(turnId: string) {
+    this.resources.chat?.copyReply(turnId)
   }
 
   redo() {
@@ -5945,16 +6730,28 @@ export class ProjectTab implements ChatPanelOwner {
     const tools = this.resources.previewTools
     if (!tools || chat !== this.resources.chat) return
     if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
+    // Wait for any in-flight static-site reload (and scroll restore) so the after image
+    // shows the updated page rather than the pre-reload one.
+    while (this.staticReload) {
+      const pending = this.staticReload
+      await pending
+      if (chat !== this.resources.chat) return
+    }
     // An area of the phone's screen is nowhere on the page.
     if (!this.state.preview.visible || shown.phone) return
+    const board = this.resources.board
+    const openFrame = board?.openId
+    if (board && (!openFrame || board.frameAt(this.committedUrl) !== openFrame)) return
+    const otherFrame = board && board.frameAt(shown.url) !== openFrame
     const crop = shown.crop ?? null
     const options = isRegion(shown)
-      ? { area: crop?.area }
+      ? { area: crop?.area, fallbackToVisible: !!otherFrame }
       : { selector: shown.selector, matching: crop ?? undefined }
-    const shot = await tools.screenshot(options).catch(() => null)
-    if (chat !== this.resources.chat) return
-    const frame = shot && crop ? previewFrame(crop.area, shot.area) : null
-    chat.setPreviewAfter(turnId, thumbnail(shot), frame)
+    const shot = await tools.picture(options).catch(() => null)
+    if (chat !== this.resources.chat || board?.openId !== openFrame) return
+    const frame =
+      shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
+    chat.setPreviewAfter(turnId, thumbnail(shot?.picture ?? null), frame)
   }
 
   private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
@@ -6042,6 +6839,31 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.expandChat()
   }
 
+  /** A turn's before and after images, over the window, starting with `show` (the one clicked). */
+  openComparison(turnId: string, show: ComparisonSide) {
+    const preview = this.resources.chat?.previewOf(turnId)
+    if (!preview?.after || !this.host.isActive(this)) return
+    this.host.openComparison({
+      show,
+      before: preview.before,
+      after: preview.after,
+      size: preview.size ?? null,
+      frame: preview.frame ?? null,
+      fill: preview.fill ?? null,
+    })
+  }
+
+  /**
+   * The before and after over the window closed: the chat has the keyboard back, on the image
+   * that opened them, as its page left it.
+   */
+  returnToChat() {
+    const popout = this.panel.popoutWindow
+    if (popout) focusWindow(popout)
+    else if (!this.host.win.isFocused()) return
+    this.chatView.webContents.focus()
+  }
+
   consumeCatchClick() {
     return this.panel.consumeCatchClick()
   }
@@ -6060,6 +6882,17 @@ export class ProjectTab implements ChatPanelOwner {
 
   chatDrafted(drafted: boolean) {
     this.panel.setDrafted(drafted)
+    if (!drafted) this.resources.chat?.draftEmptied()
+  }
+
+  /**
+   * The user is typing a message: its agent can start (ChatController.draftTyped), except while
+   * the app is being set up or started, which needs the computer more.
+   */
+  draftTyped() {
+    const { status, slow } = this.state.devServer
+    if (!this.host.isActive(this) || this.settingUp || (status === 'starting' && !slow)) return
+    this.resources.chat?.draftTyped()
   }
 
   keepUnsent(part: UnsentPart, json: string) {
@@ -6173,26 +7006,28 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Resolves with the chosen item, or null when the menu closes without a choice. */
   private chooseScreenshot(at: { x: number; y: number } | null) {
-    hideWindowTooltip(this.host.win)
     return new Promise<ScreenshotAction | null>((resolve) => {
       const item = (
         label: string,
         action: ScreenshotAction,
         enabled = true,
       ): MenuItemConstructorOptions => ({ label, enabled, click: () => resolve(action) })
-      Menu.buildFromTemplate([
-        item('Copy Screenshot', 'copy'),
-        // A phone's screen is all there is.
-        ...(this.showsPhone ? [] : [item('Copy Full Page', 'copy-full-page')]),
-        item('Save Screenshot…', 'save'),
-        { type: 'separator' },
-        item('Attach to Chat', 'attach', this.resources.chat !== null),
-      ]).popup({
-        window: this.host.win,
-        ...at,
-        // Electron runs a chosen item's click before this, so this only settles a dismissal.
-        callback: () => resolve(null),
-      })
+      popupMenu(
+        [
+          item('Copy Screenshot', 'copy'),
+          // A phone's screen is all there is.
+          ...(this.showsPhone ? [] : [item('Copy Full Page', 'copy-full-page')]),
+          item('Save Screenshot…', 'save'),
+          { type: 'separator' },
+          item('Attach to Chat', 'attach', this.resources.chat !== null),
+        ],
+        {
+          window: this.host.win,
+          ...at,
+          // Electron runs a chosen item's click before this, so this only settles a dismissal.
+          callback: () => resolve(null),
+        },
+      )
     })
   }
 
@@ -6211,7 +7046,7 @@ export class ProjectTab implements ChatPanelOwner {
   private attachScreenshot(png: Buffer, name: string) {
     if (!this.resources.chat) return false
     const image = nativeImage.createFromBuffer(png)
-    if (image.isEmpty()) throw new Error("Couldn't read the captured image")
+    if (image.isEmpty()) throw new Error('Couldn’t read the captured image')
     this.panel.focusChat()
     this.sendChat(Events.chatAttach, chatImage(image, name))
     return true
@@ -6220,7 +7055,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Gui's own views that take the keyboard: the chat, the chrome and Design mode's overlay. */
   private keyboardViews() {
     const views = [this.chatView.webContents, this.host.win.webContents]
-    if (this.picker.view.getVisible()) views.push(this.picker.view.webContents)
+    const overlay = this.picker.contents
+    if (overlay && this.picker.view.getVisible()) views.push(overlay)
     return views.filter((wc) => !wc.isDestroyed())
   }
 
@@ -6243,39 +7079,63 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Places the tab's views over the canvas; only the active tab's are in the window. */
-  layout() {
-    // Focus mode, which lays the tab out again, hides the drawer.
-    this.syncDrawerOutput()
+  layout(fromCamera = false) {
+    // A camera move (a pan or a zoom) only moves the preview: the drawer and the chat panel
+    // don't depend on it, and this runs on every pan frame.
+    if (!fromCamera) {
+      // Focus mode, which lays the tab out again, hides the drawer.
+      this.syncDrawerOutput()
+    }
     if (this.disposed || !this.host.isActive(this)) return
     const area = this.previewArea()
+    this.clipRect = area
     const preview = this.state.preview
     // Even while nothing shows, so a page that loads lays out at its viewport's size at once.
     const { viewport } = preview
-    const { bounds, emulation } = placePreview(viewport, area, this.zoomOf(viewport))
-    this.placement = bounds
+    // A website the agent opened over the app stays at its fit size: the camera is the app's.
+    if (this.website) delete this.cameras[viewport]
+    const stored = this.cameras[viewport] ?? null
+    const placed = placePreview(viewport, area, stored)
+    // A stored camera follows the area: clamped to it (a resize, the drawer or chat moving the
+    // canvas), and dropped once it fits again.
+    if (stored) {
+      if (placed.fit) delete this.cameras[viewport]
+      else this.cameras[viewport] = placed.camera
+    }
+    const { bounds, visible, emulation, frame, scale, camera } = placed
+    this.viewPlacement = bounds
+    this.placement = visible
     const covered = this.host.sheetShown
     // A phone shows in the page's place.
-    const visible = this.pageShown && area.width > 0 && !covered
-    // Nothing on screen to morph into: the new layout is simply there.
-    if (!visible) this.morph.finish(false)
-    // Desktop's zoom emulates too, without a frame.
-    const frame = viewportSpec(viewport).size !== null && emulation
-    // Where the view goes: here, or mid-morph where its resize has got to on the way.
-    const placed = { rect: bounds, scale: emulation?.scale ?? 1, frame: frame ? viewport : null }
-    const live = this.morph.place(placed)
-    this.preview.setBounds(live?.rect ?? bounds)
-    this.preview.setVisible(visible)
+    const visibleShown = this.pageShown && area.width > 0 && !covered
+    this.previewShown = visibleShown
+    // Nothing on screen to morph into: the new layout is simply there. Hide synchronously so
+    // sheets, phone mode, or empty states never wait behind an async CDP emulation roundtrip.
+    if (!visibleShown) {
+      this.morph.finish(false)
+      if (this.appliedClipVisible !== false) {
+        this.appliedClipVisible = false
+        this.previewClip.setVisible(false)
+      }
+    }
+    // Where the view goes: here, or mid-morph where its resize has got to on the way. (A
+    // zoomed-in view's rect is the page at the camera's zoom; mid-morph `rect / scale` is its
+    // layout size, as before.)
+    const target = { rect: bounds, scale, frame }
+    const live = this.morph.place(target)
+    this.placePreviewView(live?.rect ?? bounds, live ? live.emulation : emulation)
     // A website the agent opened lies over the app, in its viewport, whether or not the app
     // has a page to show; with the app on a phone, it stays out of sight. Wait for its first
     // navigation to paint so it never flashes blank.
     const website = this.website
     const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
-      website.view.setBounds(bounds)
+      const fit = placePreview(viewport, area, null)
+      website.view.setBounds(fit.bounds)
       website.view.setVisible(websiteShown)
-      website.emulation.set(emulation)
+      website.emulation.set(fit.emulation)
       if (website.picker.guiding) {
-        if (websiteShown) website.picker.setBounds(bounds)
+        if (websiteShown) website.picker.setBounds(fit.bounds)
         else website.picker.endGuide()
       }
       // Back in sight mid-turn: held again.
@@ -6283,36 +7143,370 @@ export class ProjectTab implements ChatPanelOwner {
     }
     // Picking needs the page (or the phone) on screen, where the overlay lies over it.
     if (covered && this.showsPhone && preview.selecting) void this.setSelecting(false)
+    const offset = this.previewOffset()
     if (this.picker.picking) {
-      if (visible) this.picker.setBounds(bounds)
+      if (visibleShown) this.picker.setBounds(visible, offset)
       else void this.setSelecting(false)
     } else if (this.picker.guiding) {
-      if (visible) this.picker.setBounds(bounds)
+      if (visibleShown) this.picker.setBounds(visible, offset)
       else this.endGuide()
     }
-    this.emulation.set(live ? live.emulation : emulation)
-    // Guides follow the app's own page, at rest: not mid-morph, nor under a website or a sheet.
-    const guided = visible && !live && !website && !this.resources.board
-    this.guides.place(this.host.win.contentView, guided ? bounds : null, this.host.canvas)
+    // Guides follow the app's own page, at rest: not mid-morph, nor under a website. Under a
+    // sheet the rulers stay, as the chrome around them does, beside the page's picture
+    // (sheet-stills.ts); the guides' strip views leave the window with the page.
+    const guided = this.pageShown && area.width > 0 && !live && !website && !this.resources.board
+    const strips = covered ? null : this.host.win.contentView
+    this.guides.place(
+      strips,
+      guided ? visible : null,
+      this.host.canvas,
+      guided
+        ? {
+            origin: bounds,
+            zoom: scale,
+            pageWidth: placed.page.width,
+            pageHeight: placed.page.height,
+          }
+        : null,
+    )
     // Mid-morph the chrome draws the device frame where the view is; this one shows once it rests.
-    const rect = inCanvas(bounds, this.host.canvas)
-    this.showFrame(frame && !this.showsPhone ? { viewport, rect, scale: frame.scale } : null)
-    this.panel.layoutChat()
+    const nextFrame =
+      frame && !this.showsPhone
+        ? this.frameChrome(viewport, bounds, scale, area, placed.zoomed)
+        : null
+    if (
+      fromCamera &&
+      nextFrame !== null &&
+      this.state.preview.frame !== null &&
+      this.state.preview.frame.viewport === nextFrame.viewport &&
+      this.state.preview.frame.zoomed === nextFrame.zoomed
+    ) {
+      // Live camera pan/zoom: update ViewportEdge directly without pushing a full WindowState
+      // every frame, then sync WindowState once settled (or throttled if the scale changed).
+      this.send(Events.previewFrame, nextFrame)
+      this.queueFramePatch(nextFrame, nextFrame.scale !== this.state.preview.frame.scale)
+    } else {
+      this.clearFramePatch()
+      this.showFrame(nextFrame)
+    }
+    // Desktop's zoom is in the chrome's state (the address bar's percent pill). While the camera
+    // is moving it is patched at most every ZOOM_PATCH_MS: the pill can trail the page by a few
+    // frames, and the chrome isn't re-rendered on every wheel or drag event.
+    if (viewport === 'desktop') {
+      if (fromCamera) this.queueZoomPatch(camera.zoom)
+      else this.showZoom(camera.zoom)
+    }
+    if (!fromCamera) this.panel.layoutChat()
+  }
+
+  /** Commits deferred device-frame geometry into WindowState after a camera pan or zoom. */
+  private queueFramePatch(frame: ViewportFrame, scaleChanged: boolean) {
+    this.frameWanted = frame
+    if (scaleChanged) {
+      const now = Date.now()
+      if (now - this.framePatchedAt >= ZOOM_PATCH_MS) {
+        this.flushFramePatch()
+        return
+      }
+      if (!this.framePatchTimer) {
+        this.framePatchTimer = setTimeout(() => {
+          this.framePatchTimer = null
+          this.flushFramePatch()
+        }, ZOOM_PATCH_MS)
+      }
+      return
+    }
+    if (this.framePatchTimer) clearTimeout(this.framePatchTimer)
+    this.framePatchTimer = setTimeout(() => {
+      this.framePatchTimer = null
+      this.flushFramePatch()
+    }, FRAME_PATCH_MS)
+  }
+
+  private flushFramePatch() {
+    if (this.framePatchTimer) {
+      clearTimeout(this.framePatchTimer)
+      this.framePatchTimer = null
+    }
+    const frame = this.frameWanted
+    this.frameWanted = null
+    if (frame !== null && !this.disposed) {
+      this.framePatchedAt = Date.now()
+      this.showFrame(frame)
+    }
+  }
+
+  private clearFramePatch() {
+    if (this.framePatchTimer) {
+      clearTimeout(this.framePatchTimer)
+      this.framePatchTimer = null
+    }
+    this.frameWanted = null
+  }
+
+  /** Puts Desktop's zoom in the chrome's state now (or when the last patch was long enough ago). */
+  private queueZoomPatch(zoom: number) {
+    if (zoom === this.state.preview.zoom && this.zoomWanted === null) return
+    this.zoomWanted = zoom
+    const now = Date.now()
+    if (now - this.zoomPatchedAt >= ZOOM_PATCH_MS) {
+      this.flushZoomPatch()
+    } else if (!this.zoomPatchTimer) {
+      this.zoomPatchTimer = setTimeout(() => {
+        this.zoomPatchTimer = null
+        this.flushZoomPatch()
+      }, ZOOM_PATCH_MS)
+    }
+  }
+
+  private flushZoomPatch() {
+    if (this.zoomPatchTimer) {
+      clearTimeout(this.zoomPatchTimer)
+      this.zoomPatchTimer = null
+    }
+    const zoom = this.zoomWanted
+    this.zoomWanted = null
+    if (zoom !== null && !this.disposed) this.showZoom(zoom)
+  }
+
+  private showZoom(zoom: number) {
+    this.zoomWanted = null
+    if (this.zoomPatchTimer) {
+      clearTimeout(this.zoomPatchTimer)
+      this.zoomPatchTimer = null
+    }
+    if (this.state.preview.zoom === zoom) return
+    this.zoomPatchedAt = Date.now()
+    this.patchPreview({ zoom })
+  }
+
+  /** The preview view's origin relative to the visible preview's: the pick overlay's page offset. */
+  private previewOffset(): Point {
+    return {
+      x: this.viewPlacement.x - this.placement.x,
+      y: this.viewPlacement.y - this.placement.y,
+    }
+  }
+
+  /**
+   * Places the preview view at the latest wanted rect (in window coordinates), once the page
+   * has the emulation that goes with it: the content is never drawn at one scale inside bounds
+   * sized for another, which made zooming flash and jitter while the emulation caught up.
+   * Placements that arrive meanwhile replace it, newest winning. The view always lives inside
+   * `previewClip`, the size of the canvas's preview area, which clips it when zoomed in.
+   */
+  private placePreviewView(rect: Rect, emulation: Emulation | null) {
+    this.placementWanted = { rect, emulation }
+    if (!this.placing) void this.pumpPlacement()
+  }
+
+  private async pumpPlacement() {
+    if (this.placing) return
+    this.placing = true
+    try {
+      while (this.placementWanted && !this.disposed) {
+        const next = this.placementWanted
+        this.placementWanted = null
+        // Clearing emulation (Desktop 100%): resize bounds first so the page lays out once at its
+        // final canvas size rather than briefly reflowing at the old device frame's width. When
+        // applying emulation, land the emulation first so bounds and scale move in step.
+        const emulation = this.emulation
+        if (next.emulation === null) {
+          this.applyPreviewBounds(next.rect)
+          await emulation.apply(null)
+          if (this.disposed) break
+          if (emulation !== this.emulation) {
+            this.placementWanted ??= next
+            continue
+          }
+          continue
+        }
+        await emulation.apply(next.emulation)
+        if (this.disposed) break
+        // `ensurePreviewPartition` swapped the view and emulation meanwhile: re-apply on the new one.
+        if (emulation !== this.emulation) {
+          this.placementWanted ??= next
+          continue
+        }
+        // A newer placement arrived meanwhile: send its emulation before moving the view.
+        if (this.placementWanted) continue
+        this.applyPreviewBounds(next.rect)
+      }
+    } finally {
+      this.placing = false
+    }
+  }
+
+  private applyPreviewBounds(rect: Rect) {
+    const clip = this.clipRect
+    const clipBounds = {
+      x: Math.round(clip.x),
+      y: Math.round(clip.y),
+      width: Math.max(0, Math.round(clip.width)),
+      height: Math.max(0, Math.round(clip.height)),
+    }
+    // During a pan the clip and the visibility stay put: only the preview's own bounds are
+    // sent, rather than four native calls a frame.
+    const lastClip = this.appliedClip
+    if (
+      !lastClip ||
+      lastClip.x !== clipBounds.x ||
+      lastClip.y !== clipBounds.y ||
+      lastClip.width !== clipBounds.width ||
+      lastClip.height !== clipBounds.height
+    ) {
+      this.appliedClip = clipBounds
+      this.previewClip.setBounds(clipBounds)
+    }
+    const viewBounds = {
+      x: Math.round(rect.x - clip.x),
+      y: Math.round(rect.y - clip.y),
+      width: Math.max(1, rect.width),
+      height: Math.max(1, rect.height),
+    }
+    const lastView = this.appliedView
+    if (
+      !lastView ||
+      lastView.x !== viewBounds.x ||
+      lastView.y !== viewBounds.y ||
+      lastView.width !== viewBounds.width ||
+      lastView.height !== viewBounds.height
+    ) {
+      this.appliedView = viewBounds
+      this.preview.setBounds(viewBounds)
+    }
+    if (this.appliedClipVisible !== this.previewShown) {
+      this.appliedClipVisible = this.previewShown
+      this.previewClip.setVisible(this.previewShown)
+    }
+    if (this.appliedPreviewVisible !== true) {
+      this.appliedPreviewVisible = true
+      this.preview.setVisible(true)
+    }
+  }
+
+  /** The device frame around the preview at `bounds` (window coordinates), for the chrome. */
+  private frameChrome(
+    viewport: Viewport,
+    bounds: Rect,
+    scale: number,
+    area: Rect,
+    zoomed: boolean,
+  ): ViewportFrame {
+    const canvas = this.host.canvas
+    const rect = inCanvas(bounds, canvas)
+    const clip = inCanvas(area, canvas)
+    const width = Math.min(rect.width, Math.max(0, clip.x + clip.width - Math.max(rect.x, clip.x)))
+    // Keep the label in sight: above the frame where there's room, else at the top of the
+    // canvas, and as far in from the right edge as it takes to keep it readable.
+    const x = Math.max(clip.x, Math.min(rect.x, clip.x + Math.max(0, clip.width - 160)))
+    const y = Math.max(
+      clip.y,
+      Math.min(rect.y - FRAME_LABEL_HEIGHT, clip.y + Math.max(0, clip.height - FRAME_LABEL_HEIGHT)),
+    )
+    return {
+      viewport,
+      rect,
+      scale,
+      label: {
+        x,
+        y,
+        width: Math.min(Math.max(width, 0), Math.max(0, clip.x + clip.width - x)),
+        height: FRAME_LABEL_HEIGHT,
+      },
+      clip,
+      zoomed,
+    }
+  }
+
+  /** The visible portion of `this.preview` inside `this.previewClip`, in window and view coords. */
+  private previewVisibleRegion(): { rect: Rect; crop: Rect } | null {
+    if (!this.previewClip.getVisible() || !this.preview.getVisible()) return null
+    const box = this.previewClip.getBounds()
+    const inside = this.preview.getBounds()
+    const left = Math.max(box.x, box.x + inside.x)
+    const top = Math.max(box.y, box.y + inside.y)
+    const right = Math.min(box.x + box.width, box.x + inside.x + inside.width)
+    const bottom = Math.min(box.y + box.height, box.y + inside.y + inside.height)
+    const rect = { x: left, y: top, width: right - left, height: bottom - top }
+    if (rect.width <= 0 || rect.height <= 0) return null
+    return {
+      rect,
+      crop: {
+        x: left - (box.x + inside.x),
+        y: top - (box.y + inside.y),
+        width: rect.width,
+        height: rect.height,
+      },
+    }
+  }
+
+  /**
+   * The tab's views on screen, bottom to top, each where it is, for the pictures a sheet opens
+   * over (sheet-stills.ts): the page or a website over it, what lies over the page (the
+   * rulers' guides, the pick overlay) and the chat, in this window. None on a screen without
+   * views (start, setup), nor while one is on its way somewhere (a morph, the chat moving),
+   * where its picture would soon be out of place.
+   */
+  stillViews(): StillView[] {
+    if (this.morph.active || this.panel.moving) return []
+    const website = this.website
+    const pages = new Set<View>(website ? [this.preview, website.view] : [this.preview])
+    const over = new Set<View>([this.chatView])
+    // A pick overlay fills a View that holds its place.
+    const overlays = new Map<View, WebContentsView | null>([
+      [this.picker.view, this.picker.overlay],
+    ])
+    if (website) overlays.set(website.picker.view, website.picker.overlay)
+    // The app's page under a website is out of sight there.
+    const unseen = website?.view.getVisible() ? this.preview : null
+    const { children } = this.host.win.contentView
+    // The rulers' guides lie just above the page, under its pick overlay: a strip view each
+    // (guides.ts).
+    const page = children.indexOf(this.previewHost())
+    const overlay = children.indexOf(this.picker.view)
+    const guide = (index: number) => page !== -1 && page < index && index < overlay
+    const views: StillView[] = []
+    children.forEach((child, index) => {
+      // Zoomed in, the preview sits in its clipping View: picture only the part in sight.
+      if (child === this.previewClip) {
+        if (this.preview === unseen) return
+        const region = this.previewVisibleRegion()
+        if (region) {
+          views.push({
+            view: this.preview,
+            rect: region.rect,
+            opaque: true,
+            crop: region.crop,
+          })
+        }
+        return
+      }
+      const ours = pages.has(child) || over.has(child) || overlays.has(child) || guide(index)
+      const view = overlays.get(child) ?? child
+      if (!ours || child === unseen || !(view instanceof WebContentsView)) return
+      const rect = child.getBounds()
+      if (child.getVisible() && rect.width > 0 && rect.height > 0)
+        views.push({ view, rect, opaque: pages.has(child) })
+    })
+    return views
   }
 
   /** Tells the chrome where the device frame is, to draw its edge and label, when that changes. */
   private showFrame(frame: ViewportFrame | null) {
     const shown = this.state.preview.frame
+    const sameRect = (a: Rect, b: Rect) =>
+      a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
     const same =
       frame === shown ||
       (frame !== null &&
         shown !== null &&
         frame.viewport === shown.viewport &&
         frame.scale === shown.scale &&
-        frame.rect.x === shown.rect.x &&
-        frame.rect.y === shown.rect.y &&
-        frame.rect.width === shown.rect.width &&
-        frame.rect.height === shown.rect.height)
+        frame.zoomed === shown.zoomed &&
+        sameRect(frame.rect, shown.rect) &&
+        sameRect(frame.label, shown.label) &&
+        sameRect(frame.clip, shown.clip))
     if (!same) this.patchPreview({ frame })
   }
 
@@ -6427,21 +7621,31 @@ export class ProjectTab implements ChatPanelOwner {
           },
         },
       ]
-      Menu.buildFromTemplate(template).popup({ window: this.host.win, ...pos })
+      popupMenu(template, { window: this.host.win, ...pos })
       return
     }
-    const { status, url } = this.state.devServer
+    const { status, url, attached } = this.state.devServer
+    const isAttached = attached || isAttachedProject(this.state.project)
     const running = status === 'running' || status === 'starting'
     const showingLogs = this.state.drawer.open && this.state.drawer.tab === 'server'
     const template: MenuItemConstructorOptions[] = [
-      running
-        ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
-        : {
-            label: 'Start Dev Server',
-            enabled: !!this.state.project?.devCommand,
-            click: () => this.startDevServer(),
-          },
-      { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },
+      ...(isAttached
+        ? [
+            running
+              ? { label: 'Disconnect from Dev Server', click: () => this.stopDevServer() }
+              : { label: 'Connect to Dev Server', click: () => this.startDevServer() },
+          ]
+        : [
+            running
+              ? { label: 'Restart Dev Server', click: () => this.restartDevServer() }
+              : {
+                  label: 'Start Dev Server',
+                  enabled:
+                    hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
+                  click: () => this.startDevServer(),
+                },
+            { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },
+          ]),
       { type: 'separator' },
       {
         label: showingLogs ? 'Hide Logs' : 'Show Logs',
@@ -6455,7 +7659,7 @@ export class ProjectTab implements ChatPanelOwner {
         },
       },
     ]
-    Menu.buildFromTemplate(template).popup({ window: this.host.win, ...pos })
+    popupMenu(template, { window: this.host.win, ...pos })
   }
 
   /**
@@ -6476,8 +7680,7 @@ export class ProjectTab implements ChatPanelOwner {
       },
     ]
     const window = this.panel.popoutWindow ?? this.host.win
-    hideWindowTooltip(window)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window,
       ...this.inWindow(this.chatView.webContents, at),
     })
@@ -6517,7 +7720,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Duplicate ${ids.length} Frames` : 'Duplicate',
         accelerator: 'CmdOrCtrl+D',
         registerAccelerator: false,
-        click: () => void board.duplicate(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDuplicate(ids)
+        },
       },
       {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',
@@ -6560,8 +7765,7 @@ export class ProjectTab implements ChatPanelOwner {
       one('Turn into Project…', () => promote(id)),
       one(REVEAL_IN_FILES, () => shell.showItemInFolder(board.framePath(id))),
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       ...(at && this.inWindow(null, at)),
     })
@@ -6598,8 +7802,7 @@ export class ProjectTab implements ChatPanelOwner {
         click: () => void board.remove(section.frames),
       },
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       ...(at && this.inWindow(null, at)),
     })
@@ -6721,8 +7924,7 @@ export class ProjectTab implements ChatPanelOwner {
       { type: 'separator' },
       { label: 'Custom Size…', click: () => this.host.setViewportSheetOpen(true) },
     )
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({
+    popupMenu(template, {
       window: this.host.win,
       x: Math.round(at.x),
       y: Math.round(at.y),
@@ -6730,12 +7932,13 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The canvas's menu, under its name in the toolbar. */
-  showBoardMenu(newBoard: () => void) {
+  showBoardMenu(newBoard: () => void, openExisting: () => void, at?: Point) {
     const board = this.resources.board
     if (!board) return
     const template: MenuItemConstructorOptions[] = [
       { label: 'Rename Canvas', click: () => this.send(Events.board, { type: 'renameBoard' }) },
       { label: 'New Canvas…', click: newBoard },
+      { label: 'Open Existing Canvas…', click: openExisting },
       { type: 'separator' },
       {
         label: 'Export All Frames as PNG…',
@@ -6757,24 +7960,68 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({ window: this.host.win })
+    popupMenu(template, {
+      window: this.host.win,
+      ...(at && { x: Math.round(at.x), y: Math.round(at.y) }),
+    })
   }
 
-  showProjectMenu(
-    openPicker: () => void,
-    openNew: () => void,
-    openCanvas: () => void,
-    openClone: () => void,
-    openRecent: (root: string) => void,
+  /**
+   * The project's menu, under its name in the toolbar. Its canvases are looked for as it opens
+   * (project-canvases.ts), so they're the ones on disk now, whatever git or the user moved.
+   */
+  async showProjectMenu(
+    open: {
+      picker: () => void
+      newProject: () => void
+      newCanvas: () => void
+      existingCanvas: () => void
+      clone: () => void
+      recent: (root: string) => void
+      canvas: (root: string) => void
+    },
+    at?: Point,
   ) {
+    if (this.listingCanvases) return
+    const { resources } = this
+    const generation = resources.generation
+    const root = this.state.remote ? null : (this.state.project?.root ?? null)
+    let canvases: ProjectCanvas[] = []
+    if (root) {
+      this.listingCanvases = true
+      canvases = await projectCanvases(root, getPrefs().projectCanvases[root] ?? [])
+        .catch((error: unknown) => {
+          console.error('[gui] failed to list the project’s canvases', error)
+          return []
+        })
+        .finally(() => {
+          this.listingCanvases = false
+        })
+      // Another tab or project showed meanwhile.
+      if (this.disposed || !resources.stillCurrent(generation) || !this.host.isActive(this)) return
+    }
     const recent = (this.state.recent ?? []).filter((p) => p.root !== this.state.project?.root)
     const template: MenuItemConstructorOptions[] = [
-      { label: 'Open Project…', click: openPicker },
-      { label: 'New Project…', click: openNew },
+      { label: 'Open Project…', click: open.picker },
+      { label: 'New Project…', click: open.newProject },
       // Asks where it goes, as in the File menu.
-      { label: 'New Canvas…', click: openCanvas },
-      { label: 'Clone…', click: openClone },
+      { label: 'New Canvas…', click: open.newCanvas },
+      { label: 'Open Existing Canvas…', click: open.existingCanvas },
+      { label: 'Clone…', click: open.clone },
+      ...(root && canvases.length
+        ? [
+            { type: 'separator' } as const,
+            { label: 'Canvases', enabled: false },
+            ...canvases.map(
+              (canvas): MenuItemConstructorOptions => ({
+                label: menuLabel(promptName(canvas.name)),
+                // Tells apart two canvases called the same.
+                sublabel: promptName(canvasFolderLabel(root, canvas.root)),
+                click: () => open.canvas(canvas.root),
+              }),
+            ),
+          ]
+        : []),
       ...(recent.length
         ? [
             { type: 'separator' } as const,
@@ -6782,7 +8029,7 @@ export class ProjectTab implements ChatPanelOwner {
               (p): MenuItemConstructorOptions => ({
                 label: p.name,
                 sublabel: p.root,
-                click: () => openRecent(p.root),
+                click: () => open.recent(p.root),
               }),
             ),
           ]
@@ -6806,8 +8053,52 @@ export class ProjectTab implements ChatPanelOwner {
           shell.showItemInFolder(this.state.project.root),
       },
     ]
-    hideWindowTooltip(this.host.win)
-    Menu.buildFromTemplate(template).popup({ window: this.host.win })
+    popupMenu(template, {
+      window: this.host.win,
+      ...(at && { x: Math.round(at.x), y: Math.round(at.y) }),
+    })
+  }
+
+  /**
+   * The repository's worktrees, under the branch's name in the toolbar, as git lists them now;
+   * `open` opens the chosen one as its folder would be, in a tab of its own.
+   */
+  async showWorktreeMenu(open: (root: string) => void, at: Point) {
+    const root = this.state.project?.root
+    if (!root || !this.state.branch?.worktrees || this.listingWorktrees) return
+    const { resources } = this
+    const generation = resources.generation
+    this.listingWorktrees = true
+    const worktrees = await Promise.race([this.listWorktrees(root), sleep(WORKTREES_WAIT_MS, null)])
+      .catch((error: unknown) => {
+        console.error('[gui] failed to list the worktrees', error)
+        return null
+      })
+      .finally(() => {
+        this.listingWorktrees = false
+      })
+    // Another tab or project showed meanwhile.
+    if (this.disposed || !resources.stillCurrent(generation) || !this.host.isActive(this)) return
+    popupMenu(
+      worktrees?.length
+        ? worktrees.map((worktree) => ({
+            type: 'checkbox',
+            label: menuLabel(promptName(worktreeName(worktree))),
+            sublabel: promptName(worktreeFolder(worktree.path)),
+            checked: worktree.current,
+            click: () => {
+              if (!worktree.current) open(worktree.target)
+            },
+          }))
+        : [{ label: 'Couldn’t list the worktrees', enabled: false }],
+      { window: this.host.win, x: Math.round(at.x), y: Math.round(at.y) },
+    )
+  }
+
+  private async listWorktrees(root: string) {
+    // Trust can be taken back in Settings while the project is open.
+    if (!(await isTrusted(root)) || !(await developerTools.gitAvailable())) return null
+    return listWorktrees(root, await getShellEnv())
   }
 
   // Plumbing
@@ -6835,14 +8126,20 @@ export class ProjectTab implements ChatPanelOwner {
     // Voice mode is Design mode with the microphone, on the web page: it ends with either.
     // Words already said go first, with what's picked, while Design mode stays on; once it's
     // off the chat takes no comment, and they're dropped.
+    const prevVoice = this.state.preview.voice
     const next = { ...this.state.preview, ...patch }
-    if (this.state.preview.voice && next.voice && (!next.selecting || next.target !== 'web')) {
+    if (prevVoice && next.voice && (!next.selecting || next.target !== 'web')) {
       this.voice.end({ sendFinished: next.selecting })
       this.voicePick = null
       patch = { ...patch, voice: false }
     }
     this.patch({ ...also, preview: { ...this.state.preview, ...patch } })
     const preview = this.state.preview
+    if (preview.voice !== prevVoice) {
+      this.picker.setComments(
+        preview.voice && this.state.remote === null && this.resources.chat !== null,
+      )
+    }
     this.resources.chat?.setCanSelect(this.canSelect)
     // The address the user typed came up, or went.
     if (preview.visible !== visible) this.sendPhoneUrl()
@@ -6898,6 +8195,11 @@ export class ProjectTab implements ChatPanelOwner {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    if (this.zoomPatchTimer) clearTimeout(this.zoomPatchTimer)
+    this.zoomPatchTimer = null
+    this.zoomWanted = null
+    this.clearFramePatch()
+    this.placementWanted = null
     this.declineOpenRequest()
     this.agentViewport.dispose()
     this.presence.dispose()

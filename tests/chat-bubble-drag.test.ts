@@ -123,6 +123,7 @@ function createPanelHarness({
     isMinimized: () => false,
     isFocused: () => true,
     isFullScreen: () => false,
+    isMaximized: () => false,
     getContentSize: () => [width, height] as [number, number],
     getContentBounds: () => ({ x: 100, y: 50, width, height }),
     contentView: {
@@ -168,11 +169,13 @@ function createPanelHarness({
         return docked
       },
       selection: [] as unknown[],
+      variations: null,
     },
     turnRunning: false,
     awaitingPermission: false,
     setSidebarSide: () => {},
     setTrafficLights: () => {},
+    setWindowControls: () => {},
     setTabRow: () => {},
     setPopped: () => {},
   }
@@ -215,7 +218,6 @@ function createPanelHarness({
     layout() {
       panel.layoutChat()
     },
-    chatPlaced: () => {},
     focusPage() {
       focusPageCalls++
       chatFocused = false

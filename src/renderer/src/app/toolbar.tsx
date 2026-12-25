@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react'
-import { DEVICE_NAMES, isDeviceKind } from '../../../shared/device'
+import { DEVICE_NAMES, DEVICE_NOUNS, isDeviceKind } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
   ariaShortcut,
@@ -13,6 +13,8 @@ import {
   customSize,
   type DeviceViewport,
   frameViewport,
+  hasDevServerConfig,
+  isAttachedProject,
   isCustomViewport,
   isViewport,
   type PreviewAgentState,
@@ -58,10 +60,21 @@ import {
   Tablet,
 } from '../lib/icons'
 import { StatusDot } from '../lib/status'
-import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl, Spinner } from '../lib/ui'
+import {
+  Button,
+  CONTROL,
+  HIT_AREA,
+  IconButton,
+  OPEN,
+  PRESS,
+  SegmentedControl,
+  Spinner,
+} from '../lib/ui'
+import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus } from './server-status'
+import { ToolToggle } from './tool-toggle'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
 
 const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
@@ -103,18 +116,28 @@ const MORE_ID = 'toolbar-more'
  * with the status dot before it and Back, Forward and Reload after it.
  */
 const ADDRESS_MIN = 240
+/**
+ * The address field (400px at most, max-w-100) centered in its room as if the toggles' open
+ * names (`--open-names`) were still closed: shifted by them while its room has that much to
+ * spare beyond 400px, by what it has otherwise, and by none once it's narrower than 400px.
+ */
+const ADDRESS_KEEPS_PLACE = 'clamp(0px, 100% - 400px, var(--open-names, 0px))'
 /** The frame's name on a canvas, and the room before the board's zoom, likewise */
 const FRAME_NAME_MIN = 96
 const BOARD_GAP_MIN = 8
 
 /**
- * The order the project toolbar makes room in (toolbar-fit.ts): the viewport, Rulers and
- * Screenshot go into the "…" menu, then the update button drops its words, then the project
- * button drops the branch, then the
- * project's name, then Voice, then Select. Back, Forward and Reload are the address field's own; Record and the chat
+ * The order the project toolbar makes room in (toolbar-fit.ts): first the names of the tools
+ * that are on (Rulers', then Voice's, then Design mode's: each stays on, as its icon), then
+ * the viewport, Rulers and Screenshot go into the "…" menu, then the update button drops its
+ * words, then the project button drops the branch, then the project's name, then Voice, then
+ * Design mode. Back, Forward and Reload are the address field's own; Record and the chat
  * button always stay. Shortcuts are in the tooltips, never shown as keys here.
  */
 const PROJECT_STEPS: FitStep[] = [
+  { tool: 'rulers', to: 'compact' },
+  { tool: 'voice', to: 'compact' },
+  { tool: 'select', to: 'compact' },
   { tool: 'viewport', to: 'hidden' },
   { tool: 'rulers', to: 'hidden' },
   { tool: 'screenshot', to: 'hidden' },
@@ -133,8 +156,10 @@ const BOARD_STEPS: FitStep[] = [
   { tool: 'canvas', to: 'compact' },
   { tool: 'select', to: 'hidden' },
 ]
-/** With a frame open on the canvas */
+/** With a frame open on the canvas: the names first, as for a project */
 const FRAME_STEPS: FitStep[] = [
+  { tool: 'voice', to: 'compact' },
+  { tool: 'select', to: 'compact' },
   { tool: 'viewport', to: 'hidden' },
   { tool: 'screenshot', to: 'hidden' },
   { tool: 'reload', to: 'hidden' },
@@ -164,9 +189,11 @@ function useBar(state: WindowState, lights: boolean) {
 /**
  * The window's toolbar: the project menu (naming the project and its branch), then, once a
  * project is open, the address (with the dev server's status, and the preview's history and
- * Reload at its end), viewport, Rulers, Select, screenshot, Record and the chat. Groups sit a gap
- * apart; controls are 28px, in the quietest text color until pointed at. Short of room, tools
- * go into the "…" menu (PROJECT_STEPS) so the address keeps ADDRESS_MIN.
+ * Reload at its end), viewport, Rulers, Design mode, Voice, Screenshot, Record and the chat.
+ * Groups sit a gap apart; controls are 28px, in the quietest text color until pointed at. A
+ * toggle that's on shows its name beside its icon while there's room (tool-toggle.tsx). Short of
+ * room, those names go first, then tools go into the "…" menu (PROJECT_STEPS) so the address
+ * keeps ADDRESS_MIN.
  */
 export function Toolbar({ state }: { state: WindowState }) {
   const { project, preview } = state
@@ -174,10 +201,11 @@ export function Toolbar({ state }: { state: WindowState }) {
   // with the chat sidebar in its header.
   const tabbed = state.tabs.length > 1
   const { header, padding, sliding } = useBar(state, !tabbed && state.trafficLights)
-  const { fit, overflowing } = useToolbarFit(header, project ? PROJECT_STEPS : [], {
+  const { fit, overflowing, instant } = useToolbarFit(header, project ? PROJECT_STEPS : [], {
     min: ADDRESS_MIN,
     padding,
     sliding,
+    content: toggled(preview),
   })
   const uncapturable = captureBlocked(preview, false, appUp(state), state.remote !== null)
   const capturable = uncapturable === null
@@ -233,6 +261,11 @@ export function Toolbar({ state }: { state: WindowState }) {
   if (tools.length) section(...tools)
 
   const agentEdge = preview.agent !== null && !preview.frame && preview.target === 'web'
+  const showControls = !tabbed && state.windowControls
+  const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
+  // How the toggles' names follow: another tab or project shows at once, as does the bar's
+  // own resizing.
+  const motion = { instant, scene: `${state.activeTab}:${project?.root ?? ''}` }
 
   return (
     <header
@@ -244,6 +277,7 @@ export function Toolbar({ state }: { state: WindowState }) {
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
+      {showControls && <AppMenuButton />}
       <ProjectMenuButton
         state={state}
         named={!tabbed && fit('project') !== 'compact'}
@@ -267,12 +301,29 @@ export function Toolbar({ state }: { state: WindowState }) {
 
           <div className="flex shrink-0 items-center gap-1">
             {shown('rulers') && (
-              <RulersButton on={preview.rulers} phone={preview.target !== 'web'} />
+              <RulersButton
+                on={preview.rulers}
+                phone={preview.target !== 'web'}
+                room={fit('rulers') === 'full'}
+                {...motion}
+              />
             )}
             {shown('select') && (
-              <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
+              <SelectButton
+                unavailable={uncapturable}
+                selecting={preview.selecting}
+                room={fit('select') === 'full'}
+                {...motion}
+              />
             )}
-            {voiced && shown('voice') && <VoiceButton unavailable={unheard} on={preview.voice} />}
+            {voiced && shown('voice') && (
+              <VoiceButton
+                unavailable={unheard}
+                on={preview.voice}
+                room={fit('voice') === 'full'}
+                {...motion}
+              />
+            )}
             {state.remote &&
               (state.remote.pickedCount > 0 || state.remote.feedbackNotice != null) && (
                 <RemotePicksPill
@@ -303,11 +354,15 @@ export function Toolbar({ state }: { state: WindowState }) {
           )}
 
           {!state.remote && <ChatButton visible={state.chatVisible} />}
+          {showControls && !rightSidebar && <WindowControls maximized={state.maximized} divider />}
         </>
       ) : (
-        state.update && (
-          <div className="ml-auto flex">
-            <UpdateButton offer={state.update} words />
+        (state.update || (showControls && !rightSidebar)) && (
+          <div className="ml-auto flex items-center gap-1">
+            {state.update && <UpdateButton offer={state.update} words />}
+            {showControls && !rightSidebar && (
+              <WindowControls maximized={state.maximized} divider={Boolean(state.update)} />
+            )}
           </div>
         )
       )}
@@ -662,12 +717,15 @@ function BoardToolbar({
   const boardTool = useBoardTool()
   const [renaming, setRenaming] = useState(false)
   const { header, padding, sliding } = useBar(state, named && state.trafficLights)
-  const { fit, overflowing } = useToolbarFit(header, open ? FRAME_STEPS : BOARD_STEPS, {
+  const { fit, overflowing, instant } = useToolbarFit(header, open ? FRAME_STEPS : BOARD_STEPS, {
     min: open ? FRAME_NAME_MIN : BOARD_GAP_MIN,
     padding,
     sliding,
     key: open ? 'frame' : 'board',
+    content: toggled(preview),
   })
+  // Another frame or canvas, like another tab, shows its toggles at once.
+  const motion = { instant, scene: `${state.activeTab}:${board.id}:${open?.id ?? ''}` }
   const shown = (tool: string) => fit(tool) !== 'hidden'
   useEffect(
     () =>
@@ -784,6 +842,8 @@ function BoardToolbar({
   const chat = <ChatButton visible={state.chatVisible} />
   const nameShown = named && fit('canvas') !== 'compact'
   const agentEdge = Boolean(open) && preview.agent !== null && !preview.frame
+  const showControls = named && state.windowControls
+  const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
 
   return (
     <header
@@ -795,6 +855,7 @@ function BoardToolbar({
       )}
       style={{ height: TOOLBAR_HEIGHT }}
     >
+      {showControls && <AppMenuButton />}
       {renaming ? (
         <input
           // biome-ignore lint/a11y/noAutofocus: renaming starts by typing the new name.
@@ -827,7 +888,10 @@ function BoardToolbar({
           aria-label={nameShown ? undefined : 'Canvas menu'}
           title="Canvas menu"
           className={cn(HIT_AREA, 'max-w-64')}
-          onClick={() => gui.showBoardMenu()}
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect()
+            gui.showBoardMenu({ x: box.left, y: box.bottom + MENU_GAP })
+          }}
         >
           {nameShown && (
             <span title={board.name} className="min-w-0 truncate text-fg">
@@ -879,9 +943,21 @@ function BoardToolbar({
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">
               {shown('select') && (
-                <SelectButton unavailable={uncapturable} selecting={preview.selecting} />
+                <SelectButton
+                  unavailable={uncapturable}
+                  selecting={preview.selecting}
+                  room={fit('select') === 'full'}
+                  {...motion}
+                />
               )}
-              {shown('voice') && <VoiceButton unavailable={unheard} on={preview.voice} />}
+              {shown('voice') && (
+                <VoiceButton
+                  unavailable={unheard}
+                  on={preview.voice}
+                  room={fit('voice') === 'full'}
+                  {...motion}
+                />
+              )}
               <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             </div>
           )}
@@ -993,6 +1069,7 @@ function BoardToolbar({
           {chat}
         </>
       )}
+      {showControls && !rightSidebar && <WindowControls maximized={state.maximized} divider />}
     </header>
   )
 }
@@ -1001,7 +1078,9 @@ function BoardToolbar({
  * Opens the project menu (open, recent projects, switch app, reveal). It names the project,
  * unless the tab row does already, then its branch, quieter and read only (Git is the agent's
  * and the terminal's), so a switch doesn't go unnoticed: "gui · main". Short of room, the
- * branch goes, then the name; long ones end in "…", and the tooltip has them whole.
+ * branch goes, then the name; long ones end in "…", and the tooltip has them whole. In a
+ * repository with more than one worktree, the branch's name is a button of its own
+ * (WorktreeButton).
  */
 function ProjectMenuButton({
   state,
@@ -1021,21 +1100,25 @@ function ProjectMenuButton({
   const shown = { name: named, branch: branch !== null && branched }
   // The project and branch whole, for when the line is cut short or left out.
   const full = [name, branch].filter(Boolean).join(' · ')
-  return (
+  const worktrees = shown.branch && state.branch?.worktrees === true
+  const menu = (
     <Button
       variant="ghost"
       icon={state.remote ? Globe : Folder}
       trailingIcon={ChevronDown}
       aria-haspopup="menu"
-      aria-label={shown.name || shown.branch ? undefined : 'Project menu'}
+      aria-label={shown.name || (shown.branch && !worktrees) ? undefined : 'Project menu'}
       title={project ? full : 'Project menu'}
       className={cn(HIT_AREA, 'max-w-120')}
-      onClick={() => gui.showProjectMenu()}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect()
+        gui.showProjectMenu({ x: box.left, y: box.bottom + MENU_GAP })
+      }}
     >
       {(shown.name || shown.branch) && (
         // One line that ends in "…" once, where it runs out: the branch gives way before the
         // name, so the project always reads first.
-        <span className="min-w-0 truncate font-normal text-subtle">
+        <span className="block truncate font-normal text-subtle [anchor-name:--project-line]">
           {shown.name && (
             <>
               <span className="font-medium text-fg">{project?.name ?? 'Gui'}</span>
@@ -1043,19 +1126,54 @@ function ProjectMenuButton({
             </>
           )}
           {shown.branch && (
-            <>
+            // With a button of its own over it, the branch is that button's to say.
+            <span aria-hidden={worktrees || undefined}>
               {shown.name && (
                 <span aria-hidden="true" className="mx-1.5">
                   ·
                 </span>
               )}
               <span className="sr-only">{shown.name ? ', branch ' : 'Branch '}</span>
-              <span className="font-mono">{branch}</span>
-            </>
+              <span className="tabular-nums [anchor-name:--project-branch] group-has-[[data-worktrees]:hover]/project:text-fg">
+                {branch}
+              </span>
+            </span>
           )}
         </span>
       )}
     </Button>
+  )
+  return (
+    <div className="group/project relative flex">
+      {menu}
+      {worktrees && <WorktreeButton branch={branch} />}
+    </div>
+  )
+}
+
+/**
+ * Over the branch's name in the project button, so nothing in the bar moves or looks different
+ * until it's pointed at: opens the repository's worktrees, the current one checked, to go to
+ * another in a tab of its own. As wide as the name is drawn: a long one ends with its line.
+ */
+function WorktreeButton({ branch }: { branch: string | null }) {
+  return (
+    <button
+      type="button"
+      data-worktrees=""
+      aria-haspopup="menu"
+      aria-label={`Switch worktree: ${branch}`}
+      title={`Switch worktree: ${branch}`}
+      className={cn(
+        CONTROL,
+        'absolute inset-y-0 left-[calc(anchor(--project-branch_left)-4px)] right-[calc(max(anchor(--project-branch_right),anchor(--project-line_right))-4px)] hover:bg-hover',
+        'before:absolute before:inset-x-0 before:-inset-y-1 before:no-drag',
+      )}
+      onClick={(event) => {
+        const box = event.currentTarget.getBoundingClientRect()
+        gui.showWorktreeMenu({ x: box.left, y: box.bottom + MENU_GAP })
+      }}
+    />
   )
 }
 
@@ -1085,7 +1203,7 @@ function captureBlocked(
     if (!up) return 'Start your app first'
     return preview.device.status === 'running'
       ? null
-      : `The ${DEVICE_NAMES[preview.target]} isn’t running`
+      : `The ${DEVICE_NOUNS[preview.target]} isn’t running`
   }
   if (preview.website) return 'Only available on your own app'
   if (!preview.visible)
@@ -1098,40 +1216,67 @@ function captureBlocked(
   return null
 }
 
-/** The rulers and guides over the preview, on or off (⇧R, View → Rulers); a phone has none. */
-function RulersButton({ on, phone }: { on: boolean; phone: boolean }) {
+/** Which of the toolbar's toggles are on: their names open and close with it. */
+const toggled = (preview: PreviewState) =>
+  `${preview.rulers}:${preview.selecting}:${preview.voice}:${preview.target}`
+
+/** How a toggle's name follows the toolbar (ToolToggle's `instant` and `scene`). */
+interface NameMotion {
+  instant: boolean
+  scene: string
+}
+
+/**
+ * The rulers and guides over the preview, on or off (⇧R, View → Rulers), named "Rulers" while
+ * on; a phone has none.
+ */
+function RulersButton({
+  on,
+  phone,
+  room,
+  ...motion
+}: { on: boolean; phone: boolean; room: boolean } & NameMotion) {
   return (
-    <IconButton
+    <ToolToggle
+      tool="rulers"
       label="Rulers"
+      name="Rulers"
       shortcut="rulers"
       icon={Ruler}
-      pressed={on && !phone}
-      title={phone ? NOT_ON_PHONE : undefined}
-      aria-disabled={phone || undefined}
-      className={HIT_AREA}
-      onClick={() => gui.toggleRulers()}
+      on={on && !phone}
+      room={room}
+      unavailable={phone ? NOT_ON_PHONE : null}
+      onToggle={() => gui.toggleRulers()}
+      {...motion}
     />
   )
 }
 
+/** Design mode, the toolbar's main tool: solid accent while on, and named "Design". */
 function SelectButton({
   unavailable,
   selecting,
+  room,
+  ...motion
 }: {
   unavailable: string | null
   selecting: boolean
-}) {
+  room: boolean
+} & NameMotion) {
   return (
-    <IconButton
+    <ToolToggle
+      tool="select"
       label="Design mode"
+      name="Design"
       shortcut="selectElement"
       icon={MousePointer2}
-      pressed={selecting}
-      activeTone="accent"
-      className={HIT_AREA}
-      title={unavailable ?? undefined}
-      aria-disabled={unavailable !== null || undefined}
-      onClick={() => unavailable === null && gui.toggleSelect()}
+      on={selecting}
+      accent
+      room={room}
+      unavailable={unavailable}
+      onToggle={() => gui.toggleSelect()}
+      onNear={() => gui.readyPick()}
+      {...motion}
     />
   )
 }
@@ -1158,19 +1303,30 @@ function voiceItem(preview: PreviewState, unavailable: string | null): ToolbarMe
   }
 }
 
-/** Voice mode: Design mode with the microphone, which turns Design mode on with it. */
-function VoiceButton({ unavailable, on }: { unavailable: string | null; on: boolean }) {
+/**
+ * Voice mode: Design mode with the microphone, which turns Design mode on with it. Accent
+ * while on, as Design mode, and named "Voice".
+ */
+function VoiceButton({
+  unavailable,
+  on,
+  room,
+  ...motion
+}: { unavailable: string | null; on: boolean; room: boolean } & NameMotion) {
   return (
-    <IconButton
+    <ToolToggle
+      tool="voice"
       label="Voice mode"
+      name="Voice"
       shortcut="voiceMode"
       icon={Mic}
-      pressed={on}
-      activeTone="accent"
-      className={HIT_AREA}
-      title={unavailable ?? undefined}
-      aria-disabled={unavailable !== null || undefined}
-      onClick={() => (on || unavailable === null) && gui.toggleVoice()}
+      on={on}
+      accent
+      room={room}
+      unavailable={unavailable}
+      onToggle={() => gui.toggleVoice()}
+      onNear={() => gui.readyPick()}
+      {...motion}
     />
   )
 }
@@ -1262,7 +1418,7 @@ function BackToApp() {
 
 /**
  * A zoom level as a ghost button that sets it back: the canvas's (to fit, between its zoom
- * buttons), and Desktop's page zoom while it isn't 100% (`inField`: in the address field,
+ * buttons), and the preview's while zoomed away from fit (`inField`: in the address field,
  * like a browser's). A device frame's label shows its own.
  */
 function ZoomPercent({
@@ -1351,7 +1507,9 @@ function AddressBar({ state }: { state: WindowState }) {
   const value = draft ?? url ?? ''
   const { status, label } = serverStatus(state)
   // Like the canvas: without a dev script (or an app picked), the address is the way in.
-  const noCommand = !project?.devCommand && !setup?.apps
+  const attached = devServer.attached || isAttachedProject(project)
+  const attachedUrl = isAttachedProject(project) ? project.custom.url : devServer.url
+  const noCommand = !hasDevServerConfig(project) && !project?.staticSite && !setup?.apps
   const placeholder = state.remote
     ? state.remote.origin
     : devServer.status === 'idle' && noCommand
@@ -1360,14 +1518,20 @@ function AddressBar({ state }: { state: WindowState }) {
   const running = devServer.status === 'running' || devServer.status === 'starting'
   // Name the dev server and its menu actions clearly so hovering the status button explains
   // how to restart, stop, or inspect logs.
-  const serverActions = running
-    ? 'Restart, stop, logs'
-    : project?.devCommand
-      ? 'Start, logs'
-      : 'Show logs'
+  const serverActions = attached
+    ? running
+      ? 'Disconnect, logs'
+      : 'Connect, logs'
+    : running
+      ? 'Restart, stop, logs'
+      : hasDevServerConfig(project) || project?.staticSite
+        ? 'Start, logs'
+        : 'Show logs'
   const tooltip = state.remote
     ? `${label}\n${state.remote.origin}`
-    : `Dev server: ${label}\n${[devServer.command, serverActions].filter(Boolean).join(' · ')}`
+    : attached
+      ? `Dev server: ${label}\n${[attachedUrl, serverActions].filter(Boolean).join(' · ')}`
+      : `Dev server: ${label}\n${[devServer.command, serverActions].filter(Boolean).join(' · ')}`
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1378,14 +1542,20 @@ function AddressBar({ state }: { state: WindowState }) {
 
   return (
     <div data-fit-flex="" className="flex min-w-0 flex-1 items-center justify-center">
-      <form onSubmit={submit} className="no-drag w-full max-w-100 min-w-0">
+      <form
+        onSubmit={submit}
+        className="no-drag w-full max-w-100 min-w-0"
+        // Centered as if the toggles' names (`--open-names`, tool-toggle.tsx) were closed, while
+        // there's room either side of it: a name opening or closing leaves the field where it is.
+        style={{ marginLeft: ADDRESS_KEEPS_PLACE }}
+      >
         <Input
           id={ADDRESS_ID}
           aria-label="App address"
           title={withShortcut('App address', 'focusAddress')}
           aria-keyshortcuts={ariaShortcut('focusAddress')}
-          // Addresses in monospace; the status in its place in the UI's font.
-          mono={value !== ''}
+          // In the UI's own font, as the status in its place is: regular, with even digits.
+          className="tabular-nums"
           value={value}
           spellCheck={false}
           readOnly={phone}
@@ -1399,7 +1569,6 @@ function AddressBar({ state }: { state: WindowState }) {
           onKeyDown={(event) => {
             if (event.key === 'Escape') event.currentTarget.blur()
           }}
-          filled
           trailing={
             <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
               {preview.agent && draft === null && <PreviewAgentPill agent={preview.agent} />}
@@ -1407,15 +1576,14 @@ function AddressBar({ state }: { state: WindowState }) {
                 <BackToApp />
               ) : (
                 preview.target === 'web' &&
-                preview.viewport === 'desktop' &&
-                preview.zoom !== 1 && (
+                appUp(state) &&
+                (preview.frame ? preview.frame.zoomed : preview.zoom !== 1) && (
                   <ZoomPercent
                     inField
-                    zoom={preview.zoom}
-                    action="reset to 100%"
-                    title="Reset zoom"
-                    shortcut="actualSize"
-                    onClick={() => gui.zoomPreview(0)}
+                    zoom={preview.frame ? preview.frame.scale : preview.zoom}
+                    action="zoom to fit"
+                    title="Zoom to fit"
+                    onClick={() => gui.fitPreview()}
                   />
                 )
               )}

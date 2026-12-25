@@ -1,10 +1,23 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { dialog, type NativeImage, nativeImage } from 'electron'
+import { lstat, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { app, dialog, type NativeImage, nativeImage } from 'electron'
+import { FRAMES_DIR } from '../shared/board'
 import { MAX_PNG_BYTES } from '../shared/bounded'
 import { type DeviceRect, shotRectFromDevice } from '../shared/coords'
-import type { ImageAttachment, PreviewFrame, ProjectInfo, Rect } from '../shared/types'
+import {
+  type ImageAttachment,
+  isAttachedProject,
+  type PreviewFrame,
+  type ProjectInfo,
+  type Rect,
+} from '../shared/types'
 import { encodeWithin, fitWithin } from './agent-image'
+import { SENSITIVE_PATH } from './auto-approve'
+import { isOutside, projectEditPath } from './chat-paths'
 import type { DeveloperToolsStatus } from './developer-tools'
+import { isLoopback } from './loopback'
+import { mayHoldSecrets } from './secret-files'
 import { firstCommandWord, type InstallTarget } from './setup'
 import type { TabState } from './tab-host'
 
@@ -19,6 +32,86 @@ export function sourceInProject(root: string, file: string) {
   return inside.split(sep).includes('node_modules') ? null : path
 }
 
+/**
+ * Resolves an inspector-reported source path before Gui writes a Design-mode inline text edit.
+ * Rejects symlinks, hardlinks (`nlink > 1`), escapes outside the real project root, sensitive
+ * configs/dotfiles, and secret files. Returns the canonical path of an existing regular file.
+ */
+export async function resolveEditableSource(
+  root: string,
+  file: string,
+  options?: { home?: string; protectedDirs?: string[] },
+): Promise<string | null> {
+  if (!sourceInProject(root, file)) return null
+  const realRoot = await realpath(root).catch(() => null)
+  if (!realRoot) return null
+  const home = options?.home ?? (await realpath(homedir()).catch(() => homedir()))
+  let protectedDirs = options?.protectedDirs
+  if (!protectedDirs) {
+    protectedDirs = []
+    try {
+      const userData = app.getPath('userData')
+      if (userData) protectedDirs.push(await realpath(userData).catch(() => userData))
+    } catch {
+      // Outside Electron (unit tests) there is no app userData path.
+    }
+  }
+  const rel = await projectEditPath(file, { root, realRoot, home, protectedDirs })
+  if (!rel || SENSITIVE_PATH.test(rel) || mayHoldSecrets(rel)) return null
+  const candidate = join(realRoot, ...rel.split('/'))
+  const info = await lstat(candidate).catch(() => null)
+  if (!info?.isFile() || info.nlink > 1) return null
+  return candidate
+}
+
+/**
+ * Resolves an open canvas frame file before inline text editing: must be a regular non-symlink,
+ * non-hardlinked file inside `<boardRoot>/frames/` with no symlink ancestors below `boardRoot`.
+ */
+export async function resolveBoardFrameFile(
+  boardRoot: string,
+  framePath: string,
+): Promise<string | null> {
+  const realRoot = await realpath(boardRoot).catch(() => null)
+  if (!realRoot) return null
+  const framesDir = join(realRoot, FRAMES_DIR)
+  const framesInfo = await lstat(framesDir).catch(() => null)
+  if (!framesInfo?.isDirectory() || framesInfo.isSymbolicLink()) return null
+  const target = resolve(boardRoot, framePath)
+  const rel = [boardRoot, realRoot]
+    .map((base) => relative(join(base, FRAMES_DIR), target))
+    .find((candidate) => candidate !== '' && !isOutside(candidate))
+  if (!rel || rel.includes('\0') || rel.split(/[\\/]/).some((part) => part.startsWith('.')))
+    return null
+  const parts = rel.split(sep)
+  let current = framesDir
+  for (const [index, part] of parts.entries()) {
+    current = join(current, part)
+    const info = await lstat(current).catch(() => null)
+    if (!info || info.isSymbolicLink()) return null
+    const last = index === parts.length - 1
+    if (last ? !info.isFile() || info.nlink > 1 : !info.isDirectory()) return null
+  }
+  const realTarget = await realpath(current).catch(() => null)
+  if (!realTarget?.startsWith(framesDir + sep)) return null
+  return realTarget
+}
+
+/**
+ * Whether a preview subframe (or subframe redirect) may navigate to `url`: only web or inline
+ * blank/srcdoc URLs. Remote preview tabs block loopback subframes unless they match the tab's own
+ * approved `remoteOrigin` (so loopback `gui_open_url` tabs keep same-origin iframes working while
+ * never reaching other local ports/services).
+ */
+export function isAllowedPreviewFrameUrl(url: string, remoteOrigin: string | null): boolean {
+  const allowedScheme = /^https?:/i.test(url) || /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url)
+  if (!allowedScheme) return false
+  if (remoteOrigin && isLoopback(url)) {
+    return originOf(url) === remoteOrigin
+  }
+  return true
+}
+
 export { appRoot } from './project'
 
 /** Commands that run on Node.js. */
@@ -26,11 +119,23 @@ const NODE_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'corep
 
 /**
  * Whether getting the project going needs Node.js: anything Gui detects or installs does,
- * and so does an empty project the agent will build. A start command of the user's own that
- * runs something else (`python manage.py runserver`), with nothing to install, doesn't.
+ * and so does an empty project the agent will build. A plain static HTML project (with no
+ * dependencies to install), a Bun project (when every install uses Bun too), or a start
+ * command of the user's own that runs something else (`python manage.py runserver`) with
+ * nothing to install, doesn't.
  */
 export function needsNode(project: ProjectInfo, installs: InstallTarget[]) {
+  if (isAttachedProject(project)) return false
+  if (project.staticSite && installs.length === 0) return false
+  if (
+    !project.custom &&
+    project.packageManager === 'bun' &&
+    installs.every((target) => target.packageManager === 'bun')
+  ) {
+    return false
+  }
   if (!project.custom || installs.length > 0) return true
+  if (project.custom.mode === 'attach') return false
   return NODE_TOOLS.has(firstCommandWord(project.custom.command))
 }
 
@@ -143,7 +248,7 @@ export function shownTools(status: DeveloperToolsStatus): TabState['developerToo
 
 export function frameError(error: unknown) {
   dialog.showErrorBox(
-    "Couldn't export the frame",
+    'Couldn’t export the frame',
     error instanceof Error ? error.message : String(error),
   )
 }

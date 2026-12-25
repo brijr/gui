@@ -2,3 +2,42 @@ Gui
 Copyright 2026 Bridger Tower
 
 This product includes software developed by Bridger Tower (https://usegui.com).
+
+This product also uses the work of others:
+
+sherpa-onnx, in the Windows build
+  Copyright the next-gen Kaldi team and contributors
+  https://github.com/k2-fsa/sherpa-onnx
+  Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+ONNX Runtime, in the Windows build
+  https://github.com/microsoft/onnxruntime
+
+  MIT License
+
+  Copyright (c) Microsoft Corporation
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Parakeet TDT 0.6B v3, a speech model that Gui downloads on Windows when asked to
+  By NVIDIA: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+  Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0):
+  https://creativecommons.org/licenses/by/4.0/
+  Changed by the sherpa-onnx project, which converted it to ONNX with 8-bit weights:
+  https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8

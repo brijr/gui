@@ -46,6 +46,8 @@ mock.module('../../src/main/agents', () => ({
 }))
 mock.module('../../src/main/agent', () => ({
   AgentAuthError,
+  forgetVersions: () => undefined,
+  installedVersion: async () => null,
   AgentSession: class {
     constructor(readonly id: AgentId) {}
     async start() {
@@ -82,7 +84,7 @@ mock.module('../../src/main/terminal', () => ({ runInTerminal: async () => undef
 
 const { AgentHealthStore, agentHealth } = await import('../../src/main/agent-status')
 const { flushPrefsSync, setPrefs } = await import('../../src/main/prefs')
-const { AgentError, TimeoutError } = await import('../../src/main/errors')
+const { AgentError, AgentTooOldError, TimeoutError } = await import('../../src/main/errors')
 agentHealth.dispose()
 let store: InstanceType<typeof AgentHealthStore>
 
@@ -147,13 +149,15 @@ test('each failure keeps the reason the check found', async () => {
   failures.set('opencode', () => new TimeoutError("The agent didn't respond. Try again.", null))
   failures.set('grok', () => new AgentError('No connection.', null, 'offline'))
   failures.set('amp', () => new Error('Something else.'))
+  failures.set('muse', () => new AgentTooOldError('Too old.', '1.4.20', 'muse update'))
   store = new AgentHealthStore()
-  for (const id of ['cursor', 'opencode', 'grok', 'amp'] as const) await store.check(id)
+  for (const id of ['cursor', 'opencode', 'grok', 'amp', 'muse'] as const) await store.check(id)
   expect(unavailable()).toEqual([
     { agent: 'cursor', reason: 'agent_quit', current: 'no' },
     { agent: 'opencode', reason: 'timeout', current: 'no' },
     { agent: 'grok', reason: 'offline', current: 'no' },
     { agent: 'amp', reason: 'error', current: 'no' },
+    { agent: 'muse', reason: 'too_old', current: 'no' },
   ])
 })
 

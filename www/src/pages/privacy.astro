@@ -6,7 +6,7 @@ import TextPage from '../components/TextPage.astro'
   title="Privacy"
   description="What Gui collects, why, and how to remove it."
   path="/privacy"
-  updated="November 29, 2026"
+  updated="December 24, 2026"
 >
   <p>
     Work In Progress LLC (“WIP”) makes Gui. This page tells you what Gui collects about you, why,
@@ -27,12 +27,16 @@ import TextPage from '../components/TextPage.astro'
 
   <h2>Crash reports</h2>
   <p>
-    When Gui has an error or a part of Gui stops, Gui sends a crash report to us. It contains the
-    error message, where in Gui’s code the error occurred, the Gui version, the version of macOS
-    (on Linux, of the Linux kernel), the type of processor, your country, and the date. Gui
-    removes your user name from file paths before it sends the report. A crash report does not contain your code, your files, your chats, or the
-    pages that you preview. We use crash reports only to repair Gui. To stop them, turn off Send
-    crash reports in Gui, under Settings → Account.
+    When Gui has an error, or a part of Gui stops or does not answer for some seconds, Gui sends a
+    crash report to us. It contains the error message, where in Gui’s code the error occurred, the
+    Gui version, the version of macOS or Windows (on Linux, of the Linux kernel), the type of
+    processor, your country, and the date. If a part of Gui did not answer, the report also
+    contains what came just before (a click, a key, a paste, or a switch to that part of Gui, but
+    not which key or what was pasted), how long it took, and how busy the computer and its memory
+    were. Gui removes your user name from file paths before it sends the report. A crash report
+    does not contain your code, your files, your chats, or the pages that you preview. We use crash
+    reports only to repair Gui. To stop them, turn off Send crash reports in Gui, under Settings →
+    Account.
   </p>
 
   <h2>Usage data</h2>
@@ -42,8 +46,8 @@ import TextPage from '../components/TextPage.astro'
   </p>
   <ul>
     <li>
-      Gui opens. The event contains the Gui version, the operating system (macOS or Linux) and its
-      version (on Linux, the Linux kernel version), and the type of processor.
+      Gui opens. The event contains the Gui version, the operating system (macOS, Windows, or
+      Linux) and its version (on Linux, the Linux kernel version), and the type of processor.
     </li>
     <li>
       Your agent finishes a message. The event contains the agent (only “custom” for an agent that
@@ -72,9 +76,10 @@ import TextPage from '../components/TextPage.astro'
     <li>
       A phone preview starts, needs to be set up, or fails. The event contains the type of phone
       (iPhone or Android). If the preview needs to be set up or fails, the event also contains the
-      reason from a fixed list: no Xcode, no phone software, Xcode not set up, a part of Gui is
-      missing, the computer is not supported, the phone did not start or it stopped, its screen
-      did not show, it could not open your app, or other.
+      reason from a fixed list: no Xcode, no Android emulator, no Android virtual phone, no phone
+      software, Xcode not set up, a part of Gui is missing, the computer is not supported, the
+      phone did not start or it stopped, its screen did not show, it could not open your app, or
+      other.
     </li>
     <li>You connect an agent, when you install it or sign in to it. The event contains the agent.</li>
     <li>
@@ -118,8 +123,8 @@ import TextPage from '../components/TextPage.astro'
 
   <h2>Your Gui account</h2>
   <p>
-    To use Gui, you sign in with Google, GitHub, or a code sent to your email. WorkOS runs the
-    sign-in page for us. We keep:
+    You can use Gui without an account. If you sign in, you use Google, GitHub, or a code sent to
+    your email. WorkOS runs the sign-in page for us. We keep:
   </p>
   <ul>
     <li>Your email address and your name, as the sign-in service gives them to us.</li>
@@ -139,7 +144,7 @@ import TextPage from '../components/TextPage.astro'
     If you connect GitHub, we keep your GitHub user name and the access tokens that let Gui clone
     the repositories that you choose. We encrypt the tokens. Gui
     gets access only to the repositories that you select on GitHub. You can disconnect GitHub in
-    Gui, under Settings → GitHub, and revoke Gui’s access on GitHub.
+    Gui, under Settings → Connect → GitHub, and revoke Gui’s access on GitHub.
   </p>
 
   <h2>Email</h2>
@@ -161,10 +166,19 @@ import TextPage from '../components/TextPage.astro'
 
   <h2>Expo projects</h2>
   <p>
-    To show an Expo project on the iPhone, Gui downloads Expo Go, the app that runs it. Gui asks
-    Expo which Expo Go fits your project’s Expo version, and downloads that file from Expo’s
-    releases on GitHub. These requests contain nothing about you or your project. Expo and GitHub
-    see your IP address, as a website does, and process it under their own privacy policies.
+    To show an Expo project on the iPhone or on an Android phone, Gui downloads Expo Go, the app
+    that runs it. Gui asks Expo which Expo Go fits your project’s Expo version, and downloads that
+    file from Expo’s releases on GitHub. These requests contain nothing about you or your project.
+    Expo and GitHub see your IP address, as a website does, and process it under their own privacy
+    policies.
+  </p>
+
+  <h2>Record with Voice on Windows</h2>
+  <p>
+    On Windows, Gui needs a speech model to write down what you say. Gui asks you before it
+    downloads the model. The file comes from Hugging Face, and the request contains nothing about
+    you or your project. Hugging Face sees your IP address, as a website does, and processes it
+    under its own privacy policy. Your voice stays on your computer.
   </p>
 
   <h2>Who processes your data</h2>

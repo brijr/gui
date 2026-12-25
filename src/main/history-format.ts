@@ -14,8 +14,8 @@ function withoutQuery(url: string) {
 }
 
 export function serializeHistory(chat: SavedChat) {
-  // Before/after images are for the live session only; history stays small.
-  const turns = chat.turns.map(({ preview: _preview, ...turn }) => ({
+  // Before/after images and transient stop flags are for the live session only; history stays small.
+  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
     ...turn,
     context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
   }))
@@ -40,7 +40,7 @@ export function snapshotHistory(chat: SavedChat): SavedChat {
     for (const [key, item] of Object.entries(value)) result[key] = copy(item)
     return result
   }
-  const turns = chat.turns.map(({ preview: _preview, ...turn }) => ({
+  const turns = chat.turns.map(({ preview: _preview, stoppedByUser: _stoppedByUser, ...turn }) => ({
     ...turn,
     context: turn.context.map((picked) => ({ ...picked, url: withoutQuery(picked.url) })),
   }))

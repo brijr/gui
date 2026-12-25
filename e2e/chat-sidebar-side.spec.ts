@@ -22,14 +22,22 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
           view instanceof WebContentsView && view.webContents.getURL().endsWith('/chat.html'),
       )
       if (!chat) throw new Error('Missing chat view')
-      const preview = win.contentView.children.find(
-        (view) => view instanceof WebContentsView && /^https?:/.test(view.webContents.getURL()),
+      // The preview sits in its clipping View, the size of the canvas's preview area.
+      const isPreview = (view: (typeof win.contentView.children)[number]) =>
+        view instanceof WebContentsView && /^https?:/.test(view.webContents.getURL())
+      const clip = win.contentView.children.find(
+        (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
       )
+      const preview = (clip ?? win.contentView).children.find(isPreview)
+      const local = preview instanceof WebContentsView ? preview.getBounds() : null
+      const outer = clip?.getBounds() ?? { x: 0, y: 0 }
       return {
         chat: chat.getBounds(),
         width: win.getContentSize()[0],
-        preview: preview?.getBounds(),
-        previewVisible: preview?.getVisible(),
+        preview: local ? { ...local, x: local.x + outer.x, y: local.y + outer.y } : null,
+        previewVisible:
+          preview instanceof WebContentsView &&
+          (clip ? clip.getVisible() && preview.getVisible() : preview.getVisible()),
       }
     })
   let layout = await bounds()

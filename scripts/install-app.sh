@@ -16,14 +16,28 @@ if ! xcrun actool --version >/dev/null 2>&1; then
   exit 1
 fi
 
+case "$(uname -m)" in
+  arm64)
+    arch=arm64
+    app=release/mac-arm64/Gui.app
+    ;;
+  x86_64)
+    arch=x64
+    app=release/mac/Gui.app
+    ;;
+  *)
+    echo "Unsupported Mac architecture: $(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
 # Without a Developer ID certificate the build gets an ad-hoc signature (electron-builder.yml).
 export CSC_IDENTITY_AUTO_DISCOVERY="${CSC_IDENTITY_AUTO_DISCOVERY:-false}"
 bun run build
 # Ignore electron-builder's Node shebang: its ESM dependencies must not use an older
 # Node from the user's shell (for example, a Conda environment).
-bunx --bun electron-builder --mac --dir
+bunx --bun electron-builder --mac "--$arch" --dir
 
-app=release/mac-arm64/Gui.app
 target=/Applications/Gui.app
 if [ ! -d "$app" ]; then
   echo "The build didn't produce $app" >&2

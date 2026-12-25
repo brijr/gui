@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { placePreview } from '../src/main/viewport'
-import { FramePainter } from '../src/renderer/src/app/device-frames'
+import { ANDROID_TRIES, FramePainter } from '../src/renderer/src/app/device-frames'
 import {
+  ANDROID_CORNER_RADIUS_DP,
   devicePixelAt,
   IPHONE_CORNER_RADIUS_PT,
   pastedText,
@@ -23,6 +24,9 @@ describe('where the phone’s screen goes', () => {
     expect(bounds).toMatchObject({ width: 390, height: 844 })
     expect(scale).toBeCloseTo(1 / 3)
     expect(radius).toBeCloseTo(IPHONE_CORNER_RADIUS_PT)
+    expect(placeDevice(phone, area(2000, 2000), 'android').radius).toBeCloseTo(
+      ANDROID_CORNER_RADIUS_DP,
+    )
     expect(bounds).toEqual(placePreview('mobile', area(2000, 2000)).bounds)
   })
 
@@ -284,7 +288,7 @@ describe('the phone’s frames', () => {
   })
   const delta: DeviceFrame = { kind: 'h264', data, key: false }
   const ticks = () => new Promise((resolve) => setTimeout(resolve, 5))
-  const painter = (clock?: () => number) => {
+  const painter = (clock?: () => number, tries?: number) => {
     const drawn: unknown[] = []
     const canvas = {
       width: 0,
@@ -298,6 +302,7 @@ describe('the phone’s frames', () => {
       () => givenUp++,
       () => neededKey++,
       clock,
+      tries,
     )
     return { drawn, canvas, painter, givenUp: () => givenUp, neededKey: () => neededKey }
   }
@@ -426,6 +431,28 @@ describe('the phone’s frames', () => {
     await p.draw(key())
     expect(Decoder.made).toHaveLength(2)
     expect(givenUp()).toBe(1)
+  })
+
+  test('for an Android phone, only after more tries, each with a key frame asked for', async () => {
+    let now = 1000
+    const { painter: p, givenUp, neededKey } = painter(() => now, ANDROID_TRIES)
+    for (let turn = 1; turn <= ANDROID_TRIES; turn++) {
+      await broken(p)
+      now += 250
+    }
+    expect([givenUp(), neededKey()]).toEqual([0, ANDROID_TRIES])
+    await broken(p)
+    expect([givenUp(), neededKey()]).toEqual([1, ANDROID_TRIES])
+  })
+
+  test('failing again too soon to ask, it asks later', async () => {
+    const { painter: p, neededKey } = painter(undefined, ANDROID_TRIES)
+    await broken(p)
+    await broken(p)
+    expect(neededKey()).toBe(1)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(neededKey()).toBe(2)
+    p.close()
   })
 
   test('so it does for a stream nothing here decodes', async () => {

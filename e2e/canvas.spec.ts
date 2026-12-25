@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
-import { SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
+import { MAX_FRAMES, SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
 import { electronExecutable, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
@@ -62,6 +62,15 @@ async function board(session: GuiSession): Promise<BoardState> {
 async function openCanvas(session: GuiSession) {
   await session.chrome.getByRole('button', { name: /New canvas/ }).click()
   return board(session)
+}
+
+/**
+ * A fit keeps clear of the floating chat, which grows once its agent reads as signed out: hidden,
+ * every fit in a test comes out the same.
+ */
+async function hideChat(session: GuiSession) {
+  await session.chrome.evaluate(() => window.gui.toggleChat())
+  await waitFor(async () => !(await session.state()).chatVisible, 'the chat hidden')
 }
 
 /** Closing the last tab closes its window; leave a start-screen tab for reopen tests. */
@@ -681,6 +690,7 @@ test("Figma's zoom keys: ⇧0 is 100%, ⇧1 fits, ⇧2 the selection, + and − 
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { chrome } = session
   await openCanvas(session)
+  await hideChat(session)
   await chrome.evaluate(() => {
     window.gui.boardAddFrame('desktop', null)
     window.gui.boardAddFrame('mobile', null)
@@ -772,6 +782,7 @@ test("Figma's Z: held, a click zooms in there, ⌥-click out, a drag to its area
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { chrome } = session
   await openCanvas(session)
+  await hideChat(session)
   await chrome.evaluate(() => {
     window.gui.boardAddFrame('desktop', null)
     window.gui.boardAddFrame('mobile', null)
@@ -896,6 +907,95 @@ function stubClipboard({ clipboard }: typeof import('electron')) {
         }) as unknown as Electron.ClipboardItem,
     )
 }
+
+test('a full canvas explains the frame limit and accepts a new frame once there is room', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { chrome } = session
+  await openCanvas(session)
+  await session.acceptConsentDialogs()
+  await session.app.evaluate(stubClipboard)
+  const dir = join((await session.state()).project?.root ?? '', 'frames')
+  for (let i = 0; i < MAX_FRAMES - 1; i++) {
+    writeFileSync(join(dir, `frame-${i}.html`), '<p>Frame</p>')
+  }
+  const count = async () => (await board(session)).frames.length
+  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  const add = () => chrome.evaluate(() => window.gui.boardAddFrame('mobile', null))
+  const messages = async () => (await session.consentPrompts()).map((prompt) => prompt.detail)
+  await add()
+  await expect.poll(count).toBe(MAX_FRAMES)
+  await add()
+  await expect.poll(messages).toEqual([expect.stringContaining(`${MAX_FRAMES} frames`)])
+  await chrome.evaluate(() => window.gui.boardCopy(['frame-0']))
+  await waitFor(
+    () =>
+      session.app.evaluate(
+        () => !!(globalThis as unknown as { guiClipboard: unknown[] }).guiClipboard.length,
+      ),
+    'a copied frame',
+  )
+  await chrome.evaluate(() => window.gui.boardPaste())
+  await expect.poll(messages).toHaveLength(2)
+  await chrome.evaluate(() => window.gui.boardDelete(['frame-1']))
+  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  await chrome.evaluate(() => window.gui.boardDuplicate(['frame-0', 'frame-2']))
+  await expect.poll(async () => (await messages())[2]).toContain('room for 1 more')
+  expect(await count()).toBe(MAX_FRAMES - 1)
+  await add()
+  await expect.poll(count).toBe(MAX_FRAMES)
+  expect(readdirSync(dir).filter((name) => name.endsWith('.html'))).toHaveLength(MAX_FRAMES)
+})
+
+test('Shift-click selects sections by name and drags them together', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', open: 'recent', reducedMotion: 'reduce' })
+  const { chrome } = session
+  await openCanvas(session)
+  await chrome.evaluate(() => {
+    window.gui.boardAddFrame('desktop', null)
+    window.gui.boardAddFrame('desktop', null)
+  })
+  const frames = await waitFor(async () => {
+    const { frames } = await board(session)
+    return frames.length === 2 ? frames : null
+  }, 'two frames')
+  for (const frame of frames) {
+    await chrome.evaluate((id) => window.gui.boardAddSection([id]), frame.id)
+    await waitFor(
+      async () => (await board(session)).sections.some((s) => s.frames.includes(frame.id)),
+      'section added',
+    )
+  }
+  await chrome.locator('[role="application"]').focus()
+  await zoomToFit(session)
+  const names = chrome.locator('[data-section]')
+  await names.first().click()
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(2)
+  const box = await names.first().boundingBox()
+  if (!box) throw new Error('Missing section name')
+  await chrome.mouse.move(box.x + 8, box.y + 8)
+  await chrome.mouse.down()
+  await chrome.mouse.move(box.x + 48, box.y + 48, { steps: 5 })
+  await chrome.mouse.up()
+  const moved = await waitFor(async () => {
+    const state = await board(session)
+    return state.frames.every((f, i) => f.x !== frames[i].x) ? state : null
+  }, 'both sections moved')
+  expect(moved.frames[1].x - moved.frames[0].x).toBe(frames[1].x - frames[0].x)
+  expect(moved.sections).toHaveLength(2)
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(1)
+  await expect.poll(async () => (await board(session)).selection).toEqual(moved.sections[0].frames)
+  await names.last().click({ modifiers: ['Shift'] })
+  await expect(chrome.locator('[data-section].bg-accent-soft')).toHaveCount(2)
+  await chrome.keyboard.press('Backspace')
+  await expect(names).toHaveCount(0)
+  expect((await board(session)).frames).toEqual(moved.frames)
+  await undo(session)
+  await expect.poll(async () => (await board(session)).sections).toEqual(moved.sections)
+})
 
 test('frames in a section keep their names zoomed out, under the section name', async ({
   launch,

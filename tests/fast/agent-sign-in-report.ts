@@ -100,7 +100,8 @@ async function started(mode: string) {
     standIns,
     JSON.stringify({ claude: { command: process.execPath, args: [script, mode] } }),
   )
-  const session = new AgentSession('claude', dir, noop)
+  // Windows keeps a child's working directory locked until the child has exited.
+  const session = new AgentSession('claude', import.meta.dirname, noop)
   sessions.push(session)
   await session.start({ mcpServers: [] })
   return session

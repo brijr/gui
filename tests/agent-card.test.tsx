@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { AgentHealth } from '../src/shared/types'
+import type { AgentHealth, ChatMeta } from '../src/shared/types'
 
 // The renderer's modules reach for `window.gui` as they load; provide a minimal stand-in.
 const realWindow = globalThis.window
@@ -12,6 +12,9 @@ afterAll(() => {
 })
 
 const { AgentNextStep } = await import('../src/renderer/src/agents/agent-card')
+const { AgentList } = await import('../src/renderer/src/agents/agent-list')
+const { AgentRow } = await import('../src/renderer/src/settings/agent-row')
+const { AgentSetup, shouldShowAgentSetup } = await import('../src/renderer/src/chat/agent-setup')
 
 function claude(overrides: Partial<AgentHealth>): AgentHealth {
   return {
@@ -26,6 +29,7 @@ function claude(overrides: Partial<AgentHealth>): AgentHealth {
     signIn: null,
     install: 'install',
     progress: null,
+    update: null,
     binary: null,
     models: null,
     ...overrides,
@@ -57,4 +61,75 @@ test('without one, it installs Claude Code, with nothing to check again', () => 
   expect(html).toContain('Install Claude Code<')
   expect(html).not.toContain('for Gui')
   expect(html).not.toContain('Check again')
+})
+
+// OpenCode, Antigravity and Muse Code are the user's own: too old, one button updates theirs. It
+// used to be a red error with the command in its sentence, and Try again.
+
+const old: Partial<AgentHealth> = {
+  id: 'opencode',
+  name: 'OpenCode',
+  command: 'opencode',
+  installUrl: 'https://opencode.ai/terminal',
+  status: 'too-old',
+  message: 'Gui needs OpenCode 1.0.0 or newer. You have 0.14.7.',
+  install: null,
+  update: { version: '0.14.7', command: 'opencode upgrade', inTerminal: true },
+}
+const opencode = (overrides: Partial<AgentHealth> = {}) => claude({ ...old, ...overrides })
+const onWindows = opencode({
+  update: { version: '0.14.7', command: 'opencode upgrade', inTerminal: false },
+})
+const updating = opencode({
+  status: 'updating',
+  message: 'Updating in Terminal. Come back to Gui when it’s done.',
+})
+const row = (health: AgentHealth) =>
+  renderToStaticMarkup(<AgentRow agentId={health.id} name={health.name} health={health} />)
+
+test('too old: both versions, the command to read, and one button that updates it', () => {
+  const html = render(opencode())
+  expect(html).toContain('Gui needs OpenCode 1.0.0 or newer. You have 0.14.7.')
+  expect(html).toContain('>opencode upgrade</code>')
+  expect(html).toContain('Update OpenCode<')
+  expect(html).toContain('Check again')
+  expect(html).not.toContain('Try again')
+  expect(html).not.toContain('text-danger')
+})
+
+test('while it updates, it says to come back, with a way to look again', () => {
+  const html = render(updating)
+  expect(html).toContain('Come back to Gui when it’s done.')
+  expect(html).toContain('Check again')
+  expect(html).not.toContain('Update OpenCode')
+})
+
+test('on Windows, where Gui can’t open a terminal, the button copies the command', () => {
+  for (const html of [render(onWindows), row(onWindows)]) {
+    expect(html).toContain('Copy command')
+    expect(html).toContain('>opencode upgrade</code>')
+    expect(html).not.toContain('Update OpenCode')
+  }
+})
+
+test('Settings and the start screen say it needs an update, not that it’s unavailable', () => {
+  const start = renderToStaticMarkup(<AgentList agents={[opencode()]} agentId="opencode" />)
+  for (const html of [row(opencode()), start]) {
+    expect(html).toContain('Update needed')
+    expect(html).toContain('You have 0.14.7.')
+    expect(html).toContain('>opencode upgrade</code>')
+    expect(html).toContain('Update OpenCode<')
+    expect(html).not.toContain('Unavailable')
+    expect(html).not.toContain('Try again')
+  }
+  expect(row(updating)).toContain('Updating')
+  expect(row(updating)).not.toContain('Update OpenCode')
+})
+
+test('the chat shows it over the message box before anything is sent', () => {
+  for (const agent of [opencode(), updating]) {
+    const meta = { agent, queuePauseReason: null } as ChatMeta
+    expect(shouldShowAgentSetup(meta)).toBe(true)
+    expect(renderToStaticMarkup(<AgentSetup meta={meta} />)).toContain('Set up OpenCode')
+  }
 })

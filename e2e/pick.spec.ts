@@ -7,9 +7,7 @@ import { expect, test } from './helpers/test'
 
 // Picking happens in Gui's overlay over the preview (main/picker.ts): a click picks an element,
 // a drag an area, each after what's picked, and picking goes on; the wheel scrolls the page
-// underneath. Each pick is a numbered marker in the message box (store.ts `syncPicks`), and
-// opens its comment field on the page (comments.spec.ts); these close it with Esc and write in
-// the message box.
+// underneath. Each pick is a numbered marker in the message box (store.ts `syncPicks`).
 
 const AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Picks`
 
@@ -99,32 +97,25 @@ const keyboardAt = (session: GuiSession) =>
   })
 
 /**
- * The comment field a pick opened has the keyboard (the system's, when the window has it, and
- * the page's); Esc closes it and keeps the pick.
+ * Types `text` as keys to whatever has the keyboard, as the user's typing would go. A hidden
+ * window never has the system's keyboard (nothing is focused then): the keys go to the chat
+ * page, whose message box must have the page's focus.
  */
-async function closeField(session: GuiSession) {
-  const field = (await session.pickPage()).locator('[data-pick-note-input]')
-  await expect(field).toBeFocused()
-  const at = await keyboardAt(session)
-  if (at !== null) expect(at).toBe('pick')
-  await field.press('Escape')
-  await expect(field).toHaveCount(0)
+async function typeToFocused(session: GuiSession, text: string) {
+  const sent = await session.app.evaluate(({ webContents }, keys) => {
+    const focused = webContents.getFocusedWebContents()
+    if (!focused) return false
+    for (const key of keys) focused.sendInputEvent({ type: 'char', keyCode: key })
+    return true
+  }, text)
+  if (!sent) await session.chat.keyboard.type(text)
 }
 
-/**
- * Types `text` at the end of the message box, after its markers, as after a click there. Into
- * the chat page: a hidden window never has the system's keyboard.
- */
-async function typeInBox(session: GuiSession, text: string) {
-  await session.chat.locator('[data-composer]').evaluate(async (box) => {
-    const paragraph = box.querySelector('p:last-of-type') ?? box
-    const end = paragraph.childNodes.length
-    ;(box as HTMLElement).focus()
-    getSelection()?.setBaseAndExtent(paragraph, end, paragraph, end)
-    // The editor reads the caret a frame on.
-    await new Promise((settled) => requestAnimationFrame(() => setTimeout(settled, 50)))
-  })
-  await session.chat.keyboard.type(text)
+/** The keyboard went to the chat: the system's, when the window has it, and the page's. */
+async function keyboardInChat(session: GuiSession) {
+  await expect(session.chat.locator('[data-composer]')).toBeFocused()
+  const at = await keyboardAt(session)
+  if (at !== null) expect(at).toBe('chat')
 }
 
 /**
@@ -168,9 +159,7 @@ test('each click picks and picking goes on; a picked element clicked again drops
   await session.waitForPreview()
   const overlay = await session.pickPage()
 
-  // Click after click: each joins the selection, numbered in the overlay, still picking. The
-  // heading's comment field opens below it, over the button; with nothing in it, it lets the
-  // click through.
+  // Click after click: each joins the selection, numbered in the overlay, still picking.
   const heading = await session.pickElement('h1')
   expect(heading.tag).toBe('h1')
   expect(await selecting(session)).toBe(true)
@@ -208,7 +197,7 @@ test('each click picks and picking goes on; a picked element clicked again drops
   await expect(markers(session)).toHaveCount(0)
 })
 
-test('picks are markers in the message box: words typed there go with them, and the agent gets them in order', async ({
+test('picks are markers in the message box: typing goes there, and the agent gets them in order', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
@@ -217,23 +206,23 @@ test('picks are markers in the message box: words typed there go with them, and 
   const overlay = await session.pickPage()
   const shots = process.env.GUI_E2E_PICK_SHOTS
 
-  // Picking with nothing picked, the floating chat is its bubble. A click picks the heading,
-  // and picking goes on. Its marker is in the message box, the keyboard in its comment field
-  // on the page; with that closed, words written after the marker go with it.
+  // Picking with nothing picked, the floating chat is its bubble. A click picks the heading;
+  // the keyboard goes to the message box, the caret after its marker, and picking goes on.
+  // Typed keys go to whatever has the keyboard, as a hand's do.
   await session.startPicking()
   await expect(session.chat.getByRole('button', { name: 'Show chat' })).toBeVisible()
   await session.overlayGesture(centerOf(await session.viewBox('h1')))
   await expect(markers(session)).toHaveText(['1Heading'])
-  await closeField(session)
-  await typeInBox(session, 'make this shorter ')
+  await keyboardInChat(session)
+  await typeToFocused(session, 'make this shorter ')
   expect(await written(session)).toBe('1Heading make this shorter')
   expect(await selecting(session)).toBe(true)
 
-  // A second click, on the button: a pick too, its marker after the words.
+  // A second click, on the button, soon after: a pick too, not a double-click.
   await session.overlayGesture(centerOf(await session.viewBox('button.counter')))
   await expect(markers(session)).toHaveText(['1Heading', '2Button'])
-  await closeField(session)
-  await typeInBox(session, 'make it blue')
+  await keyboardInChat(session)
+  await typeToFocused(session, 'make it blue')
   expect(await written(session)).toBe('1Heading make this shorter 2Button make it blue')
   await expect(overlay.locator('[data-pick-badge]')).toHaveText(['1', '2'])
   if (shots) {
@@ -362,8 +351,6 @@ test('dragging picks an area as a screenshot, and the agent gets every pick', as
   const clicked = await session.pickAt(inButton, { to: { x: inButton.x + 3, y: inButton.y + 2 } })
   expect(isRegion(clicked)).toBe(false)
   expect(await selection(session)).toHaveLength(2)
-  // Esc closes the button's comment field; Esc again ends picking.
-  await closeField(session)
   await (await session.pickPage()).keyboard.press('Escape')
   await waitFor(async () => !(await selecting(session)), 'picking to end')
 
@@ -559,13 +546,28 @@ test('under a pointer-events: none overlay, a disabled button and an icon are pi
   expect(heading.tag).toBe('h1')
 })
 
+/** The double-click interval the next test sets: far longer than reading a pick takes anywhere */
+const DOUBLE_CLICK_MS = 5000
+
 // Picking is what Design mode is for: a click picks at once, with no wait to see whether a
-// second click makes it a double-click (text-edit.spec), and its marker comes with it.
+// second click makes it a double-click (text-edit.spec), and its marker comes with it. The
+// double-click interval is stretched (GUI_E2E_DOUBLE_CLICK_MS), so a click that waited for a
+// second one can't pass for one that didn't, on however slow a machine.
 test('a click picks at once, and its marker comes without a wait', async ({ launch }) => {
-  const session = await launch({ fixture: 'vite' })
+  const session = await launch({
+    fixture: 'vite',
+    env: { GUI_E2E_DOUBLE_CLICK_MS: String(DOUBLE_CLICK_MS) },
+  })
   await session.waitForPreview()
   const box = await session.viewBox('button.counter')
   await session.startPicking()
+  // The interval the overlay goes by, from each state main sends it.
+  const overlay = await session.pickPage()
+  await overlay.evaluate(() => {
+    window.gui.onPickState((state) => {
+      Object.assign(window, { doubleClickMs: state.doubleClickMs })
+    })
+  })
   const started = performance.now()
   await session.overlayGesture(centerOf(box))
   await waitFor(async () => (await selection(session)).length === 1, 'the pick', { interval: 10 })
@@ -573,9 +575,12 @@ test('a click picks at once, and its marker comes without a wait', async ({ laun
   await expect(markers(session)).toHaveCount(1, { timeout: 1000 })
   const marker = performance.now() - started
   console.log(`[e2e] click → pick ${Math.round(picked)} ms, marker ${Math.round(marker)} ms`)
-  // Reading the pick takes well under 300 ms here; a click that waited for a second one
-  // would take that long before it even began.
-  expect(picked).toBeLessThan(300)
+  // The overlay takes a second click within those 5 s as a double-click, yet the pick is in
+  // already: a click that waited to see would take all 5 s before it even began.
+  await expect
+    .poll(() => overlay.evaluate(() => (window as { doubleClickMs?: number }).doubleClickMs))
+    .toBe(DOUBLE_CLICK_MS)
+  expect(picked).toBeLessThan(DOUBLE_CLICK_MS)
   expect(await selecting(session)).toBe(true)
   const [only] = await selection(session)
   expect(only && !isRegion(only) ? only.tag : null).toBe('button')
@@ -621,8 +626,7 @@ test('holding Option in design mode shows spacing redlines to parent and picked 
   await overlay.keyboard.up('Alt')
   await expect(overlay.locator('[data-measure-overlay]')).toHaveCount(0)
 
-  // Once Box A is picked, Option-hovering Box B measures the 24px gap between them. Box A's
-  // comment field opens beside it, over Box B; with nothing in it, the pointer goes through.
+  // Once Box A is picked, Option-hovering Box B measures the 24px gap between them.
   await session.overlayGesture(centerOf(boxA))
   await waitFor(async () => (await selection(session)).length === 1, 'box A picked')
   await session.overlayPointer(centerOf(boxB))
@@ -635,19 +639,17 @@ test('holding Option in design mode shows spacing redlines to parent and picked 
 /** Lets the stand-in's held turn (a prompt with HOLD) finish. */
 const release = (session: GuiSession) => writeFileSync(join(session.fixture.base, 'release'), 'go')
 
-/**
- * Picks `selector` with a click on the page, closes its comment field, and types `text` after
- * the markers in the message box.
- */
+/** Picks `selector` with a click on the page, then types `text` as the user would. */
 async function pickAndType(session: GuiSession, selector: string, count: number, text: string) {
   await session.overlayGesture(centerOf(await session.viewBox(selector)))
   await expect(markers(session)).toHaveCount(count)
-  await closeField(session)
-  await typeInBox(session, text)
+  await keyboardInChat(session)
+  await typeToFocused(session, text)
 }
 
-/** Enter in the message box. */
+/** Enter in the message box, which has the keyboard after a pick. */
 async function pressEnter(session: GuiSession) {
+  await keyboardInChat(session)
   await session.chat.locator('[data-composer]').press('Enter')
 }
 
@@ -737,3 +739,315 @@ for (const layout of ['docked', 'floating', 'popped-out'] as const) {
     await waitFor(async () => !(await selecting(session)), 'design mode off')
   })
 }
+
+/** Picks the area around the heading and the counter, `grow` px past them on the far side. */
+async function pickHeadingArea(session: GuiSession, grow = { x: 0, y: 0 }) {
+  const heading = await session.viewBox('h1')
+  const button = await session.viewBox('button.counter')
+  return session.pickArea(
+    { x: heading.x + 2, y: heading.y + 2 },
+    { x: button.x + button.width - 2 + grow.x, y: button.y + button.height - 2 + grow.y },
+  )
+}
+
+const pickedRegion = async (session: GuiSession) => {
+  const picked = (await selection(session))[0]
+  return picked && isRegion(picked) ? picked : null
+}
+const strokeCount = async (session: GuiSession) =>
+  (await pickedRegion(session))?.sketch?.length ?? 0
+
+/** Opens drawing on the first pick with its pencil. */
+async function startDrawing(session: GuiSession) {
+  const overlay = await session.pickPage()
+  await overlay.locator('[data-pick-draw="1"]').click()
+  const surface = overlay.locator('[data-sketch-surface="1"]')
+  await expect(surface).toBeVisible()
+  const box = await surface.boundingBox()
+  if (!box) throw new Error('The drawing surface has no box')
+  /** A stroke between two places in the area, as fractions of it */
+  const stroke = (x0: number, y0: number, x1: number, y1: number) =>
+    session.overlayGesture(
+      { x: box.x + box.width * x0, y: box.y + box.height * y0 },
+      { to: { x: box.x + box.width * x1, y: box.y + box.height * y1 } },
+    )
+  return { overlay, surface, stroke }
+}
+
+/** How many pixels of a picture are the red ink. */
+const inkPixels = (session: GuiSession, url: string) =>
+  session.chrome.evaluate(async (url) => {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const canvas = new OffscreenCanvas(image.width, image.height)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('2d canvas is unavailable')
+    context.drawImage(image, 0, 0)
+    const { data } = context.getImageData(0, 0, image.width, image.height)
+    let count = 0
+    for (let i = 0; i < data.length; i += 4)
+      if (data[i] > 200 && data[i + 1] < 110 && data[i + 2] < 110) count++
+    return count
+  }, url)
+
+test('drawing on a selected area puts it on the picture the agent gets, not on the before image', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await useStandIn(session)
+  await session.waitForPreview()
+  const baseShot = (await pickHeadingArea(session)).screenshot
+  expect(baseShot).toMatch(/^data:image\/png;base64,/)
+
+  const { overlay, surface, stroke } = await startDrawing(session)
+  await stroke(0.15, 0.25, 0.85, 0.75)
+  await waitFor(async () => (await strokeCount(session)) === 1, 'the first stroke')
+  const drawn = await pickedRegion(session)
+  expect(drawn?.sketch?.[0]?.points.length ?? 0).toBeGreaterThanOrEqual(2)
+  expect(await inkPixels(session, drawn?.screenshot ?? '')).toBeGreaterThan(50)
+
+  // Undoing everything puts the exact picture back.
+  await stroke(0.8, 0.2, 0.2, 0.8)
+  await waitFor(async () => (await strokeCount(session)) === 2, 'the second stroke')
+  await overlay.locator('[data-sketch-undo]').click()
+  await waitFor(async () => (await strokeCount(session)) === 1, 'one stroke undone')
+  await overlay.keyboard.press('ControlOrMeta+z')
+  await waitFor(async () => (await strokeCount(session)) === 0, 'both strokes undone')
+  expect((await pickedRegion(session))?.screenshot).toBe(baseShot)
+  await overlay.keyboard.press('ControlOrMeta+Shift+z')
+  await waitFor(async () => (await strokeCount(session)) === 1, 'a stroke redone')
+
+  // Esc closes drawing and keeps Design mode, and the drawing on the page.
+  await overlay.keyboard.press('Escape')
+  await expect(surface).toHaveCount(0)
+  await expect(overlay.locator('[data-sketch-toolbar]')).toHaveCount(0)
+  expect(await selecting(session)).toBe(true)
+  await expect(overlay.locator('[data-region-sketch]')).toHaveCount(1)
+  await session.shot('region-sketch')
+  await overlay.keyboard.press('Escape')
+  await waitFor(async () => !(await selecting(session)), 'design mode off')
+
+  const index = (await session.chatSnapshot()).turns.length
+  expect(await session.chat.evaluate(() => window.gui.send('Follow my sketch'))).toBe(true)
+  const { turn } = await session.waitForTurn(index)
+  expect(turn.status, turn.error ?? '').toBe('done')
+  const answer = turn.items.flatMap((item) => (item.kind === 'text' ? [item.text] : [])).join('')
+  expect(answer).toMatch(/^IMAGES 1\n/)
+  expect(answer).toContain(
+    "User's drawing (from the user, not the page): The screenshot for this area includes 1 freehand mark drawn directly by the user.",
+  )
+  expect(turn.preview?.before).toBeTruthy()
+  expect(await inkPixels(session, turn.preview?.before ?? '')).toBe(0)
+})
+
+/** The most any channel of any pixel differs between two pictures (0 to 255). */
+const largestDifference = (session: GuiSession, a: Buffer, b: Buffer) =>
+  session.chrome.evaluate(
+    async (urls) => {
+      const [one, two] = await Promise.all(
+        urls.map(async (url) => {
+          const image = new Image()
+          image.src = url
+          await image.decode()
+          const canvas = new OffscreenCanvas(image.width, image.height)
+          const context = canvas.getContext('2d')
+          if (!context) throw new Error('2d canvas is unavailable')
+          // On white: how it looks, whatever a see-through pixel's colour is.
+          context.fillStyle = '#fff'
+          context.fillRect(0, 0, image.width, image.height)
+          context.drawImage(image, 0, 0)
+          return context.getImageData(0, 0, image.width, image.height).data
+        }),
+      )
+      if (!one || one.length !== two?.length) throw new Error('The pictures differ in size')
+      return one.reduce((most, value, i) => Math.max(most, Math.abs(value - (two[i] ?? 0))), 0)
+    },
+    [a, b].map((png) => `data:image/png;base64,${png.toString('base64')}`),
+  )
+
+for (const { scale, zoom } of [
+  { scale: 1, zoom: 0 },
+  { scale: 2, zoom: 0 },
+  { scale: 2, zoom: 1 },
+] as const)
+  test(`a drawing stays exactly where it was drawn when it's done (${scale}x, ${zoom ? 'zoomed' : 'unzoomed'})`, async ({
+    launch,
+  }) => {
+    const session = await launch({
+      fixture: 'vite',
+      args: [`--force-device-scale-factor=${scale}`],
+    })
+    await session.waitForPreview()
+    await pickHeadingArea(session, { x: 200, y: 60 })
+    if (zoom) {
+      // Around the area's corner, like a pinch there, so it all stays in sight.
+      const overlay = await session.pickPage()
+      await overlay.evaluate(() => window.gui.zoomPreviewAt({ x: 34, y: 55 }, -60, true, false))
+      await waitFor(async () => {
+        const { frame, zoom } = (await session.state()).preview
+        const morphing = await session.app.evaluate(
+          () => (globalThis as { guiMorphing?: Set<number> }).guiMorphing?.size ?? 0,
+        )
+        return (frame?.scale ?? zoom) > 1 && morphing === 0
+      }, 'the preview to zoom in')
+    }
+    const { overlay, surface, stroke } = await startDrawing(session)
+    await stroke(0.2, 0.2, 0.95, 0.8)
+    await stroke(0.9, 0.3, 0.3, 0.8)
+    await waitFor(async () => (await strokeCount(session)) === 2, 'two strokes')
+    const toolbar = await overlay.locator('[data-sketch-toolbar]').boundingBox()
+    const area = await surface.boundingBox()
+    if (!toolbar || !area) throw new Error('Drawing has no toolbar or surface')
+    expect(centerOf(toolbar).x).toBeCloseTo(centerOf(area).x, 0)
+    // Inside the outline's border, and clear of the toolbar's shadow below it.
+    const clip = {
+      x: area.x + 14,
+      y: area.y + 14,
+      width: area.width - 20,
+      height: area.height - 28,
+    }
+    const drawing = await overlay.screenshot({ clip, omitBackground: true })
+    await overlay.locator('[data-sketch-done]').click()
+    await expect(overlay.locator('[data-sketch-toolbar]')).toHaveCount(0)
+    await overlay.evaluate(() => window.gui.pickHover(null))
+    await expect(overlay.locator('[data-outline="hover"]')).toHaveCount(0)
+    const done = await overlay.screenshot({ clip, omitBackground: true })
+    // Rounding in the renderer may move a few edge pixels by a level or two; a shift moves many.
+    expect(await largestDifference(session, drawing, done)).toBeLessThanOrEqual(3)
+  })
+
+test('drawing from the keyboard: Return presses the button it is on, and finishes elsewhere', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await pickHeadingArea(session)
+  const { overlay, surface, stroke } = await startDrawing(session)
+  await stroke(0.2, 0.2, 0.8, 0.8)
+  await stroke(0.8, 0.2, 0.2, 0.8)
+  await waitFor(async () => (await strokeCount(session)) === 2, 'two strokes')
+  const undo = overlay.locator('[data-sketch-undo]')
+  await undo.focus()
+  await overlay.keyboard.press('Enter')
+  await waitFor(async () => (await strokeCount(session)) === 1, 'Return on Undo to undo')
+  await expect(surface).toBeVisible()
+  await overlay.keyboard.press('Space')
+  await waitFor(async () => (await strokeCount(session)) === 0, 'Space on Undo to undo')
+  await expect(surface).toBeVisible()
+
+  // The message box has the keyboard again after each way of finishing.
+  const unfocus = () =>
+    session.chat.locator('[data-composer]').evaluate((box) => (box as HTMLElement).blur())
+  await unfocus()
+  await overlay.locator('[data-sketch-done]').focus()
+  await overlay.keyboard.press('Enter')
+  await expect(surface).toHaveCount(0)
+  await keyboardInChat(session)
+  for (const key of ['Enter', 'Escape']) {
+    await startDrawing(session)
+    await unfocus()
+    await overlay.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+    await overlay.keyboard.press(key)
+    await expect(surface).toHaveCount(0)
+    await keyboardInChat(session)
+  }
+  expect(await selecting(session)).toBe(true)
+})
+
+test('a long stroke follows the hand to its end, and quick strokes are all kept', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await pickHeadingArea(session, { x: 400, y: 300 })
+  const { overlay, surface, stroke } = await startDrawing(session)
+  // One move after another, more than a stroke may keep: each is its own event.
+  const end = await surface.evaluate(async (el) => {
+    const box = el.getBoundingClientRect()
+    const send = (type: string, x: number, y: number) =>
+      el.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          button: type === 'pointermove' ? -1 : 0,
+          buttons: 1,
+          clientX: box.x + x * box.width,
+          clientY: box.y + y * box.height,
+        }),
+      )
+    send('pointerdown', 0.1, 0.1)
+    let at = { x: 0.1, y: 0.1 }
+    for (let i = 1; i <= 1500; i++) {
+      const sweep = (i % 100) / 100
+      const back = Math.floor(i / 100) % 2 === 1
+      at = { x: 0.1 + 0.8 * (back ? 1 - sweep : sweep), y: 0.1 + (0.8 * i) / 1500 }
+      send('pointermove', at.x, at.y)
+      if (i % 50 === 0) await new Promise((drawn) => requestAnimationFrame(drawn))
+    }
+    send('pointerup', at.x, at.y)
+    return at
+  })
+  await waitFor(async () => (await strokeCount(session)) === 1, 'the long stroke')
+  const points = (await pickedRegion(session))?.sketch?.[0]?.points ?? []
+  expect(points.at(-1)?.x).toBeCloseTo(end.x, 2)
+  expect(points.at(-1)?.y).toBeCloseTo(end.y, 2)
+  expect(points.length).toBeLessThanOrEqual(400)
+  await overlay.locator('[data-sketch-undo]').click()
+  await waitFor(async () => (await strokeCount(session)) === 0, 'the long stroke undone')
+
+  // Quicker than main sends each one back: an older copy must not take the newer ones out.
+  for (let i = 0; i < 40; i++) await stroke(0.1 + i * 0.02, 0.3, 0.11 + i * 0.02, 0.6)
+  await waitFor(async () => (await strokeCount(session)) === 40, 'all 40 strokes')
+  await expect(overlay.locator('[data-region-sketch] g')).toHaveCount(40)
+
+  // The most a drawing holds: it says so, and undoing one makes room.
+  const full = overlay.getByText('Drawing is full')
+  await expect(full).toBeVisible()
+  await stroke(0.2, 0.8, 0.8, 0.8)
+  await overlay.locator('[data-sketch-undo]').click()
+  await waitFor(async () => (await strokeCount(session)) === 39, 'one undone')
+  await expect(full).toHaveCount(0)
+})
+
+test('an older copy of a drawing from main never replaces newer strokes', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', args: ['--force-device-scale-factor=2'] })
+  await session.waitForPreview()
+  await pickHeadingArea(session, { x: 500, y: 400 })
+  const overlay = await session.pickPage()
+  await overlay.locator('[data-pick-draw="1"]').click()
+  await expect(overlay.locator('[data-sketch-toolbar]')).toBeVisible()
+  // Strokes from main on a timer, a few ms each: they land while main draws the ones before.
+  await session.app.evaluate(async ({ webContents }) => {
+    const page = webContents.getAllWebContents().find((wc) => wc.getURL().endsWith('/pick.html'))
+    const marked = globalThis as { guiE2eInput?: boolean }
+    const pause = (ms: number) => new Promise((done) => setTimeout(done, ms))
+    for (let i = 0; i < 30; i++) {
+      const x = 80 + (i % 10) * 30
+      const y = 100 + Math.floor(i / 10) * 60
+      marked.guiE2eInput = true
+      page?.sendInputEvent({ type: 'mouseMove', x, y })
+      page?.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+      await pause(2)
+      const to = { x: x + 12, y: y + 20 }
+      page?.sendInputEvent({ type: 'mouseMove', ...to, modifiers: ['leftbuttondown'] })
+      page?.sendInputEvent({ type: 'mouseUp', ...to, button: 'left', clickCount: 1 })
+      marked.guiE2eInput = false
+      await pause(2)
+    }
+  })
+  await waitFor(async () => (await strokeCount(session)) === 30, 'all 30 strokes')
+  await expect(overlay.locator('[data-region-sketch] g')).toHaveCount(30)
+})
+
+test('an area too small to draw on has no pencil', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const heading = await session.viewBox('h1')
+  const from = { x: heading.x + 20, y: heading.y + 4 }
+  await session.pickArea(from, { x: from.x + 60, y: from.y + 20 })
+  const overlay = await session.pickPage()
+  await expect(overlay.locator('[data-pick-badge]')).toHaveCount(1)
+  await expect(overlay.locator('[data-pick-draw]')).toHaveCount(0)
+})

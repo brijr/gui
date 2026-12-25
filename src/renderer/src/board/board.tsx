@@ -27,7 +27,13 @@ import {
 import { sendIntent } from './intents'
 import { boardKey, type KeyAction, type Nudge, nudged, nudgeLanding } from './keys'
 import { BoardOverlay, tileId, useNaming } from './overlay'
-import { activeFrame, sectionAreas, selectionSaid } from './scene'
+import {
+  activeFrame,
+  sameFrameLayout,
+  sectionAreas,
+  selectionSaid,
+  snapshotFrameLayout,
+} from './scene'
 import { BoardSurface, type BoardSurfaceHandle, BoardUnavailable } from './surface'
 import { useBoardCamera } from './use-camera'
 import { setBoardTool, usePointerTool } from './view'
@@ -65,6 +71,8 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     camera,
     live,
     size,
+    origin,
+    refreshOrigin,
     setCamera,
     moveCamera,
     stopFlight,
@@ -93,14 +101,13 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   }
   /** Arrow keys held: the frames move as drawn, and land as one change when the key comes up */
   const nudge = useRef<Nudge | null>(null)
-  /** The section picked by its name, while its frames are what's selected */
-  const [pickedSection, setPickedSection] = useState<string | null>(null)
+  const [pickedSections, setPickedSections] = useState<string[]>([])
   /**
    * Selects frames. Picking a section by its name selects its frames with it; selecting them
    * any other way (a marquee, ⌘A, a click) selects frames, not the section.
    */
-  const select = (ids: string[], section: string | null = null) => {
-    setPickedSection(section)
+  const select = (ids: string[], section: string | string[] | null = null) => {
+    setPickedSections(typeof section === 'string' ? [section] : (section ?? []))
     sendIntent({ type: 'select', ids })
   }
   /** What's selected, said to a screen reader as it changes */
@@ -120,31 +127,35 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     gesture?.kind === 'move' && gesture.moved
       ? regroupSections(board.sections, frames, gesture.ids, board.frames)
       : board.sections
-  const picked = board.sections.find(
+  const named = board.sections.filter(
     (section) =>
-      section.id === pickedSection &&
-      section.frames.length === board.selection.length &&
-      section.frames.every((id) => selected.has(id)),
+      pickedSections.includes(section.id) && section.frames.every((id) => selected.has(id)),
   )
+  const namedIds = named.map((section) => section.id)
+  const picked =
+    named.length === 1 && named[0].frames.length === selected.size ? named[0] : undefined
   /** The last click on a frame, to tell a double-click (the pointer is captured, so no dblclick) */
   const lastClick = useRef<Click | null>(null)
-  // Every state from main is a new object; this changes only when the layout does.
-  const layout = JSON.stringify(board.frames.map((f) => [f.id, f.x, f.y, f.width, f.height]))
+  const prevLayout = useRef<ReturnType<typeof snapshotFrameLayout> | null>(null)
   const selection = board.selection.join('\n')
 
   // What main has now replaces what was drawn ahead of it, unless a drag or a nudge is still
   // going: dropping its frames back mid-gesture (the agent moved something) would lose it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new layout from main is the trigger.
   useEffect(() => {
+    if (prevLayout.current && sameFrameLayout(prevLayout.current, board.frames)) return
+    prevLayout.current = snapshotFrameLayout(board.frames)
     if (!gestureRef.current && !nudge.current) setOverrides({})
-  }, [layout])
+  }, [board.frames])
 
-  // A section stays picked only while its frames are exactly what's selected; selecting them
-  // again some other way later (a marquee, ⌘A) selects frames, not the section.
+  // A section stays picked only while all its frames remain selected.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection is the trigger.
   useEffect(() => {
-    if (!picked) setPickedSection(null)
-    setAnnouncement(selectionSaid(board.selection, board.frames, picked ?? null))
+    if (named.length !== pickedSections.length) setPickedSections(namedIds)
+    setAnnouncement(
+      named.length > 1
+        ? `${named.length} sections selected`
+        : selectionSaid(board.selection, board.frames, picked ?? null),
+    )
   }, [selection])
 
   const { renaming, renamingSection, setRenaming, setRenamingSection, labels } = useNaming(
@@ -187,16 +198,15 @@ export function Board({ board, working = false }: { board: BoardState; working?:
 
   // The camera as drawn this moment, which `camera` follows a little behind during a pan or pinch.
   const drawnCamera = () => live.current ?? camera
-  const local = (event: { clientX: number; clientY: number }) => {
-    const box = ref.current?.getBoundingClientRect()
-    return boardViewPoint(event.clientX - (box?.left ?? 0), event.clientY - (box?.top ?? 0))
-  }
+  const local = (event: { clientX: number; clientY: number }) =>
+    boardViewPoint(event.clientX - origin.current.left, event.clientY - origin.current.top)
   /** A menu opened from the keyboard: at the area's corner, in the window. */
   const menuAt = (area: Area | null | undefined) => {
     const box = ref.current?.getBoundingClientRect()
     return area && box ? menuPoint(area, drawnCamera(), box) : undefined
   }
   const gestureBoard: GestureBoard = {
+    pickedSections: namedIds,
     frames: board.frames,
     drawn: frames,
     sections: board.sections,
@@ -225,6 +235,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       sendIntent({ type: 'pressed' })
     commitNudge()
     ref.current?.focus({ preventScroll: true })
+    refreshOrigin()
     const at = local(event)
     event.currentTarget.setPointerCapture(event.pointerId)
     const press = {
@@ -316,7 +327,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       drawn: frames,
       sections: board.sections,
       selection: board.selection,
-      picked,
+      picked: named,
     })
     if (action && act(action)) event.preventDefault()
   }
@@ -331,7 +342,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   const single = board.selection.length === 1 ? board.selection[0] : null
   const count = board.frames.length
   /** The frame a screen reader is on: the one last selected */
-  const active = activeFrame(board.selection, board.frames, !!picked)
+  const active = activeFrame(board.selection, board.frames, named.length > 0)
 
   return (
     // The board is one control: it takes the keyboard when pressed, and names what's selected.
@@ -388,7 +399,10 @@ export function Board({ board, working = false }: { board: BoardState; working?:
           section: idOf(event.target, 'section'),
           frame: idOf(event.target, 'frame'),
         }
-        const menu = contextMenu(target, idOf(event.target, 'frameLabel'), board.sections)
+        const menu = contextMenu(target, idOf(event.target, 'frameLabel'), board.sections, {
+          x: event.clientX,
+          y: event.clientY,
+        })
         if (!menu) return
         event.preventDefault()
         if (menu.select) select(menu.select.ids, menu.select.section)
@@ -404,7 +418,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
         onUnavailable={() => setUnavailable(true)}
         input={{
           frames,
-          sections: sectionAreas(sections, frames, picked?.id ?? null),
+          sections: sectionAreas(sections, frames, namedIds),
           selected,
           handle: viewing ? null : single,
           hand: viewing,
@@ -420,7 +434,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
         sections={sections}
         selected={selected}
         single={single}
-        picked={picked}
+        picked={namedIds}
         renaming={renaming}
         renamingSection={renamingSection}
         active={active}

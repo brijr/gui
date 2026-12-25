@@ -1,14 +1,15 @@
 // Isolated process: the Electron stub must not replace modules used by other fast tests.
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { RulerGuide } from '../../src/shared/types'
 
-const userData = await mkdtemp(join(tmpdir(), 'gui-guides-tabs-'))
+const userData = await realpath(await mkdtemp(join(tmpdir(), 'gui-guides-tabs-')))
 const noop = () => undefined
 class Contents extends EventEmitter {
   setWindowOpenHandler = noop
@@ -30,18 +31,18 @@ mock.module('../../src/main/renderer', () => ({
 }))
 
 const { Guides } = await import('../../src/main/guides')
-const { getPrefs } = await import('../../src/main/prefs')
+const { flushPrefsSync, getPrefs } = await import('../../src/main/prefs')
 
 const root = join(userData, 'project')
 const x = (at: number): RulerGuide => ({ axis: 'x', at })
 const y = (at: number): RulerGuide => ({ axis: 'y', at })
 const page = { x: 0, y: 0, width: 800, height: 600 }
-/** A tab on the project, its page filling a 800 by 600 canvas. */
-function tab(sendChrome: (channel: string, payload: unknown) => void = noop) {
+/** A tab on the project (or on `at`), its page filling a 800 by 600 canvas. */
+function tab(sendChrome: (channel: string, payload: unknown) => void = noop, at = root) {
   const guides = new Guides({} as never, {
     inspector: { nodeAt: async () => null } as never,
     scale: () => 1,
-    root: () => root,
+    root: () => at,
     sendChrome,
     relayout: noop,
     focusPage: noop,
@@ -113,10 +114,47 @@ try {
   c.place(null, null, page)
   assert.deepEqual(told.slice(2), [null])
 
+  // All cleared in a folder that's no linked worktree: nothing is kept for it.
+  a.change({ add: [], remove: a.list() })
+  assert.equal(root in getPrefs().guides, false)
+
+  // A linked worktree starts with its main checkout's guides. Cleared there, they stay cleared
+  // the next time it's opened, and the main checkout keeps its own.
+  const main = join(userData, 'repo')
+  const linked = join(userData, 'linked')
+  await mkdir(main)
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], {
+      cwd: main,
+    })
+  git('init', '--quiet')
+  git('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'init')
+  git('worktree', 'add', '--quiet', '-b', 'linked', linked)
+  const inMain = tab(noop, main)
+  inMain.change({ add: [x(40)], remove: [] })
+  const first = tab(noop, linked)
+  assert.deepEqual(first.list(), [x(40)])
+  first.change({ add: [], remove: [x(40)] })
+  assert.deepEqual(first.list(), [])
+  first.dispose()
+  const again = tab(noop, linked)
+  assert.deepEqual(again.list(), [])
+  // Kept in the file too, for the next launch.
+  flushPrefsSync()
+  const file = JSON.parse(await readFile(join(userData, 'prefs.json'), 'utf8'))
+  assert.deepEqual(file.guides, { [main]: [x(40)], [linked]: [] })
+  assert.deepEqual(inMain.list(), [x(40)])
+  inMain.change({ add: [x(60)], remove: [] })
+  assert.deepEqual(again.list(), [])
+  inMain.dispose()
+  again.dispose()
+
   a.dispose()
   b.dispose()
   c.dispose()
   console.log('Guides shared by two tabs passed.')
 } finally {
+  // A change still being saved would look for the folder after it's gone.
+  flushPrefsSync()
   await rm(userData, { recursive: true, force: true })
 }

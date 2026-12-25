@@ -1,14 +1,18 @@
 import { type ComponentProps, type ReactNode, useId } from 'react'
-import { Card, SectionHeader } from '../lib/surface'
-import { TextButton } from '../lib/ui'
+import { SectionHeader } from '../lib/surface'
+import { Button } from '../lib/ui'
 
 /*
  * The one recipe for every Settings section:
- * - a group is a SettingsGroup: its label (an action at the end of the line, a GroupAction),
- *   an optional line about it, then a List of rows or a Card
- * - cards and rows share a 12px inset (p-3, ListItem's px-3), so their edges line up
- * - buttons in rows and cards are md (the Button default); a group's own actions are
- *   GroupActions, text-sized, beside its label
+ * - a group is a SettingsGroup: its heading (an action at the end of the line, a GroupAction),
+ *   at most one line about it, then one List of rows. Groups are 32px apart (SettingsApp), a
+ *   heading 8px over its block.
+ * - what's in the block is a row (ListItem), never a card: who's signed in, a form, a problem
+ *   (an InlineError in the row it's about) and a question, which takes over its row, Cancel and
+ *   the red button where the row's controls were.
+ * - buttons in rows are md (the Button default): the row's main action soft, the rest ghosts,
+ *   and a ghost that ends its row is pulled out by its padding (bleed="end"). A group's own
+ *   action is a GroupAction, a small ghost at the end of its heading's line.
  */
 
 interface SettingsGroupProps {
@@ -21,6 +25,10 @@ interface SettingsGroupProps {
   children?: ReactNode
 }
 
+/**
+ * A group with a heading. A block that names itself in its row (Default agent, who's signed in)
+ * goes without one: a List on its own.
+ */
 export function SettingsGroup({ heading, action, description, children }: SettingsGroupProps) {
   const headingId = useId()
   return (
@@ -34,59 +42,18 @@ export function SettingsGroup({ heading, action, description, children }: Settin
   )
 }
 
-/** A group's own action, beside its label: "Check again", "Refresh". */
-export function GroupAction(props: ComponentProps<typeof TextButton>) {
-  return <TextButton {...props} />
+/**
+ * A group's own action, at the end of its label's line: "Check again", "Edit agents.json". A
+ * small ghost button pulled out by its padding, so its label ends on the column's edge.
+ */
+export function GroupAction(props: Omit<ComponentProps<typeof Button>, 'variant' | 'size'>) {
+  return <Button variant="ghost" size="sm" bleed="end" {...props} />
 }
 
-interface IdentityCardProps {
-  /** A 36px tile: the account's mark */
-  leading: ReactNode
-  heading: ReactNode
-  detail?: ReactNode
-  /** Buttons at the end of the first line */
-  trailing?: ReactNode
-  /** More under it: a status, buttons */
-  children?: ReactNode
-}
-
-/** Who's signed in (or what to do about it), at the top of Account and GitHub. */
-export function IdentityCard({ leading, heading, detail, trailing, children }: IdentityCardProps) {
-  return (
-    <Card className="flex flex-col gap-3">
-      <div className="flex items-center gap-3">
-        {leading}
-        <div className="min-w-0 flex-1">
-          <p className="wrap-anywhere font-medium">{heading}</p>
-          {detail && <p className="text-pretty text-small wrap-anywhere text-muted">{detail}</p>}
-        </div>
-        {trailing && <div className="flex shrink-0 items-center gap-2">{trailing}</div>}
-      </div>
-      {children}
-    </Card>
-  )
-}
-
-const TILE_TONE = {
-  /** A brand's own tile (GitHub's black), with an edge that shows in dark mode */
-  brand: 'bg-tile text-tile-fg ring-tile-edge',
-  neutral: 'bg-fill text-muted ring-line',
-} as const
-
-/** The 36px tile at the start of an IdentityCard. */
-export function IdentityTile({
-  tone = 'neutral',
-  children,
-}: {
-  tone?: keyof typeof TILE_TONE
-  children: ReactNode
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`flex size-9 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset ${TILE_TONE[tone]}`}
-    >
-      {children}
-    </span>
-  )
+/**
+ * An error's message without its closing "Try again.", for a row whose Try again button says
+ * it already. "Try again later." and the like say more, so they stay.
+ */
+export function withoutTryAgain(message: string) {
+  return message.replace(/\s*Try again\.$/, '') || message
 }

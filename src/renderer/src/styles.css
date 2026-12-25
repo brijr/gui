@@ -9,23 +9,31 @@
  *
  * Control heights (Tailwind spacing): 24px h-6 (sm: in-row actions, queue and turn
  * actions), 28px h-7 (md: default buttons, fields, toolbar and composer controls), 32px h-8
- * (lg: the canvas's primary call to action only). Icons: 14px (size-3.5) in every control,
- * 12px (size-3) for chevrons, disclosure and check glyphs inside rows, 16px (size-4) only
- * for canvas message icons. Spacing follows the 4px grid; stacks use gap, not margins. The
- * one half-step is 6px (gap-1.5, px-2.5): between an icon and its label, and a control's
- * inset where 8px would crowd it.
+ * (lg: the start screen's and sign-in's actions only). Icons: 14px (size-3.5) in every control,
+ * 12px (size-3) for chevrons, disclosure and check glyphs inside rows, 16px (size-4) for a
+ * Message's icon. Spacing follows the 4px grid; stacks use gap, not margins. The one
+ * half-step is 6px (gap-1.5, px-2.5): between an icon and its label, and a control's inset
+ * where 8px would crowd it.
  *
  * Container recipes, so the same kind of thing has the same insets everywhere:
- *   header   h-9, pl-3 pr-1.5, gap-1.5: panel, sheet and dialog headers (PanelHeader)
+ *   header   h-9, pl-3 pr-1.5, gap-1.5: panel and sheet headers (PanelHeader). A dialog's
+ *            title sits 16px in, on its body's edge (lib/dialog.tsx)
+ *   dialog   16px on every side of the body; the footer's buttons on the same edges
  *   bar      h-9, pl-3 pr-1.5, gap-2: a banner across a panel (Banner); with `wrap`,
  *            min-h-9 and py-1.5, the text wrapping and the actions dropping under it
- *   popover  p-1 around MenuRows; p-3 around prose; a note in place of rows (PopoverNote)
- *            h-9 px-3, a search field across the top (PopoverSearch) h-9
+ *   popover  rows 6px in from the edge (POPOVER_LIST), every line of text 14px in: a
+ *            MenuRow's own px-2, a note in place of rows (PopoverNote) h-10 px-3.5, a search
+ *            field across the top (PopoverSearch) h-9 px-3.5; p-3 around prose
  *   card     Card's `padding`: card p-3; compact (a line or two and a small button)
  *            py-2 pl-3 pr-2; canvas (a card alone on the canvas) p-5; none
  *   row      px-3 py-2.5 in a List (ListItem, flush ListRow, with or without a leading
  *            icon); 28px rows in menus and dense lists (MenuRow)
  *   empty    Message with `fill`: p-6 around it, in the middle of what's left of the panel
+ *   message  on the canvas, in its middle: 384px with lines or details under it, 192px while
+ *            something's on its way, else as wide as its words
+ *   scroller the same space on both sides: scroll-stable-<n> gives the right side's n
+ *            with the scrollbar's gutter in it; scroll-centered holds a gutter on both
+ *            sides, for a column in the middle of a window
  *
  * Layers, lowest first (z-* utilities below): sticky headers inside a scroller, chrome that
  * sits over its page (bars, drag regions), then popovers and menus. Modal sheets are native
@@ -43,6 +51,7 @@
   --color-line-strong: var(--line-strong);
   --color-fill: var(--fill);
   --color-hover: var(--hover);
+  --color-selected: var(--selected);
   --color-fg: var(--fg);
   --color-muted: var(--muted);
   --color-subtle: var(--subtle);
@@ -58,7 +67,9 @@
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-knob: var(--knob);
+  --color-thumb: var(--thumb);
   --color-edge: var(--edge);
+  --color-control-line: var(--control-line);
   --color-tile: var(--tile);
   --color-tile-fg: var(--tile-fg);
   --color-tile-edge: var(--tile-edge);
@@ -79,10 +90,12 @@
   --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 
   /*
-   * Type scale. caption: metadata, group labels, badges, mono paths, timestamps. small:
-   * controls, buttons, secondary lines, rows in dense UI. body: the default, chat prose,
-   * fields, panel and section titles (with weight). title: canvas and settings page titles.
-   * Weights: 400 body, 500 labels, controls and row titles, 600 titles only; never by state.
+   * Type scale. caption: metadata, group labels in popovers, badges, mono paths,
+   * timestamps. small: controls, buttons, secondary lines, rows in dense UI. body: the
+   * default, chat prose, fields, row names, panel and section titles (with weight). title:
+   * canvas, settings page and dialog titles.
+   * Weights: 400 for reading and row names, 500 for controls and labels, 600 for titles and
+   * group headings; never by state.
    */
   --text-*: initial;
   --text-caption: 11px;
@@ -103,11 +116,14 @@
   --radius-xl: 12px;
 
   /* Motion (durations in :root): every transition eases out and defaults to the press
-     duration. Only opacity and transform animate. Anything the user drags or throws moves on
-     a spring in script (src/shared/motion.ts); --ease-spring is that default spring (damping
-     1, response 0.35 s) as a CSS curve, over --motion-spring, for what CSS runs itself.
-     Exits are quicker than entrances and ease in. A press shows at once and eases back
-     (PRESS in lib/ui.tsx).
+     duration. Only opacity and transform animate, with one exception: a toolbar toggle's
+     name opens and closes by its width, on a spring in script (app/tool-toggle.tsx). A few
+     small elements in one bar, where scaling would stretch the letters and the fill's corners,
+     and the tools beside it have to move with it in step, so there the layout itself moves.
+     Anything the user drags or throws moves on a spring in script (src/shared/motion.ts);
+     --ease-spring is that default spring (damping 1, response 0.35 s) as a CSS curve, over
+     --motion-spring, for what CSS runs itself. Exits are quicker than entrances and ease in.
+     A press shows at once and eases back (PRESS in lib/ui.tsx).
 
      Reduced motion is handled where each thing moves, not by a blanket rule: movement and
      scaling go (motion-reduce:transition-none, motion-safe: scales, springs that land at
@@ -235,8 +251,12 @@
 /*
  * Light and dark values. Text tokens (fg, muted, subtle, accent-text, the status colors)
  * keep at least 4.5:1 on canvas, surface and raised, and on their soft tint (or --fill) over
- * any of those; accent-fg on accent too. --edge keeps 3:1.
- * src/shared/theme.ts repeats --surface and --accent for native colors: keep them in sync.
+ * any of those; accent-fg on accent too. --edge keeps 3:1. On --selected, --hover and --fill
+ * rows only fg, muted and the status colors keep it: --subtle steps up to --muted there.
+ * Text reads in three clear steps: --fg what you read and act on, --muted the line beside it
+ * (secondary text, controls at rest), --subtle metadata, hints and placeholders.
+ * src/shared/theme.ts repeats some of these for native code and the Linux menu: keep them in
+ * sync.
  */
 :root {
   --hairline: 1px;
@@ -266,17 +286,21 @@
   --canvas: #f0f0f2;
   /* Toolbar, panel chrome, the Settings window */
   --surface: #f8f8fa;
-  /* Cards, popovers, fields, the chat panel's body */
+  /* Cards, lists of rows, a field being edited, the chat panel's body */
   --raised: #ffffff;
   /* Popovers, menus and dialogs: in dark, a step lighter than whatever they open over */
   --overlay: #ffffff;
   --line: rgb(0 0 0 / 0.08);
   --line-strong: rgb(0 0 0 / 0.14);
-  /* Neutral fills: switch tracks, idle dots, inline code, badges, segmented tracks */
+  /* Neutral fills: secondary buttons and fields at rest, segmented tracks, switch tracks,
+     idle dots, inline code, badges */
   --fill: rgb(0 0 0 / 0.055);
   --hover: rgb(0 0 0 / 0.045);
+  /* What's chosen without color: a selected row or tab, the menu row under the pointer or
+     the arrows. A step past --hover, so pointing at one doesn't read as choosing it. */
+  --selected: rgb(0 0 0 / 0.08);
   --fg: #18181a;
-  --muted: #545458;
+  --muted: #4d4d52;
   --subtle: #626267;
   /* The brand blue from the app icon */
   --accent: #0066ff;
@@ -294,10 +318,15 @@
   --danger-soft: rgb(185 28 28 / 0.1);
   /* A switch's thumb */
   --knob: #ffffff;
+  /* A segmented control's chosen segment, raised off its --fill track */
+  --thumb: #ffffff;
   /* The edge of a control the user sets: a field's and a checkbox's border, a switch's track
      while off, an idle dot's ring. 3:1 on canvas, surface and raised, and against the knob;
      dividers and panel borders stay on the quieter --line and --line-strong. */
   --edge: rgb(0 0 0 / 0.43);
+  /* The border of a soft control (a field, a secondary button): none, unless the system asks
+     for more contrast (below), when it takes --edge */
+  --control-line: transparent;
   /* Agent icons: a dark tile in either appearance, with an edge that holds on dark rows */
   --tile: #000000;
   --tile-fg: #ffffff;
@@ -308,8 +337,10 @@
   --selection: oklch(0 0 0 / 0.14);
   /* Cards on the canvas */
   --elevation-raised: 0 1px 3px rgb(0 0 0 / 0.08), 0 4px 12px rgb(0 0 0 / 0.04);
-  /* Bordered controls (secondary buttons, fields' neighbours): a slight lift */
-  --elevation-control: 0 1px 1px rgb(0 0 0 / 0.04);
+  /* What sits raised on a control: a segmented control's thumb, a switch's knob, a
+     thumbnail's remove button. In light the thumb is white on a nearly white track, so its
+     edge and lift do the work. */
+  --elevation-control: 0 0 0 0.5px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.14);
   /* Menus and pickers */
   --elevation-popover: 0 10px 28px rgb(0 0 0 / 0.12), 0 2px 6px rgb(0 0 0 / 0.06);
   /* Modal sheets and dialogs, a step above popovers */
@@ -350,9 +381,10 @@
     --line-strong: rgb(255 255 255 / 0.15);
     --fill: rgb(255 255 255 / 0.08);
     --hover: rgb(255 255 255 / 0.06);
+    --selected: rgb(255 255 255 / 0.1);
     --fg: #f0f0f2;
-    --muted: #c6c6cc;
-    --subtle: #b4b4bc;
+    --muted: #b8b8bf;
+    --subtle: #a0a0a8;
     --accent: #5c9dff;
     --accent-hover: #78b0ff;
     --accent-fg: #04122b;
@@ -365,6 +397,7 @@
     --danger: #fb9894;
     --danger-soft: rgb(251 152 148 / 0.16);
     --knob: #f2f2f4;
+    --thumb: rgb(255 255 255 / 0.14);
     --edge: rgb(255 255 255 / 0.36);
     --tile: #000000;
     --tile-fg: #ffffff;
@@ -374,7 +407,7 @@
     /* Shadows only; every elevated surface draws its own 1px border, which carries the edge
        here where a shadow barely shows. */
     --elevation-raised: 0 1px 3px rgb(0 0 0 / 0.4), 0 6px 16px rgb(0 0 0 / 0.22);
-    --elevation-control: 0 1px 1px rgb(0 0 0 / 0.3);
+    --elevation-control: 0 1px 2px rgb(0 0 0 / 0.3);
     --elevation-sheet: 0 24px 64px rgb(0 0 0 / 0.6);
     --elevation-popover: 0 10px 28px rgb(0 0 0 / 0.5), 0 2px 6px rgb(0 0 0 / 0.3);
     /* Stronger, so the panel holds over dark previews. */
@@ -512,6 +545,25 @@
     calc(100% - 24px) 100%;
 }
 
+/* The bottom edge alone, for a list whose group labels stick to its top (the model picker's):
+   fading the top would fade them too. */
+@utility scroll-fade-bottom {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade-bottom)), transparent);
+  animation: fade-bottom linear both;
+  animation-timeline: scroll(self);
+  animation-range: calc(100% - 24px) 100%;
+}
+
+/* A picture that may end above the bottom of its box, a size container (Still in app/canvas.tsx):
+   there it fades out rather than stop mid-line. One as tall as the box keeps its bottom edge. */
+@utility fade-short {
+  mask-image: linear-gradient(
+    to bottom,
+    #000 calc(100% - clamp(0px, (100cqh - 100%) * 4, 96px)),
+    transparent
+  );
+}
+
 /* The same sideways: a row of tabs that scrolls (SCROLLING_TABLIST in lib/tabs.tsx), a code
    block in agent markdown. */
 @property --fade-left {
@@ -579,37 +631,39 @@
 }
 
 /*
- * Scrollbars: a thin rounded thumb with no track, inset in a 10px gutter by a transparent
- * border, shown while the pointer is over the scroller (and while dragging it). Styling them
- * makes Chromium lay them out even where macOS would overlay them, so scrollers that can
- * overflow take scroll-stable to keep their content still.
+ * The same, with the space on the right matching the left: scroll-stable-3 next to pl-3 shows
+ * 12px on both sides, as the padding on the right is what's left of the 12px once the
+ * scrollbar's gutter is taken out. Down to the gutter itself, never less.
  */
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-  background: transparent;
+@property --scrollbar {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 10px;
+}
+@utility scroll-stable-* {
+  scrollbar-gutter: stable;
+  padding-right: max(0px, calc(--spacing(--value(number)) - var(--scrollbar)));
 }
 
-::-webkit-scrollbar-track,
-::-webkit-scrollbar-corner {
-  background: transparent;
+/* A column in the middle of a window (Settings, the start screen): a gutter is held on both
+   sides, so the column stays centered whether the scrollbar shows or not. */
+@utility scroll-centered {
+  scrollbar-gutter: stable both-edges;
 }
 
-::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
-  border-radius: 9999px;
-  background-clip: padding-box;
-  background-color: transparent;
-}
-
-:hover::-webkit-scrollbar-thumb {
-  background-color: var(--line-strong);
-}
-
-::-webkit-scrollbar-thumb:hover,
-::-webkit-scrollbar-thumb:active {
-  border-width: 2px;
-  background-color: var(--subtle);
+/* The scrollbar of a list in a popover: 6px rather than 10, so its rows keep their inset
+   (POPOVER_LIST in lib/surface.tsx). */
+@utility scrollbar-slim {
+  --scrollbar: 6px;
+  &::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  &::-webkit-scrollbar-thumb,
+  &::-webkit-scrollbar-thumb:hover,
+  &::-webkit-scrollbar-thumb:active {
+    border-width: 1px;
+  }
 }
 
 html,
@@ -656,6 +710,41 @@ html.transparent body {
 }
 
 @layer base {
+  /*
+   * Scrollbars: a thin rounded thumb with no track, inset in a 10px gutter by a transparent
+   * border, shown while the pointer is over the scroller (and while dragging it). Styling them
+   * makes Chromium lay them out even where macOS would overlay them, so scrollers that can
+   * overflow take scroll-stable to keep their content still. In this layer so a utility
+   * (scrollbar-slim) can change them.
+   */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 9999px;
+    background-clip: padding-box;
+    background-color: transparent;
+  }
+
+  :hover::-webkit-scrollbar-thumb {
+    background-color: var(--line-strong);
+  }
+
+  ::-webkit-scrollbar-thumb:hover,
+  ::-webkit-scrollbar-thumb:active {
+    border-width: 2px;
+    background-color: var(--subtle);
+  }
+
   /* ProseMirror (the message box) puts this image after a piece that ends a line, to hold the
      caret; it stays inline, unlike other images. */
   img.ProseMirror-separator {
@@ -673,8 +762,8 @@ html.transparent body {
     text-wrap: balance;
   }
 
-  /* Buttons and rows: a neutral ring, so the keyboard's place reads without adding color.
-     Fields replace it with a neutral border and ring (lib/field.tsx). */
+  /* Buttons, switches, segments and rows: one neutral outline, so the keyboard's place reads
+     without adding color. Fields replace it with a neutral border and ring (lib/field.tsx). */
   :focus-visible {
     outline: 2px solid var(--muted);
     outline-offset: 1px;
@@ -853,6 +942,18 @@ html.transparent body {
     --hairline: 0.5px;
   }
 }
+/* Increase contrast: soft controls take a border, so each one's edge shows, and what sits
+   raised on one takes an outline instead of its soft lift. */
+@media (prefers-contrast: more) {
+  :root {
+    --control-line: var(--edge);
+    --elevation-control: 0 0 0 1px var(--edge);
+  }
+}
+/* A hairline all round: an image's frame where the page in it is the panel's own color. */
+@utility border-hairline {
+  border-width: var(--hairline);
+}
 @utility border-b-hairline {
   border-bottom-width: var(--hairline);
 }
@@ -868,5 +969,15 @@ html.transparent body {
 @utility divide-hairline {
   :where(& > :not(:last-child)) {
     border-bottom-width: var(--hairline);
+  }
+}
+/* A hairline between the rows of a list (List in lib/surface.tsx), 12px in from both sides,
+   drawn under each row but the last, so a row's hover fill still reaches the edges. */
+@utility divide-inset {
+  :where(& > :not(:last-child)) {
+    background-image: linear-gradient(var(--line), var(--line));
+    background-repeat: no-repeat;
+    background-position: 12px 100%;
+    background-size: calc(100% - 24px) var(--hairline);
   }
 }

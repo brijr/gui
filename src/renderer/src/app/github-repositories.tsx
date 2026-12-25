@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GitHubRepository, GitHubState } from '../../../shared/github'
 import { gui } from '../lib/api'
+import { cn } from '../lib/cn'
+import { TechnicalDetails } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { GitHubMark } from '../lib/github-mark'
 import { ExternalLink } from '../lib/icons'
-import { Badge } from '../lib/status'
-import { List, ListItem } from '../lib/surface'
+import { GroupLabel } from '../lib/surface'
 import { Button } from '../lib/ui'
 import { useAction } from '../settings/use-action'
+import { StartRow, StartRows } from './start-row'
 
 /** Said when the user closes the browser sign-in themselves: not an error. */
 const SIGN_IN_CANCELLED = 'Sign-in was cancelled.'
@@ -58,35 +60,53 @@ export function matchRepository(value: string, state: GitHubState | null) {
 }
 
 /**
- * Under the Clone form's field: the user's GitHub repositories, filtered by what's typed, each
- * cloned with GitHub's access. Without GitHub connected, a way to connect it here.
+ * A clone's error as main says it (main/clone.ts): what happened in Gui's words on its first
+ * line, and what git said, if anything, after it, for Details.
+ */
+export function cloneError(message: string) {
+  const cut = message.indexOf('\n')
+  if (cut < 0) return { said: message, git: '' }
+  return { said: message.slice(0, cut), git: message.slice(cut + 1).trim() }
+}
+
+/** The most repositories listed; typing narrows the rest. The form keeps room for this many. */
+const LISTED = 8
+
+/**
+ * Under the Clone form's buttons: the user's GitHub repositories, filtered by what's typed,
+ * as plain rows that each clone with GitHub's access. Without GitHub connected, a way to
+ * connect it here.
  */
 export function GitHubRepositories({
   github,
   filter,
-  disabled,
+  busy,
+  problem,
   onClone,
+  className,
 }: {
   github: ReturnType<typeof useGitHub>
   filter: string
-  disabled: boolean
-  onClone: (id: number) => Promise<void>
+  /** What the form is cloning: what was typed, a repository's id, or nothing */
+  busy: 'typed' | number | null
+  /** What went wrong, and with what: said under a repository's row when it's one of these */
+  problem: { about: 'typed' | number; message: string } | null
+  onClone: (id: number) => void
+  className?: string
 }) {
   const { state, reload } = github
   const connect = useAction()
   const manage = useAction()
-  const clone = useAction()
-  const [cloning, setCloning] = useState<number | null>(null)
   if (!state?.configured) return null
 
   if (!state.profile) {
     return (
-      <div className="flex flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className={cn('flex flex-col gap-2', className)}>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           <Button
             icon={GitHubMark}
             loading={connect.pending}
-            disabled={disabled}
+            disabled={busy !== null}
             onClick={() =>
               void connect.run(async () => {
                 try {
@@ -101,13 +121,14 @@ export function GitHubRepositories({
           >
             {connect.pending ? 'Waiting for GitHub…' : 'Connect GitHub'}
           </Button>
-          {connect.pending && (
+          {connect.pending ? (
             <Button variant="ghost" onClick={() => void gui.cancelAccountSignIn()}>
               Cancel
             </Button>
+          ) : (
+            <p className="text-small text-muted">Clone your repositories, private ones included.</p>
           )}
         </div>
-        {/* The button says what it does; only the wait needs a word. */}
         {connect.pending && (
           <p className="text-small text-muted">
             Sign in to GitHub in your browser and allow Gui, then come back here.
@@ -120,22 +141,25 @@ export function GitHubRepositories({
 
   const name = repositoryName(filter)
   const repos = state.repositories.filter((repo) => repo.fullName.toLowerCase().includes(name))
-  const choose = (
-    <Button
-      size="sm"
-      variant="ghost"
-      trailingIcon={ExternalLink}
-      loading={manage.pending}
-      onClick={() => void manage.run(() => gui.manageGitHub())}
-    >
-      Choose on GitHub
-    </Button>
-  )
   return (
-    <div className="flex flex-col gap-1.5">
+    <section aria-labelledby="github-repositories" className={cn('flex flex-col gap-2', className)}>
       <div className="flex items-center justify-between gap-2">
-        <p className="text-small font-medium text-muted">Your GitHub repositories</p>
-        {choose}
+        <GroupLabel id="github-repositories" as="h2">
+          Your GitHub repositories
+        </GroupLabel>
+        {/* Out of the line's height, so the rows sit as close under it as under the recents' */}
+        <div className="-my-1.5">
+          <Button
+            size="sm"
+            variant="ghost"
+            bleed="end"
+            trailingIcon={ExternalLink}
+            loading={manage.pending}
+            onClick={() => void manage.run(() => gui.manageGitHub())}
+          >
+            Choose on GitHub
+          </Button>
+        </div>
       </div>
       {state.repositories.length === 0 ? (
         <p className="text-small text-muted">
@@ -143,72 +167,70 @@ export function GitHubRepositories({
           first.
         </p>
       ) : repos.length > 0 ? (
-        <List className="max-h-48 overflow-y-auto">
-          {repos.slice(0, 50).map((repo) => (
+        <StartRows aria-labelledby="github-repositories">
+          {repos.slice(0, LISTED).map((repo) => (
             <RepositoryRow
               key={repo.id}
               repo={repo}
-              disabled={disabled}
-              loading={cloning === repo.id && clone.pending}
-              error={cloning === repo.id ? clone.error : null}
-              onClone={async (id) => {
-                setCloning(id)
-                await clone.run(() => onClone(id))
-              }}
+              busy={busy === repo.id}
+              disabled={busy !== null && busy !== repo.id}
+              problem={problem?.about === repo.id ? problem.message : null}
+              onClone={onClone}
             />
           ))}
-        </List>
+        </StartRows>
       ) : (
         <p className="text-small text-muted">
-          None of your repositories match. Clone it by address.
+          None of yours match. Clone… copies it by its address.
         </p>
       )}
-      {repos.length > 50 && (
-        <p className="text-small text-muted tabular-nums">
-          {(repos.length - 50).toLocaleString()} more match. Type to narrow the list.
+      {repos.length > LISTED && (
+        <p className="text-small text-subtle tabular-nums">
+          {(repos.length - LISTED).toLocaleString()} more. Type to narrow the list.
         </p>
       )}
       {manage.error && <InlineError>{manage.error}</InlineError>}
-    </div>
+    </section>
   )
 }
 
-/** One repository: cloning asks where to save it, then opens it. */
+/** One repository, as "owner/name": pressing it clones it, asking where to save it first. */
 function RepositoryRow({
   repo,
+  busy,
   disabled,
+  problem,
   onClone,
-  loading,
-  error,
 }: {
-  error: string | null
-  loading: boolean
   repo: GitHubRepository
+  busy: boolean
   disabled: boolean
-  onClone: (id: number) => Promise<void>
+  problem: string | null
+  onClone: (id: number) => void
 }) {
+  const owner = repo.fullName.slice(0, repo.fullName.indexOf('/') + 1)
+  const error = problem ? cloneError(problem) : null
   return (
-    <ListItem
-      heading={
+    <StartRow
+      name={
         <>
-          <span className="truncate" title={repo.fullName}>
-            {repo.fullName}
-          </span>
-          {repo.private && <Badge className="shrink-0">Private</Badge>}
+          <span className="text-muted">{owner}</span>
+          {repo.fullName.slice(owner.length)}
         </>
       }
-      trailing={
-        <Button
-          size="sm"
-          loading={loading}
-          disabled={disabled}
-          onClick={() => void onClone(repo.id)}
-        >
-          Clone…
-        </Button>
-      }
+      detail={repo.private ? 'Private' : undefined}
+      title={repo.fullName}
+      pointed="Clone…"
+      busy={busy}
+      disabled={disabled}
+      onClick={() => onClone(repo.id)}
     >
-      {error && <InlineError>{error}</InlineError>}
-    </ListItem>
+      {error && (
+        <div className="flex flex-col gap-1 px-2 pb-2">
+          <InlineError>{error.said}</InlineError>
+          {error.git && <TechnicalDetails text={error.git} />}
+        </div>
+      )}
+    </StartRow>
   )
 }

@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events'
+import { constants as fsConstants } from 'node:fs'
+import { open, realpath, stat } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
 import type { DevServerState, ExpoStart } from '../shared/types'
@@ -8,6 +11,7 @@ import {
   type PageKind,
   pickAddress,
   portOf,
+  probeKey,
   probePage,
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
@@ -18,9 +22,11 @@ import { Output } from './output'
 import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
+import { realRelative } from './project'
 import { getShellEnv, loginShellPath } from './shell-env'
-import { validateStartCommandUrl } from './start-commands'
+import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { isRunnerLine, looksLikeError } from './startup'
+import { StaticServer } from './static-server'
 
 const PROBE_TIMEOUT_MS = 120_000
 /** A port that isn't a web page yet is asked again after this long. */
@@ -31,10 +37,23 @@ const MAX_PRINTED = 10
 const OWNERSHIP_GRACE_MS = 20_000
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
+/** Attached-server health polling cadence (ms). */
+const ATTACH_POLL_STARTING_MS = 400
+const ATTACH_POLL_RUNNING_MS = 1500
+/** Bounded tail window read from an attached server's optional log file (bytes). */
+const ATTACH_LOG_TAIL_BYTES = 64 * 1024
+/** Polling cadence for an attached server's optional log file (ms). */
+const ATTACH_LOG_POLL_MS = 500
 const ESC = '\u001b'
 const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)(?::\d{2,5})?[^\s'"]*/g
+
+/** The log's last line after a stop that was asked for: quiet, as nothing went wrong. */
+const STOPPED = `\r\n${ESC}[2mStopped${ESC}[0m\r\n`
+
+/** The log's last line after any other exit (a crash, a task finishing), with its code. */
+const exitedLine = (code: number) => `\r\n${ESC}[2m[process exited with code ${code}]${ESC}[0m\r\n`
 
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
@@ -58,6 +77,8 @@ export interface DevServerEvents {
   change: [state: DevServerState]
   /** One complete line of output, escape codes stripped */
   line: [line: string]
+  /** A visible file in a static HTML project changed; the preview can reload. */
+  staticChange: []
 }
 
 /**
@@ -74,10 +95,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     errorLine: '',
     slow: false,
     cameUp: false,
+    attached: false,
   }
   /** This run's first line that reads like an error, and its last that isn't the runner's */
   private cause = { first: '', last: '' }
   private proc: IPty | null = null
+  /** Built-in loopback server for plain HTML folders without a package.json dev script. */
+  private staticServer: StaticServer | null = null
+  /** Settles once an in-flight `startStatic` has either attached or closed its server. */
+  private staticPending: Promise<void> | null = null
   /** Settles when `proc` has exited and its exit has been handled. */
   private exited: Promise<void> = Promise.resolve()
   private disposed = false
@@ -103,6 +129,16 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private printed: string[] = []
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
+  /** Cuts the attached health-poll wait short on detach/dispose/new run. */
+  private wakeAttach = () => {}
+  /** Timer polling an attached server's optional log file. */
+  private attachLogTimer: NodeJS.Timeout | null = null
+  /** Tracks the attached log file's inode and byte offset for append/truncate/rotate handling. */
+  private attachLogState: { ino: number | null; offset: number; notice: string | null } = {
+    ino: null,
+    offset: 0,
+    notice: null,
+  }
   /** When the starting server last printed anything (or was started) */
   private lastOutput = 0
   /** See `setPathFirst` */
@@ -151,7 +187,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    */
   async start(command: string, url: string | null = null, expo: ExpoStart | null = null) {
     // A restart or app switch can still be waiting on the old server when its tab closes.
-    if (this.proc || this.disposed) return
+    if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
     if (url && !expo) {
       const checked = validateStartCommandUrl(url)
       if ('error' in checked) {
@@ -188,7 +225,6 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.printed = []
     this.cause = { first: '', last: '' }
     this.lastOutput = Date.now()
-    this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
     this.update({
       status: 'starting',
       command,
@@ -198,6 +234,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       errorLine: '',
       slow: false,
       cameUp: false,
+      attached: false,
     })
     if (this.slowTimer) clearTimeout(this.slowTimer)
     this.slowTimer = setTimeout(() => {
@@ -210,11 +247,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     } catch (error) {
       taken?.release()
       const message = error instanceof Error ? error.message : String(error)
-      this.write(`${ESC}[31mCouldn't start the dev server: ${message}${ESC}[0m\r\n`)
+      this.write(`${ESC}[31mCouldn’t start the dev server: ${message}${ESC}[0m\r\n`)
       this.update({
         status: 'exited',
         exitCode: null,
-        lastLine: `Couldn't start: ${message}`,
+        lastLine: `Couldn’t start: ${message}`,
         errorLine: message,
       })
       return
@@ -231,7 +268,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       // Killed by a signal (a crash, the OOM killer) is a failure too: 128 + the signal, as a
       // shell reports it. node-pty says exit code 0 then.
       const exitCode = signal ? 128 + signal : code
-      this.write(`\r\n${ESC}[2m[process exited with code ${exitCode}]${ESC}[0m\r\n`)
+      this.write(this.stopping ? STOPPED : exitedLine(exitCode))
       this.update(
         this.stopping
           ? { status: 'idle', url: null, exitCode: null }
@@ -247,6 +284,119 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   /**
+   * Serves a plain static HTML project (`index.html` at the root, no dev script) directly
+   * from Gui's built-in loopback HTTP server, and emits `staticChange` on file edits.
+   */
+  async startStatic(root = this.cwd) {
+    if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
+    const run = ++this.run
+    this.fixedUrl = null
+    this.pendingLastLine = null
+    this.stopping = false
+    this.partial = ''
+    this.printed = []
+    this.cause = { first: '', last: '' }
+    this.lastOutput = Date.now()
+    this.update({
+      status: 'starting',
+      command: 'Built-in static server',
+      url: null,
+      exitCode: null,
+      lastLine: '',
+      errorLine: '',
+      slow: false,
+      cameUp: false,
+      attached: false,
+    })
+    const pending = (async () => {
+      let server: StaticServer
+      try {
+        server = await StaticServer.start(root, {
+          onChange: () => {
+            if (run === this.run && !this.disposed) this.emit('staticChange')
+          },
+        })
+      } catch (error) {
+        if (run !== this.run || this.disposed) return
+        const message = error instanceof Error ? error.message : String(error)
+        this.write(`${ESC}[31mCouldn’t start the static server: ${message}${ESC}[0m\r\n`)
+        this.update({
+          status: 'exited',
+          exitCode: null,
+          lastLine: `Couldn’t start: ${message}`,
+          errorLine: message,
+        })
+        return
+      }
+      if (run !== this.run || this.disposed) {
+        await server.close().catch(() => undefined)
+        return
+      }
+      this.staticServer = server
+      const message = `Serving static files at ${server.url}`
+      this.write(`\r\n${ESC}[2m${message}${ESC}[0m\r\n`)
+      this.update({ status: 'running', url: server.url, lastLine: message })
+    })().finally(() => {
+      if (this.staticPending === pending) this.staticPending = null
+    })
+    this.staticPending = pending
+    await pending
+  }
+
+  /**
+   * Attaches to an already-running loopback dev server without spawning or owning a process.
+   * Continuously health-polls the exact loopback host/port and optionally tails a log file.
+   */
+  async attach(url: string, logFile: string | null = null) {
+    if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    const checked = validateStartCommandUrl(url)
+    if ('error' in checked) {
+      this.fail(checked.error)
+      return
+    }
+    const targetUrl = checked.url
+    this.stopAttachTimers()
+    const run = ++this.run
+    this.fixedUrl = targetUrl
+    this.pendingLastLine = null
+    this.stopping = false
+    this.partial = ''
+    this.printed = []
+    this.cause = { first: '', last: '' }
+    this.attachLogState = { ino: null, offset: 0, notice: null }
+    this.update({
+      status: 'starting',
+      command: null,
+      url: targetUrl,
+      exitCode: null,
+      lastLine: `Waiting for your app at ${targetUrl}…`,
+      errorLine: '',
+      slow: false,
+      cameUp: false,
+      attached: true,
+    })
+    if (this.slowTimer) clearTimeout(this.slowTimer)
+    this.slowTimer = setTimeout(() => {
+      if (run === this.run && this.state.status === 'starting' && !this.state.cameUp) {
+        this.update({ slow: true })
+      }
+    }, SLOW_START_MS).unref()
+
+    if (!logFile) {
+      this.write(
+        `\r\n${ESC}[2mYou run this dev server yourself. Set its log file to see its output here.${ESC}[0m\r\n`,
+      )
+    } else {
+      const relative = !isAbsolute(logFile)
+      const logPath = relative ? join(this.cwd, logFile) : logFile
+      this.startAttachLogTail(logPath, relative, run)
+    }
+
+    void this.pollAttached(targetUrl, run)
+  }
+
+  /**
    * Runs a one-off command (e.g. `bun install`) in `cwd` while the dev server is stopped,
    * streaming into the same log. Resolves with its exit code; 'timeout' when it ran past
    * `timeoutMs` and was stopped; null if it couldn't start, was stopped, or was superseded.
@@ -256,7 +406,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     cwd: string,
     timeoutMs: number | null = null,
   ): Promise<number | 'timeout' | null> {
-    if (this.proc || this.disposed) return null
+    if (
+      this.proc ||
+      this.staticServer ||
+      this.staticPending ||
+      this.disposed ||
+      this.state.attached
+    )
+      return null
     const run = ++this.run
     const env = await getShellEnv()
     if (run !== this.run) return null
@@ -267,7 +424,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     try {
       proc = this.spawn(command, cwd, env, run, true)
     } catch (error) {
-      this.print(`Couldn't run ${command}: ${error instanceof Error ? error.message : error}`)
+      this.print(`Couldn’t run ${command}: ${error instanceof Error ? error.message : error}`)
       return null
     }
     let timedOut = false
@@ -283,7 +440,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (timer) clearTimeout(timer)
         if (run !== this.run) return resolve(null)
         this.proc = null
-        this.write(`\r\n${ESC}[2m[process exited with code ${exitCode}]${ESC}[0m\r\n`)
+        // Stopped for running too long, Gui says so in its own words (tab.ts).
+        if (!timedOut) this.write(this.stopping ? STOPPED : exitedLine(exitCode))
         if (timedOut) return resolve('timeout')
         if (!signal && !this.stopping && exitCode !== 0)
           this.update({ errorLine: this.causeLine() })
@@ -294,7 +452,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
   /** The server can't start (`message` says why): stopped, with the reason as its last line. */
   fail(message: string) {
-    if (this.proc || this.disposed) return
+    if (this.proc || this.staticServer || this.staticPending || this.disposed) return
+    this.stopAttachTimers()
     this.run++
     this.write(`${ESC}[31m${message}${ESC}[0m\r\n`)
     this.pendingLastLine = null
@@ -304,13 +463,21 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       exitCode: null,
       lastLine: message,
       errorLine: message,
+      attached: false,
     })
   }
 
   /** Restarting: an exit (a crash) is over, though nothing is running yet. */
   clearExit() {
-    if (this.proc || this.disposed || this.state.status !== 'exited') return
-    this.update({ status: 'idle', url: null, exitCode: null })
+    if (
+      this.proc ||
+      this.staticServer ||
+      this.staticPending ||
+      this.disposed ||
+      this.state.status !== 'exited'
+    )
+      return
+    this.update({ status: 'idle', url: null, exitCode: null, attached: false })
   }
 
   /** A message from Gui itself, shown in the log and as the status line. */
@@ -327,17 +494,80 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    * SIGTERM first while the server it started lingers, so this follows every group, not it.
    */
   stop(): Promise<void> {
+    if (this.staticPending) {
+      const pending = this.staticPending
+      this.run++
+      this.stopping = true
+      return pending.then(async () => {
+        const server = this.staticServer
+        this.staticServer = null
+        if (server) await server.close().catch(() => undefined)
+        if (this.disposed) return
+        this.write(STOPPED)
+        this.update({ status: 'idle', url: null, exitCode: null })
+      })
+    }
+    if (this.staticServer) {
+      const server = this.staticServer
+      this.staticServer = null
+      this.run++
+      this.stopping = true
+      return server.close().then(() => {
+        if (this.disposed) return
+        this.write(STOPPED)
+        this.update({ status: 'idle', url: null, exitCode: null })
+      })
+    }
     const proc = this.proc
-    if (!proc) return Promise.resolve()
+    if (!proc) {
+      if (this.state.attached) this.detach()
+      return Promise.resolve()
+    }
     this.stopping = true
     return endProcessGroups([proc], 'SIGTERM', STOP_GRACE_MS)
   }
 
   /** Stops whatever is running and resolves once it and everything it started have exited. */
   async stopAndWait() {
-    if (!this.proc) return
+    if (this.staticServer || this.staticPending) {
+      await this.stop()
+      return
+    }
+    if (!this.proc) {
+      await this.stop()
+      return
+    }
     const exited = this.exited
     await Promise.all([this.stop(), exited])
+  }
+
+  /** Stops attached health polling and log tailing without signaling any external process. */
+  private detach() {
+    this.run++
+    this.stopAttachTimers()
+    if (this.slowTimer) {
+      clearTimeout(this.slowTimer)
+      this.slowTimer = null
+    }
+    this.pendingLastLine = null
+    this.write(`\r\n${ESC}[2mDisconnected${ESC}[0m\r\n`)
+    this.update({
+      status: 'idle',
+      attached: false,
+      url: null,
+      exitCode: null,
+      lastLine: '',
+      errorLine: '',
+    })
+  }
+
+  private stopAttachTimers() {
+    this.wakeAttach()
+    this.wakeAttach = () => {}
+    if (this.attachLogTimer) {
+      clearTimeout(this.attachLogTimer)
+      this.attachLogTimer = null
+    }
   }
 
   resize(cols: number, rows: number) {
@@ -359,10 +589,19 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.disposed = true
     this.run++
     this.wakeFind()
+    this.stopAttachTimers()
     this.output.dispose()
     if (this.lastLineTimer) clearTimeout(this.lastLineTimer)
     if (this.slowTimer) clearTimeout(this.slowTimer)
-    this.ended = endProcessGroups(this.proc ? [this.proc] : [], 'SIGKILL', 0)
+    const staticServer = this.staticServer
+    const staticPending = this.staticPending
+    this.staticServer = null
+    this.staticPending = null
+    this.ended = Promise.all([
+      endProcessGroups(this.proc ? [this.proc] : [], 'SIGKILL', 0),
+      staticServer ? staticServer.close().catch(() => undefined) : Promise.resolve(),
+      staticPending ? staticPending.catch(() => undefined) : Promise.resolve(),
+    ]).then(() => undefined)
     this.proc = null
     this.removeAllListeners()
     return this.ended
@@ -409,6 +648,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   private onData(chunk: string) {
+    // Asked to stop, what it prints on the way out is noise, often in red (bun's "script
+    // "dev" exited with code 143"): the log ends at STOPPED instead.
+    if (this.stopping) return
     this.write(chunk)
     const parts = (this.partial + chunk).split(/\r\n|\n|\r/)
     this.partial = (parts.pop() ?? '').slice(-8000)
@@ -452,8 +694,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const started = Date.now()
     const live = () => run === this.run && this.state.status === 'starting'
     const candidates = new Map<number, AddressCandidate>()
-    /** When each port was last asked what it serves, and whether that's still in flight */
-    const probes = new Map<number, { at: number; busy: boolean }>()
+    /** How and when each port was last asked what it serves, and whether that's still in flight */
+    const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
@@ -480,21 +722,31 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       if (!live()) return
 
-      for (const port of candidates.keys()) if (!seen.has(port)) candidates.delete(port)
+      for (const port of candidates.keys()) {
+        if (seen.has(port)) continue
+        candidates.delete(port)
+        probes.delete(port)
+      }
       for (const [port, found] of seen) {
         const known = candidates.get(port)
-        if (!known || known.url !== found.url) {
-          candidates.set(port, { ...found, port, kind: null, since: known?.since ?? now })
-        }
-        const candidate = candidates.get(port)
-        const probe = probes.get(port)
-        if (!candidate || candidate.kind === 'page' || probe?.busy) continue
-        if (probe && now - probe.at < REPROBE_MS) continue
-        probes.set(port, { at: now, busy: true })
+        const asks = probeKey(found.url, found.host)
+        const last = probes.get(port)
+        // A port is often seen listening a moment before its address is printed. What it
+        // answered, or is about to, still counts if the printed address would be asked the
+        // same way; any other address is asked itself, at once.
+        const same = last?.asks === asks
+        const kind = (same && known?.kind) || null
+        candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
+        if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
+        const probe = { asks, at: now, busy: true }
+        probes.set(port, probe)
         void probePage(found.url, found.host).then((kind: PageKind) => {
-          probes.set(port, { at: Date.now(), busy: false })
+          // The port closed since, or another address is asked there now.
+          if (probes.get(port) !== probe) return
+          probe.at = Date.now()
+          probe.busy = false
           const current = candidates.get(port)
-          if (current && current.url === found.url) current.kind = kind
+          if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
         })
       }
@@ -629,8 +881,170 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (wasStarting && this.state.status !== 'starting') this.wakeFind()
     this.emit('change', this.state)
   }
+
+  private async pollAttached(url: string, run: number) {
+    const live = () => run === this.run && !this.disposed && this.state.attached
+    while (live()) {
+      const reachable = await probeAttachedUrl(url)
+      if (!live()) return
+      if (reachable && this.state.status !== 'running') {
+        this.update({
+          status: 'running',
+          url,
+          attached: true,
+          cameUp: true,
+          errorLine: '',
+          lastLine: '',
+        })
+      } else if (!reachable && this.state.status === 'running') {
+        this.update({
+          status: 'starting',
+          url,
+          attached: true,
+          cameUp: true,
+          errorLine: '',
+          lastLine: `Waiting for your app at ${url}…`,
+        })
+      }
+      const wait =
+        this.state.status === 'running' ? ATTACH_POLL_RUNNING_MS : ATTACH_POLL_STARTING_MS
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait)
+        timer.unref()
+        this.wakeAttach = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+  }
+
+  private startAttachLogTail(logPath: string, relative: boolean, run: number) {
+    const tick = async () => {
+      if (run !== this.run || this.disposed || !this.state.attached) return
+      await this.readAttachLogChunk(logPath, relative, run)
+      if (run !== this.run || this.disposed || !this.state.attached) return
+      this.attachLogTimer = setTimeout(() => void tick(), ATTACH_LOG_POLL_MS)
+      this.attachLogTimer.unref()
+    }
+    void tick()
+  }
+
+  private noteAttachLog(message: string) {
+    if (this.attachLogState.notice === message) return
+    this.attachLogState.notice = message
+    this.write(`\r\n${ESC}[2m${message}${ESC}[0m\r\n`)
+  }
+
+  private async readAttachLogChunk(logPath: string, relative: boolean, run: number) {
+    const live = () => run === this.run && !this.disposed && this.state.attached
+    let handle: Awaited<ReturnType<typeof open>> | null = null
+    try {
+      const realLogPath = await realpath(logPath)
+      if (!live()) return
+      if (relative && (await realRelative(this.cwd, realLogPath)) === null) {
+        if (!live()) return
+        this.noteAttachLog(`Log file isn’t in this project: ${logPath}`)
+        this.attachLogState.ino = null
+        this.attachLogState.offset = 0
+        return
+      }
+      const safe = await assertSafeLogPath(realLogPath, logPath).then(
+        () => true,
+        () => false,
+      )
+      if (!live()) return
+      if (!safe) {
+        this.noteAttachLog(`Log path can’t be read: ${logPath}`)
+        this.attachLogState.ino = null
+        this.attachLogState.offset = 0
+        return
+      }
+      const flags =
+        fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0) | (fsConstants.O_NOFOLLOW ?? 0)
+      handle = await open(realLogPath, flags)
+      if (!live()) return
+      const info = await handle.stat()
+      if (!live()) return
+      // The path may have been swapped since it was checked: read only the file that was.
+      const [realNow, checked] = await Promise.all([realpath(logPath), stat(realLogPath)])
+      if (!live()) return
+      if (realNow !== realLogPath || checked.ino !== info.ino) return
+      if (!info.isFile()) {
+        this.noteAttachLog(`Log path isn’t a regular file: ${logPath}`)
+        return
+      }
+      this.attachLogState.notice = null
+      const firstSeen = this.attachLogState.ino === null
+      const rotated = !firstSeen && this.attachLogState.ino !== info.ino
+      const truncated = info.size < this.attachLogState.offset
+      if (firstSeen || rotated || truncated) {
+        this.attachLogState.ino = info.ino
+        this.attachLogState.offset = Math.max(0, info.size - ATTACH_LOG_TAIL_BYTES)
+        this.partial = ''
+      }
+      if (info.size === this.attachLogState.offset) return
+      const jumped = info.size - this.attachLogState.offset > ATTACH_LOG_TAIL_BYTES
+      const startOffset = jumped ? info.size - ATTACH_LOG_TAIL_BYTES : this.attachLogState.offset
+      const toRead = Math.min(info.size - startOffset, ATTACH_LOG_TAIL_BYTES)
+      if (jumped) this.partial = ''
+      const buffer = Buffer.allocUnsafe(toRead)
+      const { bytesRead } = await handle.read(buffer, 0, toRead, startOffset)
+      if (!live() || bytesRead === 0) return
+      this.attachLogState.offset = startOffset + bytesRead
+      let text = buffer.subarray(0, bytesRead).toString('utf8')
+      // When starting mid-file on a bounded tail, drop the first partial line.
+      if ((firstSeen || rotated || truncated || jumped) && startOffset > 0) {
+        const nl = text.indexOf('\n')
+        if (nl >= 0) text = text.slice(nl + 1)
+      }
+      const normalized = text.replace(/\r?\n/g, '\r\n')
+      this.write(normalized)
+      const parts = (this.partial + normalized).split(/\r\n|\n|\r/)
+      this.partial = (parts.pop() ?? '').slice(-8000)
+      for (const raw of parts) {
+        const line = stripAnsi(raw).trim()
+        if (line) this.emit('line', line)
+      }
+    } catch (error) {
+      if (!live()) return
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') {
+        this.noteAttachLog(`Log file not found yet: ${logPath}. Waiting for it…`)
+      } else {
+        this.noteAttachLog(`Couldn’t read log file ${logPath}: ${code ?? String(error)}`)
+      }
+      this.attachLogState.ino = null
+      this.attachLogState.offset = 0
+    } finally {
+      await handle?.close().catch(() => undefined)
+    }
+  }
 }
 
-async function anyLoopbackOpen(port: number) {
+/**
+ * Probes an attached loopback URL over TCP without assuming child PID ownership.
+ * `localhost` probes dual-stack; explicit IPv4/IPv6 probes that exact family.
+ */
+export async function probeAttachedUrl(url: string): Promise<boolean> {
+  try {
+    const parsed = new URL(url)
+    const port = portOf(url)
+    if (
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '0.0.0.0' ||
+      parsed.hostname.endsWith('.localhost')
+    ) {
+      return anyLoopbackOpen(port)
+    }
+    const host = parsed.hostname.replace(/^\[|\]$/g, '')
+    return portOpen(host, port)
+  } catch {
+    return false
+  }
+}
+
+/** Something on this computer listens at `port`, over IPv4 or IPv6. */
+export async function anyLoopbackOpen(port: number) {
   return (await portOpen('127.0.0.1', port)) || (await portOpen('::1', port))
 }

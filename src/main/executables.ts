@@ -3,6 +3,7 @@ import { access, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
+import type { PackageManager } from '../shared/types'
 import { envValue } from './windows-cmd'
 
 async function isExecutableFile(path: string) {
@@ -58,6 +59,18 @@ export async function findExecutable(command: string, path: string | undefined) 
 /** Resolves `git` to an absolute path on PATH so Windows never runs a `git` in cwd. */
 export function findGit(env: NodeJS.ProcessEnv) {
   return findExecutable('git', IS_WINDOWS ? envValue(env, 'PATH') : env.PATH)
+}
+
+/**
+ * The package manager to fall back to when a project declares none and has no lockfile
+ * (including a blank folder or a fresh Gui template): uses Bun when this computer has
+ * `bun` on PATH and no `node`, otherwise `npm`.
+ */
+export async function defaultPackageManagerForPath(
+  path: string | undefined,
+): Promise<PackageManager> {
+  if (await findExecutable('node', path)) return 'npm'
+  return (await findExecutable('bun', path)) ? 'bun' : 'npm'
 }
 
 /** Another name an agent's CLI may be installed under, which other CLIs may use too. */

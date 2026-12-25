@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { GuiMark } from '../lib/gui-mark'
-import { Button, Spinner } from '../lib/ui'
+import { Button, Link, Spinner, TextButton } from '../lib/ui'
 
 const CANCELLED = 'Sign-in was cancelled.'
 
@@ -16,16 +16,7 @@ function WithHelp({ message }: { message: string }) {
   return (
     <>
       {before}
-      {help && (
-        <a
-          className="font-medium underline underline-offset-2"
-          href={help}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {help.replace('https://', '')}
-        </a>
-      )}
+      {help && <Link href={help}>{help.replace('https://', '')}</Link>}
       {after}
     </>
   )
@@ -41,13 +32,20 @@ export function SignInError({ message }: { message: string }) {
 }
 
 /**
- * The start screen until there's a Gui account. Signing in happens in the browser, on WorkOS
- * AuthKit (Google, GitHub, or email); once it's done, main tells every window and this
- * goes away. `note`: why the sign-in won't be kept, once main knows (`AccountState`).
+ * The start screen until there's a Gui account, or the user continues without one. Signing in
+ * happens in the browser, on WorkOS AuthKit (Google, GitHub, or email); once it's done, or the
+ * last line is chosen, main tells every window and this goes away. `note`: why the sign-in
+ * won't be kept, once main knows (`AccountState`).
+ *
+ * It keeps the height of its tallest state (an error of two lines, with the note), its content
+ * from the top, so the logo, heading, first line and Sign in stay where they are as the rest
+ * changes. The note too: it can come only once a sign-in has started (Linux with no keyring).
  */
 export function SignIn({ note }: { note: string | null }) {
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Sign in, then Open browser again: one button, so the keyboard stays on it.
+  const first = useRef<HTMLButtonElement>(null)
 
   const signIn = () => {
     setError(null)
@@ -63,66 +61,61 @@ export function SignIn({ note }: { note: string | null }) {
     setError(null)
     setWaiting(false)
     void gui.cancelAccountSignIn().catch(() => undefined)
+    // Cancel goes as it's pressed: the keyboard goes back to Sign in.
+    requestAnimationFrame(() => first.current?.focus())
   }
 
   return (
-    <div className="flex w-full max-w-sm flex-col gap-6">
+    <div className="flex min-h-80 w-full max-w-sm flex-col gap-6">
       <div className="flex flex-col gap-1">
         <GuiMark className="mb-4" />
         <h1 className="text-title font-semibold">Sign in to Gui</h1>
         <p className="text-pretty text-muted">Sign in with Google, GitHub, or your email.</p>
       </div>
 
-      {waiting ? (
-        <div className="flex flex-col gap-3">
-          <p role="status" className="flex items-center gap-2 text-muted">
+      <div className="flex flex-col gap-3">
+        {/* While waiting, the same size as Sign in, so nothing jumps */}
+        <div className="flex flex-wrap gap-2">
+          <Button
+            ref={first}
+            variant={waiting ? 'secondary' : 'primary'}
+            size="lg"
+            onClick={signIn}
+          >
+            {waiting ? 'Open browser again' : 'Sign in'}
+          </Button>
+          {waiting && (
+            <Button variant="ghost" size="lg" onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+        </div>
+        {waiting && (
+          <p role="status" className="flex items-center gap-2 text-small text-muted">
             <Spinner />
             Continue in your browser to sign in…
           </p>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={signIn}>Open browser again</Button>
-            <Button variant="ghost" onClick={cancel}>
-              Cancel
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <Button variant="primary" size="lg" className="self-start" onClick={signIn}>
-          Sign in
-        </Button>
-      )}
-
-      {note && (
-        <p className="text-pretty text-small text-muted">
-          <WithHelp message={note} />
-        </p>
-      )}
-
-      {error && <SignInError message={error} />}
-
-      <div className="pt-4">
-        <p className="text-pretty text-small text-subtle">
-          By continuing, you agree to Gui’s{' '}
-          <a
-            className="relative rounded-sm text-accent-text underline-offset-2 before:absolute before:-inset-1 hover:underline active:opacity-70 active:transition-none transition-opacity"
-            href="https://usegui.com/terms"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Terms
-          </a>{' '}
-          and{' '}
-          <a
-            className="relative rounded-sm text-accent-text underline-offset-2 before:absolute before:-inset-1 hover:underline active:opacity-70 active:transition-none transition-opacity"
-            href="https://usegui.com/privacy"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Privacy policy
-          </a>
-          .
-        </p>
+        )}
+        {error && <SignInError message={error} />}
+        {note && (
+          <p className="text-pretty text-small text-muted">
+            <WithHelp message={note} />
+          </p>
+        )}
       </div>
+
+      <p className="text-pretty text-small text-subtle">
+        By continuing, you agree to Gui’s <Link href="https://usegui.com/terms">Terms</Link> and{' '}
+        <Link href="https://usegui.com/privacy">Privacy policy</Link>.
+      </p>
+
+      <TextButton
+        tone="muted"
+        className="self-start"
+        onClick={() => void gui.continueWithoutAccount().catch(() => undefined)}
+      >
+        Continue without signing in
+      </TextButton>
     </div>
   )
 }

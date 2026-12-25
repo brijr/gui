@@ -9,7 +9,7 @@ import { DeviceError } from './driver'
 export type Run = (
   file: string,
   args: string[],
-  options?: { signal?: AbortSignal; timeout?: number },
+  options?: { env?: NodeJS.ProcessEnv; signal?: AbortSignal; timeout?: number },
 ) => Promise<string>
 
 /** A command's failure: its exit code, ENOENT when there's no such command, null when killed. */
@@ -22,9 +22,10 @@ export class RunError extends Error {
   }
 }
 
-export const run: Run = (file, args, { signal, timeout = 60_000 } = {}) =>
+export const run: Run = (file, args, { env, signal, timeout = 60_000 } = {}) =>
   new Promise((resolve, reject) => {
-    const options = { signal, timeout, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024 } as const
+    const maxBuffer = 16 * 1024 * 1024
+    const options = { env, signal, timeout, killSignal: 'SIGKILL', maxBuffer } as const
     execFile(file, args, options, (error, stdout, stderr) => {
       if (!error) return resolve(stdout)
       reject(new RunError(error.code ?? null, stderr))

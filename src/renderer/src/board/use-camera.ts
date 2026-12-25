@@ -17,15 +17,26 @@ import {
 import { Spring } from '../../../shared/motion'
 import type { BoardFrame } from '../../../shared/types'
 import { onFrames, prefersReducedMotion } from '../lib/motion'
-import { actualSize, centreIn, clearArea, fitIn, shownShare, wheelBy, zoomAbout } from './camera'
+import {
+  actualSize,
+  centreIn,
+  clearArea,
+  fitAround,
+  shownShare,
+  wheelBy,
+  zoomAbout,
+} from './camera'
 import type { Area } from './gestures'
 import { chatCover, onBoardCommand, sendIntent } from './intents'
 import { ZOOM_STEP } from './keys'
+import { type FrameLayoutBox, sameFrameLayout, snapshotFrameLayout } from './scene'
 import type { BoardSurfaceHandle } from './surface'
 import { publishView } from './view'
 
 /** Where the camera rests, saved this long after the last pan or zoom. */
 const SAVE_CAMERA_MS = 400
+/** Re-read the board's viewport origin once a wheel stream has paused at least this long. */
+const WHEEL_ORIGIN_STALE_MS = 150
 
 type CameraUpdate = BoardCamera | null | ((current: BoardCamera | null) => BoardCamera | null)
 
@@ -64,6 +75,14 @@ export function useBoardCamera({
   const [camera, commitCamera] = useState<BoardCamera | null>(initial)
   /** The board's size on screen, in board-view pixels */
   const [size, setSize] = useState({ width: 0, height: 0 })
+  /** Cached board viewport origin, avoiding forced layouts on 60-120Hz wheel/pointer moves. */
+  const origin = useRef({ left: 0, top: 0 })
+  const refreshOrigin = () => {
+    const el = board.current
+    if (!el) return
+    const box = el.getBoundingClientRect()
+    origin.current = { left: box.left, top: box.top }
+  }
   const live = useRef(camera)
   const timers = useRef<{
     cull?: ReturnType<typeof setTimeout>
@@ -118,11 +137,19 @@ export function useBoardCamera({
   useLayoutEffect(() => {
     const el = board.current
     if (!el) return
-    const measure = () => setSize({ width: el.clientWidth, height: el.clientHeight })
+    const measure = () => {
+      const box = el.getBoundingClientRect()
+      origin.current = { left: box.left, top: box.top }
+      setSize({ width: el.clientWidth, height: el.clientHeight })
+    }
     const observer = new ResizeObserver(measure)
     observer.observe(el)
+    window.addEventListener('resize', measure)
     measure()
-    return () => observer.disconnect()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', measure)
+    }
   }, [board])
   /** Frames added out of sight, to bring into it once no gesture holds the camera */
   const unseen = useRef<string[]>([])
@@ -170,23 +197,23 @@ export function useBoardCamera({
   // The latest of what the camera's listeners read, without subscribing them again each render.
   const latest = useRef({ frames, sections, camera, size })
   latest.current = { frames, sections, camera: live.current, size }
-  // Everything in sight, around the floating chat when it covers part of the board.
+  // Everything in sight, none of it under the floating chat when it covers part of the board.
   const fit = () => {
     const el = board.current
     if (!el) return
-    void clear(el, latest.current.size).then((area) => {
-      const { frames, sections } = latest.current
+    void chatOver(el).then((cover) => {
+      const { frames, sections, size } = latest.current
       const areas = sections.flatMap((section) => sectionBounds(section, frames) ?? [])
       const bounds = boardBounds([...frames, ...areas])
-      setCamera(fitIn(bounds && boardRectFrom(bounds), area))
+      setCamera(fitAround(bounds && boardRectFrom(bounds), size, cover))
     })
   }
-  /** `area` (the selection, around it) filling what the floating chat leaves clear. */
+  /** `area` (the selection, around it) as large as it shows clear of the floating chat. */
   const fitSelection = (area: Area) => {
     const el = board.current
     if (!el) return
-    void clear(el, latest.current.size).then((clearOf) =>
-      setCamera(fitIn(boardRectFrom(area), clearOf, true)),
+    void chatOver(el).then((cover) =>
+      setCamera(fitAround(boardRectFrom(area), latest.current.size, cover, true)),
     )
   }
   const zoomAt = (factor: number, at: BoardViewPoint) =>
@@ -241,17 +268,19 @@ export function useBoardCamera({
     })
   }
   const known = useRef(new Set(frames.map((frame) => frame.id)))
-  // Every state from main is a new object; this changes only when the layout does.
-  const layout = JSON.stringify(frames.map((f) => [f.id, f.x, f.y, f.width, f.height]))
+  const prevLayout = useRef<FrameLayoutBox[] | null>(null)
+  // Every state from main is a new object; compare frame geometry directly without stringifying.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the layout is the trigger; the rest is read as it is.
   useEffect(() => {
-    const { frames, camera, size } = latest.current
+    if (prevLayout.current && sameFrameLayout(prevLayout.current, frames)) return
+    prevLayout.current = snapshotFrameLayout(frames)
+    const { camera, size } = latest.current
     const added = frames.filter((frame) => !known.current.has(frame.id))
     known.current = new Set(frames.map((frame) => frame.id))
     if (!added.length || !camera || !size.width) return
     unseen.current = [...unseen.current, ...added.map((frame) => frame.id)]
     revealAdded()
-  }, [layout])
+  }, [frames])
 
   useEffect(() => {
     if (!camera) return
@@ -297,12 +326,20 @@ export function useBoardCamera({
   useEffect(() => {
     const el = board.current
     if (!el) return
+    let lastWheelAt = Number.NEGATIVE_INFINITY
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       // Mid-drag, the drag's offsets would come apart from the pointer.
       if (gesture.current) return
-      const box = el.getBoundingClientRect()
-      const at = boardViewPoint(event.clientX - box.left, event.clientY - box.top)
+      if (event.timeStamp - lastWheelAt > WHEEL_ORIGIN_STALE_MS) {
+        const box = el.getBoundingClientRect()
+        origin.current = { left: box.left, top: box.top }
+      }
+      lastWheelAt = event.timeStamp
+      const at = boardViewPoint(
+        event.clientX - origin.current.left,
+        event.clientY - origin.current.top,
+      )
       moveCamera((current) => current && wheelBy(current, event, at))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
@@ -313,6 +350,8 @@ export function useBoardCamera({
     camera,
     live,
     size,
+    origin,
+    refreshOrigin,
     setCamera,
     moveCamera,
     stopFlight,
@@ -325,13 +364,15 @@ export function useBoardCamera({
   }
 }
 
+/** Where the floating chat covers the board `el`, in the board's own pixels; null with none. */
+async function chatOver(el: HTMLElement) {
+  const cover = await chatCover()
+  if (!cover) return null
+  const box = el.getBoundingClientRect()
+  return boardViewRect(cover.x - box.left, cover.y - box.top, cover.width, cover.height)
+}
+
 /** What the floating chat leaves clear of the board `el`, in the board's own pixels. */
 async function clear(el: HTMLElement, size: { width: number; height: number }) {
-  const cover = await chatCover()
-  if (!cover) return clearArea(size, null)
-  const box = el.getBoundingClientRect()
-  return clearArea(
-    size,
-    boardViewRect(cover.x - box.left, cover.y - box.top, cover.width, cover.height),
-  )
+  return clearArea(size, await chatOver(el))
 }

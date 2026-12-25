@@ -6,18 +6,32 @@ import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { GitHubMark } from '../lib/github-mark'
 import { ExternalLink } from '../lib/icons'
-import { Message } from '../lib/surface'
+import { List, ListItem } from '../lib/surface'
 import { Spinner } from '../lib/ui'
-import { IdentityCard, IdentityTile } from './settings-group'
+import { SettingsGroup, withoutTryAgain } from './settings-group'
 import { useAction } from './use-action'
 
 /** Said when the user closes the browser sign-in themselves: not an error. */
 const SIGN_IN_CANCELLED = 'Sign-in was cancelled.'
 
+/** GitHub's own black tile, the size of an agent's small icon beside its name. */
+function GitHubTile() {
+  return (
+    <span
+      aria-hidden="true"
+      className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-tile text-tile-fg ring-1 ring-tile-edge ring-inset"
+    >
+      <GitHubMark className="size-3" />
+    </span>
+  )
+}
+
 /**
- * Settings → GitHub: connect GitHub to the Gui account (in the browser) and choose which
- * repositories Gui can see. Cloning is the start screen's Clone…, which lists them. Local projects never need it. Each action has its own progress and its own
- * error, shown where it was chosen.
+ * Settings → Connect → GitHub: connect GitHub to the Gui account (in the browser) and choose
+ * which repositories Gui can see. Cloning is the start screen's Clone…, which lists them; local
+ * projects never need it. One block: who's connected and the repositories, or a single row
+ * that says where things stand (loading, not connected, waiting for the browser, an error),
+ * each action's progress and error on its own row.
  */
 export function GitHubSection() {
   const [state, setState] = useState<GitHubState | null>(null)
@@ -60,113 +74,112 @@ export function GitHubSection() {
   const cancel = () => void gui.cancelAccountSignIn().catch(() => undefined)
 
   const profile = state?.profile ?? null
-  const mark = (
-    <IdentityTile tone="brand">
-      <GitHubMark className="size-4" />
-    </IdentityTile>
-  )
 
-  if (!state) {
-    return loadError ? (
-      <IdentityCard
-        leading={mark}
+  const rows = !state ? (
+    loadError ? (
+      <ListItem
+        leading={<GitHubTile />}
         heading="GitHub didn’t load"
-        detail="Check your connection, then try again."
-      >
-        <InlineError>{reload.error ?? loadError}</InlineError>
-        <Button
-          loading={reload.pending}
-          className="self-start"
-          onClick={() => void reload.run(refresh)}
-        >
-          Try again
-        </Button>
-      </IdentityCard>
+        detail={<InlineError>{withoutTryAgain(reload.error ?? loadError)}</InlineError>}
+        trailing={
+          <Button loading={reload.pending} onClick={() => void reload.run(refresh)}>
+            Try again
+          </Button>
+        }
+      />
     ) : (
-      <div role="status">
-        <Message icon="loading">Checking your GitHub connection…</Message>
-      </div>
-    )
-  }
-
-  if (!state.configured) {
-    return (
-      <IdentityCard
-        leading={mark}
-        heading="GitHub isn’t available in this build"
-        detail="You can still clone a repository by its address with Clone… on the start screen, using your own git credentials."
+      <ListItem
+        leading={<GitHubTile />}
+        // As tall as the two-line row that replaces it.
+        heading={
+          <span role="status" className="flex min-h-9 items-center">
+            Checking your GitHub connection…
+          </span>
+        }
+        trailing={<Spinner className="text-muted" />}
       />
     )
-  }
-
-  if (connecting) {
-    return (
-      <IdentityCard
-        leading={mark}
-        heading="Finish connecting in your browser"
-        detail="Sign in to GitHub there and allow Gui. Then come back here."
-      >
-        <p role="status" className="flex items-center gap-2 text-small text-muted">
-          <Spinner />
-          Waiting for GitHub…
-        </p>
-        <div className="flex flex-wrap gap-2">
+  ) : !state.configured ? (
+    <ListItem
+      leading={<GitHubTile />}
+      heading="GitHub isn’t available in this build"
+      detail="You can still clone a repository by its address with Clone… on the start screen, using your own git credentials."
+    />
+  ) : connecting ? (
+    <ListItem
+      leading={<GitHubTile />}
+      heading={<span role="status">Finish connecting in your browser</span>}
+      detail="Sign in to GitHub there and allow Gui."
+      trailing={
+        <>
           <Button onClick={connect}>Open GitHub again</Button>
-          <Button variant="ghost" onClick={cancel}>
+          <Button variant="ghost" bleed="end" onClick={cancel}>
             Cancel
           </Button>
-        </div>
-      </IdentityCard>
-    )
-  }
-
-  if (!profile) {
-    return (
-      <IdentityCard
-        leading={mark}
-        heading="Connect your GitHub account"
-        detail="Clone your repositories, private ones included. Local projects never need GitHub."
+        </>
+      }
+    />
+  ) : !profile ? (
+    <ListItem
+      leading={<GitHubTile />}
+      heading="Not connected"
+      detail="Clone your repositories, private ones included."
+      trailing={<Button onClick={connect}>Connect GitHub</Button>}
+    >
+      {connectError && <InlineError>{connectError}</InlineError>}
+    </ListItem>
+  ) : (
+    <>
+      <ListItem
+        leading={<GitHubTile />}
+        heading={
+          <span className="truncate" title={profile.name ?? profile.login}>
+            {profile.name ?? profile.login}
+          </span>
+        }
+        detail={`@${profile.login}`}
+        trailing={
+          <Button
+            variant="ghost"
+            bleed="end"
+            loading={disconnect.pending}
+            onClick={() =>
+              void disconnect.run(async () => {
+                await gui.disconnectGitHub()
+                if (mounted.current) setState({ configured: true, profile: null, repositories: [] })
+              })
+            }
+          >
+            Disconnect
+          </Button>
+        }
       >
-        <Button variant="default" className="self-start" onClick={connect}>
-          Connect GitHub
-        </Button>
-        {connectError && <InlineError>{connectError}</InlineError>}
-      </IdentityCard>
-    )
-  }
+        {disconnect.error && <InlineError>{disconnect.error}</InlineError>}
+      </ListItem>
+      <ListItem
+        // An empty slot the tile's width, so this row's text starts where the name's does
+        leading={<span className="size-5" />}
+        heading="Repositories"
+        detail="Choose which ones Gui can see."
+        trailing={
+          // Opens GitHub in the browser
+          <Button
+            trailingIcon={ExternalLink}
+            loading={manage.pending}
+            onClick={() => void manage.run(() => gui.manageGitHub())}
+          >
+            Choose on GitHub
+          </Button>
+        }
+      >
+        {manage.error && <InlineError>{manage.error}</InlineError>}
+      </ListItem>
+    </>
+  )
 
   return (
-    <IdentityCard
-      leading={mark}
-      heading={profile.name ?? profile.login}
-      detail={`@${profile.login}`}
-      trailing={
-        <Button
-          variant="ghost"
-          loading={disconnect.pending}
-          onClick={() =>
-            void disconnect.run(async () => {
-              await gui.disconnectGitHub()
-              if (mounted.current) setState({ configured: true, profile: null, repositories: [] })
-            })
-          }
-        >
-          Disconnect
-        </Button>
-      }
-    >
-      <p className="text-small text-muted">Choose which repositories Gui can see.</p>
-      {/* Opens GitHub in the browser */}
-      <Button
-        trailingIcon={ExternalLink}
-        loading={manage.pending}
-        className="self-start"
-        onClick={() => void manage.run(() => gui.manageGitHub())}
-      >
-        Choose on GitHub
-      </Button>
-      {manage.error && <InlineError>{manage.error}</InlineError>}
-      {disconnect.error && <InlineError>{disconnect.error}</InlineError>}
-    </IdentityCard>
+    <SettingsGroup heading="GitHub">
+      <List>{rows}</List>
+    </SettingsGroup>
   )
 }

@@ -12,6 +12,7 @@ const server = (patch: Partial<DevServerState>): DevServerState => ({
   errorLine: '',
   slow: false,
   cameUp: false,
+  attached: false,
   ...patch,
 })
 const windowWith = (devServer: DevServerState) => ({ devServer, setup: null }) as WindowState
@@ -50,5 +51,25 @@ describe('an exit before the app came up is a failed start', () => {
     expect(failure(server({ cameUp: false }))).toContain('before the app came up')
     expect(failure(server({ cameUp: true }))).toContain('stopped on its own, without an error')
     expect(failure(server({ exitCode: 1 }))).toContain('quit with an error (exit code 1)')
+  })
+})
+
+describe('nothing to start', () => {
+  const idle = server({ status: 'idle', command: null, exitCode: null })
+  const failure = (project: ProjectInfo) =>
+    startupFailure({ project, setup: null, devServer: idle, preview: { url: null, error: null } })
+
+  test('no package.json: says so, not that its scripts are missing', () => {
+    const project = { root: '/p', devCommand: null, noPackageJson: true } as ProjectInfo
+    expect(failure(project)).toBe(
+      'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
+    )
+  })
+
+  test('a package.json without a dev script: names the scripts it looked for', () => {
+    const project = { root: '/p', devCommand: null } as ProjectInfo
+    expect(failure(project)).toBe(
+      'Gui found no script to start the app (no dev, develop, start or serve script in package.json).',
+    )
   })
 })

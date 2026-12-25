@@ -10,7 +10,7 @@ import {
   viewFromViewport,
   viewportPoint,
 } from '../../../shared/coords'
-import type { DeviceInput, RunningDevice } from '../../../shared/device'
+import type { DeviceInput, DeviceKind, RunningDevice } from '../../../shared/device'
 import { placeFrame } from '../../../shared/layout'
 import type { Rect } from '../../../shared/types'
 
@@ -23,16 +23,19 @@ type Screen = Pick<RunningDevice, 'screen' | 'scale'>
 
 /** Corner radius of a modern Face ID iPhone display, in logical iOS points. */
 export const IPHONE_CORNER_RADIUS_PT = 55
+/** Corner radius of an Android phone display, in logical dp (clear of status-bar icons). */
+export const ANDROID_CORNER_RADIUS_DP = 16
 
 /**
  * Where the screen goes in `area`: at its size in points, as a device frame (`placeFrame`).
  * `scale` is view pixels per device pixel, as the converters in shared/coords.ts take it,
  * and `radius` is the display's corner radius in view pixels.
  */
-export function placeDevice({ screen, scale }: Screen, area: Rect) {
+export function placeDevice({ screen, scale }: Screen, area: Rect, kind: DeviceKind = 'iphone') {
   const points = pointsFromDevice(deviceRect(0, 0, screen.width, screen.height), scale)
   const placed = placeFrame(points, area)
-  const radius = viewFromViewport(viewportPoint(IPHONE_CORNER_RADIUS_PT, 0), placed.scale).x
+  const corner = kind === 'android' ? ANDROID_CORNER_RADIUS_DP : IPHONE_CORNER_RADIUS_PT
+  const radius = viewFromViewport(viewportPoint(corner, 0), placed.scale).x
   return { bounds: placed.bounds, scale: placed.scale / scale, radius }
 }
 

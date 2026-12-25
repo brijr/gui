@@ -98,53 +98,74 @@ bun run check
 rm -rf release
 # Official: asks for a Gui account, takes updates and sends crash reports (official-build.ts).
 GUI_OFFICIAL_BUILD=1 bun run build
-# electron-builder signs and notarizes the app; it doesn't publish (that's below).
+# electron-builder signs and notarizes both apps (arm64 and x64); it doesn't publish (that's below).
 bunx --bun electron-builder --mac --publish never
 
-app=release/mac-arm64/Gui.app
-dmg="release/Gui-$version-arm64.dmg"
-zip="release/Gui-$version-arm64.zip"
-for file in "$app" "$dmg" "$zip" "$zip.blockmap" "release/$channel-mac.yml"; do
+app_arm64=release/mac-arm64/Gui.app
+dmg_arm64="release/Gui-$version-arm64.dmg"
+zip_arm64="release/Gui-$version-arm64.zip"
+app_x64=release/mac/Gui.app
+dmg_x64="release/Gui-$version-x64.dmg"
+zip_x64="release/Gui-$version-x64.zip"
+for file in \
+  "$app_arm64" "$dmg_arm64" "$zip_arm64" "$zip_arm64.blockmap" \
+  "$app_x64" "$dmg_x64" "$zip_x64" "$zip_x64.blockmap" \
+  "release/$channel-mac.yml"; do
   [ -e "$file" ] || fail "The build didn't produce $file"
 done
-# A dependency that didn't reach the package breaks an agent, or the updater, on every Mac.
-sh scripts/check-packaged-app.sh "$app" || fail "The packaged Gui.app can't load the modules above. Nothing is uploaded."
+for feed in release/*-mac.yml; do
+  grep -qxF "version: $version" "$feed" || fail "$(basename "$feed") doesn't name $version. Nothing is uploaded."
+  grep -qF "$(basename "$zip_arm64")" "$feed" || fail "$(basename "$feed") doesn't list $(basename "$zip_arm64"). Nothing is uploaded."
+  grep -qF "$(basename "$zip_x64")" "$feed" || fail "$(basename "$feed") doesn't list $(basename "$zip_x64"). Nothing is uploaded."
+done
+# A dependency that didn't reach either package breaks an agent, or the updater, on every Mac.
+for app in "$app_arm64" "$app_x64"; do
+  sh scripts/check-packaged-app.sh "$app" || fail "The packaged $app can't load the modules above. Nothing is uploaded."
+  codesign --verify --deep --strict "$app" || fail "$app's signature doesn't verify."
+  xcrun stapler validate "$app" >/dev/null || fail "$app isn't notarized. Check the notarization credentials."
+  spctl --assess --type execute "$app" || fail "Gatekeeper rejects $app."
+done
+# The iPhone preview's native code is Apple Silicon only, built by someone else and signed again
+# as ours. Under the hardened runtime the app loads it only if that signature took, and only this
+# signed build can show it (src/main/device/iphone-process.ts). No window opens: the app runs as Node.
+addon="$app_arm64/Contents/Resources/app.asar.unpacked/node_modules/@expo/serve-sim/dist/native/serve-sim-native.node"
+[ -f "$addon" ] || fail "$app_arm64 has no $addon. Nothing is uploaded."
+ELECTRON_RUN_AS_NODE=1 "$app_arm64/Contents/MacOS/Gui" -e 'require(require("node:path").resolve(process.argv[1]))' "$addon" </dev/null \
+  || fail "The signed $app_arm64 can't load the iPhone preview's native code. Nothing is uploaded."
 
-codesign --verify --deep --strict "$app" || fail "Gui.app's signature doesn't verify."
-xcrun stapler validate "$app" >/dev/null || fail "Gui.app isn't notarized. Check the notarization credentials."
-spctl --assess --type execute "$app" || fail "Gatekeeper rejects Gui.app."
-# The iPhone preview's native code is built by someone else and signed again as ours. Under the
-# hardened runtime the app loads it only if that signature took, and only this signed build
-# can show it (src/main/device/iphone-process.ts). No window opens: the app runs as Node.
-addon="$app/Contents/Resources/app.asar.unpacked/node_modules/@expo/serve-sim/dist/native/serve-sim-native.node"
-[ -f "$addon" ] || fail "Gui.app has no $addon. Nothing is uploaded."
-ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/Gui" -e 'require(require("node:path").resolve(process.argv[1]))' "$addon" </dev/null \
-  || fail "The signed Gui.app can't load the iPhone preview's native code. Nothing is uploaded."
-
-# The DMG is what people download, so Gatekeeper checks it too. The feed's DMG checksum goes
-# stale once the ticket is stapled; updates only use the zip.
-echo "Notarizing the DMG…"
-# shellcheck disable=SC2086
-xcrun notarytool submit "$dmg" $notary --wait
-xcrun stapler staple "$dmg"
-spctl --assess --type open --context context:primary-signature "$dmg" || fail "Gatekeeper rejects the DMG."
+# The DMGs are what people download, so Gatekeeper checks them too. The feed's DMG checksums go
+# stale once the tickets are stapled; updates only use the zips.
+for dmg in "$dmg_arm64" "$dmg_x64"; do
+  echo "Notarizing $(basename "$dmg")…"
+  # shellcheck disable=SC2086
+  xcrun notarytool submit "$dmg" $notary --wait
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature "$dmg" || fail "Gatekeeper rejects $(basename "$dmg")."
+done
 
 put() {
   (cd www && bunx wrangler r2 object put "$bucket/$1" --file "../$2" --content-type "$3" --remote)
 }
-put "$(basename "$zip")" "$zip" application/zip
+put "$(basename "$zip_arm64")" "$zip_arm64" application/zip
+put "$(basename "$zip_x64")" "$zip_x64" application/zip
 # Installed copies fetch an update one byte range at a time (useMultipleRangeRequest in
-# electron-builder.yml) and take whatever comes back. Nothing points at the zip yet.
-ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$(basename "$zip")" || true)
-[ "$ranged" = 206 ] ||
-  fail "usegui.com/releases answers a Range request with $ranged, not 206, so an update would download the whole zip many times. Only the zip is uploaded. Fix and deploy www/worker.js, then run this again."
-put "$(basename "$zip").blockmap" "$zip.blockmap" application/octet-stream
-put "$(basename "$dmg")" "$dmg" application/x-apple-diskimage
-# usegui.com/download serves Gui-arm64.dmg, the newest stable release, and the alpha's copy
-# until there is one. A prerelease replaces only its own channel's copy.
-put "Gui-$channel-arm64.dmg" "$dmg" application/x-apple-diskimage
+# electron-builder.yml) and take whatever comes back. Nothing points at the zips yet.
+for zip in "$zip_arm64" "$zip_x64"; do
+  ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$(basename "$zip")" || true)
+  [ "$ranged" = 206 ] ||
+    fail "usegui.com/releases answers a Range request for $(basename "$zip") with $ranged, not 206, so an update would download the whole zip many times. Only the zips are uploaded. Fix and deploy www/worker.js, then run this again."
+done
+put "$(basename "$zip_arm64").blockmap" "$zip_arm64.blockmap" application/octet-stream
+put "$(basename "$zip_x64").blockmap" "$zip_x64.blockmap" application/octet-stream
+put "$(basename "$dmg_arm64")" "$dmg_arm64" application/x-apple-diskimage
+put "$(basename "$dmg_x64")" "$dmg_x64" application/x-apple-diskimage
+# usegui.com/download serves Gui-arm64.dmg and Gui-x64.dmg, the newest stable release, and the
+# alpha's copies until there is one. A prerelease replaces only its own channel's copies.
+put "Gui-$channel-arm64.dmg" "$dmg_arm64" application/x-apple-diskimage
+put "Gui-$channel-x64.dmg" "$dmg_x64" application/x-apple-diskimage
 if [ "$channel" = latest ]; then
-  put "Gui-arm64.dmg" "$dmg" application/x-apple-diskimage
+  put "Gui-arm64.dmg" "$dmg_arm64" application/x-apple-diskimage
+  put "Gui-x64.dmg" "$dmg_x64" application/x-apple-diskimage
 fi
 # Last, so installed copies only see the version once its files are there. An alpha build
 # writes one feed; a stable one also writes alpha-mac.yml and beta-mac.yml, which is how
@@ -154,8 +175,13 @@ for feed in release/*-mac.yml; do
 done
 # Read each feed back the way an installed copy does, before anything is tagged.
 for feed in release/*-mac.yml; do
-  curl -fsS --max-time 60 "$site/$(basename "$feed")" | grep -qxF "version: $version" ||
+  body=$(curl -fsS --max-time 60 "$site/$(basename "$feed")")
+  printf '%s\n' "$body" | grep -qxF "version: $version" ||
     fail "$site/$(basename "$feed") doesn't name $version after the upload. The files are in the bucket; nothing is tagged or pushed. Find out why before running this again."
+  printf '%s\n' "$body" | grep -qF "$(basename "$zip_arm64")" ||
+    fail "$site/$(basename "$feed") doesn't list $(basename "$zip_arm64") after the upload. The files are in the bucket; nothing is tagged or pushed."
+  printf '%s\n' "$body" | grep -qF "$(basename "$zip_x64")" ||
+    fail "$site/$(basename "$feed") doesn't list $(basename "$zip_x64") after the upload. The files are in the bucket; nothing is tagged or pushed."
 done
 
 git tag -a "$tag" -m "Gui $version"
@@ -166,17 +192,16 @@ prerelease=
 gh release create "$tag" --verify-tag --title "Gui $version" --notes "$notes" $prerelease
 
 # Homebrew (brew install --cask brijr/gui/gui) reads Casks/gui.rb in github.com/brijr/homebrew-gui.
-# The release is out by now, so a failure here only says how to finish by hand. The checksum is
-# the stapled DMG's, the file uploaded above; the feed's went stale when the ticket was stapled.
+# The release is out by now, so a failure here only says how to finish by hand. The checksums are
+# the stapled DMGs', the files uploaded above; the feed's went stale when the tickets were stapled.
 tap=brijr/homebrew-gui
 cask=Casks/gui.rb
-dmg_sha=$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)
-by_hand="Set version \"$version\" and sha256 \"$dmg_sha\" in $cask at github.com/$tap by hand."
+dmg_arm64_sha=$(shasum -a 256 "$dmg_arm64" | cut -d ' ' -f 1)
+dmg_x64_sha=$(shasum -a 256 "$dmg_x64" | cut -d ' ' -f 1)
+by_hand="Set version \"$version\", arm sha256 \"$dmg_arm64_sha\", and intel sha256 \"$dmg_x64_sha\" in $cask at github.com/$tap by hand."
 update_cask() {
   gh api -H 'Accept: application/vnd.github.raw' "repos/$tap/contents/$cask" >release/gui.rb.old || return 1
-  sed -e "s/^  version \".*\"$/  version \"$version\"/" -e "s/^  sha256 \".*\"$/  sha256 \"$dmg_sha\"/" \
-    release/gui.rb.old >release/gui.rb || return 1
-  grep -qxF "  version \"$version\"" release/gui.rb && grep -qxF "  sha256 \"$dmg_sha\"" release/gui.rb || return 1
+  bun scripts/cask.ts release/gui.rb.old release/gui.rb "$version" "$dmg_arm64_sha" "$dmg_x64_sha" || return 1
   # Sends the blob it read, so GitHub refuses rather than overwrite a newer edit.
   gh api -X PUT "repos/$tap/contents/$cask" -f message="gui $version" -f content="$(base64 <release/gui.rb)" \
     -f sha="$cask_blob" --silent

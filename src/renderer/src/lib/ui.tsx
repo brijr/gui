@@ -1,4 +1,12 @@
-import { type ComponentProps, type ReactNode, useId } from 'react'
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+} from 'react'
 import {
   ariaShortcut,
   type ShortcutId,
@@ -10,15 +18,16 @@ import type { IconComponent } from './icons'
 import { useDelayedLoading } from './use-delayed-loading'
 
 /*
- * Controls. Sizes: xs 20px inside the address field; sm 24px for in-row actions (queue, turn footer, list rows), md 28px the
- * default, lg 32px only for the canvas's primary call to action. One look per state: hover
- * tints, pressed (a toggle that's on) is a neutral fill with the full text color (ON), solid
- * accent is only ever the one primary action in view, while it can be taken, disabled fades to
- * 40% (a primary goes neutral), focus is the global neutral ring. Icon-only controls rest in
- * the quietest text color, so a row of them recedes until pointed at. aria-disabled (still focusable, its tooltip saying why) looks and
- * acts as disabled does: no hover, no press. Held down, a control dims at once (PRESS) and eases back when
- * let go. Icons inside controls are 14px; chevrons and other trailing glyphs 12px. A control
- * with a keyboard shortcut takes its id (`shortcut`, from src/shared/shortcuts.ts): its
+ * Controls. Sizes: xs 20px inside the address field; sm 24px for in-row actions (queue, turn
+ * footer, list rows), md 28px the default, lg 32px only for the canvas's primary call to
+ * action. One look per state: hover tints, pressed (a toggle that's on) is a neutral fill with
+ * the full text color (ON), solid accent is only ever the one primary action in view, while it
+ * can be taken, disabled fades to 50% (a primary goes neutral), focus is the global neutral
+ * outline. Icon-only controls rest in the quietest text color, so a row of them recedes until
+ * pointed at. aria-disabled (still focusable, its tooltip saying why) looks and acts as
+ * disabled does: no hover, no press. Held down, a control dims at once (PRESS) and eases back
+ * when let go. Icons inside controls are 14px; chevrons and other trailing glyphs 12px. A
+ * control with a keyboard shortcut takes its id (`shortcut`, from src/shared/shortcuts.ts): its
  * tooltip names the keys and `aria-keyshortcuts` gives them. Only a labelled Button shows them
  * as keys too, and only where they're needed to get out (Exit focus mode).
  */
@@ -30,13 +39,14 @@ import { useDelayedLoading } from './use-delayed-loading'
  */
 export const PRESS = 'active:not-aria-disabled:opacity-70 active:transition-none'
 
-type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
-type ControlSize = 'sm' | 'md' | 'lg'
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
+export type ControlSize = 'sm' | 'md' | 'lg'
 
-const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
+/** Every control's base: a rounded inline row, its colors easing, the press (PRESS) at once. */
+export const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
 
 /** Disabled, a control fades; a primary one goes neutral instead (VARIANT), as a pale accent still reads as live. */
-const FADE = 'disabled:opacity-40 aria-disabled:opacity-40'
+export const FADE = 'disabled:opacity-50 aria-disabled:opacity-50'
 
 /**
  * On: a toggle that's pressed, a button whose menu or picker is open. A neutral fill and the
@@ -71,26 +81,103 @@ const BUTTON_SIZE: Record<ControlSize, string> = {
 const ICON_SIDE: Record<ControlSize, string> = { sm: 'pl-1.5', md: 'pl-2', lg: 'pl-2.5' }
 const TRAILING_SIDE: Record<ControlSize, string> = { sm: 'pr-1.5', md: 'pr-2', lg: 'pr-2.5' }
 
+/**
+ * Pulled out by its own padding at the start or end of a line (`bleed`), so a ghost button's
+ * label (or icon) lines up with the text above and below it, and its fill reaches past the
+ * line only when pointed at. Less where an icon or trailing glyph sits on that side, as its
+ * padding is (ICON_SIDE, TRAILING_SIDE).
+ */
+const BLEED_START: Record<ControlSize, { plain: string; icon: string }> = {
+  sm: { plain: '-ml-2', icon: '-ml-1.5' },
+  md: { plain: '-ml-2.5', icon: '-ml-2' },
+  lg: { plain: '-ml-3', icon: '-ml-2.5' },
+}
+const BLEED_END: Record<ControlSize, { plain: string; icon: string }> = {
+  sm: { plain: '-mr-2', icon: '-mr-1.5' },
+  md: { plain: '-mr-2.5', icon: '-mr-2' },
+  lg: { plain: '-mr-3', icon: '-mr-2.5' },
+}
+/**
+ * Pulled out that far, its focus outline sits on its own edge rather than past it: a List
+ * clips at its rounded edge (lib/surface.tsx), and the outline would lose that side.
+ */
+const BLEED_FOCUS = 'focus-visible:-outline-offset-1'
+
 const VARIANT: Record<ButtonVariant, string> = {
   primary:
     'bg-accent text-accent-fg enabled:not-aria-disabled:hover:bg-accent-hover disabled:bg-fill disabled:text-subtle aria-disabled:bg-fill aria-disabled:text-subtle',
-  secondary: `border border-line-strong bg-raised text-fg shadow-control enabled:not-aria-disabled:hover:tint ${FADE}`,
+  // A soft fill, with no outline or shadow: a border only when the system asks for more
+  // contrast (--control-line), so it keeps its size either way.
+  secondary: `border border-control-line bg-fill text-fg enabled:not-aria-disabled:hover:tint ${FADE}`,
   ghost: `text-muted enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-fg ${FADE}`,
   danger: `bg-danger-soft text-danger enabled:not-aria-disabled:hover:tint ${FADE}`,
+}
+
+interface ButtonLook {
+  variant?: ButtonVariant
+  size?: ControlSize
+  /** A leading icon beside a label: 2px less padding on that side */
+  icon?: boolean
+  /** A trailing glyph: 2px less padding on that side */
+  trailing?: boolean
+  /** At the start or end of a line, pulled out by its padding (BLEED_START, BLEED_END) */
+  bleed?: 'start' | 'end'
+}
+
+/**
+ * A labelled button's classes, for Button here and the kit's (components/ui/button.tsx), so
+ * the two can't drift apart. A label starts at the left, even in a button wider than it.
+ */
+export function buttonClass({
+  variant = 'secondary',
+  size = 'md',
+  icon = false,
+  trailing = false,
+  bleed,
+}: ButtonLook) {
+  return cn(
+    CONTROL,
+    'justify-start',
+    BUTTON_SIZE[size],
+    icon && ICON_SIDE[size],
+    trailing && TRAILING_SIDE[size],
+    VARIANT[variant],
+    bleed === 'start' && BLEED_START[size][icon ? 'icon' : 'plain'],
+    bleed === 'end' && BLEED_END[size][trailing ? 'icon' : 'plain'],
+    bleed && BLEED_FOCUS,
+  )
 }
 
 /** Ghost, for an icon alone: the quietest text color at rest. */
 const ICON_GHOST = `text-subtle enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-fg ${FADE}`
 
+/**
+ * An icon control's colors: ghost (or `variant`) at rest; `pressed`, the neutral ON fill, or
+ * solid accent for an active creative mode (`activeTone`, Design mode).
+ */
+export function iconLook(
+  pressed: boolean | undefined,
+  activeTone: 'neutral' | 'accent' = 'neutral',
+  variant: 'ghost' | 'primary' | 'secondary' = 'ghost',
+) {
+  if (pressed) return activeTone === 'accent' ? VARIANT.primary : ON
+  return variant === 'ghost' ? ICON_GHOST : VARIANT[variant]
+}
+
 interface ButtonProps extends ComponentProps<'button'> {
   /**
-   * primary: the one thing to do next (at most one per view). secondary: the default, for
-   * other actions and retries. ghost: quiet actions next to a primary or in headers.
-   * danger: confirming something destructive, or stopping something running (Record while
-   * it records).
+   * primary: the one thing to do next (at most one per view). secondary: the default, a soft
+   * fill, for other actions and retries. ghost: quiet actions next to a primary, in headers,
+   * and every Cancel. danger: confirming something destructive, or stopping something running
+   * (Record while it records).
    */
   variant?: ButtonVariant
   size?: ControlSize
+  /**
+   * At the start or end of a line (a ghost button in a section's header): pulled out by its
+   * own padding, so its label lines up with the text above and below.
+   */
+  bleed?: 'start' | 'end'
   /** Leading icon, 14px */
   icon?: IconComponent
   /** Trailing glyph, 12px: a menu's chevron, an external link */
@@ -107,6 +194,7 @@ interface ButtonProps extends ComponentProps<'button'> {
 export function Button({
   variant = 'secondary',
   size = 'md',
+  bleed,
   icon: Icon,
   trailingIcon: Trailing,
   loading = false,
@@ -136,14 +224,14 @@ export function Button({
       aria-busy={loading || undefined}
       title={tooltip && shortcut ? withShortcut(tooltip, shortcut) : tooltip}
       aria-keyshortcuts={shortcut && ariaShortcut(shortcut)}
-      // A label starts at the left, even in a button wider than it (text in Gui is never centered).
       className={cn(
-        CONTROL,
-        'justify-start',
-        BUTTON_SIZE[size],
-        Icon && !iconOnly && ICON_SIDE[size],
-        Trailing && TRAILING_SIDE[size],
-        VARIANT[variant],
+        buttonClass({
+          variant,
+          size,
+          icon: Boolean(Icon && !iconOnly),
+          trailing: Boolean(Trailing),
+          bleed,
+        }),
         className,
       )}
       {...props}
@@ -202,7 +290,7 @@ interface IconButtonProps extends Omit<ComponentProps<'button'>, 'children'> {
   title?: string
   icon: IconComponent
   size?: 'xs' | 'sm' | 'md'
-  /** ghost, the default; primary for Send; secondary for a bordered one like Stop */
+  /** ghost, the default; primary for Send; secondary for a filled one like Stop */
   variant?: 'ghost' | 'primary' | 'secondary'
   /** Makes it a toggle: aria-pressed, and the neutral ON fill while pressed */
   pressed?: boolean
@@ -247,13 +335,7 @@ export function IconButton({
         CONTROL,
         'shrink-0 justify-center',
         size === 'xs' ? 'size-5 rounded-sm' : size === 'sm' ? 'size-6' : 'size-7',
-        pressed
-          ? activeTone === 'accent'
-            ? VARIANT.primary
-            : ON
-          : variant === 'ghost'
-            ? ICON_GHOST
-            : VARIANT[variant],
+        iconLook(pressed, activeTone, variant),
         className,
       )}
       {...props}
@@ -342,9 +424,54 @@ interface SegmentedControlProps<T extends string> {
   className?: string
 }
 
+/** A segmented control's thumb: the chosen segment, raised off the --fill track. Both kits draw it. */
+export const THUMB = 'rounded-sm bg-thumb shadow-control'
+
+/**
+ * The thumb slides, by transform and width, to a segment chosen with the pointer. Chosen from
+ * the keyboard, shown for the first time, or with reduced motion, it's simply there.
+ */
+export const THUMB_MOTION =
+  'transition-[translate,width] duration-(--duration-layout) ease-(--easing-move) motion-reduce:transition-none'
+
+/** How long after a press the value it asked for still counts as the pointer's (it may come back from main). */
+const POINTED_FOR = 1000
+
+/**
+ * Puts the thumb under the control's pressed segment, by the segment's layout box (offsets
+ * ignore a popover's opening scale), or hides it while none is pressed. `placed` remembers
+ * where it is, so a resize that moves nothing doesn't cut a slide short.
+ */
+function placeThumb(
+  track: HTMLElement,
+  thumb: HTMLElement,
+  placed: RefObject<string | null>,
+  slide: boolean,
+) {
+  const chosen = track.querySelector<HTMLElement>(':scope > button[aria-pressed="true"]')
+  if (!chosen) {
+    thumb.style.visibility = 'hidden'
+    placed.current = null
+    return
+  }
+  const place = `${chosen.offsetLeft}px ${chosen.offsetWidth}px`
+  if (place === placed.current) return
+  const atOnce = !slide || placed.current === null
+  if (atOnce) thumb.style.transition = 'none'
+  thumb.style.visibility = ''
+  thumb.style.translate = `${chosen.offsetLeft}px`
+  thumb.style.width = `${chosen.offsetWidth}px`
+  if (atOnce) {
+    // Takes the new place before the transition comes back, so it doesn't run from the old one.
+    void thumb.offsetWidth
+    thumb.style.transition = ''
+  }
+  placed.current = place
+}
+
 /**
  * One choice out of a few, side by side: the viewport, effort levels. A group of pressed
- * buttons on a filled track, 28px tall.
+ * buttons on a filled track, 28px tall, the chosen one on a raised thumb.
  */
 export function SegmentedControl<T extends string>({
   segments,
@@ -357,16 +484,51 @@ export function SegmentedControl<T extends string>({
   disabled = false,
   className,
 }: SegmentedControlProps<T>) {
+  const track = useRef<HTMLFieldSetElement>(null)
+  const thumb = useRef<HTMLSpanElement>(null)
+  const placed = useRef<string | null>(null)
+  // The segment last pressed with the pointer, and when: the thumb slides only to that one.
+  const pointed = useRef<{ value: T; at: number } | null>(null)
+  const order = segments.map((segment) => segment.value).join('\n')
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: other segments (`order`) put the chosen one somewhere else.
+  useLayoutEffect(() => {
+    const pointer = pointed.current
+    pointed.current = null
+    const slide =
+      pointer !== null && pointer.value === value && performance.now() - pointer.at < POINTED_FOR
+    if (track.current && thumb.current) placeThumb(track.current, thumb.current, placed, slide)
+  }, [value, order])
+
+  // The segments change size with the control (a popover's width, a font arriving): the thumb
+  // follows at once rather than trailing behind.
+  useEffect(() => {
+    const fieldset = track.current
+    if (!fieldset || order === '') return
+    const observer = new ResizeObserver(() => {
+      if (track.current && thumb.current) placeThumb(track.current, thumb.current, placed, false)
+    })
+    observer.observe(fieldset)
+    for (const button of fieldset.querySelectorAll(':scope > button')) observer.observe(button)
+    return () => observer.disconnect()
+  }, [order])
+
   return (
     <fieldset
+      ref={track}
       aria-label={label}
       aria-labelledby={labelledBy}
       disabled={disabled}
       className={cn(
-        'no-drag flex min-w-0 items-center gap-0.5 rounded-md bg-fill p-0.5 disabled:opacity-40',
+        'no-drag relative isolate flex min-w-0 items-center gap-0.5 rounded-md bg-fill p-0.5 disabled:opacity-50',
         className,
       )}
     >
+      <span
+        ref={thumb}
+        aria-hidden="true"
+        className={cn('pointer-events-none absolute top-0.5 left-0 -z-1 h-6', THUMB, THUMB_MOTION)}
+      />
       {segments.map((segment) => {
         const on = segment.value === value
         const Icon = segment.icon
@@ -379,15 +541,18 @@ export function SegmentedControl<T extends string>({
             aria-label={iconOnly ? segment.label : undefined}
             title={title && segment.shortcut ? withShortcut(title, segment.shortcut) : title}
             aria-keyshortcuts={segment.shortcut && ariaShortcut(segment.shortcut)}
-            onClick={() => onChange(segment.value)}
+            onClick={(event) => {
+              // A click from the keyboard (Space, Enter) has no pointer behind it: detail 0.
+              pointed.current =
+                event.detail > 0 ? { value: segment.value, at: performance.now() } : null
+              onChange(segment.value)
+            }}
             className={cn(
-              'flex h-6 items-center justify-center rounded-sm text-small font-medium transition-[color,background-color,opacity]',
+              'flex h-6 items-center justify-center rounded-sm text-small font-medium transition-[color,opacity]',
               PRESS,
               iconOnly ? 'w-6' : stretch ? 'px-1.5' : 'px-2',
               stretch && 'min-w-0 flex-auto',
-              on
-                ? 'bg-accent-soft text-accent-text'
-                : 'text-muted enabled:hover:bg-hover enabled:hover:text-fg',
+              on ? 'text-fg' : 'text-muted enabled:hover:text-fg',
             )}
           >
             {Icon && <Icon className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />}
@@ -437,54 +602,6 @@ export function withCode(text: string) {
     // Odd parts are the code; the list never reorders.
     // biome-ignore lint/suspicious/noArrayIndexKey: see above
     index % 2 ? <Code key={index}>{part}</Code> : part,
-  )
-}
-
-interface SwitchProps {
-  id?: string
-  checked: boolean
-  onCheckedChange: (checked: boolean) => void
-  /** Accessible name and tooltip; the row provides its visible label. */
-  label: string
-  disabled?: boolean
-  /** Layout beside the row label */
-  className?: string
-}
-
-/** An on/off setting that applies at once (role="switch"): named for its visible row label. */
-export function Switch({ id, checked, onCheckedChange, label, disabled, className }: SwitchProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      id={id}
-      aria-checked={checked}
-      aria-label={label}
-      title={label}
-      disabled={disabled}
-      onClick={() => onCheckedChange(!checked)}
-      className={cn(
-        'group no-drag flex h-7 shrink-0 items-center gap-2 rounded-md outline-none transition-[color,opacity]',
-        PRESS,
-        'disabled:opacity-40',
-        className,
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          'flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors group-focus-visible:outline-2 group-focus-visible:outline-offset-1 group-focus-visible:outline-muted',
-          checked ? 'bg-accent' : 'bg-edge',
-        )}
-      >
-        <span
-          className={cn(
-            'size-3 rounded-full bg-knob shadow-raised transition-transform motion-reduce:transition-none',
-            checked && 'translate-x-3',
-          )}
-        />
-      </span>
-    </button>
   )
 }
 
@@ -543,7 +660,7 @@ export function TextButton({
     <button
       type="button"
       className={cn(
-        'text-small font-medium relative before:absolute before:-inset-1 before:no-drag no-drag inline-flex items-center gap-1 rounded-sm underline-offset-2 transition-[color,opacity] hover:underline disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40',
+        'text-small font-medium relative before:absolute before:-inset-1 before:no-drag no-drag inline-flex items-center gap-1 rounded-sm underline-offset-2 transition-[color,opacity] hover:underline disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50',
         PRESS,
         tone === 'accent' ? 'text-accent-text' : 'text-muted hover:text-fg',
         className,
@@ -568,6 +685,28 @@ export function TextButton({
         )}
       </span>
     </button>
+  )
+}
+
+/**
+ * A link in running text to a page that opens in the browser (Terms, Privacy policy): the
+ * text's own color with a thin underline, full strength when pointed at. Its hit area reaches
+ * 4px past the words, as a TextButton's does.
+ */
+export function Link({ className, children, ...props }: ComponentProps<'a'>) {
+  return (
+    <a
+      target="_blank"
+      rel="noreferrer"
+      {...props}
+      className={cn(
+        'relative rounded-sm underline decoration-from-font underline-offset-2 transition-[color,opacity] before:absolute before:-inset-1 hover:text-fg',
+        PRESS,
+        className,
+      )}
+    >
+      {children}
+    </a>
   )
 }
 
@@ -597,7 +736,6 @@ export function PromptButton({
         'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
         PRESS,
         VARIANT.secondary,
-        'enabled:not-aria-disabled:hover:border-accent/40',
       )}
       {...props}
       aria-disabled={loading || props['aria-disabled']}
@@ -656,22 +794,6 @@ export function Progress({ value, label, className }: ProgressProps) {
         style={known ? { transform: `scaleX(${Math.max(0, Math.min(1, value))})` } : undefined}
       />
     </div>
-  )
-}
-
-/**
- * Where content is on its way: a pulsing fill at the size of what it stands in for. Give it
- * the width and height (h-4 for a line of text, h-9 for a row).
- */
-export function Skeleton({ className }: { className?: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'pointer-events-none block animate-pulse select-none rounded-md bg-fill motion-reduce:animate-none',
-        className,
-      )}
-    />
   )
 }
 

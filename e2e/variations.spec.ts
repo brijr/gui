@@ -1,22 +1,13 @@
 import type { Page } from '@playwright/test'
-import type { PanelCorner, Rect } from '../src/shared/types'
 import { sleep, waitFor } from './helpers/env'
 import { gitStatus } from './helpers/fixtures'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
-import { ask, installToolAgent } from './helpers/tool-agent'
+import { ask, installToolAgent, type Step } from './helpers/tool-agent'
 
 // Variations (docs/variations.md): the agent writes versions of an element behind a switch
-// that follows Gui's contract, and preview_variations shows a bar in a corner of the preview
-// (bottom-left at first) to flip them, scrolling the element into view.
-
-/** What Playwright passes to `app.evaluate` callbacks. */
-type ElectronModule = typeof import('electron/main')
-
-/** The bar's inset from the preview's edges and its gap from the chat (PANEL_MARGIN) */
-const INSET = 12
-/** These start with the floating chat in the bottom-left corner (the tests start bottom-right). */
-const BOTTOM_LEFT_PREFS = { chatCorner: { x: 'left', y: 'bottom' } satisfies PanelCorner }
+// that follows Gui's contract, and preview_variations shows the set in the chat, in a row right
+// above the message box, to flip them; the page scrolls the element into view.
 
 /** The fixture's App with a hero in three versions, behind a switch that follows the contract. */
 const VARIATIONS_APP = `import { useSyncExternalStore } from 'react'
@@ -58,163 +49,137 @@ export default function App() {
 `
 
 const VARIANTS = [
-  { id: 'bold', name: 'Bold' },
-  { id: 'quiet', name: 'Quiet' },
-  { id: 'split', name: 'Split' },
+  { id: 'bold', name: 'Bolder headline' },
+  { id: 'quiet', name: 'Quieter tone' },
+  { id: 'split', name: 'Two-part headline' },
 ]
 
-/** One message: the agent writes the versions, then shows them. */
+/** The agent's message: it writes the versions, then shows them. */
+const SHOW: Step[] = [
+  { write: { path: 'src/App.tsx', text: VARIATIONS_APP } },
+  { name: 'preview_variations', args: { set: 'hero', variants: VARIANTS } },
+]
+
 async function showVariations(session: GuiSession) {
   await session.waitForPreview()
   const page = await session.previewPage()
   await installToolAgent(session)
-  const [shown] = await ask(session, [
-    { write: { path: 'src/App.tsx', text: VARIATIONS_APP } },
-    { name: 'preview_variations', args: { set: 'hero', variants: VARIANTS } },
-  ])
+  const [shown] = await ask(session, SHOW)
   expect(shown.isError, JSON.stringify(shown)).not.toBe(true)
-  expect(shown.content[0].text).toContain('1 of 3 · Bold')
-  return { page, overlay: await session.pickPage() }
+  expect(shown.content[0].text).toContain('1 of 3 · Bolder headline')
+  return page
 }
 
-const label = (overlay: Page) => overlay.locator('[data-variation-label]')
+const row = (session: GuiSession) => session.chat.locator('[data-variations]')
+const label = (session: GuiSession) => row(session).locator('[data-variation-label]')
+const button = (session: GuiSession, name: string) => row(session).getByRole('button', { name })
 const hero = (page: Page) => page.locator('[data-gui-variation="hero"]')
+const composer = (session: GuiSession) => session.chat.locator('[data-composer]')
 
-interface Views {
-  preview: Rect
-  pick: Rect
-  /** The floating chat as drawn, without its view's shadow margin */
-  chat: Rect
+/** Runs the chat's animations out: a hidden test window may not have drawn them yet. */
+async function settle(session: GuiSession) {
+  await sleep(400)
+  await session.chat.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      // Endless ones (a spinner) can't finish; they're not what a shot is about.
+      try {
+        animation.finish()
+      } catch {}
+    }
+  })
 }
 
-/** Runs in main: the first window's preview, pick overlay and chat views. */
-function views({ BrowserWindow, WebContentsView }: ElectronModule): Views | null {
-  const children = (BrowserWindow.getAllWindows()[0]?.contentView.children ?? []).filter(
-    (child): child is InstanceType<typeof WebContentsView> => child instanceof WebContentsView,
-  )
-  const find = (match: (url: string) => boolean) =>
-    children.find((view) => match(view.webContents.getURL()))?.getBounds()
-  const preview = find((url) => /^https?:\/\//.test(url))
-  const pick = find((url) => url.endsWith('/pick.html'))
-  const chat = find((url) => url.endsWith('/chat.html'))
-  if (!preview || !pick || !chat) return null
-  // Its view's transparent shadow margin (SHADOW), inlined: this runs in main.
-  const shadow = 18
-  const inner = {
-    x: chat.x + shadow,
-    y: chat.y + shadow,
-    width: chat.width - shadow * 2,
-    height: chat.height - shadow * 2,
-  }
-  return { preview, pick, chat: inner }
+/** Each of the row's buttons whole, inside the row, and the row inside the chat. */
+async function expectRowFits(session: GuiSession) {
+  const fits = await row(session).evaluate((card) => {
+    const box = card.getBoundingClientRect()
+    const buttons = [...card.querySelectorAll('button')].map((el) => el.getBoundingClientRect())
+    return (
+      buttons.length === 4 &&
+      buttons.every((b) => b.width > 0 && b.left >= box.left && b.right <= box.right + 0.5) &&
+      box.left >= 0 &&
+      box.right <= document.documentElement.clientWidth
+    )
+  })
+  expect(fits).toBe(true)
 }
 
-const near = (a: number, b: number) => Math.abs(a - b) <= 1
-
-/** Waits for the bar, in the window's coordinates, to rest where `check` wants it. */
-function barWhere(
-  session: GuiSession,
-  overlay: Page,
-  label: string,
-  check: (bar: Rect, views: Views) => boolean,
-) {
-  return waitFor(async () => {
-    const layout = await session.app.evaluate(views)
-    const box = await overlay.locator('[data-variations]').boundingBox()
-    if (!layout || !box) return null
-    const bar = { ...box, x: layout.pick.x + box.x, y: layout.pick.y + box.y }
-    return check(bar, layout) ? { bar, layout } : null
-  }, label)
-}
-
-/** At the preview's bottom edge, `INSET` in. */
-const onBottom = (bar: Rect, { preview }: Views) =>
-  near(bar.y + bar.height, preview.y + preview.height - INSET)
-const inCorner = (bar: Rect, layout: Views) =>
-  onBottom(bar, layout) && near(bar.x, layout.preview.x + INSET)
-const besideChat = (bar: Rect, layout: Views) =>
-  onBottom(bar, layout) && near(bar.x, layout.chat.x + layout.chat.width + INSET)
-const inTopRight = (bar: Rect, { preview }: Views) =>
-  near(bar.y, preview.y + INSET) && near(bar.x + bar.width, preview.x + preview.width - INSET)
-const leftOfChat = (bar: Rect, layout: Views) =>
-  onBottom(bar, layout) && near(bar.x + bar.width, layout.chat.x - INSET)
-
-/** Presses the bar's name, moves it by `dx`, `dy` as the pointer would, and lets go. */
-async function dragBar(overlay: Page, dx: number, dy: number) {
-  const box = await label(overlay).boundingBox()
-  if (!box) throw new Error('no bar to drag')
-  await overlay.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  await overlay.mouse.down()
-  await overlay.evaluate((delta) => window.gui.dragVariations(delta.dx, delta.dy), { dx, dy })
-  await overlay.mouse.up()
-}
-
-/** ← or → with the preview's page holding the keyboard. */
-function pressInPreview(session: GuiSession, key: 'Left' | 'Right') {
-  return session.app.evaluate(({ webContents }, keyCode) => {
-    const preview = webContents
-      .getAllWebContents()
-      .find((wc) => /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(wc.getURL()))
-    preview?.sendInputEvent({ type: 'keyDown', keyCode })
-  }, key)
-}
-
-test('the bar flips versions in the page, keeps the choice across a reload, and Use this asks the agent to keep it', async ({
+test('the row above the message box flips the versions by click and by ← →, keeps the choice across a reload, and Use this asks the agent to keep it', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
-  const { page, overlay } = await showVariations(session)
-  await expect(label(overlay)).toHaveText('1 of 3 · Bold')
+  const page = await showVariations(session)
+  await expect(label(session)).toHaveText('1 of 3 · Bolder headline')
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'bold')
   // Showing the set scrolled the hero, below the fold, into view.
   await expect(hero(page)).toBeInViewport({ ratio: 1 })
+  await expectRowFits(session)
+  await settle(session)
+  await session.shot('floating-desktop')
 
-  // ‹ ›, and ← → in the bar (the page keeps its own arrow keys); past the last comes the original.
-  await overlay.getByRole('button', { name: 'Next version' }).click()
-  await expect(label(overlay)).toHaveText('2 of 3 · Quiet')
+  // ‹ ›, and ← → once the row has the keyboard; past the last comes the original.
+  await button(session, 'Next version').click()
+  await expect(label(session)).toHaveText('2 of 3 · Quieter tone')
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
-  await overlay.keyboard.press('ArrowRight')
-  await expect(label(overlay)).toHaveText('3 of 3 · Split')
+  await session.chat.keyboard.press('ArrowRight')
+  await expect(label(session)).toHaveText('3 of 3 · Two-part headline')
   await expect(page.locator('h2')).toHaveText('Ship faster — together')
-  await pressInPreview(session, 'Right')
-  await expect(label(overlay)).toHaveText('3 of 3 · Split')
-  await overlay.keyboard.press('ArrowRight')
-  await expect(label(overlay)).toHaveText('Original')
+  await session.chat.keyboard.press('ArrowRight')
+  await expect(label(session)).toHaveText('Original')
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'original')
-  await overlay.keyboard.press('ArrowLeft')
-  await expect(label(overlay)).toHaveText('3 of 3 · Split')
-  await overlay.keyboard.press('ArrowLeft')
-  await overlay.getByRole('button', { name: 'Previous version' }).click()
-  await expect(label(overlay)).toHaveText('1 of 3 · Bold')
-  await overlay.getByRole('button', { name: 'Next version' }).click()
+  await session.chat.keyboard.press('ArrowLeft')
+  await expect(label(session)).toHaveText('3 of 3 · Two-part headline')
+  await session.chat.keyboard.press('ArrowLeft')
+  await button(session, 'Previous version').click()
+  await expect(label(session)).toHaveText('1 of 3 · Bolder headline')
+  await expect(hero(page)).toHaveAttribute('data-gui-variant', 'bold')
+
+  // In the message box ← → move the caret, and in the page they stay the page's: no flip.
+  await composer(session).focus()
+  await session.chat.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await sleep(300)
+  await expect(label(session)).toHaveText('1 of 3 · Bolder headline')
+  await expect(hero(page)).toHaveAttribute('data-gui-variant', 'bold')
+
+  // Scrolled away from the hero, a flip scrolls back to it.
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect(hero(page)).not.toBeInViewport()
+  await button(session, 'Next version').click()
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
+  await expect(hero(page)).toBeInViewport({ ratio: 1 })
 
   // The page keeps showing the choice after a reload.
   await page.reload()
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
-  await expect(label(overlay)).toHaveText('2 of 3 · Quiet')
+  await expect(label(session)).toHaveText('2 of 3 · Quieter tone')
 
-  // Use this: a message asks the agent to keep that version, and the bar goes.
-  await overlay.getByRole('button', { name: 'Use this' }).click()
+  // Use this: a message asks the agent to keep that version, the row goes, and the keyboard
+  // is back in the message box.
+  await button(session, 'Use this').click()
   const { turn } = await session.waitForTurn(1)
-  expect(turn.prompt).toContain('Keep "Quiet" (`quiet`) of the "hero" variations as the real code')
-  await expect(overlay.locator('[data-variations]')).toHaveCount(0)
+  expect(turn.prompt).toContain(
+    'Keep "Quieter tone" (`quiet`) of the "hero" variations as the real code',
+  )
+  await expect(row(session)).toHaveCount(0)
+  expect(await composer(session).evaluate((el) => el.contains(document.activeElement))).toBe(true)
 })
 
-test('Esc or × closes the bar and changes nothing; undoing the message in the chat takes the versions out', async ({
+test('Esc or × closes the row and changes nothing; undoing the message in the chat takes the versions out', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
-  const { page, overlay } = await showVariations(session)
-  const bar = overlay.locator('[data-variations]')
+  const page = await showVariations(session)
   // The user moved on: a later message changed files too.
   await ask(session, [{ css: 'h1 { color: rgb(255, 0, 0); }' }])
   const changed = gitStatus(session.fixture.root)
   expect(changed).not.toBe('')
 
-  // Esc closes the bar, and that's all: the page, the files and the messages stay as they are.
-  await overlay.keyboard.press('Escape')
-  await expect(bar).toHaveCount(0)
+  // Esc with the row holding the keyboard (a click on the version's name gives it) closes the
+  // row, and that's all: the page, the files and the messages stay as they are.
+  await label(session).click()
+  await session.chat.keyboard.press('Escape')
+  await expect(row(session)).toHaveCount(0)
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'bold')
   expect(gitStatus(session.fixture.root)).toBe(changed)
 
@@ -223,84 +188,137 @@ test('Esc or × closes the bar and changes nothing; undoing the message in the c
       { name: 'preview_variations', args: { set: 'hero', variants: VARIANTS, show } },
     ])
     expect(shown.isError, JSON.stringify(shown)).not.toBe(true)
-    await expect(bar).toHaveCount(1)
+    await expect(row(session)).toHaveCount(1)
   }
 
   // × too: the page keeps the version it shows.
   await showAgain('quiet')
-  await expect(label(overlay)).toHaveText('2 of 3 · Quiet')
-  await overlay.getByRole('button', { name: 'Close versions' }).click()
-  await expect(bar).toHaveCount(0)
+  await expect(label(session)).toHaveText('2 of 3 · Quieter tone')
+  await button(session, 'Close versions').click()
+  await expect(row(session)).toHaveCount(0)
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
   expect(gitStatus(session.fixture.root)).toBe(changed)
   const { turns } = await session.chatSnapshot()
   expect(turns.some((turn) => turn.reverted)).toBe(false)
 
-  // Undoing the message that wrote the versions, in the chat, takes them out and the bar too.
+  // Undoing the message that wrote the versions, in the chat, takes them out and the row too.
   await showAgain('split')
   await session.chat.evaluate((id) => window.gui.restoreTurn(id), turns[0].id)
   await waitFor(() => gitStatus(session.fixture.root) === '', 'the files to be restored')
-  await expect(bar).toHaveCount(0)
+  await expect(row(session)).toHaveCount(0)
   await expect(hero(page)).toHaveCount(0)
 })
 
-test("the bar floats at the preview's bottom-left, and flipping scrolls the element into view", async ({
+test('a set coming up brings the floating chat back from its bubble; while it is up a press in the page leaves the chat out, and collapsed it is the message box with the row', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
-  const { page, overlay } = await showVariations(session)
-  await barWhere(session, overlay, "the bar in the preview's bottom-left corner", inCorner)
+  await session.waitForPreview()
+  const page = await session.previewPage()
+  await installToolAgent(session)
+  const showChat = session.chat.getByRole('button', { name: 'Show chat' })
 
-  // Scrolled away from the hero, the bar stays put; a flip scrolls back to it.
-  await page.evaluate(() => window.scrollTo(0, 0))
-  await expect(hero(page)).not.toBeInViewport()
-  await overlay.getByRole('button', { name: 'Next version' }).click()
+  // A press in the page while the agent works hides the chat to its bubble...
+  const [shown] = await ask(session, [{ wait: 3000 }, ...SHOW], async () => {
+    await page.locator('h1').click()
+    await expect(showChat).toBeVisible()
+  })
+  expect(shown.isError, JSON.stringify(shown)).not.toBe(true)
+  // ...and the set coming up brings it back, to choose in its row.
+  await expect(showChat).toHaveCount(0)
+  await expect(label(session)).toHaveText('1 of 3 · Bolder headline')
+
+  // With the set up, a press in the page leaves the chat out...
+  await session.chat.mouse.move(1, 1)
+  await hero(page).click()
+  await sleep(500)
+  await expect(showChat).toHaveCount(0)
+  // ...and a moment later it's its message box, one row taller: the versions' row on top.
+  const panel = session.chat.locator('[data-chat-panel]')
+  await expect(panel).toHaveAttribute('data-collapsed', 'true', { timeout: 10_000 })
+  await expect(row(session)).toBeVisible()
+  await expectRowFits(session)
+  await settle(session)
+  const height = () => panel.evaluate((el) => Math.round(el.getBoundingClientRect().height))
+  const withRow = await height()
+  await session.shot('collapsed')
+
+  // It flips from there, and × takes the row away: the box is back to its own height.
+  await button(session, 'Next version').click()
+  await expect(label(session)).toHaveText('2 of 3 · Quieter tone')
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
-  await expect(hero(page)).toBeInViewport({ ratio: 1 })
-  await barWhere(session, overlay, 'the bar still in its corner', inCorner)
+  await button(session, 'Close versions').click()
+  await expect(row(session)).toHaveCount(0)
+  await expect.poll(height).toBeLessThan(withRow - 24)
+  await expect(panel).toHaveAttribute('data-collapsed', 'true')
 })
 
-test('the bar sits right of a floating chat in the bottom-left corner, and moves with it', async ({
+test('docked as the sidebar, the row is above its message box and works there; the row fits a phone-sized preview and the narrowest window', async ({
   launch,
 }) => {
-  const session = await launch({ fixture: 'vite', prefs: BOTTOM_LEFT_PREFS })
-  const { overlay } = await showVariations(session)
-  await barWhere(session, overlay, 'the bar beside the chat', besideChat)
+  const session = await launch({ fixture: 'vite' })
+  const page = await showVariations(session)
 
-  // Docked as a sidebar, the chat is beside the preview: the bar goes back to the corner.
+  // Floating over a phone-sized preview.
+  await session.chrome.evaluate(() => window.gui.setViewport('mobile'))
+  await waitFor(
+    async () => (await session.state()).preview.viewport === 'mobile',
+    'the mobile preview',
+  )
+  await expect(hero(page)).toBeInViewport()
+  await settle(session)
+  await session.shot('floating-mobile')
+  await session.chrome.evaluate(() => window.gui.setViewport('desktop'))
+
+  // Docked: the row sits above the sidebar's message box, with its buttons and keys.
   await session.chat.evaluate(() => window.gui.toggleDock())
-  await barWhere(session, overlay, 'the bar in the corner beside the sidebar', inCorner)
-})
-
-test('dragging the bar lets it go into the nearest corner, beside a floating chat there', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  const { page, overlay } = await showVariations(session)
-  const { layout } = await barWhere(session, overlay, 'the bar in its corner', inCorner)
-
-  await dragBar(overlay, layout.preview.width * 0.7, -layout.preview.height * 0.7)
-  await barWhere(session, overlay, "the bar in the preview's top-right corner", inTopRight)
-  await overlay.getByRole('button', { name: 'Next version' }).click()
-  await expect(label(overlay)).toHaveText('2 of 3 · Quiet')
+  await waitFor(async () => (await session.chatSnapshot()).meta.docked, 'the chat docked')
+  await expect(row(session)).toBeVisible()
+  await button(session, 'Next version').click()
+  await expect(label(session)).toHaveText('2 of 3 · Quieter tone')
   await expect(hero(page)).toHaveAttribute('data-gui-variant', 'quiet')
+  await session.chat.keyboard.press('ArrowLeft')
+  await expect(label(session)).toHaveText('1 of 3 · Bolder headline')
+  await expect(hero(page)).toHaveAttribute('data-gui-variant', 'bold')
+  await expectRowFits(session)
+  // The shots show the row at rest: no keyboard ring on ›, and no pointer over it.
+  await session.chat.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await session.chat.mouse.move(1, 1)
+  await settle(session)
+  await session.shot('docked')
 
-  await dragBar(overlay, 0, layout.preview.height * 0.7)
-  await barWhere(session, overlay, 'the bar left of the chat in the bottom-right', leftOfChat)
+  // The narrowest window: still whole, docked and floating.
+  await session.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.setContentSize(960, 640),
+  )
+  await sleep(500)
+  await expectRowFits(session)
+  await settle(session)
+  await session.shot('narrow-docked')
+  await session.chat.evaluate(() => window.gui.toggleDock())
+  await waitFor(async () => !(await session.chatSnapshot()).meta.docked, 'the chat floating')
+  await expect(row(session)).toBeVisible()
+  await expectRowFits(session)
+  await settle(session)
+  await session.shot('narrow-floating')
+
+  // Esc in the row closes it there too.
+  await label(session).click()
+  await session.chat.keyboard.press('Escape')
+  await expect(row(session)).toHaveCount(0)
 })
 
-// The bar names the version on the page: it waits for the page to show it, and when the page
+// The row names the version on the page: it waits for the page to show it, and when the page
 // can't (no switch that follows the contract), it never comes up.
-test('the bar never shows a version the page does not', async ({ launch }) => {
+test('the row never shows a version the page does not', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
   await installToolAgent(session)
-  const overlay = await session.pickPage()
   let seen = false
   let asking = true
   const watch = (async () => {
     while (asking) {
-      if ((await overlay.locator('[data-variations]').count()) > 0) seen = true
+      if ((await row(session).count()) > 0) seen = true
       await sleep(50)
     }
   })()
@@ -317,7 +335,7 @@ test('the bar never shows a version the page does not', async ({ launch }) => {
   asking = false
   await watch
   expect(shown.isError).toBe(true)
-  expect(shown.content[0].text).toContain('No bar yet')
+  expect(shown.content[0].text).toContain('Nothing to choose from yet')
   expect(seen).toBe(false)
-  await expect(overlay.locator('[data-variations]')).toHaveCount(0)
+  await expect(row(session)).toHaveCount(0)
 })

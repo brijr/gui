@@ -14,6 +14,29 @@ export function isLoopback(url: string | undefined) {
   }
 }
 
+/**
+ * Whether two http(s) URLs or origins refer to the same origin, treating canonical loopback
+ * hosts (`localhost`, `127.0.0.1`, `[::1]`, `0.0.0.0`) on the same protocol and port as
+ * equivalent. Never treats `*.localhost` subdomains, different ports, or different protocols
+ * as equivalent.
+ */
+export function sameLoopbackOrigin(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  if (!a || !b) return false
+  try {
+    const ua = new URL(a)
+    const ub = new URL(b)
+    if (ua.origin === ub.origin) return true
+    if (ua.protocol !== ub.protocol || !/^https?:$/.test(ua.protocol)) return false
+    if (ua.port !== ub.port) return false
+    return LOOPBACK_HOSTS.has(ua.hostname) && LOOPBACK_HOSTS.has(ub.hostname)
+  } catch {
+    return false
+  }
+}
+
 /** Loopback addresses Gui pins a preview to when `localhost` would reach another server. */
 const PINNED_HOSTS = new Set(['127.0.0.1', '[::1]'])
 

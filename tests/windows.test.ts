@@ -125,6 +125,9 @@ describe('batch file arguments', () => {
 
   test('a line break cannot be passed through cmd.exe', () => {
     expect(() => cmdArgument('a\nb')).toThrow()
+    expect(() => batchCommandLine('C:\\a\nb.cmd', ['run'])).toThrow()
+    expect(() => batchCommandLine('C:\\a\rb.cmd', ['run'])).toThrow()
+    expect(() => batchCommandLine('C:\\a\0b.cmd', ['run'])).toThrow()
   })
 
   test('the whole command line', () => {

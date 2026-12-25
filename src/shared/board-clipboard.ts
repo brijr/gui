@@ -113,8 +113,7 @@ export function assetRefs(html: string): string[] {
       continue
     }
     const parts = path.split('/')
-    if (parts.some((part) => !part || part === '.' || part === '..' || part.includes('\\')))
-      continue
+    if (parts.some((part) => !part || part.startsWith('.') || part.includes('\\'))) continue
     found.add(path)
   }
   return [...found]

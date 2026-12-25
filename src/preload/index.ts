@@ -1,12 +1,13 @@
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'electron'
 import { DEVICE_PORT } from '../shared/device'
-import { Events, type GuiApi, Invoke, Send } from '../shared/ipc'
+import { Events, type GuiApi, Invoke, Send, SHEET_STILLS_PORT } from '../shared/ipc'
 import {
   type AllRequestArgs,
   createLegacyInvoker,
   createRequestInvoker,
   type LegacyErrorChannel,
 } from '../shared/ipc-requests'
+import type { PickOverlayState } from '../shared/types'
 
 const legacyInvoke = createLegacyInvoker((channel, ...args) => ipcRenderer.invoke(channel, ...args))
 const request = createRequestInvoker((channel, ...args) => ipcRenderer.invoke(channel, ...args))
@@ -18,6 +19,15 @@ function subscribe<T>(channel: string, cb: (payload: T) => void) {
     ipcRenderer.removeListener(channel, listener)
   }
 }
+
+/**
+ * What the pick overlay is to draw, as main last said: it's shown while its page still loads, so
+ * that may come before anything there listens (main/picker.ts).
+ */
+let pickState: PickOverlayState | null = null
+subscribe<PickOverlayState>(Events.pickState, (state) => {
+  pickState = state
+})
 
 const send =
   (channel: string) =>
@@ -52,6 +62,7 @@ const api: GuiApi = {
   getAccountProfile: () => request(Invoke.accountProfile),
   accountSignIn: () => request(Invoke.accountSignIn),
   cancelAccountSignIn: () => request(Invoke.accountCancel),
+  continueWithoutAccount: () => request(Invoke.accountSkip),
   signOutAccount: () => request(Invoke.accountSignOut),
   setAccountUpdates: (updates) => request(Invoke.accountUpdates, updates),
   getGitHub: (refresh) =>
@@ -70,6 +81,7 @@ const api: GuiApi = {
   openAgentSettings: send(Send.openAgentSettings),
   showChatMenu: send(Send.showChatMenu),
   showProjectMenu: send(Send.showProjectMenu),
+  showWorktreeMenu: send(Send.showWorktreeMenu),
   newBoard: send(Send.newBoard),
   openBoard: send(Send.openBoard),
   showRecentBoardMenu: send(Send.showRecentBoardMenu),
@@ -127,6 +139,10 @@ const api: GuiApi = {
   setViewport: send(Send.setViewport),
   addViewportPreset: send(Send.addViewportPreset),
   zoomPreview: send(Send.zoomPreview),
+  fitPreview: send(Send.fitPreview),
+  zoomPreviewAt: send(Send.zoomPreviewAt),
+  panPreview: send(Send.panPreview),
+  onPreviewFrame: (cb) => subscribe(Events.previewFrame, cb),
   setPreviewTarget: send(Send.setPreviewTarget),
   watchDevice: send(Send.watchDevice),
   deviceInput: send(Send.deviceInput),
@@ -137,11 +153,14 @@ const api: GuiApi = {
   voiceComment: send(Send.voiceComment),
   onPickVoice: (cb) => subscribe(Events.pickVoice, cb),
   toggleSelect: send(Send.toggleSelect),
+  readyPick: send(Send.readyPick),
   stopSelecting: send(Send.stopSelecting),
   pickHover: send(Send.pickHover),
   pickElement: send(Send.pickElement),
   pickArea: send(Send.pickArea),
   setPickNote: send(Send.setPickNote),
+  setPickSketch: send(Send.setPickSketch),
+  setPickDrawing: send(Send.setPickDrawing),
   removePick: send(Send.removePick),
   setPickNoteEditing: send(Send.setPickNoteEditing),
   setPickNoteDraft: send(Send.setPickNoteDraft),
@@ -153,11 +172,10 @@ const api: GuiApi = {
   pickWheel: send(Send.pickWheel),
   endGuide: send(Send.endGuide),
   variations: send(Send.variations),
-  variationsSize: send(Send.variationsSize),
-  grabVariations: send(Send.grabVariations),
-  dragVariations: send(Send.dragVariations),
-  endDragVariations: send(Send.endDragVariations),
-  onPickState: (cb) => subscribe(Events.pickState, cb),
+  onPickState: (cb) => {
+    if (pickState) cb(pickState)
+    return subscribe(Events.pickState, cb)
+  },
   toggleRulers: send(Send.toggleRulers),
   rulerDrag: send(Send.rulerDrag),
   onRulers: (cb) => subscribe(Events.rulers, cb),
@@ -170,6 +188,9 @@ const api: GuiApi = {
   setFocusMode: send(Send.setFocusMode),
   setShortcutsOpen: send(Send.setShortcutsOpen),
   setViewportSheetOpen: send(Send.setViewportSheetOpen),
+  speechSheet: send(Send.speechSheet),
+  openComparison: send(Send.openComparison),
+  closeComparison: send(Send.closeComparison),
   toggleChat: send(Send.toggleChat),
   setDrawerOpen: send(Send.setDrawerOpen),
   setDrawerHeight: send(Send.setDrawerHeight),
@@ -202,13 +223,16 @@ const api: GuiApi = {
   chatBoxHeight: send(Send.chatBoxHeight),
   holdChat: send(Send.holdChat),
   chatDrafted: send(Send.chatDrafted),
+  draftTyped: send(Send.draftTyped),
   keepUnsent: send(Send.keepUnsent),
+  filePathOf: (file) => webUtils.getPathForFile(file),
   send: (text, images, recordings, followUp, steer) =>
     legacyInvoke(Invoke.send, text, images, recordings, followUp, steer),
   cancel: send(Send.cancel),
   respondPermission: send(Send.respondPermission),
   stopSubagent: send(Send.stopSubagent),
   restoreTurn: (turnId) => legacyInvoke(Invoke.restoreTurn, turnId),
+  copyReply: (turnId) => legacyInvoke(Invoke.copyReply, turnId),
   arrangeSelection: (order, dropped) => legacyInvoke(Invoke.arrangeSelection, order, dropped),
   redo: () => legacyInvoke(Invoke.redo),
   newSession: send(Send.newSession),
@@ -297,6 +321,10 @@ const api: GuiApi = {
   copyOutsideTailscaleCommand: (kind) => legacyInvoke(Invoke.copyOutsideTailscaleCommand, kind),
   installCli: () => legacyInvoke(Invoke.installCli),
   removeAgentSkill: () => legacyInvoke(Invoke.removeAgentSkill),
+  windowMinimize: send(Send.windowMinimize),
+  windowToggleMaximize: send(Send.windowToggleMaximize),
+  windowClose: send(Send.windowClose),
+  showAppMenu: send(Send.showAppMenu),
 }
 
 contextBridge.exposeInMainWorld('gui', api)
@@ -326,4 +354,9 @@ ipcRenderer.on(Events.displayFrames, (_event, on: boolean) => {
  */
 ipcRenderer.on(Events.devicePort, (event, session: string) => {
   window.postMessage({ type: DEVICE_PORT, session }, '*', event.ports)
+})
+
+/* So do the pictures of the tab's views under a sheet (main/sheet-stills.ts), the same way. */
+ipcRenderer.on(Events.sheetStills, (event) => {
+  window.postMessage({ type: SHEET_STILLS_PORT }, '*', event.ports)
 })

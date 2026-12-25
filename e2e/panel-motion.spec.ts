@@ -35,9 +35,20 @@ async function chatLayout({ BrowserWindow, WebContentsView }: ElectronModule) {
     (child): child is InstanceType<typeof WebContentsView> => child instanceof WebContentsView,
   )
   const chat = views.find((view) => view.webContents.getURL().endsWith('/chat.html'))
-  const preview = views.find((view) => /^https?:\/\//.test(view.webContents.getURL()))
-  if (!chat?.getVisible() || !preview) return null
-  return { chat: chat.getBounds(), preview: preview.getBounds() }
+  // The preview sits in its clipping View: its window bounds add the clip's.
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^https?:\/\//.test(view.webContents.getURL())
+  const clip = win.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
+  )
+  const preview = (clip ?? win.contentView).children.find(isPreview)
+  if (!(chat?.getVisible() && preview instanceof WebContentsView)) return null
+  const local = preview.getBounds()
+  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
+  return {
+    chat: chat.getBounds(),
+    preview: { ...local, x: local.x + outer.x, y: local.y + outer.y },
+  }
 }
 
 function layoutWhen(session: GuiSession, label: string, check: (layout: Layout) => boolean) {
@@ -465,7 +476,8 @@ function contentBounds({ BrowserWindow }: ElectronModule) {
 
 /**
  * Runs in main: the dock target (a view of Gui's own) if it's showing, where, whether it's
- * just under the chat, and whether its page has faded it in.
+ * just under the chat, and whether its page has faded it in. It's one of Gui's two `data:`
+ * pages; the other, the tooltip's, is marked data-gui-tooltip.
  */
 async function dockTargetShown({ BrowserWindow, WebContentsView }: ElectronModule) {
   const win = BrowserWindow.getAllWindows()[0]
@@ -473,7 +485,9 @@ async function dockTargetShown({ BrowserWindow, WebContentsView }: ElectronModul
   const views = win.contentView.children
   const target = views.find(
     (view): view is InstanceType<typeof WebContentsView> =>
-      view instanceof WebContentsView && view.webContents.getURL().startsWith('data:text/html'),
+      view instanceof WebContentsView &&
+      view.webContents.getURL().startsWith('data:text/html') &&
+      !view.webContents.getURL().includes('data-gui-tooltip'),
   )
   if (!target?.getVisible() || !views.includes(target)) return null
   const chat = views.findIndex(
@@ -503,14 +517,28 @@ interface MorphStore {
  */
 function startMorphSampling({ BrowserWindow, WebContentsView }: ElectronModule) {
   const store = globalThis as unknown as MorphStore
-  const views = (BrowserWindow.getAllWindows()[0]?.contentView.children ?? []).filter(
-    (child): child is InstanceType<typeof WebContentsView> => child instanceof WebContentsView,
+  const win = BrowserWindow.getAllWindows()[0]
+  if (!win) throw new Error('No window')
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^https?:\/\//.test(view.webContents.getURL())
+  const clip = win.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
   )
-  const chat = views.find((view) => view.webContents.getURL().endsWith('/chat.html'))
-  const preview = views.find((view) => /^https?:\/\//.test(view.webContents.getURL()))
-  if (!chat || !preview) throw new Error('No chat or preview view')
+  const preview = (clip ?? win.contentView).children.find(isPreview)
+  const chat = win.contentView.children.find(
+    (view): view is InstanceType<typeof WebContentsView> =>
+      view instanceof WebContentsView && view.webContents.getURL().endsWith('/chat.html'),
+  )
+  if (!chat || !(preview instanceof WebContentsView)) throw new Error('No chat or preview view')
+  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
   const samples: MorphSample[] = []
-  const sample = () => samples.push({ chat: chat.getBounds(), preview: preview.getBounds() })
+  const sample = () => {
+    const local = preview.getBounds()
+    samples.push({
+      chat: chat.getBounds(),
+      preview: { ...local, x: local.x + outer.x, y: local.y + outer.y },
+    })
+  }
   store.guiMorphSamples = samples
   store.guiMorphSample = sample
   store.guiMorphSampler = setInterval(sample, 4)

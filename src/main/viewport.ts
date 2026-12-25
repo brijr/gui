@@ -1,22 +1,8 @@
-import { placeFrame } from '../shared/layout'
+import { type Camera, clampZoom, zoomAbout } from '../shared/camera'
+import { FRAME_LABEL_HEIGHT, frameFitScale } from '../shared/layout'
 import { type Rect, type Viewport, viewportSpec } from '../shared/types'
 import type { Inspector } from './inspector'
 
-/**
- * Chrome's zoom levels. Desktop steps through all of them; a device frame from the first up
- * to the scale that fits the canvas, never past 100%.
- */
-export const ZOOM_LEVELS = [
-  0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5,
-] as const
-/** Scales this close are the same (they're kept in thousandths). */
-const SAME_SCALE = 0.001
-
-/**
- * A viewport's zoom, per tab: Desktop's is a page zoom like a browser's, 1 at 100%; a device
- * frame's is the scale it's drawn at, or null to fit the canvas (and follow it as it resizes).
- */
-export type Zoom = number | null
 /** What an emulated phone or tablet reports to `navigator.maxTouchPoints`. */
 const TOUCH_POINTS = 5
 
@@ -29,59 +15,233 @@ export interface Emulation {
 }
 
 /**
- * Where the preview goes in `area` (the canvas, less a docked chat) for `viewport` at `zoom`.
- * Desktop fills it; zoomed, the page lays out at the area's size over the zoom and is drawn
- * at the zoom, so it still fills it. A device frame is centered with its label above it
- * (`placeFrame`). `emulation` is what makes the page lay out at that size.
+ * Where the preview looks: the page point at the top-left of the visible canvas (in page CSS
+ * pixels), and how large the page is drawn (view pixels per CSS pixel). The same camera as
+ * the design board's, in page pixels instead of board pixels.
+ */
+export type PreviewCamera = Camera
+
+/**
+ * Where the preview goes for a viewport and a camera. Desktop fills the canvas at 100% (the
+ * page laid out at the canvas's size); zoomed in, it lays out at the canvas's size still and
+ * is drawn larger, panned with the camera. A device frame lays out at its own CSS size, and
+ * at its fit scale sits centered under its label; zoomed in past that, it is drawn larger
+ * than the canvas and panned. `visible` is what is in sight; the rest of `bounds` is clipped.
+ */
+export interface PreviewPlacement {
+  /** The page's layout size, in CSS pixels */
+  page: { width: number; height: number }
+  /** How large the page is drawn: view pixels per CSS pixel */
+  scale: number
+  /** The preview view, in window coordinates: page size × scale, offset by the camera */
+  bounds: Rect
+  /** What is in sight of `area` (the canvas, less the rulers), in window coordinates */
+  visible: Rect
+  /** What the page lays out with; null when it fills the view (Desktop at 100%) */
+  emulation: Emulation | null
+  /** The device frame's viewport, or null for Desktop */
+  frame: Viewport | null
+  /** The view is drawn past `area`, so it has to be clipped to it */
+  clipped: boolean
+  /** The camera is the fitting one: the view follows the area as it resizes */
+  fit: boolean
+  /** The camera is not fitting: the chrome shows the percent even above 100% */
+  zoomed: boolean
+  /** The camera used, clamped to the area */
+  camera: PreviewCamera
+}
+
+const frameSize = (viewport: Viewport) => viewportSpec(viewport).size
+
+/** A page's layout size: a device frame's own, or the canvas's for Desktop. */
+function pageSize(viewport: Viewport, area: Rect) {
+  return (
+    frameSize(viewport) ?? {
+      width: Math.max(1, Math.round(area.width)),
+      height: Math.max(1, Math.round(area.height)),
+    }
+  )
+}
+
+/**
+ * The camera that fits `viewport` in `area`: Desktop fills it at 100%; a device frame sits
+ * centered under its label at the largest scale that fits (the same place `placeFrame` gives).
+ */
+export function fitPreviewCamera(viewport: Viewport, area: Rect): PreviewCamera {
+  const size = frameSize(viewport)
+  if (!size) return { x: 0, y: 0, zoom: 1 }
+  const zoom = frameFitScale(size, area)
+  const width = Math.round(size.width * zoom)
+  const height = Math.round(size.height * zoom)
+  const left = (area.width - width) / 2
+  const top = FRAME_LABEL_HEIGHT + (area.height - FRAME_LABEL_HEIGHT - height) / 2
+  return { x: -left / zoom, y: -top / zoom, zoom }
+}
+
+/** How much of the page stays in sight while panning: at least this many view pixels... */
+const PAN_KEEP_MIN = 96
+/** ...or this share of the page when that is more, so a big page can't be dragged out of view. */
+const PAN_KEEP_SHARE = 0.25
+
+/** The part of a page drawn `drawn` view pixels long that must stay in sight when panned. */
+function panKeep(drawn: number) {
+  return Math.min(drawn, Math.max(PAN_KEEP_MIN, drawn * PAN_KEEP_SHARE))
+}
+
+/**
+ * `camera` kept in reach of the canvas: the page may be panned anywhere (centered, aside to
+ * clear the floating chat, or around when larger than the canvas) as long as some of it stays
+ * in sight on each axis (a quarter of it, or 96px when that is less; all of it when it is
+ * smaller than that). It can never be dragged wholly out of view. Zoom stays in the camera's
+ * range.
+ */
+export function clampPreviewCamera(
+  viewport: Viewport,
+  area: Rect,
+  camera: PreviewCamera,
+): PreviewCamera {
+  const page = pageSize(viewport, area)
+  const zoom = clampZoom(camera.zoom)
+  const axis = (value: number, pageLength: number, areaLength: number) => {
+    const drawn = pageLength * zoom
+    const keep = panKeep(drawn)
+    // The page's near edge is at -value * zoom from the canvas's, its far edge that plus
+    // `drawn`; the canvas [0, areaLength] must overlap the page by at least `keep`.
+    const min = (keep - areaLength) / zoom
+    const max = (pageLength * zoom - keep) / zoom
+    return Math.min(Math.max(value, min), max) || 0
+  }
+  return {
+    x: axis(camera.x, page.width, area.width),
+    y: axis(camera.y, page.height, area.height),
+    zoom,
+  }
+}
+
+/** `camera` within a hair of fitting `area`, so it can follow it as it resizes. */
+function isFitCamera(viewport: Viewport, area: Rect, camera: PreviewCamera) {
+  const fit = fitPreviewCamera(viewport, area)
+  return (
+    Math.abs(camera.zoom - fit.zoom) < 0.0005 &&
+    Math.abs(camera.x - fit.x) * camera.zoom < 0.5 &&
+    Math.abs(camera.y - fit.y) * camera.zoom < 0.5
+  )
+}
+
+/** The camera to draw `viewport` in `area` with: `stored`, clamped, or the fitting one for null. */
+export function resolvePreviewCamera(
+  viewport: Viewport,
+  area: Rect,
+  stored: PreviewCamera | null,
+): { camera: PreviewCamera; fit: boolean } {
+  const fit = fitPreviewCamera(viewport, area)
+  if (!stored) return { camera: fit, fit: true }
+  const camera = clampPreviewCamera(viewport, area, stored)
+  return isFitCamera(viewport, area, camera) ? { camera: fit, fit: true } : { camera, fit: false }
+}
+
+/** Zoomed by `factor` around `at` (view pixels from the visible area's top-left), kept on the page. */
+export function zoomPreviewCamera(
+  viewport: Viewport,
+  area: Rect,
+  camera: PreviewCamera,
+  factor: number,
+  at: { x: number; y: number },
+): PreviewCamera {
+  return clampPreviewCamera(viewport, area, zoomAbout(camera, factor, at))
+}
+
+/** Dragged by (`dx`, `dy`) view pixels: the page follows the pointer, kept on the page. */
+export function panPreviewCamera(
+  viewport: Viewport,
+  area: Rect,
+  camera: PreviewCamera,
+  dx: number,
+  dy: number,
+): PreviewCamera {
+  return clampPreviewCamera(viewport, area, {
+    x: camera.x - dx / camera.zoom,
+    y: camera.y - dy / camera.zoom,
+    zoom: camera.zoom,
+  })
+}
+
+/** 100%, centered on the page (within the area): Desktop's fitting camera, a frame at its CSS size. */
+export function actualSizePreviewCamera(viewport: Viewport, area: Rect): PreviewCamera {
+  const page = pageSize(viewport, area)
+  return clampPreviewCamera(viewport, area, {
+    x: page.width / 2 - area.width / 2,
+    y: page.height / 2 - area.height / 2,
+    zoom: 1,
+  })
+}
+
+function intersect(a: Rect, b: Rect): Rect {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) }
+}
+
+/**
+ * Where the preview goes in `area` (the canvas, less a docked chat and the rulers) for
+ * `viewport` with `camera` (null: fitting the area). Desktop at 100% fills it; zoomed, the
+ * page lays out at the area's size and is drawn at the zoom, as a device frame is at its own
+ * size. `emulation` is what makes the page lay out at that size.
  */
 export function placePreview(
   viewport: Viewport,
   area: Rect,
-  zoom: Zoom = null,
-): { bounds: Rect; emulation: Emulation | null } {
-  const { size, mobile } = viewportSpec(viewport)
-  if (!size) {
-    const bounds = {
-      x: Math.round(area.x),
-      y: Math.round(area.y),
-      width: Math.max(0, Math.round(area.width)),
-      height: Math.max(0, Math.round(area.height)),
-    }
-    const scale = zoom ?? 1
-    if (scale === 1 || bounds.width === 0 || bounds.height === 0) return { bounds, emulation: null }
-    const width = Math.max(1, Math.round(bounds.width / scale))
-    const height = Math.max(1, Math.round(bounds.height / scale))
-    return { bounds, emulation: { width, height, scale, mobile: false } }
+  camera: PreviewCamera | null = null,
+): PreviewPlacement {
+  const spec = viewportSpec(viewport)
+  const size = spec.size
+  const frame = size ? viewport : null
+  const resolved = resolvePreviewCamera(viewport, area, camera)
+  const view = resolved.camera
+  const page = pageSize(viewport, area)
+  const zoom = view.zoom
+  const width = Math.max(1, Math.round(page.width * zoom))
+  const height = Math.max(1, Math.round(page.height * zoom))
+  const bounds = {
+    x: Math.round(area.x - view.x * zoom),
+    y: Math.round(area.y - view.y * zoom),
+    width,
+    height,
   }
-  const { bounds, scale } = placeFrame(size, area, zoom)
-  return { bounds, emulation: { ...size, scale, mobile } }
-}
-
-/**
- * `zoom` after View → Zoom In (`step` 1), Zoom Out (-1) or Actual Size (0) for `viewport` on
- * `area`; undefined when it can't go further. Desktop's page zoom steps through
- * ZOOM_LEVELS, back to 100%. A device frame steps between 25% and the largest scale that fits
- * the canvas (never past 100%, never needing to scroll) and back to fitting it.
- */
-export function zoomed(viewport: Viewport, area: Rect, zoom: Zoom, step: 1 | -1 | 0) {
-  const frame = viewportSpec(viewport).size !== null
-  if (step === 0) return frame ? null : 1
-  const lowest = ZOOM_LEVELS[0]
-  const highest = ZOOM_LEVELS[ZOOM_LEVELS.length - 1] ?? 1
-  // A frame: where it's drawn now, and where it would be fitting.
-  const current = frame ? (placePreview(viewport, area, zoom).emulation?.scale ?? 1) : (zoom ?? 1)
-  const fit = frame ? (placePreview(viewport, area).emulation?.scale ?? 1) : highest
-  const min = Math.min(lowest, fit)
-  const levels = ZOOM_LEVELS.filter((level) => level >= min && level <= fit + SAME_SCALE)
-  const next =
-    step === 1
-      ? (levels.find((level) => level > current + SAME_SCALE) ??
-        (fit > current + SAME_SCALE ? fit : undefined))
-      : (levels.findLast((level) => level < current - SAME_SCALE) ??
-        (min < current - SAME_SCALE ? min : undefined))
-  if (next === undefined) return undefined
-  // Up to the fit, a frame fits again, and keeps fitting as the window resizes.
-  return frame && next >= fit - SAME_SCALE ? null : next
+  const inside =
+    bounds.x >= Math.floor(area.x) &&
+    bounds.y >= Math.floor(area.y) &&
+    bounds.x + bounds.width <= Math.ceil(area.x + area.width) &&
+    bounds.y + bounds.height <= Math.ceil(area.y + area.height)
+  const clipped = !inside
+  const raw = clipped ? intersect(bounds, area) : bounds
+  const visible = {
+    x: Math.round(raw.x),
+    y: Math.round(raw.y),
+    width: Math.max(0, Math.round(raw.width)),
+    height: Math.max(0, Math.round(raw.height)),
+  }
+  // Desktop at 100% lays out at the view's size (no emulation), panned or not; zoomed, it
+  // lays out at the page's size and is drawn scaled. A device frame always lays out at its own.
+  const emulation: Emulation | null = size
+    ? { width: size.width, height: size.height, scale: zoom, mobile: spec.mobile }
+    : Math.abs(zoom - 1) < 1e-9
+      ? null
+      : { width: page.width, height: page.height, scale: zoom, mobile: false }
+  return {
+    page,
+    scale: zoom,
+    bounds,
+    visible,
+    emulation,
+    frame,
+    clipped,
+    fit: resolved.fit,
+    zoomed: !resolved.fit,
+    camera: view,
+  }
 }
 
 const same = (a: Emulation | null, b: Emulation | null) =>
@@ -122,6 +282,10 @@ export class ViewportEmulation {
    */
   private lost = 0
   private sent = 0
+  /** Callers of `apply` waiting for the page to have the emulation they asked for. */
+  private waiters: (() => void)[] = []
+  /** Bumped each time a flush fails, so `apply` breaks out instead of retrying forever. */
+  private failed = 0
 
   constructor(private readonly inspector: Inspector) {
     // Closing the session (the user opening the preview's DevTools can) drops the emulation.
@@ -154,6 +318,22 @@ export class ViewportEmulation {
     this.flush()
   }
 
+  /**
+   * Sets the emulation and resolves once the page has it (or the attempt fails), so the caller
+   * can move the view's bounds in step with the scale the page is drawn at. While waiting, a
+   * newer `apply` (or `set`) wins and the wait carries on until the page has that.
+   */
+  async apply(emulation: Emulation | null): Promise<void> {
+    this.wanted = emulation
+    const failures = this.failed
+    this.flush()
+    while (!this.disposed && (this.doubtful || !same(this.wanted, this.applied))) {
+      if (!this.applying && this.failed !== failures) break
+      await new Promise<void>((resolve) => this.waiters.push(resolve))
+      if (this.failed === failures) this.flush()
+    }
+  }
+
   /** Inside the inspector's lock, after emulating something else: the user's viewport again. */
   async restore() {
     await this.send(this.wanted)
@@ -161,6 +341,14 @@ export class ViewportEmulation {
 
   dispose() {
     this.disposed = true
+    this.wake()
+  }
+
+  private wake() {
+    if (this.waiters.length === 0) return
+    const waiting = this.waiters
+    this.waiters = []
+    for (const resolve of waiting) resolve()
   }
 
   /** What the page has may not be `applied`. */
@@ -177,9 +365,13 @@ export class ViewportEmulation {
         while (!this.disposed && (this.doubtful || !same(this.wanted, this.applied)))
           await this.send(this.wanted)
       })
-      .catch((error: unknown) => console.error('[gui] viewport emulation failed', error))
+      .catch((error: unknown) => {
+        this.failed++
+        console.error('[gui] viewport emulation failed', error)
+      })
       .finally(() => {
         this.applying = false
+        this.wake()
       })
   }
 
@@ -210,5 +402,6 @@ export class ViewportEmulation {
     }
     this.applied = emulation
     this.sent = lost
+    this.wake()
   }
 }

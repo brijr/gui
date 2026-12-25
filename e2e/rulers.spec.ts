@@ -41,13 +41,24 @@ function layout({ BrowserWindow, WebContentsView }: ElectronModule, strip: numbe
     (view): view is InstanceType<typeof WebContentsView> =>
       view instanceof WebContentsView && view.getVisible(),
   )
-  const preview = views.find((view) => /^http:\/\/localhost:/.test(view.webContents.getURL()))
+  // The preview sits in its clipping View: its window bounds add the clip's.
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^http:\/\/localhost:/.test(view.webContents.getURL())
+  const clip = win?.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
+  )
+  const preview = (clip ?? win?.contentView)?.children.find(isPreview)
+  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
+  const local = preview instanceof WebContentsView ? preview.getBounds() : null
   const strips = views
     .filter((view) => view.webContents.getURL() === 'about:blank')
     .map((view) => view.getBounds())
     .filter((bounds) => bounds.width === strip || bounds.height === strip)
     .map((bounds) => ({ axis: bounds.height === strip ? ('y' as const) : ('x' as const), bounds }))
-  return { preview: preview?.getBounds() ?? null, strips }
+  return {
+    preview: local ? { ...local, x: local.x + outer.x, y: local.y + outer.y } : null,
+    strips,
+  }
 }
 
 /**
@@ -64,11 +75,22 @@ function input(
     (view): view is InstanceType<typeof WebContentsView> =>
       view instanceof WebContentsView && view.getVisible(),
   )
+  // The preview sits in its clipping View (which shows it only when visible).
+  const preview = win.contentView.children
+    .flatMap((child) =>
+      child instanceof WebContentsView ? [child] : child.getVisible() ? child.children : [],
+    )
+    .find(
+      (view): view is InstanceType<typeof WebContentsView> =>
+        view instanceof WebContentsView &&
+        view.getVisible() &&
+        /^http:\/\/localhost:/.test(view.webContents.getURL()),
+    )
   const target =
     to === 'chrome'
       ? win.webContents
       : to === 'preview'
-        ? views.find((view) => /^http:\/\/localhost:/.test(view.webContents.getURL()))?.webContents
+        ? preview?.webContents
         : views.find((view) => {
             const { width, height } = view.getBounds()
             return (

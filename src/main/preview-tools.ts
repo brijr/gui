@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { NativeImage, WebContents } from 'electron'
 import {
   CROP_MARGIN,
   type PageRect,
@@ -23,10 +23,15 @@ import { CaptureInterrupted } from './errors'
 import { alignGuides, describeAlignment } from './guide-alignment'
 import type { ContrastInfo } from './inspect-details'
 import type { ForcedState, Inspector, InspectorSession } from './inspector'
-import { isLoopback } from './loopback'
+import { isLoopback, sameLoopbackOrigin } from './loopback'
 import { copyShown, drawnAgain, onScreen } from './page-capture'
 import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
-import { type AgentPointer, type InputPace, PreviewInteractions } from './preview-interactions'
+import {
+  type AgentPointer,
+  type InputPace,
+  PreviewInteractions,
+  type SnapshotOptions,
+} from './preview-interactions'
 import { type MotionRequest, planMotion } from './preview-motion-format'
 import type { Problems } from './problems'
 import { navigationTarget } from './public-address'
@@ -115,12 +120,22 @@ export interface ScreenshotOptions {
   matching?: { area: Rect; element: Rect }
   /** Instead of a selector: this part of the page (page coordinates, CSS pixels), for Gui */
   area?: Rect
+  fallbackToVisible?: boolean
 }
 
 /** A screenshot of part of the page, and which part (page coordinates, CSS pixels). */
 export interface FramedScreenshot extends Screenshot {
   area: Rect
 }
+
+/** What was copied from the screen, not encoded yet. */
+type Copied = Omit<FramedScreenshot, 'data' | 'mimeType'> & { image: NativeImage; jpeg: boolean }
+
+const encode = ({ image, jpeg, ...rest }: Copied): FramedScreenshot => ({
+  ...rest,
+  data: (jpeg ? image.toJPEG(80) : image.toPNG()).toString('base64'),
+  mimeType: jpeg ? 'image/jpeg' : 'image/png',
+})
 
 /** The page the tools act on: the user's app, or a website the agent opened (website.ts). */
 export interface PageDeps {
@@ -168,6 +183,12 @@ export interface PageDeps {
    * elsewhere, even on this machine (another project's server, a database UI), isn't theirs.
    */
   origins?: () => string[]
+  /**
+   * `app` only: the user attached this server by address, so `localhost`, 127.0.0.1 and [::1] on
+   * its port are one app. Not for a server Gui started: another project's can hold the same
+   * port on the other address family (DevServer's `pinnedUrl`).
+   */
+  loopbackAliases?: () => boolean
   /** `app` only: approved remote origin when previewing a remote dev server; null/absent for local. */
   remoteOrigin?: () => string | null
   /** `app` only: what to tell the agent when the preview shows none of `origins` */
@@ -181,9 +202,9 @@ export interface InspectedElement {
   tag: string
   /** A selector React gave it, when it says more than the tag */
   selector?: string
-  text: string
-  attributes: Record<string, string>
-  outerHTML: string
+  text?: string
+  attributes?: Record<string, string>
+  outerHTML?: string
   /** Page (document) CSS pixels, the space guides and fullPage screenshots use */
   pageBox: PageRect
   styles: Record<string, string>
@@ -195,8 +216,8 @@ export interface InspectedElement {
   contrast?: ContrastInfo
   /** For each state asked for, the styles that differ in it ("initial": back to the default) */
   states?: Partial<Record<ForcedState, Record<string, string>>>
-  componentStack: string[]
-  source: ElementContext['source']
+  componentStack?: string[]
+  source?: ElementContext['source']
 }
 
 /** The website the agent can open in the preview in place of the app (website.ts). */
@@ -223,6 +244,11 @@ export interface PreviewToolsDeps extends Omit<PageDeps, 'kind'> {
   /** Current preview URL, or null when nothing is loaded */
   currentUrl: () => string | null
   navigate: (url: string) => Promise<void>
+  /**
+   * Once a load is over, and the preview done waiting for an app whose server was restarting
+   * (app-wait.ts): why the page isn't there, or null when it is
+   */
+  loaded: () => Promise<string | null>
   /**
    * On a canvas, where the only pages are its frames: opens the frame `url` names (on the
    * canvas's own address), or throws; where it landed. Absent in a project.
@@ -439,8 +465,10 @@ export class PageTools {
    * Reads the preview page snapshot and returns any Gui-level hint (such as Vite's 403
    * `allowedHosts` block when previewing a remote dev server over `*.ts.net`).
    */
-  async snapshot(): Promise<{ snapshot: unknown; hint: string | null }> {
-    const snapshot = await this.interactions.snapshot()
+  async snapshot(
+    options: SnapshotOptions = {},
+  ): Promise<{ snapshot: unknown; hint: string | null }> {
+    const snapshot = await this.interactions.snapshot(options)
     const hint = viteAllowedHostsHint(snapshot, this.page.remoteOrigin?.() ?? null)
     return { snapshot, hint }
   }
@@ -469,6 +497,23 @@ export class PageTools {
    * emulated width, and without our highlight overlay.
    */
   async screenshot(options: ScreenshotOptions): Promise<FramedScreenshot> {
+    const shot = await this.take(options)
+    const encoded = 'image' in shot ? encode(shot) : shot
+    return options.fullResolution ? encoded : await withinBytes(encoded)
+  }
+
+  /**
+   * `screenshot` for a thumbnail (thumbnail.ts): what's copied from the screen as it is, since
+   * encoding all of it only to shrink it held every window up.
+   */
+  async picture(
+    options: ScreenshotOptions,
+  ): Promise<{ picture: NativeImage | Screenshot; area: Rect }> {
+    const shot = await this.take(options)
+    return { picture: 'image' in shot ? shot.image : await withinBytes(shot), area: shot.area }
+  }
+
+  private async take(options: ScreenshotOptions): Promise<FramedScreenshot | Copied> {
     this.assertLoaded()
     // An edit that just landed can reload the page (Astro, or HMR giving up); mid-reload
     // it's blank, so wait for the new page to load and paint.
@@ -496,14 +541,18 @@ export class PageTools {
       })
     const shot = await (width && this.page.atWidth ? this.page.atWidth(width, shoot) : shoot())
     this.assertLive()
-    return options.fullResolution ? shot : await withinBytes(shot)
+    return shot
   }
 
   /**
    * Computed styles, box, and source location for the first element matching `selector`, as
    * the agent reads it: its box in page CSS pixels, nothing it can't use.
    */
-  async inspect(selector: string, forced: ForcedState[] = []): Promise<InspectedElement> {
+  async inspect(
+    selector: string,
+    forced: ForcedState[] = [],
+    options: { includeHtml?: boolean } = {},
+  ): Promise<InspectedElement> {
     this.assertLoaded()
     const backendNodeId = await this.page.inspector.querySelector(selector)
     this.assertLoaded()
@@ -529,14 +578,14 @@ export class PageTools {
       viewport: element.viewport,
       tag: element.tag,
       ...(element.selector !== element.tag ? { selector: element.selector } : {}),
-      text: element.text,
-      attributes: element.attributes,
-      outerHTML: element.outerHTML,
+      ...(element.text ? { text: element.text } : {}),
+      ...(Object.keys(element.attributes).length ? { attributes: element.attributes } : {}),
+      ...(options.includeHtml !== false ? { outerHTML: element.outerHTML } : {}),
       pageBox,
       styles: element.styles,
       ...details,
-      componentStack: element.componentStack,
-      source: element.source,
+      ...(element.componentStack.length ? { componentStack: element.componentStack } : {}),
+      ...(element.source ? { source: element.source } : {}),
       ...(forced.length ? { states } : {}),
     }
   }
@@ -678,7 +727,10 @@ export class PageTools {
         : 'The preview is not showing the local dev server')
     if (!isAllowedAppUrl(url, remoteOrigin)) return elsewhere
     const origins = this.page.origins?.()
-    return origins && !origins.includes(new URL(url).origin) ? elsewhere : null
+    if (!origins) return null
+    if (remoteOrigin || !this.page.loopbackAliases?.())
+      return origins.includes(new URL(url).origin) ? null : elsewhere
+    return origins.some((origin) => sameLoopbackOrigin(url, origin)) ? null : elsewhere
   }
 
   /** Runs inside the inspector's lock; must only use `session` for node lookups. */
@@ -686,7 +738,7 @@ export class PageTools {
     session: InspectorSession,
     options: ScreenshotOptions,
     width: number | null,
-  ): Promise<FramedScreenshot> {
+  ): Promise<FramedScreenshot | Copied> {
     const initial = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
     // None when the preview resized into a viewport that wide (`atWidth`).
     const emulated = width !== null && this.page.shownWidth?.() !== width ? width : null
@@ -737,7 +789,8 @@ export class PageTools {
         if (!element) throw new Error(`${options.selector} isn't rendered (it has no layout box)`)
         clip = options.matching ? matchingArea(options.matching, element) : around(element, 16)
       } else if (options.area) {
-        clip = options.area
+        const page = { x: 0, y: 0, ...metrics.cssContentSize }
+        clip = options.fallbackToVisible && !contains(page, options.area) ? visible : options.area
       } else if (options.fullPage) {
         clip = { x: 0, y: 0, ...metrics.cssContentSize }
       } else {
@@ -758,12 +811,12 @@ export class PageTools {
       const shown = emulated
         ? null
         : await this.captureShown(clip, visible, scale, dpr, {
-            jpeg,
             exact: options.fullResolution === true,
           })
       if (shown)
         return {
           ...shown,
+          jpeg,
           viewportWidth,
           cutAt: clip.height < fullHeight ? Math.round(clip.height) : null,
           fullHeight,
@@ -812,7 +865,7 @@ export class PageTools {
     visible: Clip,
     scale: number,
     dpr: number,
-    { jpeg, exact }: { jpeg: boolean; exact: boolean },
+    { exact }: { exact: boolean },
   ) {
     const { wc, inspector } = this.page
     const viewScale = this.page.viewScale()
@@ -841,8 +894,7 @@ export class PageTools {
         : copy.resize({ ...full, quality: 'best' })
     const { width, height } = image.getSize()
     return {
-      data: (jpeg ? image.toJPEG(80) : image.toPNG()).toString('base64'),
-      mimeType: jpeg ? ('image/jpeg' as const) : ('image/png' as const),
+      image,
       width,
       height,
       area: { x: clip.x, y: clip.y, width: clip.width, height: clip.height },
@@ -1136,7 +1188,11 @@ export class PreviewTools extends PageTools {
    */
   async navigate(input: string): Promise<string> {
     const phone = this.phone()
-    const target = navigationTarget(input, this.deps.devOrigin())
+    const remote = Boolean(this.deps.remoteOrigin?.())
+    const target = navigationTarget(input, this.deps.devOrigin(), {
+      matchLoopbackAliases: !remote && Boolean(this.deps.loopbackAliases?.()),
+      currentUrl: this.deps.currentUrl(),
+    })
     if (target.kind === 'website')
       throw new Error(
         this.deps.openFrame
@@ -1157,17 +1213,36 @@ export class PreviewTools extends PageTools {
       this.assertLive()
       return opened
     }
-    const remote = Boolean(this.deps.remoteOrigin?.())
-    await withTimeout(
-      this.deps.navigate(url.toString()),
+    const failed = await withTimeout(
+      this.deps.navigate(url.toString()).then(() => this.deps.loaded()),
       remote
         ? `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; verify the remote dev server is reachable`
         : `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,
       NAVIGATION_TIMEOUT_MS,
     )
+    this.assertLive()
+    if (failed) throw new Error(failed)
     await sleep(300)
     this.assertLive()
     return this.deps.currentUrl() ?? url.toString()
+  }
+
+  /** As a page's, and for an app whose server is restarting it waits, as the preview does. */
+  override async reload() {
+    const reloaded = await super.reload()
+    if (reloaded.loading) return reloaded
+    const failed = await withTimeout(
+      this.deps.loaded(),
+      `${reloaded.url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,
+      NAVIGATION_TIMEOUT_MS,
+    )
+    this.assertLive()
+    if (failed) throw new Error(failed)
+    const { wc } = this.deps
+    return {
+      url: wc.isDestroyed() ? '' : wc.getURL(),
+      loading: !wc.isDestroyed() && wc.isLoading(),
+    }
   }
 
   /**
@@ -1178,7 +1253,10 @@ export class PreviewTools extends PageTools {
     this.assertOnPage()
     if (!/^https?:\/\//i.test(input.trim()))
       throw new Error("Pass a website's full address, starting with https://.")
-    const target = navigationTarget(input, this.deps.devOrigin())
+    const target = navigationTarget(input, this.deps.devOrigin(), {
+      matchLoopbackAliases: !this.deps.remoteOrigin?.() && Boolean(this.deps.loopbackAliases?.()),
+      currentUrl: this.deps.currentUrl(),
+    })
     if (target.kind === 'app')
       throw new Error("That's the user's app. Open its pages with preview_navigate.")
     const opened = await this.deps.website.open(target.url)

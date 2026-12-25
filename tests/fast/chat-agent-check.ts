@@ -52,6 +52,7 @@ const history = await import('../../src/main/history')
 const { agentHealth } = await import('../../src/main/agent-status')
 const { flushPrefsSync, saveAgentSetting } = await import('../../src/main/prefs')
 const { ChatController } = await import('../../src/main/chat')
+const { fastModeFor, offersChoice } = await import('../../src/main/chat-models')
 
 // A chat restored on an agent that wasn't checked this launch (anything but Claude Code, Codex
 // and the default agent) has no models until its check lists them: without one, its picker
@@ -87,6 +88,7 @@ const MODELS: ModelSettings = {
     ],
   },
   provider: null,
+  fast: null,
 }
 
 /** A started chat on `agentId`: one finished turn, and the session it had. */
@@ -160,6 +162,34 @@ try {
   assert.equal(again.meta().models?.model.value, 'fireworks-ai/kimi')
   assert.deepEqual(checked, ['opencode'])
   await again.close()
+
+  // Fast mode on the chosen model, which the session (or the check) may not be on yet.
+  const fast = (value: string) => ({
+    id: 'fast-mode',
+    value,
+    options: [
+      { value: 'off', name: 'Off', group: null },
+      { value: 'on', name: 'On', group: null },
+    ],
+  })
+  const on = { 'fast-mode': 'on' }
+  const off = { ...MODELS, fast: fast('off') }
+  // Off until the user turns it on; then on, and off again if the agent refused.
+  assert.equal(fastModeFor(off, off.fast, {}, null)?.value, 'off')
+  assert.equal(fastModeFor(off, off.fast, on, null)?.value, 'on')
+  assert.equal(fastModeFor(off, off.fast, on, new Map([['fast-mode', 'on']]))?.value, 'off')
+  // Turned on in the user's own Codex settings: said, and theirs to turn off.
+  const theirs = { ...MODELS, fast: fast('on') }
+  assert.equal(fastModeFor(theirs, theirs.fast, {}, null)?.value, 'on')
+  assert.equal(fastModeFor(theirs, theirs.fast, { 'fast-mode': 'off' }, null)?.value, 'off')
+  // A model known to have none, whatever was chosen; one that has, from a model without.
+  assert.equal(fastModeFor(off, null, on, null), null)
+  assert.equal(fastModeFor(MODELS, fast('on'), {}, null)?.value, 'off')
+  // Not known: shown only when it would be on, and then it can be turned off.
+  assert.equal(fastModeFor(off, undefined, {}, null), null)
+  const guess = fastModeFor(MODELS, undefined, on, null)
+  assert.equal(guess?.value, 'on')
+  assert.ok(offersChoice({ ...MODELS, fast: guess }, 'fast-mode', 'off'))
   console.log('A restored chat checks its agent passed.')
   flushPrefsSync()
 } finally {

@@ -1,4 +1,5 @@
 import { type BoardSection, boardBounds, sectionBounds } from '../../../shared/board'
+import { ZOOM_STEP } from '../../../shared/camera'
 import { type KeyPress, matchesShortcut } from '../../../shared/shortcuts'
 import type { BoardFrame } from '../../../shared/types'
 import type { Area, Override } from './gestures'
@@ -11,7 +12,7 @@ import type { BoardTool } from './view'
  */
 
 /** Each + or − step, with ⌘ or without. */
-export const ZOOM_STEP = 1.25
+export { ZOOM_STEP }
 
 export interface BoardKey extends KeyPress {
   code: string
@@ -25,8 +26,13 @@ export interface KeyBoard {
   drawn: readonly BoardFrame[]
   sections: readonly BoardSection[]
   selection: string[]
-  /** The section picked by its name, while its frames are what's selected */
-  picked: BoardSection | undefined
+  /** Sections explicitly picked by name, not just their frames. */
+  picked: readonly BoardSection[]
+}
+
+function singleSection(board: KeyBoard) {
+  const [section] = board.picked
+  return section?.frames.length === board.selection.length ? section : undefined
 }
 
 /** What a key asks of main, or of the board itself. */
@@ -53,7 +59,7 @@ export type KeyAction =
 
 /** What `key` does on `board`, or null when it's not the board's. */
 export function boardKey(key: BoardKey, board: KeyBoard): KeyAction | null {
-  const { picked } = board
+  const picked = singleSection(board)
   const command = key.metaKey || key.ctrlKey
   // Keys with ⌘, ⌃ or ⌥ that the board doesn't use go on to the menu (⌘⌫ is Don't Allow).
   const plain = !command && !key.altKey
@@ -66,8 +72,9 @@ export function boardKey(key: BoardKey, board: KeyBoard): KeyAction | null {
     ArrowDown: [0, step],
   }
   const deleting = plain && (key.key === 'Backspace' || key.key === 'Delete')
-  // A section picked by its name goes on its own; its frames stay.
-  if (deleting && picked) return { type: 'deleteSection', id: picked.id }
+  // A selection containing section names removes only the grouping, never the frames.
+  if (deleting && board.picked.length)
+    return { type: 'deleteSections', ids: board.picked.map((section) => section.id) }
   if (deleting && ids.length) return { type: 'delete', ids }
   if (command && key.altKey && key.code === 'KeyG' && ids.length) return { type: 'addSection', ids }
   // ⌘D duplicates, as in Figma: the board's even with nothing selected, so it never starts
@@ -127,7 +134,8 @@ export function boardKey(key: BoardKey, board: KeyBoard): KeyAction | null {
 
 /** Around what's selected, as drawn: the picked section's area, or the selected frames'. */
 export function selectionArea(board: KeyBoard): Area | null {
-  if (board.picked) return sectionBounds(board.picked, board.drawn)
+  const picked = singleSection(board)
+  if (picked) return sectionBounds(picked, board.drawn)
   return boardBounds(board.drawn.filter((frame) => board.selection.includes(frame.id)))
 }
 
@@ -136,7 +144,8 @@ export function selectionArea(board: KeyBoard): Area | null {
  * the last there's no stop, and focus leaves the board.
  */
 function tabStop(back: boolean, board: KeyBoard): KeyAction | null {
-  const { picked, selection: ids } = board
+  const picked = singleSection(board)
+  const ids = board.selection
   const listed = new Set<string>()
   const stops = board.frames.flatMap((frame) => {
     const section = board.sections.find((s) => s.frames.includes(frame.id))

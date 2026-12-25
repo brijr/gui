@@ -24,16 +24,15 @@ function meta(overrides: Partial<ChatMeta>): ChatMeta {
   } as ChatMeta
 }
 
-test('Auto mode on renders a tinted pill with a status dot, Auto text, and no icon', () => {
+test('Auto mode on renders amber text after a status dot, with no fill, border or icon', () => {
   const html = renderToStaticMarkup(<AutoToggle meta={meta({ autoApprove: true })} />)
   expect(html).not.toContain('aria-label=')
   expect(html).toContain('aria-pressed="true"')
   expect(html).toContain(`aria-keyshortcuts="${ariaShortcut('autoMode')}"`)
   expect(html).toContain('aria-describedby=')
   expect(html).toContain('Auto is on')
-  expect(html).toContain('rounded-full')
-  expect(html).toContain('bg-warning-soft')
-  expect(html).toContain('border-warning/25')
+  expect(html).not.toContain('bg-warning-soft')
+  expect(html).not.toContain('border-warning')
   expect(html).toContain('text-warning')
   expect(html).toContain('data-auto-dot=""')
   expect(html).toContain('bg-warning"')
@@ -50,7 +49,7 @@ test('Auto mode off renders a quiet Ask control with no tint, no dot, and no ico
   expect(html).toContain(`aria-keyshortcuts="${ariaShortcut('autoMode')}"`)
   expect(html).toContain('Auto is off')
   expect(html).toContain('text-subtle')
-  expect(html).toContain('border-transparent')
+  expect(html).not.toContain('text-warning')
   expect(html).not.toContain('bg-warning-soft')
   expect(html).not.toContain('data-auto-dot')
   expect(html).toContain('<span>Ask</span>')

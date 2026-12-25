@@ -27,6 +27,13 @@ import { type PublicProxy, startPublicProxy } from './public-proxy'
 export interface WebSession {
   ses: Session
   proxy: PublicProxy
+  /**
+   * Hears each navigation the session refuses in a page's main frame that the page started (a
+   * form post, a link or a redirect to a local address; one Gui started with `loadURL` has no
+   * initiator), as it refuses it, with the page's `webContentsId`. The page using the session
+   * may set it (website.ts); it's dropped as the session is given back.
+   */
+  refusedNavigation: ((webContentsId: number | undefined) => void) | null
 }
 
 /** Tests only, never in a packaged app: one made-up `.test` website on this machine. */
@@ -144,15 +151,16 @@ export async function takeWebSession(): Promise<WebSession> {
   // Already wiped when it was given back; again, in case anything lingered.
   if (await wipe(web)) return web
   await web.proxy.close()
-  throw new Error("Couldn't start a fresh browser session.")
+  throw new Error('Couldn’t start a fresh browser session.')
 }
 
 /**
  * Its page closed (`pageGone`) and the session wiped, it's used again. A page that's still
  * there, or a wipe that failed, retires the session: its proxy closes, so nothing in it reaches
- * the web again, and it's never handed out.
+ * the web again, and it's never handed out. Either way the page no longer hears it.
  */
 export async function giveBackWebSession(web: WebSession, pageGone: boolean) {
+  web.refusedNavigation = null
   if (pageGone && (await wipe(web))) idle.push(web)
   else await web.proxy.close()
 }
@@ -191,11 +199,21 @@ async function lockDown(partition: string): Promise<WebSession> {
     callback()
   })
   ses.on('will-download', (event) => event.preventDefault())
-  // Every request, the page's own and each redirect's, from any frame.
-  ses.webRequest.onBeforeRequest((details, callback) =>
-    callback({ cancel: !allowedRequest(details.url, details.method, details.resourceType) }),
-  )
-  return { ses, proxy }
+  const web: WebSession = { ses, proxy, refusedNavigation: null }
+  // Every request, the page's own and each redirect's, from any frame. A refused navigation the
+  // page started is heard first (`refusedNavigation`), which can't change that it's refused.
+  ses.webRequest.onBeforeRequest((details, callback) => {
+    const cancel = !allowedRequest(details.url, details.method, details.resourceType)
+    if (cancel && details.resourceType === 'mainFrame' && details.initiatorOrigin !== undefined) {
+      try {
+        web.refusedNavigation?.(details.webContentsId)
+      } catch (error) {
+        console.error('[gui] could not stop a refused navigation', error)
+      }
+    }
+    callback({ cancel })
+  })
+  return web
 }
 
 /** Clears everything websites left: cookies, storage, service workers, cache and HTTP sign-ins. */

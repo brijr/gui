@@ -1,77 +1,49 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button'
-import { cva, type VariantProps } from 'class-variance-authority'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from '../../lib/cn'
 import type { IconComponent } from '../../lib/icons'
-import { PRESS, Spinner } from '../../lib/ui'
+import { type ButtonVariant, buttonClass, type ControlSize, Spinner } from '../../lib/ui'
 import { useDelayedLoading } from '../../lib/use-delayed-loading'
 
 /**
- * brijr/ui Button primitive built on `@ui-sdk/react/button`, adapted to Gui's compact macOS
- * desktop tokens (28px default height, 12px control type, SF Pro, `no-drag`, `PRESS`).
+ * brijr/ui Button primitive built on `@ui-sdk/react/button`, in lib/ui.tsx's button looks
+ * (buttonClass), so a Settings button and one anywhere else are the same: 28px default height,
+ * 12px control type, `no-drag`, `PRESS`, the global focus outline.
  */
-const buttonVariants = cva(
-  `group/button no-drag relative inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,transform] outline-none select-none focus-visible:ring-3 focus-visible:ring-line-strong data-pending:cursor-progress data-disabled:cursor-not-allowed [&_svg]:pointer-events-none [&_svg]:shrink-0 motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`,
-  {
-    variants: {
-      variant: {
-        default:
-          'bg-accent text-accent-fg enabled:not-aria-disabled:hover:bg-accent-hover disabled:bg-fill disabled:text-subtle aria-disabled:bg-fill aria-disabled:text-subtle',
-        secondary:
-          'border-line-strong bg-raised text-fg shadow-control enabled:not-aria-disabled:hover:tint disabled:opacity-40 aria-disabled:opacity-40',
-        ghost:
-          'text-muted enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-fg disabled:opacity-40 aria-disabled:opacity-40',
-        destructive:
-          'bg-danger-soft text-danger enabled:not-aria-disabled:hover:tint disabled:opacity-40 aria-disabled:opacity-40',
-        link: 'text-accent-text underline-offset-2 enabled:not-aria-disabled:hover:underline disabled:opacity-40 aria-disabled:opacity-40',
-      },
-      size: {
-        default: 'h-7 gap-1.5 px-2.5 text-small',
-        sm: 'h-6 gap-1 px-2 text-small',
-        lg: 'h-8 gap-1.5 px-3 text-body',
-        icon: 'size-7',
-        'icon-sm': 'size-6',
-      },
-    },
-    defaultVariants: {
-      variant: 'secondary',
-      size: 'default',
-    },
-  },
-)
+const VARIANT = {
+  default: 'primary',
+  secondary: 'secondary',
+  ghost: 'ghost',
+  destructive: 'danger',
+} as const satisfies Record<string, ButtonVariant>
 
-const ICON_INSET = {
-  default: 'pl-2',
-  sm: 'pl-1.5',
-  lg: 'pl-2.5',
-  icon: '',
-  'icon-sm': '',
-} as const
+/** Labelled sizes are lib's; icon and icon-sm are square, for an icon alone. */
+const SIZE = { default: 'md', sm: 'sm', lg: 'lg' } as const satisfies Record<string, ControlSize>
+const ICON_SIZE = { icon: 'size-7 justify-center px-0', 'icon-sm': 'size-6 justify-center px-0' }
 
-const TRAILING_INSET = {
-  default: 'pr-2',
-  sm: 'pr-1.5',
-  lg: 'pr-2.5',
-  icon: '',
-  'icon-sm': '',
-} as const
+type Size = keyof typeof SIZE | keyof typeof ICON_SIZE
 
-type ButtonProps = Omit<ComponentProps<typeof ButtonPrimitive>, 'className' | 'children'> &
-  VariantProps<typeof buttonVariants> & {
-    className?: string
-    children?: ReactNode
-    /** Leading icon, 14px */
-    icon?: IconComponent
-    /** Trailing glyph, 12px */
-    trailingIcon?: IconComponent
-    /** Working: disables clicks and shows a spinner after a brief delay */
-    loading?: boolean
-  }
+type ButtonProps = Omit<ComponentProps<typeof ButtonPrimitive>, 'className' | 'children'> & {
+  className?: string
+  children?: ReactNode
+  /** default: the primary action; secondary (the default): a soft fill; ghost; destructive */
+  variant?: keyof typeof VARIANT
+  size?: Size
+  /** At the start or end of a line: pulled out by its own padding (lib's `bleed`) */
+  bleed?: 'start' | 'end'
+  /** Leading icon, 14px */
+  icon?: IconComponent
+  /** Trailing glyph, 12px */
+  trailingIcon?: IconComponent
+  /** Working: disables clicks and shows a spinner after a brief delay */
+  loading?: boolean
+}
 
 function Button({
   className,
   variant = 'secondary',
   size = 'default',
+  bleed,
   icon: Icon,
   trailingIcon: Trailing,
   loading = false,
@@ -80,16 +52,22 @@ function Button({
   ...props
 }: ButtonProps) {
   const showSpinner = useDelayedLoading(loading)
-  const resolvedSize = size ?? 'default'
+  const square = size === 'icon' || size === 'icon-sm'
   return (
     <ButtonPrimitive
       data-variant={variant}
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cn(
-        buttonVariants({ variant, size: resolvedSize }),
-        Icon && ICON_INSET[resolvedSize],
-        Trailing && TRAILING_INSET[resolvedSize],
+        buttonClass({
+          variant: VARIANT[variant],
+          size: square ? 'md' : SIZE[size],
+          icon: Boolean(Icon) && !square,
+          trailing: Boolean(Trailing) && !square,
+          bleed,
+        }),
+        square && ICON_SIZE[size],
+        'group/button relative shrink-0 select-none data-pending:cursor-progress data-disabled:cursor-not-allowed [&_svg]:pointer-events-none [&_svg]:shrink-0',
         className,
       )}
       {...props}
@@ -113,9 +91,9 @@ function Button({
           )}
         </span>
       )}
-      {Trailing && <Trailing className="size-3 shrink-0 opacity-70" aria-hidden="true" />}
+      {Trailing && <Trailing className="size-3 shrink-0" aria-hidden="true" />}
     </ButtonPrimitive>
   )
 }
 
-export { Button, buttonVariants }
+export { Button }

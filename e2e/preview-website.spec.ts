@@ -78,10 +78,19 @@ const DIALOGS = `<!doctype html><title>Dialogs</title>
   })
 </script>`
 
-/** A page that tries every way out of the website's session it can, by itself. */
+/**
+ * A page that tries every way out of the website's session it can, by itself, and a few for the
+ * agent to try: links to this Mac, straight and through a redirect, and a form its own script
+ * sends to another address.
+ */
 const hostile = (local: number, download: string) => `<!doctype html><title>Hostile</title>
 <h1>Hostile</h1>
 <a id="to-local" href="http://127.0.0.1:${local}/nav">This Mac</a>
+<a id="to-redirect" href="/redirect">This Mac, through a redirect</a>
+<form id="note" method="post" action="/notes">
+  <label for="message">Message</label><input id="message" name="message">
+</form>
+<button id="send" type="button" onclick="HTMLFormElement.prototype.submit.call(document.getElementById('note'))">Send</button>
 <a id="to-file" href="file:///etc/hosts">A file</a>
 <a id="to-app" href="gui-recording://clip/video.webm">Gui</a>
 <iframe src="http://169.254.169.254/latest/meta-data/"></iframe>
@@ -216,12 +225,15 @@ function overlayWithPointer(session: GuiSession): Promise<Page> {
 async function heldWebsite(session: GuiSession) {
   return session.app.evaluate(async ({ BrowserWindow }, host) => {
     for (const win of BrowserWindow.getAllWindows()) {
-      const views = win.contentView.children.flatMap((view, index) =>
-        'webContents' in view ? [{ view: view as Electron.WebContentsView, index }] : [],
+      // An overlay fills a View that holds its place in the window.
+      const views = win.contentView.children.flatMap((place, index) =>
+        [place, ...place.children].flatMap((view) =>
+          'webContents' in view ? [{ view: view as Electron.WebContentsView, place, index }] : [],
+        ),
       )
       const site = views.find(({ view }) => view.webContents.getURL().includes(host))
       if (!site) continue
-      for (const { view, index } of views) {
+      for (const { view, place, index } of views) {
         if (!view.webContents.getURL().endsWith('/pick.html')) continue
         const held = await view.webContents.executeJavaScript(
           `!!document.querySelector('[data-guide="held"]')`,
@@ -231,8 +243,8 @@ async function heldWebsite(session: GuiSession) {
           site: { index: site.index, bounds: site.view.getBounds(), id: site.view.webContents.id },
           overlay: {
             index,
-            bounds: view.getBounds(),
-            visible: view.getVisible(),
+            bounds: place.getBounds(),
+            visible: place.getVisible(),
             id: view.webContents.id,
           },
         }
@@ -305,7 +317,7 @@ test('the agent opens a website in the preview, uses it with its pointer, and go
   await expect(page.locator('h1')).toHaveText('Create your account')
 
   // Test data where nothing is sent; never a password or a card number, and nothing sent.
-  const [, email, password, card, filled, submit, enter, posted, after] = await ask(session, [
+  const [, email, password, card, filled, submit, enter, posted, now, after] = await ask(session, [
     { name: 'preview_open_website', args: { url: `${site.url}/signup` } },
     { name: 'preview_type', args: { selector: '#email', text: 'test@example.com' } },
     { name: 'preview_type', args: { selector: '#password', text: 'hunter2' } },
@@ -313,8 +325,10 @@ test('the agent opens a website in the preview, uses it with its pointer, and go
     { name: 'preview_snapshot' },
     { name: 'preview_click', args: { selector: '#submit' } },
     { name: 'preview_press', args: { key: 'Enter', selector: '#email' } },
-    // A page's own script posting the form: the session stops that too.
+    // A page's own script posting the form: the session stops that too. A snapshot right after
+    // the click neither waits on it nor sees a page half gone.
     { name: 'preview_click', args: { selector: '#script-submit' } },
+    { name: 'preview_snapshot' },
     { wait: 1000 },
     { name: 'preview_snapshot' },
   ])
@@ -333,10 +347,18 @@ test('the agent opens a website in the preview, uses it with its pointer, and go
     expect(refused.isError).toBe(true)
     expect(text(refused)).toContain("Not sent: on websites Gui doesn't submit forms")
   }
-  // The script's post never left: the session stops it, the page stays, and the agent hears why.
+  // The script's post never left: the session stops it, the page stays as it was, with what was
+  // typed, and the agent hears why, once.
   expect(posted.isError, text(posted)).not.toBe(true)
-  expect(text(posted) + text(after)).toContain("can't send a form from the preview")
-  expect(pageData(after).url).toBe(`${site.url}/signup`)
+  expect(
+    [posted, now, after].map(text).join('\n').split("can't send a form from the preview"),
+  ).toHaveLength(2)
+  for (const snapshot of [now, after]) {
+    expect(snapshot.isError, text(snapshot)).not.toBe(true)
+    expect(pageData(snapshot).url).toBe(`${site.url}/signup`)
+    expect(pageData(snapshot).text).toContain('Create your account')
+    expect(field(snapshot, '#email').value).toBe('test@example.com')
+  }
   expect(site.requests.filter((request) => request.method === 'POST')).toEqual([])
 
   // The agent goes back with a path on the app; the website closes.
@@ -408,7 +430,19 @@ test('a website reaches nothing on this Mac, opens nothing else, and stops posti
   await ask(session, [{ name: 'preview_open_website', args: { url: site.url } }])
   const before = (await contents()).length
 
-  const [opened, , , stayed, toLocal, wentBack] = await ask(session, [
+  const [
+    opened,
+    ,
+    ,
+    stayed,
+    toLocal,
+    afterLocal,
+    typed,
+    sent,
+    afterSent,
+    toRedirect,
+    afterRedirect,
+  ] = await ask(session, [
     { name: 'preview_open_website', args: { url: `${site.url}/hostile` } },
     { wait: 1500 },
     { name: 'preview_click', args: { selector: '#to-file' } },
@@ -417,14 +451,36 @@ test('a website reaches nothing on this Mac, opens nothing else, and stops posti
     { name: 'preview_click', args: { selector: '#to-local' } },
     { wait: 1000 },
     { name: 'preview_snapshot' },
+    { name: 'preview_type', args: { selector: '#message', text: 'Hello from the agent' } },
+    { name: 'preview_click', args: { selector: '#send' } },
+    { wait: 1000 },
+    { name: 'preview_snapshot' },
+    { name: 'preview_click', args: { selector: '#to-redirect' } },
+    { wait: 1000 },
+    { name: 'preview_snapshot' },
   ])
   expect(opened.isError, text(opened)).not.toBe(true)
   // Links to files and to Gui's own schemes go nowhere.
   expect(pageData(stayed).url).toBe(`${site.url}/hostile`)
-  // A link to this Mac is stopped, and the page goes back to where it was.
-  expect(toLocal.isError, text(toLocal)).not.toBe(true)
-  expect(text(toLocal) + text(wentBack)).toContain('nor open an address on this Mac')
-  expect(pageData(wentBack).url).toBe(`${site.url}/hostile`)
+  // A link to this Mac, a form its script sends to another address, and a link that redirects
+  // to this Mac are each stopped: the page stays as it was, and the agent hears why each time.
+  expect(typed.isError, text(typed)).not.toBe(true)
+  const message = (snapshot: typeof stayed) =>
+    pageData(snapshot).elements.find(
+      (element: { selector: string }) => element.selector === '#message',
+    )?.value
+  for (const [action, after] of [
+    [toLocal, afterLocal],
+    [sent, afterSent],
+    [toRedirect, afterRedirect],
+  ]) {
+    expect(action.isError, text(action)).not.toBe(true)
+    expect((text(action) + text(after)).split('nor open an address on this Mac')).toHaveLength(2)
+    expect(pageData(after).url).toBe(`${site.url}/hostile`)
+    expect(pageData(after).text).toContain('Hostile')
+  }
+  expect(message(afterSent)).toBe('Hello from the agent')
+  expect(message(afterRedirect)).toBe('Hello from the agent')
   // An inline frame of the page's own still shows.
   const page = await websitePage(session)
   await waitFor(
@@ -444,7 +500,7 @@ test('a website reaches nothing on this Mac, opens nothing else, and stops posti
   const downloads = await session.app.evaluate(({ app }) => app.getPath('downloads'))
   expect(existsSync(join(downloads, DOWNLOAD))).toBe(false)
 
-  // A redirect to this Mac is stopped too.
+  // Opening an address that redirects to this Mac fails.
   const [redirected] = await ask(session, [
     { name: 'preview_open_website', args: { url: `${site.url}/redirect` } },
   ])
@@ -453,18 +509,30 @@ test('a website reaches nothing on this Mac, opens nothing else, and stops posti
   // The page's fetches, websocket, frames, windows and links never reached the other server.
   expect(local.requests).toEqual([])
 
-  // A page that posts itself each time it shows goes back once, then stays on the blocked page
-  // rather than loop, and the agent hears to stop.
-  const [, posting, settled] = await ask(session, [
+  // A page that posts itself each time it shows (a sign-in hand-off): its Continue is stopped,
+  // and as the page stays, it doesn't show again to post by itself. Opened again, it does, with
+  // no click, and is stopped the same way. Each time it settles where it is, nothing is sent,
+  // and the agent hears why.
+  const [, posting, settled, reopened, settledAgain] = await ask(session, [
     { name: 'preview_open_website', args: { url: `${site.url}/autopost` } },
     { name: 'preview_click', args: { selector: '#continue' } },
     { wait: 3000 },
     { name: 'preview_snapshot' },
+    { name: 'preview_open_website', args: { url: `${site.url}/autopost` } },
+    { wait: 1500 },
+    { name: 'preview_snapshot' },
   ])
-  expect(text(posting) + text(settled)).toContain('by itself this time')
-  expect(pageData(settled).url).toBe(`${site.url}/callback`)
+  for (const [action, after] of [
+    [posting, settled],
+    [reopened, settledAgain],
+  ]) {
+    expect((text(action) + text(after)).split("can't send a form from the preview")).toHaveLength(2)
+    expect(pageData(after).url).toBe(`${site.url}/autopost`)
+    expect(pageData(after).title).toBe('Signing you in')
+  }
   expect(site.requests.filter((request) => request.path === '/autopost')).toHaveLength(2)
   expect(site.requests.filter((request) => request.method === 'POST')).toEqual([])
+  expect(local.requests).toEqual([])
 })
 
 test('mid-turn, what the user types into secret fields stays hidden, and going back closes the website', async ({

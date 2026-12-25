@@ -23,7 +23,7 @@ async function defaultTextEditor(env: NodeJS.ProcessEnv) {
 export async function openAsText(path: string) {
   if (IS_MAC) {
     const opened = await run('/usr/bin/open', ['-t', path], process.env)
-    if (!opened.ok) throw new Error(`Couldn't open ${path} in a text editor.`)
+    if (!opened.ok) throw new Error(`Couldn’t open ${path} in a text editor.`)
     return
   }
   // Windows has no xdg-mime or gtk-launch: the file's own default app, through ShellExecute.
@@ -38,5 +38,5 @@ export async function openAsText(path: string) {
     }
   }
   const error = await openPath(path)
-  if (error) throw new Error(`Couldn't open ${path}: ${error}`)
+  if (error) throw new Error(`Couldn’t open ${path}: ${error}`)
 }

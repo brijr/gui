@@ -1,22 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import {
   outsideMcpUrl,
   outsideSetup,
   tailscaleServeCommand,
   tailscaleServeOffCommand,
 } from '../../../shared/outside-setup'
+import { THIS_COMPUTER, THIS_COMPUTER_SENTENCE } from '../../../shared/platform'
 import type { OutsideClient, SettingsState } from '../../../shared/types'
 import { Button } from '../components/ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control'
 import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
+import { cn } from '../lib/cn'
+import { SwapLabel, useCopied } from '../lib/copied'
+import { Disclosure, useReveal } from '../lib/disclosure'
 import { InlineError } from '../lib/field'
-import { ChevronRight } from '../lib/icons'
-import { StatusDot } from '../lib/status'
-import { Card, List, ListItem } from '../lib/surface'
-import { Code } from '../lib/ui'
-import { GroupAction, SettingsGroup } from './settings-group'
+import { Check } from '../lib/icons'
+import { List, ListItem } from '../lib/surface'
+import { Code, Spinner } from '../lib/ui'
+import { SettingsGroup } from './settings-group'
 import { useAction } from './use-action'
 
 const CLIENTS: { value: OutsideClient; label: string; where: string }[] = [
@@ -29,44 +31,109 @@ const CLIENTS: { value: OutsideClient; label: string; where: string }[] = [
 type SetupTarget = 'local' | 'tailscale'
 
 const TARGETS: { value: SetupTarget; label: string }[] = [
-  { value: 'local', label: 'This machine' },
-  { value: 'tailscale', label: 'Over Tailscale' },
+  { value: 'local', label: THIS_COMPUTER_SENTENCE },
+  { value: 'tailscale', label: 'Tailscale' },
 ]
 
 /** Where the token goes in the setup shown; Copy puts the real one in. */
 const HIDDEN_TOKEN = '••••••••'
 
-/** Stacks idle and active button labels in one grid cell so toggling Copy → Copied never shifts layout. */
-function SwapLabel({
-  active,
-  idle,
-  activeText,
-}: {
-  active: boolean
-  idle: string
-  activeText: string
-}) {
+/**
+ * Where a line of setup may break: between these pieces, at a space, and never inside one. A
+ * hostname has no space to break at; a `--flag` keeps its value, and a quoted value, `=` and a
+ * closing brace stay with what's before them. The line's indent stays with its first piece.
+ */
+export function setupPieces(line: string): string[] {
+  const indent = /^\s*/.exec(line)?.[0] ?? ''
+  // A quoted value is one token, with whatever is stuck to its end (a comma, a colon).
+  const tokens = line.slice(indent.length).match(/"[^"]*"\S*|\S+/g) ?? []
+  const pieces: string[] = []
+  let previous = ''
+  for (const token of tokens) {
+    const glued =
+      pieces.length > 0 &&
+      ((previous.startsWith('--') && !previous.includes('=') && !token.startsWith('-')) ||
+        token.startsWith('"') ||
+        token === '=' ||
+        previous === '=' ||
+        /^[}\]]/.test(token))
+    if (glued) pieces[pieces.length - 1] += ` ${token}`
+    else pieces.push(token)
+    previous = token
+  }
+  if (pieces.length > 0) pieces[0] = indent + pieces[0]
+  return pieces
+}
+
+/**
+ * A command or a config to paste, in a box: it wraps only between setupPieces, and a piece too
+ * long for the box scrolls sideways.
+ */
+function CodeBox({ text, className }: { text: string; className?: string }) {
+  const lines = text.split('\n')
   return (
-    <span className="inline-grid place-items-center">
-      <span
-        aria-hidden={active || undefined}
-        className={active ? 'invisible col-start-1 row-start-1' : 'col-start-1 row-start-1'}
-      >
-        {idle}
-      </span>
-      <span
-        aria-hidden={!active || undefined}
-        className={active ? 'col-start-1 row-start-1' : 'invisible col-start-1 row-start-1'}
-      >
-        {activeText}
-      </span>
-    </span>
+    <pre
+      className={cn(
+        'min-w-0 select-text overflow-x-auto scrollbar-slim whitespace-pre-wrap rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg',
+        className,
+      )}
+    >
+      {lines.map((line, row) => (
+        // Lines and pieces never reorder.
+        // biome-ignore lint/suspicious/noArrayIndexKey: see above
+        <span key={row}>
+          {setupPieces(line).map((piece, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: see above
+            <span key={index}>
+              {index > 0 && ' '}
+              <span className="whitespace-pre">{piece}</span>
+            </span>
+          ))}
+          {row < lines.length - 1 && '\n'}
+        </span>
+      ))}
+    </pre>
+  )
+}
+
+/** A command with its Copy button beside it; the button's name says which command. */
+function CommandToCopy({
+  command,
+  label,
+  onCopy,
+}: {
+  command: string
+  label: string
+  onCopy: () => Promise<void>
+}) {
+  const [copied, setCopied] = useCopied()
+  const copy = useAction()
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-start gap-2">
+        <CodeBox text={command} className="flex-1" />
+        <Button
+          aria-label={label}
+          loading={copy.pending}
+          onClick={() =>
+            void copy.run(async () => {
+              await onCopy()
+              setCopied(true)
+            })
+          }
+        >
+          <SwapLabel active={copied} idle="Copy" activeText="Copied" />
+        </Button>
+      </div>
+      {copy.error && <InlineError>{copy.error}</InlineError>}
+    </div>
   )
 }
 
 /**
- * Settings → Agents: agents the user runs outside Gui may use its tools (main/outside-agents.ts),
- * with the setup to paste into each. The token stays in main; Copy puts it on the clipboard.
+ * Settings → Connect: agents the user runs outside Gui may use its tools
+ * (main/outside-agents.ts), with the setup to paste into each, all in one block. The token
+ * stays in main; Copy puts it on the clipboard.
  */
 export function OutsideAgentsSection({ settings }: { settings: SettingsState }) {
   const {
@@ -84,31 +151,11 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
   const toggle = useAction()
   const tailscaleToggle = useAction()
   const trustSelfToggle = useAction()
-  const renew = useAction()
-  // Nothing on the page shows the token, so say it changed.
-  const [renewed, setRenewed] = useState(false)
   const [target, setTarget] = useState<SetupTarget>(
     tailscale && tailscaleHost ? 'tailscale' : 'local',
   )
   return (
-    <SettingsGroup
-      heading="Other agents"
-      action={
-        on && (
-          <GroupAction
-            loading={renew.pending}
-            onClick={() =>
-              void renew.run(async () => {
-                await gui.newOutsideToken()
-                setRenewed(true)
-              })
-            }
-          >
-            New token
-          </GroupAction>
-        )
-      }
-    >
+    <SettingsGroup heading="Other agents">
       <List>
         <ListItem
           heading={<label htmlFor="outside-agents">Let other agents use Gui</label>}
@@ -126,11 +173,14 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
               aria-label="Let other agents use Gui"
             />
           }
-        />
+        >
+          {error && <InlineError>{error}</InlineError>}
+          {toggle.error && <InlineError>{toggle.error}</InlineError>}
+        </ListItem>
         {on && (
           <ListItem
             heading={<label htmlFor="outside-agents-tailscale">Allow over Tailscale</label>}
-            detail="Expose Gui on your tailnet via Tailscale Serve. Gui listens on 127.0.0.1 and removes routes it starts when you quit or switch this off."
+            detail="Use Gui from your other devices on your Tailscale network. It stops when you quit Gui or turn this off."
             trailing={
               <Switch
                 checked={tailscale}
@@ -145,7 +195,17 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 aria-label="Allow over Tailscale"
               />
             }
-          />
+          >
+            {tailscale && !error && (
+              <TailscaleState
+                port={port}
+                tailscaleHost={tailscaleHost}
+                tailscaleServeActive={tailscaleServeActive}
+                tailscaleServeError={tailscaleServeError}
+              />
+            )}
+            {tailscaleToggle.error && <InlineError>{tailscaleToggle.error}</InlineError>}
+          </ListItem>
         )}
         {tailscaleTrustSelfAvailable && tailscaleUserLogin && (
           <ListItem
@@ -154,7 +214,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 Trust my Tailscale account ({tailscaleUserLogin})
               </label>
             }
-            detail={`Devices signed in as ${tailscaleUserLogin}, and any app or user on this computer, can use Gui without a token. Turn on only if you trust everything running here.`}
+            detail={`Devices signed in as ${tailscaleUserLogin}, and any app or user on ${THIS_COMPUTER}, can use Gui without a token. Turn on only if you trust everything running here.`}
             trailing={
               <Switch
                 checked={tailscaleTrustSelf}
@@ -166,84 +226,52 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
                 aria-label={`Trust my Tailscale account (${tailscaleUserLogin})`}
               />
             }
+          >
+            {trustSelfToggle.error && <InlineError>{trustSelfToggle.error}</InlineError>}
+          </ListItem>
+        )}
+        {(!on || !tailscale || error) && tailscaleServeError && (
+          <TailscaleTeardownRow port={port} error={tailscaleServeError} />
+        )}
+        {on && (
+          <Setup
+            port={port}
+            tailscale={tailscale}
+            tailscaleHost={tailscaleHost}
+            tailscaleUserLogin={tailscaleUserLogin}
+            tailscaleTrustSelf={tailscaleTrustSelfAvailable && tailscaleTrustSelf}
+            target={target}
+            onTargetChange={setTarget}
           />
         )}
       </List>
-      {error && <InlineError>{error}</InlineError>}
-      {toggle.error && <InlineError>{toggle.error}</InlineError>}
-      {tailscaleToggle.error && <InlineError>{tailscaleToggle.error}</InlineError>}
-      {trustSelfToggle.error && <InlineError>{trustSelfToggle.error}</InlineError>}
-      {renew.error && <InlineError>{renew.error}</InlineError>}
-      {on && renewed && (
-        <p role="status" className="text-pretty text-small text-muted">
-          New token made. Agents set up before need the setup copied again.
-        </p>
-      )}
-      {on && tailscale && !error && (
-        <TailscaleDetails
-          port={port}
-          tailscaleHost={tailscaleHost}
-          tailscaleServeActive={tailscaleServeActive}
-          tailscaleServeError={tailscaleServeError}
-        />
-      )}
-      {(!on || !tailscale || error) && tailscaleServeError && (
-        <TailscaleTeardownNote port={port} error={tailscaleServeError} />
-      )}
-      {on && (
-        <Setup
-          port={port}
-          tailscale={tailscale}
-          tailscaleHost={tailscaleHost}
-          tailscaleUserLogin={tailscaleUserLogin}
-          tailscaleTrustSelf={tailscaleTrustSelfAvailable && tailscaleTrustSelf}
-          target={target}
-          onTargetChange={setTarget}
-        />
-      )}
     </SettingsGroup>
   )
 }
 
-function TailscaleTeardownNote({ port, error }: { port: number; error: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = useAction()
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copied])
-  const stopCommand = tailscaleServeOffCommand(port)
+/** A route Gui started and couldn't stop: what went wrong, and the command that removes it. */
+function TailscaleTeardownRow({ port, error }: { port: number; error: string }) {
   return (
-    <Card tone="inset" className="flex flex-col gap-1.5">
-      <InlineError>{error}</InlineError>
-      <p className="text-pretty text-small text-muted">
-        Gui couldn’t stop the <Code>tailscale serve</Code> route automatically. Run this to remove
-        it:
-      </p>
-      <div className="flex items-start gap-2">
-        <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-          {stopCommand}
-        </pre>
-        <Button
-          aria-label="Copy remove route command"
-          loading={copy.pending}
-          onClick={() =>
-            void copy.run(async () => {
-              await gui.copyOutsideTailscaleCommand('off')
-              setCopied(true)
-            })
-          }
-        >
-          <SwapLabel active={copied} idle="Copy" activeText="Copied" />
-        </Button>
+    <ListItem
+      heading="Gui couldn’t stop the Tailscale route"
+      detail={<InlineError>{error}</InlineError>}
+    >
+      <div className="pt-1">
+        <CommandToCopy
+          command={tailscaleServeOffCommand(port)}
+          label="Copy remove route command"
+          onCopy={() => gui.copyOutsideTailscaleCommand('off')}
+        />
       </div>
-      {copy.error && <InlineError>{copy.error}</InlineError>}
-    </Card>
+    </ListItem>
   )
 }
 
-function TailscaleDetails({
+/**
+ * Allow over Tailscale's state, one line under it: the address it's live at, starting, or
+ * what's wrong. Then the commands to run by hand, folded.
+ */
+function TailscaleState({
   port,
   tailscaleHost,
   tailscaleServeActive,
@@ -254,152 +282,66 @@ function TailscaleDetails({
   tailscaleServeActive: boolean
   tailscaleServeError: string | null
 }) {
-  const [copiedCommand, setCopiedCommand] = useState(false)
-  const [copiedStop, setCopiedStop] = useState(false)
-  const copyServe = useAction()
-  const copyStop = useAction()
-  useEffect(() => {
-    if (!copiedCommand) return
-    const timer = setTimeout(() => setCopiedCommand(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copiedCommand])
-  useEffect(() => {
-    if (!copiedStop) return
-    const timer = setTimeout(() => setCopiedStop(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copiedStop])
+  const [open, setOpen] = useState(false)
+  const reveal = useReveal(open)
 
   if (!tailscaleHost) {
     return (
-      <p className="text-pretty text-small text-muted">
-        Tailscale wasn’t detected on this machine. Install and sign in to Tailscale, then toggle
-        this off and on again.
-      </p>
-    )
-  }
-
-  const address = outsideMcpUrl(port, tailscaleHost)
-  const serveCommand = tailscaleServeCommand(port)
-  const stopCommand = tailscaleServeOffCommand(port)
-
-  const commands = (
-    <div className="flex flex-col gap-2 pt-1.5">
-      <div className="flex flex-col gap-1">
-        <p className="text-pretty text-small text-muted">Start route:</p>
-        <div className="flex items-start gap-2">
-          <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-            {serveCommand}
-          </pre>
-          <Button
-            aria-label="Copy Tailscale Serve command"
-            loading={copyServe.pending}
-            onClick={() =>
-              void copyServe.run(async () => {
-                await gui.copyOutsideTailscaleCommand('serve')
-                setCopiedCommand(true)
-              })
-            }
-          >
-            <SwapLabel active={copiedCommand} idle="Copy" activeText="Copied" />
-          </Button>
-        </div>
-        {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
-      </div>
-      <div className="flex flex-col gap-1">
-        <p className="text-pretty text-small text-muted">Remove route:</p>
-        <div className="flex items-start gap-2">
-          <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-            {stopCommand}
-          </pre>
-          <Button
-            aria-label="Copy remove route command"
-            loading={copyStop.pending}
-            onClick={() =>
-              void copyStop.run(async () => {
-                await gui.copyOutsideTailscaleCommand('off')
-                setCopiedStop(true)
-              })
-            }
-          >
-            <SwapLabel active={copiedStop} idle="Copy" activeText="Copied" />
-          </Button>
-        </div>
-        {copyStop.error && <InlineError>{copyStop.error}</InlineError>}
-      </div>
-    </div>
-  )
-
-  const manualCommands = (
-    <Collapsible className="flex flex-col">
-      <CollapsibleTrigger className="group/trigger no-drag inline-flex w-fit items-center gap-1 rounded-sm text-small text-muted transition-colors outline-none select-none hover:text-fg focus-visible:ring-3 focus-visible:ring-line-strong">
-        <ChevronRight
-          className="size-3 shrink-0 transition-transform duration-(--duration-state) ease-(--easing-state) group-data-open/trigger:rotate-90 motion-reduce:transition-none"
-          aria-hidden="true"
-        />
-        <span>Manual command</span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>{commands}</CollapsibleContent>
-    </Collapsible>
-  )
-
-  if (tailscaleServeActive) {
-    return (
-      <Card tone="inset" className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2 text-small">
-          <StatusDot status="ready" />
-          <span className="font-medium text-fg">Live on your tailnet</span>
-          <span className="min-w-0 wrap-anywhere select-text text-muted">
-            <Code>{address}</Code>
-          </span>
-        </div>
-        {manualCommands}
-      </Card>
+      <InlineError>
+        Tailscale isn’t running on {THIS_COMPUTER}. Install it and sign in, then turn this off and
+        on again.
+      </InlineError>
     )
   }
 
   return (
-    <Card tone="inset" className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2 text-small">
-        <StatusDot status={tailscaleServeError ? 'error' : 'busy'} />
-        <span className="font-medium text-fg">
-          {tailscaleServeError ? 'Tailscale Serve didn’t start' : 'Starting Tailscale Serve…'}
-        </span>
-        <span className="min-w-0 wrap-anywhere select-text text-muted">
-          <Code>{address}</Code>
-        </span>
-      </div>
-      {tailscaleServeError && <InlineError>{tailscaleServeError}</InlineError>}
+    <>
       {tailscaleServeError ? (
-        <div className="flex flex-col gap-1.5">
-          <p className="text-pretty text-small text-muted">
-            You can also run this manually on this machine once HTTPS certificates are enabled:
-          </p>
-          <div className="flex items-start gap-2">
-            <pre className="min-w-0 flex-1 select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-              {serveCommand}
-            </pre>
-            <Button
-              aria-label="Copy Tailscale Serve command"
-              loading={copyServe.pending}
-              onClick={() =>
-                void copyServe.run(async () => {
-                  await gui.copyOutsideTailscaleCommand('serve')
-                  setCopiedCommand(true)
-                })
-              }
-            >
-              <SwapLabel active={copiedCommand} idle="Copy" activeText="Copied" />
-            </Button>
-          </div>
-          {copyServe.error && <InlineError>{copyServe.error}</InlineError>}
-        </div>
+        <InlineError>{tailscaleServeError}</InlineError>
+      ) : tailscaleServeActive ? (
+        <p className="select-text text-pretty text-small text-muted">
+          <Check className="mr-1 size-3 align-[-1px]" aria-hidden="true" />
+          Live at <Code>{outsideMcpUrl(port, tailscaleHost)}</Code>
+        </p>
       ) : (
-        manualCommands
+        <p className="flex items-center gap-1.5 text-small text-muted">
+          <Spinner />
+          Starting…
+        </p>
       )}
-    </Card>
+      <div className="flex flex-col items-start gap-1">
+        <Disclosure open={open} onOpenChange={setOpen}>
+          Manual commands
+        </Disclosure>
+        {open && (
+          <div className={cn('flex w-full flex-col gap-2 pl-4', reveal)}>
+            <div className="flex flex-col gap-1">
+              <p className="text-small text-muted">Start the route:</p>
+              <CommandToCopy
+                command={tailscaleServeCommand(port)}
+                label="Copy Tailscale Serve command"
+                onCopy={() => gui.copyOutsideTailscaleCommand('serve')}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <p className="text-small text-muted">Remove it:</p>
+              <CommandToCopy
+                command={tailscaleServeOffCommand(port)}
+                label="Copy remove route command"
+                onCopy={() => gui.copyOutsideTailscaleCommand('off')}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </>
   )
 }
 
+/**
+ * The block's last row: which agent, and over which connection when there are two; the one
+ * line about where it goes; the setup itself; then Copy, Copy token and, at the end, New token.
+ */
 function Setup({
   port,
   tailscale,
@@ -418,23 +360,16 @@ function Setup({
   onTargetChange: (next: SetupTarget) => void
 }) {
   const [client, setClient] = useState<OutsideClient>('claude')
-  const [copied, setCopied] = useState(false)
-  const [copiedToken, setCopiedToken] = useState(false)
+  const [copied, setCopied] = useCopied()
+  const [copiedToken, setCopiedToken] = useCopied()
   const copy = useAction()
   const copyToken = useAction()
+  const renew = useAction()
+  // Nothing on the page shows the token, so say it changed.
+  const [renewed, setRenewed] = useState(false)
   const remoteAvailable = tailscale && tailscaleHost !== null
   const remote = remoteAvailable && target === 'tailscale'
   const tokenless = remote && tailscaleTrustSelf
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copied])
-  useEffect(() => {
-    if (!copiedToken) return
-    const timer = setTimeout(() => setCopiedToken(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copiedToken])
   const { where } = CLIENTS.find((item) => item.value === client) ?? CLIENTS[0]
   const trustedAs = tailscaleUserLogin ?? 'your Tailscale account'
   const note = tokenless
@@ -444,7 +379,7 @@ function Setup({
     : `${where} Copy includes your token; anyone with it can use Gui while it’s open.`
 
   return (
-    <div className="flex flex-col gap-2">
+    <li className="flex flex-col gap-2 p-3">
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
           aria-label="Agent"
@@ -480,11 +415,17 @@ function Setup({
         )}
       </div>
       <p className="text-pretty text-small text-muted">{note}</p>
-      <pre className="select-text overflow-x-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
-        {outsideSetup(client, port, tokenless ? null : HIDDEN_TOKEN, remote ? tailscaleHost : null)}
-      </pre>
+      <CodeBox
+        text={outsideSetup(
+          client,
+          port,
+          tokenless ? null : HIDDEN_TOKEN,
+          remote ? tailscaleHost : null,
+        )}
+      />
       <div className="flex flex-wrap items-center gap-2">
         <Button
+          aria-label={remote && !copied ? 'Copy Tailscale setup' : undefined}
           loading={copy.pending}
           onClick={() =>
             void copy.run(async () => {
@@ -493,13 +434,10 @@ function Setup({
             })
           }
         >
-          <SwapLabel
-            active={copied}
-            idle={remote ? 'Copy Tailscale setup' : 'Copy'}
-            activeText="Copied"
-          />
+          <SwapLabel active={copied} idle="Copy" activeText="Copied" />
         </Button>
         <Button
+          variant="ghost"
           loading={copyToken.pending}
           onClick={() =>
             void copyToken.run(async () => {
@@ -510,9 +448,29 @@ function Setup({
         >
           <SwapLabel active={copiedToken} idle="Copy token" activeText="Token copied" />
         </Button>
+        <Button
+          variant="ghost"
+          bleed="end"
+          className="ml-auto"
+          loading={renew.pending}
+          onClick={() =>
+            void renew.run(async () => {
+              await gui.newOutsideToken()
+              setRenewed(true)
+            })
+          }
+        >
+          New token
+        </Button>
       </div>
+      {renewed && (
+        <p role="status" className="text-pretty text-small text-muted">
+          Set up your agents again with the new token.
+        </p>
+      )}
       {copy.error && <InlineError>{copy.error}</InlineError>}
       {copyToken.error && <InlineError>{copyToken.error}</InlineError>}
-    </div>
+      {renew.error && <InlineError>{renew.error}</InlineError>}
+    </li>
   )
 }

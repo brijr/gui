@@ -13,7 +13,7 @@ import {
   savedSession,
   serviceUrl,
 } from './account'
-import { parseRepo } from './clone'
+import { folderTaken, parseRepo } from './clone'
 import { openExternal } from './desktop-open'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
@@ -151,7 +151,7 @@ async function loadCredential(id: number, session: string | null) {
   } catch (error) {
     // Signed out or no longer connected is the user's to fix; anything else is the service's.
     if (error instanceof AccountError && error.status < 500) throw error
-    throw new CredentialUnavailable("Couldn't reach Gui accounts.", { cause: error })
+    throw new CredentialUnavailable('Couldn’t reach Gui accounts.', { cause: error })
   }
   if (!/^[\w-]+\/[\w.-]+$/.test(result.fullName)) throw new Error('Invalid GitHub repository name.')
   return { token: asRepoToken(result.token), fullName: result.fullName }
@@ -168,7 +168,7 @@ async function authenticatedGit(
     const git = await findGit(env)
     if (!git) {
       throw new Error(
-        "GitHub couldn't complete this git operation. Check repository access and try again.",
+        'GitHub couldn’t complete this git operation. Check repository access and try again.',
       )
     }
     await new Promise<void>((resolve, reject) => {
@@ -180,7 +180,7 @@ async function authenticatedGit(
           error
             ? reject(
                 new Error(
-                  "GitHub couldn't complete this git operation. Check repository access and try again.",
+                  'GitHub couldn’t complete this git operation. Check repository access and try again.',
                 ),
               )
             : resolve(),
@@ -194,7 +194,10 @@ export async function cloneGitHub(id: number, parent: string): Promise<string> {
   const repo = parseRepo(fullName)
   if (!repo) throw new Error('Invalid GitHub repository name.')
   const destination = join(parent, repo.name)
-  await mkdir(destination)
+  // A folder already there is the user's: said in plain words, and left as it is.
+  await mkdir(destination).catch((error: NodeJS.ErrnoException) => {
+    throw error.code === 'EEXIST' ? new Error(folderTaken(repo.name)) : error
+  })
   try {
     await access.run(() =>
       withGitHubToken(token, (env) =>
@@ -205,6 +208,6 @@ export async function cloneGitHub(id: number, parent: string): Promise<string> {
   } catch (error) {
     await rm(destination, { recursive: true, force: true })
     if (error instanceof CredentialScopeChanged) throw error
-    throw new Error(`Couldn't clone ${fullName}. Check repository access and try again.`)
+    throw new Error(`Couldn’t clone ${fullName}. Check repository access and try again.`)
   }
 }

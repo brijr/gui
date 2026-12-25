@@ -30,6 +30,11 @@ const ROWS: readonly StorageInfo[] = [
     title: 'Preview data',
     detail: 'Cookies and storage of the previewed apps',
   },
+  {
+    kind: 'speechModel',
+    title: 'Speech model',
+    detail: 'Turns what you say in Record with Voice into text',
+  },
 ]
 
 /** Decimal units, like Finder. */
@@ -50,17 +55,20 @@ function formatBytes(bytes: number | null) {
 export function StorageSection({ settings }: { settings: SettingsState }) {
   const { storage, openProjects } = settings
   return (
-    <SettingsGroup heading={`Stored on ${THIS_COMPUTER}`}>
+    <SettingsGroup
+      heading={`Stored on ${THIS_COMPUTER}`}
+      description={
+        openProjects.length > 0
+          ? 'Projects open in a window keep their chat and undo history.'
+          : undefined
+      }
+    >
       <List>
-        {ROWS.map((row) => (
+        {/* The speech model is only on a computer whose owner downloaded it. */}
+        {ROWS.filter(({ kind }) => kind !== 'speechModel' || storage[kind]).map((row) => (
           <StorageRow key={row.kind} row={row} bytes={storage[row.kind]} />
         ))}
       </List>
-      {openProjects.length > 0 && (
-        <p className="text-pretty text-caption text-subtle">
-          Projects open in a window keep their chat history and versions.
-        </p>
-      )}
     </SettingsGroup>
   )
 }
@@ -79,9 +87,11 @@ function StorageRow({ row, bytes }: { row: StorageInfo; bytes: number | null }) 
       trailing={
         <>
           <span className="min-w-16 text-right text-small tabular-nums text-muted">{size}</span>
+          {/* Nothing to clear at 0 B, nor until it's measured. */}
           <Button
             id={buttonId}
             aria-labelledby={`${buttonId} ${titleId}`}
+            disabled={!bytes}
             loading={clear.pending}
             onClick={() => void clear.run(() => gui.clearStorage(row.kind))}
           >

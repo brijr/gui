@@ -35,16 +35,18 @@ files:
   - "!**/node_modules/**/*.{d.ts,d.mts,d.cts,md,markdown}"
   # TypeScript sources some packages ship next to their JS (zod's src/ alone is ~4 MB).
   - "!**/node_modules/**/*.{ts,mts,cts,tsx}"
-  # node-pty: only its JS and one native build are used at runtime: the darwin-arm64 prebuild
-  # on macOS, on Linux the build/Release that `bun install` compiles (it has no prebuild), and
-  # the win32-x64 prebuild on Windows. mac and linux drop that one below, win the darwin ones;
-  # exclusions there can only take files away from node_modules, never add them back.
+  # node-pty: only its JS and one native build are used at runtime: the matching darwin prebuild
+  # on macOS (picked per architecture by scripts/before-pack.cjs), on Linux the build/Release
+  # that `bun install` compiles (it has no prebuild), and the win32-x64 prebuild on Windows.
+  # mac drops win32-x64 (and scripts/before-pack.cjs drops the other darwin arch + arm64-only
+  # @expo/serve-sim on x64); linux and win drop darwin-* below. Exclusions there can only take
+  # files away from node_modules, never add them back.
   #
   # Each platform's `files` starts with package.json, already packaged, because electron-builder
   # adds "**/*" (the whole repo, src/ e2e/ www/…) to a platform `files` list of exclusions alone
   # (getMainFileMatchers in app-builder-lib/out/fileMatcher.js). windows.yml checks app.asar.
   - "!**/node_modules/node-pty/{src,deps,third_party,scripts,typings,binding.gyp}"
-  - "!**/node_modules/node-pty/prebuilds/{win32-arm64,darwin-x64}"
+  - "!**/node_modules/node-pty/prebuilds/win32-arm64"
   # The Claude Code and Codex CLIs (~530 MB) aren't shipped: Gui uses the user's own
   # install, or downloads the exact version its adapters need (src/main/agent-binaries.ts).
   - "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**"
@@ -96,13 +98,18 @@ asarUnpack:
 # into node_modules/node-pty/build/Release, which node-pty prefers over the prebuilds.
 npmRebuild: false
 
+# Drops the non-matching darwin node-pty prebuild for each Mac arch, and drops arm64-only
+# @expo/serve-sim from the Intel (x64) Mac package before ASAR creation.
+beforePack: ./scripts/before-pack.cjs
+
 mac:
   category: public.app-category.developer-tools
   files:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/win32-x64{,/**}"
-  # On-device transcription for narrated preview recordings (scripts/build-native.sh). osx-sign
-  # signs it like every other Mach-O in the bundle, with the hardened runtime.
+  # On-device transcription for narrated preview recordings (scripts/build-native.sh, universal
+  # arm64 + x86_64 Mach-O). osx-sign signs it like every other Mach-O in the bundle, with the
+  # hardened runtime.
   extraResources:
     - from: native/.build/gui-transcribe
       to: bin/gui-transcribe
@@ -115,9 +122,13 @@ mac:
   artifactName: ${productName}-${version}-${arch}.${ext}
   target:
     - target: dmg
-      arch: arm64
+      arch:
+        - arm64
+        - x64
     - target: zip
-      arch: arm64
+      arch:
+        - arm64
+        - x64
   # Electron's own minimum, made explicit: macOS does not open Gui on an older version.
   minimumSystemVersion: "13.0"
   hardenedRuntime: true
@@ -139,13 +150,21 @@ mac:
     NSMicrophoneUsageDescription: Gui hears your voice when you narrate a recording or talk in Voice mode.
     NSSpeechRecognitionUsageDescription: Gui turns your narration and Voice mode comments into text on this Mac for your coding agent.
     # Folders open in Gui (the `gui` command, a folder dropped on the Dock icon) without
-    # Gui becoming the default app for folders.
+    # Gui becoming the default app for folders. Nor for JSON: a canvas's canvas.json dropped
+    # there opens, and every other .json stays with the user's editor. Windows and Linux take
+    # canvas.json as an argument (src/main/open-args.ts) with nothing registered here: files are
+    # associated by extension, so registering it would offer Gui for, or give it, every .json.
     CFBundleDocumentTypes:
       - CFBundleTypeName: Folder
         CFBundleTypeRole: Viewer
         LSHandlerRank: None
         LSItemContentTypes:
           - public.folder
+      - CFBundleTypeName: Canvas
+        CFBundleTypeRole: Editor
+        LSHandlerRank: None
+        LSItemContentTypes:
+          - public.json
 
 # Linux: built and published by .github/workflows/release-linux.yml for x64 and arm64, one
 # runner each (node-pty compiles for the runner's own architecture). `bun run dist:linux` builds
@@ -157,6 +176,7 @@ linux:
   files:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/win32-x64{,/**}"
+    - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     # It's for Macs only, but installs on any arm64.
     - "!**/node_modules/@expo/serve-sim/**"
   executableName: gui
@@ -173,7 +193,8 @@ linux:
     - target: deb
 
 # Windows (x64): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
-# administrator prompt and updates itself (src/main/updates.ts). .github/workflows/windows.yml
+# administrator prompt and updates itself (src/main/updates.ts). build/installer.nsh says what an
+# update shows and which shortcuts it leaves. .github/workflows/windows.yml
 # builds an unsigned copy to test; .github/workflows/release-windows.yml signs with Azure Artifact
 # Signing (passed via CLI -c.win.azureSignOptions.* so unsigned test builds don't require Azure
 # credentials) and publishes Gui-<version>-x64-setup.exe, its .blockmap and <channel>.yml.
@@ -190,14 +211,22 @@ win:
       arch: x64
   # node-pty: its Windows build (the top-level `files` keep it, and mac and linux drop it).
   # electron-builder leaves its .pdb debug symbols out of node_modules by itself.
+  # sherpa-onnx-win-x64, which turns narration into text (src/main/speech-worker.ts), is here
+  # because `bun install` on Windows x64, and nowhere else, installs it. windows.yml checks it.
   files:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     - "!**/node_modules/@expo/serve-sim/**"
+  # Its licenses (Apache-2.0, and MIT for the ONNX Runtime in it) go where it goes.
+  extraResources:
+    - LICENSE
+    - NOTICE
 
 nsis:
   oneClick: true
   perMachine: false
+  # Installing by hand brings a deleted desktop shortcut back. An update doesn't.
+  createDesktopShortcut: always
 
 # The AppImage's static runtime opens with the FUSE 3 every current desktop has. The default
 # (0.0.0) needs libfuse2, which Ubuntu 22.04+ doesn't install, and on arm64 also libz.so, which
@@ -209,6 +238,22 @@ toolsets:
 # even when it's notarized. scripts/release.sh notarizes and staples it after this.
 dmg:
   sign: true
+  # The window's name; the default adds the version and "-arm64".
+  title: Gui
+  # The picture sets the window's size, title bar included. electron-builder adds the @2x one
+  # beside it for Retina. scripts/dmg-background.c draws both. Keep it light where the icons'
+  # names go: with a picture, Finder writes them in black even in dark mode.
+  background: build/dmg-background.png
+  iconSize: 128
+  iconTextSize: 13
+  # Each icon's center, standing on its block in the picture.
+  contents:
+    - x: 150
+      y: 196
+    - x: 454
+      y: 110
+      type: link
+      path: /Applications
 
 electronFuses:
   # The agent adapters run on Electron's bundled Node via ELECTRON_RUN_AS_NODE.

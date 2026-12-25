@@ -42,13 +42,7 @@ import {
 const LOAD_TIMEOUT_MS = 30_000
 /** Late layout after a load: client-side routing, fonts, a cookie banner. */
 const SETTLE_MS = 400
-/** A page blocked again this soon after Gui went back is sending by itself: it stays put. */
-const BLOCKED_AGAIN_MS = 4000
-/** Chromium's error for a request the session cancelled (net::ERR_BLOCKED_BY_CLIENT) */
-const BLOCKED = -20
-const BLOCKED_NOTICE = `Gui stopped that page from loading (and went back where it could): a website can't send a form from the preview, nor open an address on ${THIS_COMPUTER} or the local network. Nothing was sent.`
-const BLOCKED_AGAIN_NOTICE =
-  "Gui stopped that page from sending a form again, by itself this time (as sign-in hand-offs do), and left it on the blocked page rather than go back once more. Nothing was sent. Don't go on with this flow; tell the user it needs a sign-in Gui doesn't do."
+const BLOCKED_NOTICE = `Gui stopped that page from loading, and the website stayed where it was: a website can't send a form from the preview, nor open an address on ${THIS_COMPUTER} or the local network. Nothing was sent.`
 
 /** Dialogs kept for the agent's next page tool, the latest, and how much of what each said */
 const MAX_DIALOGS = 5
@@ -112,12 +106,10 @@ export class Website {
   readonly picker: Picker
   readonly tools: PageTools
   private closing: Promise<void> | null = null
-  /** A `load` is under way, and reports its own failures */
+  /** A `load` is under way, and reports its own failures (`guard`) */
   private loading = 0
   /** What happened that the agent's next page tool should hear (`takeNotice`) */
   private notice: string | null = null
-  /** When Gui last went back from a blocked page (`guard`) */
-  private wentBackAt = -Infinity
   /** Dialogs the page opened since the agent's last page tool, as `type: message → answer` */
   private dialogs: string[] = []
   /** True once the first navigation commits its DOM (or `load()` finishes). */
@@ -146,6 +138,8 @@ export class Website {
         session: web.ses,
       },
     })
+    // A website stays at its fit size: Chromium's own Ctrl+wheel zoom is off here too.
+    this.view.webContents.setZoomMode('manual')
     this.syncBackground()
     nativeTheme.on('updated', this.onThemeUpdated)
     this.view.setVisible(false)
@@ -153,6 +147,8 @@ export class Website {
     this.inspector = new Inspector(wc, () => this.emulation.scale)
     this.emulation = new ViewportEmulation(this.inspector)
     this.picker = new Picker(wc, this.inspector, () => this.emulation.scale)
+    // The agent's turn holds the page from its first paint, so its overlay is ready by then.
+    this.picker.load()
     this.tools = new PageTools({
       kind: 'website',
       wc,
@@ -186,8 +182,7 @@ export class Website {
   }
 
   private keyboardToOverlay() {
-    const overlay = this.picker.view
-    if (overlay.getVisible() && !overlay.webContents.isDestroyed()) overlay.webContents.focus()
+    if (this.picker.view.getVisible()) this.picker.focus()
   }
 
   get url() {
@@ -247,7 +242,7 @@ export class Website {
       if (!wc.isDestroyed()) wc.off('did-fail-load', onFail)
     }
     if (this.closed) throw new Error('The website closed.')
-    if (failed) throw new Error(`Couldn't open ${url}: ${failed}`)
+    if (failed) throw new Error(`Couldn’t open ${url}: ${failed}`)
     this.markPainted()
     await sleep(SETTLE_MS)
     return this.url
@@ -281,22 +276,16 @@ export class Website {
     })
     // "Leave site?" never holds up closing the website or the agent's next page.
     wc.on('will-prevent-unload', (event) => event.preventDefault())
-    // The page tried to send a form, or to open a local address, and the session stopped it:
-    // back to the page it was on rather than Chromium's error page, and the agent hears why.
-    // Once: a page that sends again by itself right away (a sign-in hand-off) would loop.
-    // (Chromium has no page to go back to when the page sent without a click.)
-    wc.on('did-fail-load', (_event, code, _description, _url, mainFrame) => {
-      if (!mainFrame || code !== BLOCKED || this.loading > 0) return
-      if (Date.now() - this.wentBackAt < BLOCKED_AGAIN_MS) {
-        this.notice = BLOCKED_AGAIN_NOTICE
-        return
-      }
+    // The page tried to send a form, or to open a local address, and the session refused it.
+    // Stopped as it's refused, before Chromium's error page takes its place, the page stays as
+    // it was (its address, what was typed), and the agent hears why. Stopping ends the page's
+    // other loads too, as leaving it would have. While Gui's own `load` runs, a refusal is the
+    // page's it replaced, already gone: stopping then would stop the load.
+    this.web.refusedNavigation = (webContentsId) => {
+      if (wc.isDestroyed() || webContentsId !== wc.id || this.loading > 0) return
+      wc.stop()
       this.notice = BLOCKED_NOTICE
-      this.wentBackAt = Date.now()
-      setTimeout(() => {
-        if (!wc.isDestroyed() && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
-      }, 0)
-    })
+    }
     wc.on('did-navigate', (_event, url) => this.hooks.navigated(url))
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) this.hooks.navigated(url)
@@ -325,7 +314,7 @@ export class Website {
         event.preventDefault()
     }
     wc.on('before-input-event', onEscape)
-    this.picker.view.webContents.on('before-input-event', onEscape)
+    this.picker.contents?.on('before-input-event', onEscape)
     wc.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown') this.hooks.clicked()
     })

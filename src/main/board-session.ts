@@ -1,10 +1,20 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { constants, type FSWatcher, watch } from 'node:fs'
-import { copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { dirname, extname, join, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
   BOARD_MANIFEST,
@@ -46,6 +56,7 @@ import { isBoardAsset } from './board-assets'
 import { BoardCaptures } from './board-capture'
 import { OffscreenBoardRenderer } from './board-capture-renderer'
 import { BoardManifestWriter, BoardMutations, openManifest } from './board-persistence'
+import { manifestText } from './canvas-conflict'
 
 /** Changes to a frame's file come in bursts as it's written; look once they've settled. */
 const SETTLE_MS = 250
@@ -201,7 +212,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   open() {
     return this.mutations.run(async () => {
-      this.manifest = await openManifest(this.root)
+      // One of the user's folders that lost its manifest's name is still called something.
+      this.manifest = await openManifest(this.root, this.viewFile ? basename(this.root) : undefined)
       this.writer.observe(this.manifest)
       this.loaded = true
       if (this.viewFile) {
@@ -215,6 +227,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       }
       if (this.disposed) return
       await this.syncFrames()
+      if (this.disposed) return
+      // A manifest put right as it opened is saved now, so what the user commits next is good.
+      await this.repairManifest()
       if (this.disposed) return
       await this.serve()
       if (this.disposed) return
@@ -536,14 +551,36 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   /** The files under `from` (another canvas's assets/) that pages use, where this canvas has none. */
   private async bringAssets(frames: readonly CopiedFrame[], from: string) {
     const source = await realpath(from).catch(() => null)
-    if (!source) return
+    const rootReal = await realpath(this.root).catch(() => null)
+    if (!source || !rootReal) return
+    const assetsDir = join(rootReal, 'assets')
+    const assetsInfo = await lstat(assetsDir).catch(() => null)
+    if (assetsInfo && (!assetsInfo.isDirectory() || assetsInfo.isSymbolicLink())) return
     const refs = new Set(frames.flatMap((frame) => assetRefs(frame.html)))
     for (const ref of refs) {
+      const parts = ref.split('/')
+      if (parts.some((part) => !part || part.startsWith('.') || part.includes('\\'))) continue
       const file = await realpath(join(source, ref)).catch(() => null)
       if (!file?.startsWith(source + sep) || !(await stat(file).catch(() => null))?.isFile())
         continue
-      const to = join(this.root, 'assets', ref)
+      const sourceRel = relative(source, file)
+      if (sourceRel.split(sep).some((part) => part.startsWith('.'))) continue
+      // Verify no existing ancestor directory under assets/ is a symlink before writing.
+      let dir = assetsDir
+      let safe = true
+      for (const segment of parts.slice(0, -1)) {
+        dir = join(dir, segment)
+        const info = await lstat(dir).catch(() => null)
+        if (info && (!info.isDirectory() || info.isSymbolicLink())) {
+          safe = false
+          break
+        }
+      }
+      if (!safe) continue
+      const to = join(assetsDir, ...parts)
       await mkdir(dirname(to), { recursive: true })
+      const realDir = await realpath(dirname(to)).catch(() => null)
+      if (!realDir || (realDir !== assetsDir && !realDir.startsWith(assetsDir + sep))) continue
       // Never over one of this canvas's own.
       await copyFile(file, to, constants.COPYFILE_EXCL).catch(() => undefined)
     }
@@ -561,7 +598,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     const room = frameLimit() - this.manifest.frames.length
     if (specs.length > room)
       throw new Error(
-        `A canvas holds up to ${frameLimit()} frames, so there's room for ${room} more, not ${specs.length}. Delete some first.`,
+        `A canvas holds up to ${frameLimit()} frames, so there’s room for ${room} more, not ${specs.length}. Delete some first.`,
       )
     const before = new Set(this.manifest.frames.map((frame) => frame.id))
     const redo = this.redoStack
@@ -688,15 +725,14 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     )
   }
 
-  /** The section goes; its frames stay where they are. The user's can be undone. */
-  removeSection(id: string, user = true) {
+  /** Remove the groupings in one undo step, leaving their frames in place. */
+  removeSection(id: string | string[], user = true) {
+    const removed = new Set(typeof id === 'string' ? [id] : id)
     return this.mutations.run(async () => {
-      if (!this.section(id)) return
+      const sections = this.manifest.sections.filter((section) => !removed.has(section.id))
+      if (sections.length === this.manifest.sections.length) return
       this.beginEdit(user)
-      this.setFrames(
-        this.manifest.frames,
-        this.manifest.sections.filter((section) => section.id !== id),
-      )
+      this.setFrames(this.manifest.frames, sections)
     })
   }
 
@@ -974,16 +1010,26 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       this.clearUndo()
     }
     if (rewritten && this.port && !this.disposed) void this.captures.refresh(id)
-    else this.queueCapture(id)
+    else await this.captures.written(id)
     this.emit('frameChanged', id)
   }
 
-  /** Whether the manifest on disk is still one: if not, the last save writes a good copy. */
-  private async checkManifestOnClose() {
-    if (!this.loaded) return
+  /** Whether the manifest on disk is still one: if not, the next save writes a good copy. */
+  private async checkManifest() {
+    if (!this.loaded) return true
     await this.writer.idle().catch(() => undefined)
     const text = await readFile(join(this.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-    if (text === null || !isReadableManifest(text)) this.writer.invalidate()
+    if (text !== null && isReadableManifest(text)) return true
+    this.writer.invalidate()
+    return false
+  }
+
+  private async repairManifest() {
+    if (await this.checkManifest()) return
+    // A folder Gui can't write in still opens to look at.
+    await this.save().catch((error: unknown) =>
+      console.error('[gui] could not repair the canvas’s manifest', error),
+    )
   }
 
   /** Someone else wrote the manifest (the agent by hand, or an undone turn): take it as it is. */
@@ -998,15 +1044,18 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       this.settle('manifest', () => this.onManifestFile())
       return
     }
+    // Pulled into a conflict, both versions go on the board, and the good copy in the file.
+    const good = manifestText(text) ?? text
     // Gone, half-written or broken by a bad hand edit: the board stays as it is, and a good
     // copy goes back, rather than every frame's place, size and name being lost.
-    if (text === null || !isReadableManifest(text)) {
+    if (good === null || !isReadableManifest(good)) {
       this.writer.invalidate()
       await this.save()
       return
     }
-    const next = parseManifest(text, this.manifest.name)
-    if (this.writer.owns(next)) return
+    const next = parseManifest(good, this.manifest.name)
+    const repaired = good !== text
+    if (this.writer.owns(next) && !repaired) return
     const before = new Map(this.manifest.frames.map((frame) => [frame.id, frame]))
     this.manifest = { ...next, camera: this.manifest.camera }
     this.manifestRevision++
@@ -1014,6 +1063,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     this.undoStack = []
     this.redoStack = []
     await this.syncFrames()
+    if (repaired) this.writer.invalidate()
     await this.save()
     for (const frame of this.manifest.frames) {
       const previous = before.get(frame.id)
@@ -1070,7 +1120,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   private async serve() {
     const server = createServer((req, res) => {
-      void this.respond(req.url ?? '/', req.method ?? 'GET', req.headers.host)
+      const dest = req.headers['sec-fetch-dest']
+      void this.respond(req.url ?? '/', req.method ?? 'GET', req.headers.host, String(dest ?? ''))
         .then(({ status, type, body }) => {
           res.writeHead(status, {
             'Content-Type': type,
@@ -1092,14 +1143,21 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     this.port = (server.address() as AddressInfo).port
   }
 
-  private async respond(url: string, method: string, host: string | undefined) {
+  private async respond(url: string, method: string, host: string | undefined, dest: string) {
     const notFound = { status: 404, type: 'text/plain; charset=utf-8', body: 'Not found' }
     if (method !== 'GET' && method !== 'HEAD') return { ...notFound, status: 405 }
     // Only on the canvas's own host: never as 127.0.0.1, which the user's apps' cookies are for.
     if (host !== new URL(this.origin).host) return notFound
-    const path = decodeURIComponent(url.split(/[?#]/)[0])
+    let path: string
+    try {
+      path = decodeURIComponent(url.split(/[?#]/)[0])
+    } catch {
+      return { status: 400, type: 'text/plain; charset=utf-8', body: 'Bad request' }
+    }
     const prefix = `/${this.token}/`
-    if (!path.startsWith(prefix)) return notFound
+    const given = Buffer.from(path.slice(0, prefix.length))
+    const expected = Buffer.from(prefix)
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return notFound
     const rest = path.slice(prefix.length)
     // Nothing hidden: a canvas in a repo of its own has `.git` beside its frames, and a folder
     // of the user's may hold `.env` and the like. Frames never need them.
@@ -1108,9 +1166,21 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     const file = resolve(this.root, rest)
     if (!file.startsWith(this.root + sep) || file === join(this.root, BOARD_MANIFEST))
       return notFound
+    // Asked for, there or not: a thumbnail is made again when a file its page asked for changes.
+    this.captures.served(rest, dest)
     const real = await realpath(file).catch(() => null)
     const root = await realpath(this.root).catch(() => this.root)
     if (!real?.startsWith(root + sep) || real === join(root, BOARD_MANIFEST)) return notFound
+    // Re-check hidden segments after resolving symlinks so `assets/x -> ../.env` cannot bypass it.
+    const realRel = relative(root, real)
+    if (
+      !realRel ||
+      realRel.startsWith('..') ||
+      isAbsolute(realRel) ||
+      realRel.split(sep).some((part) => part.startsWith('.'))
+    )
+      return notFound
+    this.captures.served(realRel, dest)
     const info = await stat(real).catch(() => null)
     if (!info?.isFile()) return notFound
     const type = CONTENT_TYPES[extname(real).toLowerCase()] ?? 'application/octet-stream'
@@ -1145,7 +1215,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     // A manifest broken just before closing (its check still settling) is put right by the
     // last save, rather than left for the next open to set aside.
     void this.mutations
-      .run(() => this.checkManifestOnClose())
+      .run(() => this.checkManifest())
       .catch((error: unknown) => console.error('[gui] canvas check on close failed', error))
     this.completion = this.mutations.close().then(async () => {
       // Accepted file mutations finish before the last manifest snapshot is acknowledged.

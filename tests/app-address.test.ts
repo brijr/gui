@@ -70,6 +70,20 @@ describe('picking the app among what a dev server listens on', () => {
     )
   })
 
+  test('a port that only takes websockets is never the app', () => {
+    // Bun's debugger (BUN_INSPECT) listens at once; Vite's page comes up seconds later.
+    const debuggerPort = candidate(9225, 'socket', null, 0)
+    expect(pickAddress([debuggerPort], 100_000)).toBeNull()
+    expect(pickAddress([debuggerPort], 100_000, true)).toBeNull()
+    // Nor does its head start cut short the wait for the others.
+    expect(
+      pickAddress([debuggerPort, candidate(4000, 'other', 0, 50_000)], 50_000 + SETTLE_MS - 1),
+    ).toBeNull()
+    expect(
+      pickAddress([debuggerPort, candidate(5173, 'slow', 0, 18_000)], 18_000 + SETTLE_MS)?.port,
+    ).toBe(5173)
+  })
+
   test('nothing to pick', () => {
     expect(pickAddress([], 100_000)).toBeNull()
   })
@@ -124,7 +138,7 @@ describe('asking what a port serves', () => {
     return (server.address() as AddressInfo).port
   }
 
-  test('HTML is a page, JSON is not, a redirect is, an HTML error is an error page', async () => {
+  test('HTML is a page, JSON is not, a redirect is, an HTML error is an error page, a websocket is a socket', async () => {
     const html = await serve((_req, res) => {
       res.setHeader('content-type', 'text/html; charset=utf-8')
       res.end('<h1>hi</h1>')
@@ -139,7 +153,11 @@ describe('asking what a port serves', () => {
     const missing = await serve((_req, res) => {
       res.writeHead(404, { 'content-type': 'text/html' }).end('Cannot GET /')
     })
+    const upgrade = await serve((_req, res) => {
+      res.writeHead(426, { upgrade: 'websocket' }).end()
+    })
     const at = (port: number) => probePage(`http://localhost:${port}/`, '127.0.0.1')
+    expect(await at(upgrade)).toBe('socket')
     expect(await at(html)).toBe('page')
     expect(await at(json)).toBe('other')
     expect(await at(redirect)).toBe('page')

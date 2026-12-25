@@ -7,10 +7,10 @@ import { cn } from '../lib/cn'
 import { Card } from '../lib/surface'
 
 /**
- * The chat's agent isn't installed or signed in: its one next step (install, sign in) right
- * above the message box, in place of an error after the user sends. Messages sent meanwhile
- * wait in the queue and go out once it's ready. Shown too when a setup the chat started
- * failed, while its messages still wait.
+ * The chat's agent isn't installed or signed in, or is too old: its one next step (install,
+ * sign in, update) right above the message box, in place of an error after the user sends.
+ * Messages sent meanwhile wait in the queue and go out once it's ready. Shown too when a setup
+ * the chat started failed, while its messages still wait.
  */
 export function shouldShowAgentSetup(meta: ChatMeta) {
   return (

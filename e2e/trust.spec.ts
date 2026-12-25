@@ -20,11 +20,15 @@ test('an untrusted project runs nothing until its card agrees', async ({ launch 
 
   // What runs is on the card, cleaned up, with the agent named too.
   expect(consent.changed).toBe(false)
-  expect(consent.details).toContain('bun run dev')
-  expect(consent.details).toContain('vite')
-  expect(consent.details).toContain('.claude/settings.json')
+  const says = consent.details.map((line) => line.text).join('\n')
+  expect(says).toContain('bun run dev')
+  expect(says).toContain('.claude/settings.json')
   await expect(session.chrome.getByText(/^(Install and start|Start) gui-e2e/)).toBeVisible()
   await session.chrome.getByRole('button', { name: 'What runs' }).click()
+  // The script shows as one, apart from what Gui says about it.
+  const script = consent.details.find((line) => line.script)?.text ?? ''
+  expect(script).toContain('vite')
+  await expect(session.chrome.locator('code', { hasText: script })).toBeVisible()
   await session.shot('consent-card')
 
   const state = await session.state()

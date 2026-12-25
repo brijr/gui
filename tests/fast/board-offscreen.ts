@@ -12,7 +12,6 @@ const never = new Promise<never>(() => undefined)
 class Contents extends EventEmitter {
   url = ''
   painting = false
-  readyCalls = 0
   startPainting() {
     this.painting = true
     events.push('start')
@@ -32,10 +31,10 @@ class Contents extends EventEmitter {
   executeJavaScript(script: string) {
     if (script === '0') return stuck ? never : Promise.resolve(0)
     if (stuck === 'loaded') return never
-    this.readyCalls++
-    assert.ok(script.includes('document.fonts.ready'))
-    assert.ok(script.includes('document.images'))
+    assert.ok(script.includes('doc.fonts.ready'))
+    assert.ok(script.includes('doc.images'))
     assert.ok(script.includes('requestAnimationFrame'))
+    assert.ok(script.includes('frame.contentDocument'))
     return readiness ?? Promise.resolve()
   }
   async capturePage() {
@@ -46,6 +45,10 @@ class Contents extends EventEmitter {
     return this.url
   }
   setAudioMuted() {}
+  webrtcPolicy = ''
+  setWebRTCIPHandlingPolicy(policy: string) {
+    this.webrtcPolicy = policy
+  }
   setWindowOpenHandler() {}
   forcefullyCrashRenderer() {
     this.crashed = true
@@ -118,6 +121,10 @@ assert.ok(!sessions[0].partition.startsWith('persist:'))
 assert.equal(sessions[0].denied, 2)
 assert.equal(Window.all[0].webContents.url, 'about:blank')
 assert.equal(Window.all[0].webContents.painting, false)
+assert.equal(Window.all[0].webContents.webrtcPolicy, 'disable_non_proxied_udp')
+assert.ok(Window.all[0].webContents.listenerCount('will-frame-navigate') >= 1)
+assert.ok(Window.all[0].webContents.listenerCount('will-redirect') >= 1)
+assert.ok(Window.all[0].webContents.listenerCount('select-bluetooth-device') >= 1)
 assert.ok(events.indexOf(`load:${url}`) < events.indexOf('capture'))
 assert.ok(events.indexOf('capture') < events.indexOf('load:about:blank'))
 await renderer.render(frame, url, 1, control.signal, 3000)

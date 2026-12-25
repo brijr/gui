@@ -7,7 +7,7 @@ import type { NodeSetup, PackageManager } from '../shared/types'
 import { replaceFile } from './atomic-file'
 import { download } from './download'
 import { describeError } from './errors'
-import { findExecutable } from './executables'
+import { defaultPackageManagerForPath, findExecutable } from './executables'
 import { NODE, nodeBinDir, nodeExecutable, nodeRoot } from './node-paths'
 import { tarPath } from './os'
 import { execFile } from './process'
@@ -54,6 +54,12 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
     return (await findExecutable('node', env.PATH)) === null
   }
 
+  /** Package manager default for projects with no declared packageManager or lockfile. */
+  async defaultPackageManager(): Promise<PackageManager> {
+    const env = await getShellEnv()
+    return defaultPackageManagerForPath(env.PATH)
+  }
+
   /** The `bin` folder of Gui's Node.js once it's installed; null before. */
   async installedBin() {
     return (await isExecutable(nodeExecutable())) ? nodeBinDir() : null
@@ -79,7 +85,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       this.set({
         status: 'failed',
         progress: null,
-        error: `Gui can't set up Node.js on ${THIS_COMPUTER}.`,
+        error: `Gui can’t set up Node.js on ${THIS_COMPUTER}.`,
       })
       return
     }
@@ -112,7 +118,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       )
       if (digest !== sha256) {
         throw new Error(
-          "The Node.js download didn't match its expected checksum, so Gui didn't install it.",
+          'The Node.js download didn’t match its expected checksum, so Gui didn’t install it.',
         )
       }
       this.set({ ...this.setup, progress: { received: 1, total: 1 } })
@@ -122,13 +128,13 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
           tarPath(),
           [IS_WINDOWS ? '-xf' : '-xJf', archive, '-C', staging, '--strip-components', '1'],
           (error) =>
-            error ? reject(new Error(`Couldn't unpack Node.js: ${error.message}`)) : resolve(),
+            error ? reject(new Error(`Couldn’t unpack Node.js: ${error.message}`)) : resolve(),
         )
       })
       const bins = IS_WINDOWS ? ['node.exe', 'npm.cmd', 'npx.cmd'] : ['node', 'npm', 'npx']
       for (const bin of bins) {
         if (!(await isExecutable(join(staging, IS_WINDOWS ? '' : 'bin', bin)))) {
-          throw new Error(`The Node.js download doesn't contain ${bin}.`)
+          throw new Error(`The Node.js download doesn’t contain ${bin}.`)
         }
       }
       const target = join(root, NODE.version)

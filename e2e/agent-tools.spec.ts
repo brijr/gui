@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { electronExecutable, waitFor } from './helpers/env'
+import { restartingApp, sendAway } from './helpers/restarting-app'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent, pageData, type ToolResult } from './helpers/tool-agent'
@@ -57,7 +58,7 @@ test('a dev script the agent changed during a turn asks before it runs at the tu
   await ask(session, [{ write: changedPackage(session, 'vite --clearScreen false') }])
   const consent = await session.consentCard()
   expect(consent.changed).toBe(true)
-  expect(consent.details).toContain('vite --clearScreen false')
+  expect(consent.details).toContainEqual({ text: 'vite --clearScreen false', script: true })
   await waitFor(async () => (await session.state()).devServer.status === 'idle', 'the stop')
   expect(await session.consentPrompts()).toEqual([])
 })
@@ -75,10 +76,10 @@ test("going back to the detected command asks when the project's script changed"
     { name: 'set_start_command', args: { command: 'bun run dev' } },
   ])
   expect(set.isError, text(set)).not.toBe(true)
-  await waitFor(
-    async () => (await session.state()).project?.custom?.command === 'bun run dev',
-    'the start command saved',
-  )
+  await waitFor(async () => {
+    const custom = (await session.state()).project?.custom
+    return custom && custom.mode !== 'attach' && custom.command === 'bun run dev'
+  }, 'the start command saved')
   const agreedToCommand = (await session.consentPrompts()).length
   expect(agreedToCommand).toBe(1)
 
@@ -216,6 +217,41 @@ export default function App() {
   expect(text(noFurther)).toContain('Nothing earlier')
 })
 
+// The agent isn't told a page loaded that didn't: its reload and navigate wait for an app whose
+// server is restarting as the user's preview does (app-wait.ts), and say when it isn't back.
+test("the agent's reload and navigate wait for an app that's restarting, and say if it isn't back", async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  restartingApp(root)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+  const url = (await session.waitForPreview()).devServer.url ?? ''
+  await installToolAgent(session)
+  // Its session is up: the next message's tools run as soon as it's sent.
+  await ask(session, [{ wait: 1 }])
+  const shown = async () => {
+    const { preview } = await session.state()
+    return preview.visible && !preview.error
+  }
+
+  // Away for a moment as the agent reloads: the reload waits, and the page is there after.
+  await sendAway(url, { closed: 2_500 })
+  const [reloaded] = await ask(session, [{ name: 'preview_reload' }])
+  expect(reloaded.isError, text(reloaded)).not.toBe(true)
+  expect(text(reloaded)).toContain('Reloaded.')
+  expect(await shown()).toBe(true)
+
+  // Away for longer than Gui waits: the agent hears so, and the page shows once it's back.
+  await sendAway(url, { closed: 9_000 })
+  const [opened] = await ask(session, [{ name: 'preview_navigate', args: { path: '/' } }])
+  expect(opened.isError).toBe(true)
+  expect(text(opened)).toContain(`Nothing is answering at ${new URL(url).host} yet`)
+  expect(text(opened)).toContain('Gui loads it in the preview once the app answers')
+  expect(await shown()).toBe(false)
+  await waitFor(shown, 'the page, once the app answers', { timeout: 30_000 })
+})
+
 test("the dev server tool gives its status and output; Gui's own tools read this chat", async ({
   launch,
 }) => {
@@ -289,6 +325,7 @@ async function installQuietAgent(session: GuiSession, agentId: 'pi' | 'muse') {
   const ready = async () =>
     (await session.state()).agents.some((agent) => agent.id === agentId && agent.status === 'ready')
   await waitFor(ready, 'the stand-in agent to be checked')
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
   await session.chrome.evaluate((id) => window.gui.setAgent(id), agentId)
   await waitFor(async () => (await session.chatSnapshot()).meta.agentId === agentId, agentId)
 }

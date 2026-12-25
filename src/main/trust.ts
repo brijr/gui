@@ -1,4 +1,5 @@
 import { type BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
+import type { ConsentLine } from '../shared/types'
 import { canonical, isStrings, rootStore } from './root-store'
 
 /**
@@ -72,7 +73,8 @@ export async function trust(root: string) {
  * The trust prompt, as a sheet on `parent` when there is one. Its first button agrees,
  * which trusts the project from then on, and keeps `scripts` as what was agreed to run;
  * `options` names the buttons and may move the default. Project text in it must go
- * through `promptText`/`promptName`.
+ * through `promptText`/`promptName`. Once `options.signal` aborts (what it asks about was
+ * closed) the prompt goes, and an answer already on its way agrees to nothing.
  */
 export async function askToTrust(
   root: string,
@@ -80,12 +82,14 @@ export async function askToTrust(
   parent: BrowserWindow | null,
   scripts: TrustedScripts | null = null,
 ) {
+  const { signal } = options
+  if (signal?.aborted) return false
   const prompt: MessageBoxOptions = { type: 'question', defaultId: 0, cancelId: 1, ...options }
   const { response } =
     parent && !parent.isDestroyed()
       ? await dialog.showMessageBox(parent, prompt)
       : await dialog.showMessageBox(prompt)
-  if (response !== 0) return false
+  if (response !== 0 || signal?.aborted) return false
   await agreeTo(root, scripts)
   return true
 }
@@ -150,18 +154,37 @@ const cutAt = (chars: string[], max: number) => `${chars.slice(0, max).join('').
  * `file`, so the end of a long script is never left out without a word. `file` goes into
  * the prompt as given: pass project text through `promptName` first.
  */
-export function promptText(text: string, max = MAX_PROMPT_TEXT, file = 'package.json'): string {
+export function promptText(text: string, max?: number, file?: string): string {
+  return consentText(scriptLines(text, { max, file }))
+}
+
+/**
+ * `promptText` for the setup card, which draws the script and Gui's words about it differently:
+ * the script, after `label` ("postinstall: "), then the sentence under one that's cut short.
+ */
+export function scriptLines(
+  text: string,
+  { label = '', max = MAX_PROMPT_TEXT, file = 'package.json' } = {},
+): ConsentLine[] {
   const chars = shownChars(text, false)
-  if (chars.length <= max) return chars.join('')
+  if (chars.length <= max) return [{ text: label + chars.join(''), script: true }]
   const shown = cutAt(chars, max)
   // Counted in characters, as the limit is: `shown` ends with the "…".
   const more = chars.length - (Array.from(shown).length - 1)
   const left = `${more.toLocaleString('en-US')} more ${more === 1 ? 'character is' : 'characters are'}`
-  return `${shown}\n\nThis script is cut short: ${left} not shown. Read all of it in ${file} before you start it.`
+  return [
+    { text: label + shown, script: true },
+    {
+      text: `This script is cut short: ${left} not shown. Read all of it in ${file} before you start it.`,
+    },
+  ]
 }
 
-/** Project text on one line, for a name inside a sentence: cut off at 80 characters with "…". */
-export function promptName(text: string): string {
+/** What the setup card shows, as the text of a native prompt. */
+export const consentText = (lines: ConsentLine[]) => lines.map((line) => line.text).join('\n\n')
+
+/** Project text on one line, for a name inside a sentence: cut off past `max` characters with "…". */
+export function promptName(text: string, max = MAX_PROMPT_NAME): string {
   const chars = shownChars(text, true)
-  return chars.length > MAX_PROMPT_NAME ? cutAt(chars, MAX_PROMPT_NAME) : chars.join('')
+  return chars.length > max ? cutAt(chars, max) : chars.join('')
 }

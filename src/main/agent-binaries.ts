@@ -77,7 +77,7 @@ async function pinned(id: PinnedAgentId): Promise<AgentBinary> {
   const override = !app.isPackaged ? process.env.GUI_AGENT_MANIFEST : undefined
   if (override) binaries = JSON.parse(await readFile(override, 'utf8')) as AgentBinaries
   const spec = binaries[id][`${process.platform}-${process.arch}`]
-  if (!spec) throw new Error(`${agentName(id)} isn't available for ${THIS_COMPUTER}.`)
+  if (!spec) throw new Error(`${agentName(id)} isn’t available for ${THIS_COMPUTER}.`)
   return spec
 }
 
@@ -158,14 +158,14 @@ export function readCliVersion(
         return resolve({
           version: null,
           timedOut: true,
-          detail: `${command} didn't finish within ${seconds} seconds.`,
+          detail: `${command} didn’t finish within ${seconds} seconds.`,
         })
       }
       const code = typeof error?.code === 'number' ? ` (it exited with code ${error.code})` : ''
       resolve({
         version: null,
         timedOut: false,
-        detail: `${command} didn't print a version${code}.`,
+        detail: `${command} didn’t print a version${code}.`,
       })
     })
   })
@@ -262,7 +262,7 @@ export function missingMessage(
   status: Extract<BinaryStatus, { kind: 'missing' }>,
 ) {
   const name = agentName(id)
-  if (!status.found) return `${name} isn't installed yet. Gui can set it up for you.`
+  if (!status.found) return `${name} isn’t installed yet. Gui can set it up for you.`
   const yours = status.found.version
   if (status.mismatch === 'newer') {
     return `Gui needs its own copy of ${name}: yours (${yours}) is newer than it supports. Yours stays as it is.`
@@ -304,18 +304,18 @@ export async function installAgentBinary(
     })
     if (`sha512-${digest}` !== spec.integrity) {
       throw new Error(
-        `The ${agentName(id)} download didn't match its expected checksum, so Gui didn't install it.`,
+        `The ${agentName(id)} download didn’t match its expected checksum, so Gui didn’t install it.`,
       )
     }
 
     await mkdir(staging)
     await new Promise<void>((resolve, reject) => {
       execFile(tarPath(), ['-xzf', archive, '-C', staging], (error) =>
-        error ? reject(new Error(`Couldn't unpack ${agentName(id)}: ${error.message}`)) : resolve(),
+        error ? reject(new Error(`Couldn’t unpack ${agentName(id)}: ${error.message}`)) : resolve(),
       )
     })
     if (!(await isExecutable(join(staging, 'package', spec.bin)))) {
-      throw new Error(`The ${agentName(id)} package doesn't contain ${spec.bin}.`)
+      throw new Error(`The ${agentName(id)} package doesn’t contain ${spec.bin}.`)
     }
     const target = installDir(id, spec)
     await rm(target, { recursive: true, force: true })

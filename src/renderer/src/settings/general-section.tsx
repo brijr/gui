@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { YOUR_COMPUTER_SENTENCE } from '../../../shared/platform'
+import { YOUR_COMPUTER } from '../../../shared/platform'
 import { shortcutText } from '../../../shared/shortcuts'
 import { GUI_SOUNDS, type GuiSound } from '../../../shared/sounds'
 import {
@@ -34,7 +34,8 @@ const KEEP_AWAKE_SEGMENTS: readonly { value: KeepAwakeMode; label: string }[] = 
   { value: 'always', label: 'Always' },
 ]
 
-const KEEP_AWAKE_DETAIL = `${YOUR_COMPUTER_SENTENCE} stays on while agents work, or the whole time Gui is open. The screen still turns off, and closing the lid still sleeps it.`
+/** The segments say when; this says what it doesn't do. */
+const KEEP_AWAKE_DETAIL = `The screen still turns off, and closing the lid still puts ${YOUR_COMPUTER} to sleep.`
 
 const CHAT_POSITIONS = [
   { value: 'floating', label: 'Floating' },
@@ -87,7 +88,7 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
           />
           <ListItem
             heading="Sending while the agent works"
-            detail={`Queue holds your message until the agent finishes. Steer adds it to the reply under way. ${shortcutText('sendOther')} does the other for one message.`}
+            detail={`Queue waits until the agent finishes. Steer adds to the reply under way. ${shortcutText('sendOther')} does the other for one message.`}
             trailing={
               <SegmentedControl
                 aria-label="Sending while the agent works"
@@ -107,11 +108,14 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
         </List>
       </SettingsGroup>
 
-      <SettingsGroup heading="Notifications">
+      {/* Both kinds come only while nobody's looking at that agent's chat (waiting-notice.ts). */}
+      <SettingsGroup
+        heading="Notifications"
+        description="Notifications come when you’re not looking at the agent’s chat."
+      >
         <List>
           <ListItem
             heading={<label htmlFor="notify-when-done">{NOTIFY_DONE_LABEL}</label>}
-            detail="When you’re not looking at its chat."
             trailing={
               <Switch
                 id="notify-when-done"
@@ -123,7 +127,6 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
           />
           <ListItem
             heading={<label htmlFor="notify-when-waiting">{NOTIFY_WAITING_LABEL}</label>}
-            detail="When you’re not looking at its chat."
             trailing={
               <Switch
                 id="notify-when-waiting"
@@ -135,12 +138,11 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
           />
           <ListItem
             heading={<label htmlFor="sound-effects">{SOUND_EFFECTS_LABEL}</label>}
-            detail="Soft chimes when an agent finishes, asks for input, or hits an error."
+            detail="When an agent finishes, asks for input, or hits an error."
             trailing={
-              <div className="flex items-center gap-2">
+              <>
                 <Button
                   variant="ghost"
-                  size="sm"
                   icon={Play}
                   title={`Preview sound (${SOUND_LABELS[GUI_SOUNDS[previewIndex % GUI_SOUNDS.length] ?? 'done']})`}
                   onClick={previewSound}
@@ -156,17 +158,17 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
                     if (on) playGuiSound('done', { force: true })
                   }}
                 />
-              </div>
+              </>
             }
           />
         </List>
       </SettingsGroup>
 
       {settings.viewportPresets.length > 0 && (
-        <SettingsGroup heading="Preview sizes">
-          <p className="text-pretty text-small text-muted">
-            Sizes you add with Custom Size… in the viewport menu, listed there after the devices.
-          </p>
+        <SettingsGroup
+          heading="Preview sizes"
+          description="Sizes you added with Custom Size… in the viewport menu."
+        >
           <List>
             {settings.viewportPresets.map((preset) => (
               <ViewportPresetRow key={preset.viewport} preset={preset} />
@@ -217,6 +219,8 @@ function ViewportPresetRow({ preset }: { preset: ViewportPreset }) {
       detail={preset.name ? <span className="tabular-nums">{dimensions}</span> : undefined}
       trailing={
         <Button
+          variant="ghost"
+          bleed="end"
           aria-label={`Delete ${name}`}
           onClick={() => gui.deleteViewportPreset(preset.viewport)}
         >

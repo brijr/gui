@@ -1,15 +1,23 @@
 import { EventEmitter } from 'node:events'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app } from 'electron'
+import { app, clipboard } from 'electron'
+import { IS_WINDOWS } from '../shared/platform'
 import {
   AGENTS,
   type AgentHealth,
   type AgentId,
   type AgentModelList,
+  FAST_MODE,
   type ModelSettings,
 } from '../shared/types'
-import { AgentAuthError, AgentSession, type AuthMethod } from './agent'
+import {
+  AgentAuthError,
+  AgentSession,
+  type AuthMethod,
+  forgetVersions,
+  installedVersion,
+} from './agent'
 import {
   AgentMissingError,
   agentBinary,
@@ -26,7 +34,7 @@ import { track } from './analytics'
 import { type AgentUnavailable, agentUnavailable, usageAgent } from './analytics-queue'
 import { diskFile } from './coalesced-file'
 import { openExternal } from './desktop-open'
-import { describeError, TimeoutError } from './errors'
+import { AgentTooOldError, describeError, TimeoutError } from './errors'
 import { ModelCache } from './model-cache'
 import { getPrefs, isAgentEnabled, prefsEvents, savedAgentSettings } from './prefs'
 import type { ChildProcess } from './process'
@@ -110,6 +118,7 @@ const unchecked = (
   signIn: null,
   install: null,
   progress: null,
+  update: null,
   binary: null,
   models: null,
 })
@@ -154,8 +163,14 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
    */
   inUse: (id: AgentId) => boolean = (id) => getPrefs().agentId === id
 
-  /** `now` is the clock the background checks go by. */
-  constructor(private readonly now: () => number = Date.now) {
+  /**
+   * `now` is the clock the background checks go by. `opensTerminal`: Gui can run a command in the
+   * user's terminal (`runInTerminal`), which it can't on Windows.
+   */
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly opensTerminal = !IS_WINDOWS,
+  ) {
     super()
     // Every window and every chat listens.
     this.setMaxListeners(0)
@@ -199,6 +214,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   async checkAll() {
     if (this.disposed) return
     forgetBinaries()
+    forgetVersions()
     await this.rescan()
     await Promise.all(
       this.list()
@@ -287,6 +303,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (this.disposed) return
     const pinned = pinnedAgent(id)
     if (pinned) forgetBinaries(pinned)
+    forgetVersions()
     await this.rescan()
     await this.check(id)
   }
@@ -335,11 +352,14 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   /**
    * Everything it takes to get the agent working, as one step: checks it if it hasn't been,
    * downloads it if Gui can (other agents: opens their install page), then runs its sign-in.
-   * Stops at the first step that needs the user elsewhere or fails; its health says which.
+   * Stops at the first step that needs the user elsewhere or fails; its health says which. The
+   * user's own CLI is updated only when they were shown it's too old, not when a check here
+   * finds out.
    */
   async connect(id: AgentId) {
     const status = () => this.health.get(id)
     if (this.disposed || !status()?.enabled) return
+    if (status()?.status === 'too-old') return this.update(id)
     // Joins a check already running (on launch, say) rather than starting another.
     if (status()?.status === 'unknown' || status()?.status === 'checking') await this.check(id)
     const agent = status()
@@ -382,8 +402,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   }
 
   /**
-   * The user came back to Gui: pick up agents installed meanwhile, and re-check ones
-   * they were signing in to in Terminal (and the default agent, if it's new here).
+   * The user came back to Gui: pick up agents installed or updated meanwhile, and re-check
+   * ones they were signing in to in Terminal (and the default agent, if it's new here).
    */
   async onAppFocus() {
     if (this.disposed) return
@@ -393,7 +413,24 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     const preferred = this.health.get(getPrefs().agentId)
     if (preferred?.enabled && preferred.status === 'unknown') ids.add(preferred.id)
     for (const id of await this.newlyInstalled()) ids.add(id)
-    await Promise.all([...ids].map((id) => this.check(id)))
+    await Promise.all([...[...ids].map((id) => this.check(id)), this.checkUpdated()])
+  }
+
+  /**
+   * Agents shown as too old that the user has since updated, with Gui's button or on their own.
+   * Reads each one's version without a visible "Checking", and checks it once that changed: it's
+   * ready, or still too old and its card names the new version.
+   */
+  private async checkUpdated() {
+    await Promise.all(
+      this.list().map(async ({ id, enabled, update }) => {
+        if (!enabled || !update) return
+        const version = await installedVersion(id).catch(() => null)
+        const agent = this.health.get(id)
+        const changed = version && agent?.update && version !== agent.update.version
+        if (changed && agent.enabled) await this.check(id)
+      }),
+    )
   }
 
   /**
@@ -473,6 +510,20 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     })
   }
 
+  /** Runs the agent's own update in the user's terminal, or copies it where Gui can't open one. */
+  private async update(id: AgentId) {
+    const agent = this.health.get(id)
+    if (!agent?.update) return
+    const { command, inTerminal } = agent.update
+    if (!inTerminal) return clipboard.writeText(command)
+    await runInTerminal(command, `Updating ${agent.name}.`)
+    if (this.health.get(id)?.status !== 'too-old') return
+    this.set(id, {
+      status: 'updating',
+      message: 'Updating in Terminal. Come back to Gui when it’s done.',
+    })
+  }
+
   /**
    * Terminal sign-in an agent offers over ACP: the adapter's `--cli <args>` hands the
    * arguments to its CLI, so run that CLI directly. It opens the browser and exits 0
@@ -501,7 +552,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
           child.once('exit', (code) => {
             const detail = output.trim().split('\n').at(-1)
             if (code === 0) resolve()
-            else reject(new Error(detail ? `Sign-in didn't finish: ${detail}` : 'Sign-in failed.'))
+            else reject(new Error(detail ? `Sign-in didn’t finish: ${detail}` : 'Sign-in failed.'))
           })
         }),
         SIGN_IN_TIMEOUT_MS,
@@ -520,9 +571,11 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (terminalSignIn) this.terminalSignIns.set(agent.id, terminalSignIn)
       else this.terminalSignIns.delete(agent.id)
       const current = this.health.get(agent.id)
+      // npm takes the old one away before the new one is there: still updating, not gone.
+      const there = installed || current?.status === 'updating'
       // A pinned agent whose CLI is missing stays as its last check left it (with Install).
       const keep =
-        current && installed && (current.status !== 'not-installed' || current.install !== null)
+        current && there && (current.status !== 'not-installed' || current.install !== null)
       next.set(
         agent.id,
         keep
@@ -560,6 +613,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       status: authenticate ? 'signing-in' : 'checking',
       message: authenticate ? 'Continue in your browser to sign in…' : null,
       detail: null,
+      update: null,
     })
     if (pinned) {
       try {
@@ -601,7 +655,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       const info = await withTimeout(
         session.start({ mcpServers: [], authenticate }),
         authenticate ? SIGN_IN_TIMEOUT_MS : CHECK_TIMEOUT_MS,
-        authenticate ? 'Sign-in timed out.' : "The agent didn't respond. Try again.",
+        authenticate ? 'Sign-in timed out.' : 'The agent didn’t respond. Try again.',
       )
       // Claude Code starts a session signed out all the same: without this, the user's first
       // message would be what finds out.
@@ -609,6 +663,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (signIn) throw signIn
       this.methods.delete(id)
       await this.listSavedProvider(session, info.models)
+      await this.learnFastMode(session, info.models)
       // So the chat can offer the agent's models before its own session starts.
       this.set(id, {
         status: 'ready',
@@ -625,6 +680,15 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       } else if (error instanceof AgentMissingError && !pinned) {
         // Gone since Gui found it: Not installed, with its install page, not an error to retry.
         this.set(id, { status: 'not-installed', message: null, detail: null, models: null })
+      } else if (error instanceof AgentTooOldError) {
+        const { message, version, command } = error
+        this.set(id, {
+          status: 'too-old',
+          message,
+          update: { version, command, inTerminal: this.opensTerminal },
+          signIn: null,
+          models: null,
+        })
       } else {
         const { message, detail } = describeError(error)
         this.set(id, {
@@ -657,7 +721,25 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     await withTimeout(
       session.setConfigOption(provider.id, saved),
       PROVIDER_TIMEOUT_MS,
-      "The agent didn't switch providers.",
+      'The agent didn’t switch providers.',
+    ).catch(() => undefined)
+  }
+
+  /**
+   * For an agent with Fast mode, moves the check's session to the model the user picked, so
+   * the picker knows whether that model has it (reportedFastMode) before a chat's own session
+   * starts. As in `listSavedProvider`, the check's models stay the agent's own.
+   */
+  private async learnFastMode(session: AgentSession, models: ModelSettings | null) {
+    const all = savedAgentSettings(session.agentId)
+    if (!models || !(models.fast || Object.hasOwn(all, FAST_MODE.id))) return
+    const { id, value, options } = models.model
+    const saved = Object.hasOwn(all, id) ? all[id] : value
+    if (saved === value || !options.some((option) => option.value === saved)) return
+    await withTimeout(
+      session.setConfigOption(id, saved),
+      PROVIDER_TIMEOUT_MS,
+      'The agent didn’t switch models.',
     ).catch(() => undefined)
   }
 

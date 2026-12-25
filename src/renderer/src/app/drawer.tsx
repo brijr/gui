@@ -16,6 +16,8 @@ import {
   type AgentId,
   type DrawerTab,
   drawerNeighbor,
+  hasDevServerConfig,
+  isAttachedProject,
   type TerminalId,
   type WindowState,
 } from '../../../shared/types'
@@ -105,6 +107,13 @@ export function Drawer({ state }: { state: WindowState }) {
   // down; while it goes it's still drawn open, over the canvas that already has its room.
   const leaving = useLayoutSlide(open, section, { edge: 'bottom' })
   const drawn = open || leaving
+  // Keep Ghostty out of the initial load until the drawer is opened (or a shell exists); once
+  // mounted, stay mounted so scrollback and selection survive closing and reopening.
+  const [everOpened, setEverOpened] = useState(() => drawn || state.drawer.terminals.length > 0)
+  const mountLogs = everOpened || drawn || state.drawer.terminals.length > 0
+  useEffect(() => {
+    if (mountLogs && !everOpened) setEverOpened(true)
+  }, [mountLogs, everOpened])
   const body = useRef<HTMLDivElement>(null)
   const size = useDrawerSize(state.drawerHeight, section, body, open)
   const tabList = useRef<HTMLDivElement>(null)
@@ -117,9 +126,18 @@ export function Drawer({ state }: { state: WindowState }) {
   const shown = drawer.tab ?? 'server'
   const failed = crashed(state)
   const outside = stoppedOutside(state)
+  const attached = state.devServer.attached || isAttachedProject(project)
+  const attachedUrl = isAttachedProject(project) ? project.custom.url : state.devServer.url
   const serverRunning =
     !state.remote && (state.devServer.status === 'running' || state.devServer.status === 'starting')
-  const serverStartable = !state.remote && !serverRunning && !failed && !!project.devCommand
+  const serverStartable =
+    !state.remote &&
+    !serverRunning &&
+    !failed &&
+    (hasDevServerConfig(project) || !!project.staticSite)
+  const serverCommandLabel = attached
+    ? (attachedUrl ?? undefined)
+    : (state.devServer.command ?? undefined)
   const exited = terminals.find((terminal) => terminal.id === shown)?.exited ?? false
 
   const tabs: TabEntry[] = [
@@ -127,11 +145,8 @@ export function Drawer({ state }: { state: WindowState }) {
       tab: 'server',
       label: 'Dev server',
       note: serverStatus(state).label,
-      icon: (
-        <span className="flex size-3.5 shrink-0 items-center justify-center">
-          <StatusDot status={serverStatus(state).status} />
-        </span>
-      ),
+      // The dot as wide as itself: first in the row, it starts on the log's text.
+      icon: <StatusDot status={serverStatus(state).status} />,
       errors: state.serverErrors,
     },
     ...terminals.map(
@@ -159,6 +174,8 @@ export function Drawer({ state }: { state: WindowState }) {
     <>
       {!drawn &&
         !state.focusMode &&
+        !attached &&
+        hasDevServerConfig(project) &&
         state.devServer.status === 'exited' &&
         state.preview.visible && (
           <StoppedBar crashed={failed} outside={outside} agentId={state.agentId} />
@@ -177,12 +194,10 @@ export function Drawer({ state }: { state: WindowState }) {
       >
         {open && <DrawerEdge size={size} />}
         {drawn && (
-          // The header recipe, but its tabs carry their own inset, so the first label lands
-          // near the 12px the recipe gives a title. Over the terminal's darker canvas, no
-          // hairline is needed.
+          // The header recipe, but its tabs carry their own inset: the first one sits 4px in,
+          // as it does from the top and bottom, and its dot 12px in, on the log's text.
           <PanelHeader
-            borderless
-            className="pl-1.5"
+            className="pl-1"
             actions={
               <IconButton
                 className={TIGHT_HIT_AREA}
@@ -251,7 +266,15 @@ export function Drawer({ state }: { state: WindowState }) {
                       className={cn(TAB_LABEL, 'pl-2', PRESS, terminal ? 'pr-7' : 'pr-2.5')}
                     >
                       {entry.icon}
-                      <span className={cn('truncate', entry.note && 'text-subtle')}>
+                      {/* An exited terminal's name is dimmed, a step up on a fill. */}
+                      <span
+                        className={cn(
+                          'truncate',
+                          terminal &&
+                            entry.note &&
+                            (selected ? 'text-muted' : 'text-subtle group-hover:text-muted'),
+                        )}
+                      >
                         {entry.label}
                       </span>
                       {!!entry.errors && (
@@ -280,10 +303,10 @@ export function Drawer({ state }: { state: WindowState }) {
               {shown === 'server' ? (
                 <>
                   <span
-                    title={state.devServer.command ?? undefined}
+                    title={serverCommandLabel}
                     className="min-w-0 truncate font-mono text-caption text-subtle"
                   >
-                    {state.devServer.command}
+                    {serverCommandLabel}
                   </span>
                   {failed && (
                     <>
@@ -296,23 +319,26 @@ export function Drawer({ state }: { state: WindowState }) {
                   )}
                   {serverRunning && (
                     <div className="flex shrink-0 items-center gap-1">
+                      {!attached && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={RotateCw}
+                          title="Restart dev server"
+                          onClick={() => gui.restartDevServer()}
+                        >
+                          Restart
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"
-                        icon={RotateCw}
-                        title="Restart dev server"
-                        onClick={() => gui.restartDevServer()}
-                      >
-                        Restart
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        icon={Square}
-                        title="Stop dev server"
+                        // No stop sign: the user's server goes on.
+                        icon={attached ? undefined : Square}
+                        title={attached ? 'Disconnect from dev server' : 'Stop dev server'}
                         onClick={() => gui.stopDevServer()}
                       >
-                        Stop
+                        {attached ? 'Disconnect' : 'Stop'}
                       </Button>
                     </div>
                   )}
@@ -320,11 +346,11 @@ export function Drawer({ state }: { state: WindowState }) {
                     <Button
                       variant="secondary"
                       size="sm"
-                      icon={Play}
-                      title="Start dev server"
+                      icon={attached ? undefined : Play}
+                      title={attached ? 'Connect to dev server' : 'Start dev server'}
                       onClick={() => gui.startDevServer()}
                     >
-                      Start
+                      {attached ? 'Connect' : 'Start'}
                     </Button>
                   )}
                 </>
@@ -352,14 +378,16 @@ export function Drawer({ state }: { state: WindowState }) {
         >
           {/* First, so it's the drawer's first terminal on the page. Keyed by project, so each
               project gets a fresh one with its own log history. */}
-          <Panel tab="server" shown={shown === 'server'}>
-            <LogsView
-              key={project.root}
-              active={open && shown === 'server'}
-              focus={open && shown === 'server' && focusRequest === 'server'}
-              onFocused={() => setFocusRequest(null)}
-            />
-          </Panel>
+          {mountLogs && !state.board && (
+            <Panel tab="server" shown={shown === 'server'}>
+              <LogsView
+                key={project.root}
+                active={open && shown === 'server'}
+                focus={open && shown === 'server' && focusRequest === 'server'}
+                onFocused={() => setFocusRequest(null)}
+              />
+            </Panel>
+          )}
           {terminals.map((terminal) => (
             <Panel key={terminal.id} tab={terminal.id} shown={shown === terminal.id}>
               <ShellView

@@ -10,3 +10,11 @@ test('a preference changes at once, its file follows, and quitting writes what i
   expect(result.stdout).toContain('Preferences saved in the background passed.')
   expect(result.stderr).toBe('')
 }, 10_000)
+
+test('a preferences file from an older version, with a setting since retired, still loads', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'prefs-retired.ts'),
+  ])
+  expect(result.stdout).toContain('Preferences from an older version passed.')
+  expect(result.stderr).toBe('')
+}, 10_000)

@@ -36,7 +36,36 @@ export function chooseFromGuideMenu(
   label: string,
   open: () => Promise<void>,
 ) {
-  return chooseFromMenu(app, label, "the guide's menu", open)
+  return process.platform === 'linux'
+    ? chooseFromLinuxMenu(app, label, open)
+    : chooseFromMenu(app, label, "the guide's menu", open)
+}
+
+/** Clicks `label` in the menu Gui draws itself on Linux (main/popup-menu.ts), once `open` shows it. */
+async function chooseFromLinuxMenu(
+  app: ElectronApplication,
+  label: string,
+  open: () => Promise<void>,
+): Promise<string[]> {
+  await open()
+  return waitFor(
+    () =>
+      app.evaluate(async ({ webContents }, wanted) => {
+        for (const wc of webContents.getAllWebContents()) {
+          if (!wc.getURL().startsWith('data:text/html')) continue
+          const offered = await wc.executeJavaScript(`(() => {
+            const rows = [...document.querySelectorAll('[data-gui-popup-menu] button')];
+            const name = (row) => row.querySelector('.label')?.textContent ?? '';
+            const row = rows.find((each) => name(each) === ${JSON.stringify(wanted)});
+            row?.click();
+            return row ? rows.map(name) : null;
+          })()`)
+          if (offered) return offered as string[]
+        }
+        return null
+      }, label),
+    `the menu to offer ${label}`,
+  )
 }
 
 async function chooseFromMenu(

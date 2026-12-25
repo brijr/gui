@@ -24,10 +24,13 @@ import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
 import type { TraceEntry } from './recording-trace'
+import { transcribeSpeech } from './speech'
+import { speechModel } from './speech-model'
 import { thumbnail } from './thumbnail'
 import { type Transcript, transcribe } from './transcribe'
 import { durationBytes, type ReservedDuration, reserveDuration } from './webm-duration'
 
+/** The stills of one clip. Its video goes on without more of them (`stillsRoom`). */
 const MAX_BYTES = 128 * 1024 * 1024
 /** A kept clip whose transcript was being made as its project closed */
 const STOPPED = 'Transcription stopped because the project closed.'
@@ -37,6 +40,12 @@ const MAX_NARRATION_TEXT = 4000
 const SLACK_MS = 1000
 const limitMs = (narrated: boolean) =>
   (narrated ? MAX_NARRATED_RECORDING_MS : MAX_RECORDING_MS) + SLACK_MS
+/**
+ * What a clip's stills may take up to `timestampMs`: half of MAX_BYTES from the start, the
+ * rest as it goes on, so a clip whose stills are large still has some to its very end.
+ */
+const stillsRoom = (timestampMs: number, narrated: boolean) =>
+  (MAX_BYTES / 2) * (1 + timestampMs / limitMs(narrated))
 const ID = /^[a-f0-9-]{36}$/
 /** A clip folder this new is left by the sweep: it may be one being made right now. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000
@@ -114,15 +123,23 @@ export class Recordings {
     const key = recordingProjectKey(this.root)
     if (swept.has(key)) return
     swept.add(key)
+    const folder = join(base(), key)
+    const removable = async (id: string) => {
+      const info = await stat(join(folder, id)).catch(() => null)
+      if (!info || Date.now() - info.mtimeMs < SWEEP_GRACE_MS) return false
+      return ![...open].some((other) => other.root === this.root && other.holds(id))
+    }
+    const clips: string[] = []
+    for (const id of await readdir(folder).catch(() => [] as string[])) {
+      if (ID.test(id) && (await removable(id))) clips.push(id)
+    }
+    // Finding what's referenced reads every saved chat: only for a clip that could go.
+    if (!clips.length) return
     const keep = await referenced()
     if (!keep) return
-    const folder = join(base(), key)
-    for (const id of await readdir(folder).catch(() => [] as string[])) {
-      if (!ID.test(id) || keep.has(id)) continue
-      const held = [...open].some((other) => other.root === this.root && other.holds(id))
-      if (held) continue
-      const info = await stat(join(folder, id)).catch(() => null)
-      if (!info || Date.now() - info.mtimeMs < SWEEP_GRACE_MS) continue
+    for (const id of clips) {
+      // Asked again: a tab may have taken the clip while the chats were read.
+      if (keep.has(id) || !(await removable(id))) continue
       await rm(join(folder, id), { recursive: true, force: true })
     }
   }
@@ -195,6 +212,10 @@ export class Recordings {
     return true
   }
 
+  /**
+   * Keeps a still for the agent, or passes over one there's no room for: that's no reason to
+   * lose the clip.
+   */
   async frame(id: string, timestampMs: number, jpeg: Uint8Array) {
     const draft = this.draft
     if (!draft || draft.id !== id || draft.writing || this.disposed) return false
@@ -205,17 +226,17 @@ export class Recordings {
       timestampMs <= (draft.timestamps.at(-1) ?? -1)
     )
       throw new Error('Invalid frame timestamp.')
-    if (
-      !(jpeg instanceof Uint8Array) ||
-      jpeg.byteLength > 3 * 1024 * 1024 ||
-      draft.bytes + jpeg.byteLength > MAX_BYTES ||
-      draft.timestamps.length >= MAX_RECORDING_FRAMES
-    )
+    if (!(jpeg instanceof Uint8Array) || jpeg.byteLength > 3 * 1024 * 1024)
       throw new Error('Recording reached its storage limit.')
     // From the header: decoding each frame just for its size took ~8 MB a frame.
     const size = imageSize(jpeg)
     if (!size || size.width > 1920 || size.height > 1920)
       throw new Error('Invalid recording frame.')
+    if (
+      draft.bytes + jpeg.byteLength > stillsRoom(timestampMs, draft.narrated) ||
+      draft.timestamps.length >= MAX_RECORDING_FRAMES
+    )
+      return true
     const { width, height } = size
     if (!draft.timestamps.length) {
       draft.width = width
@@ -303,7 +324,8 @@ export class Recordings {
     job.done = (async () => {
       let narration: RecordingNarration = { status: 'failed', error: STOPPED }
       try {
-        const transcript = await transcribe(audio, signal)
+        const hear = speechModel.supported ? transcribeSpeech : transcribe
+        const transcript = await hear(audio, signal)
         const text = transcriptText(transcript)
         if (signal.aborted) return
         if (text) {
@@ -315,13 +337,13 @@ export class Recordings {
               text.length > MAX_NARRATION_TEXT ? `${text.slice(0, MAX_NARRATION_TEXT - 1)}…` : text,
             captions: `gui-recording://${recordingProjectKey(this.root)}/${id}/captions.vtt`,
           }
-        } else narration = { status: 'failed', error: "Couldn't hear any speech." }
+        } else narration = { status: 'failed', error: 'Couldn’t hear any speech.' }
       } catch (error) {
         if (signal.aborted) return
         console.error('[gui] transcription failed', error)
         narration = {
           status: 'failed',
-          error: error instanceof Error ? error.message : "Couldn't transcribe the recording.",
+          error: error instanceof Error ? error.message : 'Couldn’t transcribe the recording.',
         }
       } finally {
         // Stopped or not, a kept clip records how it ended. A removed one is going as a

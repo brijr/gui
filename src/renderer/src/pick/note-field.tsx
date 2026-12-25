@@ -64,6 +64,32 @@ export function voiceFieldView(voice: VoiceField | null, value: string) {
 export const fieldHasWords = (voice: VoiceField | null, value: string) =>
   voiceFieldView(voice, value).text.trim() !== ''
 
+const EDIT_NAV_KEYS = new Set([
+  'Delete',
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+])
+
+/**
+ * A key pressed while Voice mode is listening or waiting to send that means the user is
+ * typing to fix or write the comment instead: returns the text to start editing with, or null
+ * for keys that stay Voice mode's (Enter, Escape, modifiers, shortcuts).
+ */
+export function voiceTypingEdit(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey'>,
+  current: string,
+): string | null {
+  if (event.metaKey || event.ctrlKey || event.altKey) return null
+  if (event.key === 'Backspace') return current.slice(0, -1)
+  if (EDIT_NAV_KEYS.has(event.key)) return current
+  if (event.key.length === 1) return current + event.key
+  return null
+}
+
 /** Width and estimated height of the field, for keeping it in the view. */
 const NOTE_POPOVER_WIDTH = 288
 const NOTE_POPOVER_HEIGHT = 120
@@ -98,6 +124,7 @@ export function PickNoteField({
   onSubmit,
   onComment,
   onVoice,
+  onHoldType,
   onCancel,
   onRemove,
 }: {
@@ -117,12 +144,15 @@ export function PickNoteField({
   onComment: (value: string, other: boolean) => void
   /** While a comment is said into the field: Return (`send`), or a click in it (`hold`) */
   onVoice?: (action: VoiceAction) => void
+  /** Typing, Backspace, or pasting while Voice mode is listening stops the mic and edits `nextText` */
+  onHoldType?: (nextText: string) => void
   onCancel: () => void
   onRemove: () => void
 }) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const { saying, held, text: shown } = voiceFieldView(voice, value)
+  const wasSaying = useRef(saying)
   const through = !fieldHasWords(voice, value)
   const pointedAt = usePointerOver(boxRef)
   const comment = mode === 'comment'
@@ -137,13 +167,16 @@ export function PickNoteField({
     el.setSelectionRange(end, end)
   }, [])
 
-  // Words held to fix are the field's now: the cursor goes after them.
+  // Once Voice mode hands the field over to typing (click to hold, or starting to type), put
+  // the cursor at the end of what's there.
   useEffect(() => {
+    const prev = wasSaying.current
+    wasSaying.current = saying
     const el = inputRef.current
-    if (!held || !el) return
+    if (!el || (!held && !(prev && !saying))) return
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
-  }, [held])
+  }, [held, saying])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure textarea height whenever the note text changes.
   useLayoutEffect(() => {
@@ -184,11 +217,21 @@ export function PickNoteField({
           rows={1}
           readOnly={saying}
           maxLength={saying ? undefined : maxLength}
-          placeholder={saying ? 'Listening…' : placeholder}
+          placeholder={saying ? 'Listening… or type' : placeholder}
           aria-label={label}
           value={shown}
           onChange={(event) => onChange(event.target.value)}
           onPointerDown={saying ? () => onVoice?.('hold') : undefined}
+          onPaste={
+            saying && onHoldType
+              ? (event) => {
+                  const pasted = event.clipboardData.getData('text')
+                  if (!pasted) return
+                  event.preventDefault()
+                  onHoldType(shown + pasted)
+                }
+              : undefined
+          }
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return
             if (event.key === 'Escape') {
@@ -197,13 +240,24 @@ export function PickNoteField({
               onCancel()
               return
             }
-            if (event.key !== 'Enter') return
             if (saying) {
-              event.preventDefault()
-              event.stopPropagation()
-              onVoice?.('send')
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                event.stopPropagation()
+                onVoice?.('send')
+                return
+              }
+              if (onHoldType) {
+                const edited = voiceTypingEdit(event.nativeEvent, shown)
+                if (edited !== null) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onHoldType(edited)
+                }
+              }
               return
             }
+            if (event.key !== 'Enter') return
             // ⇧↩ starts a new line, where it adds nothing more.
             if (event.shiftKey && !canSubmit) return
             event.preventDefault()

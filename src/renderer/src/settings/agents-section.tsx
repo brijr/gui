@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
-import { THIS_COMPUTER } from '../../../shared/platform'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   type AgentHealth,
   type AgentId,
@@ -8,15 +7,16 @@ import {
   type SettingsState,
 } from '../../../shared/types'
 import { InstallProgress } from '../agents/agent-card'
+import { AgentIcon } from '../agents/agent-icon'
 import { Button } from '../components/ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible'
 import { gui } from '../lib/api'
-import { Disclosure, TechnicalDetails } from '../lib/disclosure'
-import { InlineError } from '../lib/field'
-import { ChevronRight, ExternalLink, Plus, TriangleAlert } from '../lib/icons'
+import { cn } from '../lib/cn'
+import { Disclosure, TechnicalDetails, useReveal } from '../lib/disclosure'
+import { InlineError, Select } from '../lib/field'
+import { ExternalLink, Plus, TriangleAlert } from '../lib/icons'
 import { PathText } from '../lib/path-text'
-import { Card, List, ListItem } from '../lib/surface'
-import { Code } from '../lib/ui'
+import { List, ListItem, ListRow } from '../lib/surface'
+import { withCode } from '../lib/ui'
 import { AgentRow } from './agent-row'
 import { AgentStatusLabel } from './agent-status'
 import { CustomAgentForm } from './custom-agent-form'
@@ -42,7 +42,7 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
   const missing = builtIn.filter(isMissing)
   const checking = found.some((agent) => agent.enabled && agent.status === 'checking')
 
-  // Once an install settles (ready, or signing in next), the agent moves to "Installed agents".
+  // Once an install settles (ready, or signing in next), the agent moves to "Installed".
   const settled = builtIn
     .filter((agent) => installing.has(agent.id) && !INSTALL_STEPS.includes(agent.status))
     .map((agent) => agent.id)
@@ -71,30 +71,25 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
 
   return (
     <>
+      <DefaultAgent settings={settings} />
+
       <SettingsGroup
-        heading="Installed agents"
+        heading="Installed"
         action={
           <GroupAction loading={checking} onClick={() => gui.checkAgents()}>
             Check again
           </GroupAction>
         }
       >
-        {found.length > 0 ? (
-          <List>
-            {found.map((agent) => (
-              <AgentRow
-                key={agent.id}
-                name={agent.name}
-                health={agent}
-                defaultAgentId={settings.defaultAgentId}
-              />
-            ))}
-          </List>
-        ) : (
-          <p className="text-pretty text-small text-muted">
-            None of Gui’s agents are installed yet.
-          </p>
-        )}
+        <List>
+          {found.length > 0 ? (
+            found.map((agent) => (
+              <AgentRow key={agent.id} agentId={agent.id} name={agent.name} health={agent} />
+            ))
+          ) : (
+            <ListItem quiet heading="None of Gui’s agents are installed yet." />
+          )}
+        </List>
       </SettingsGroup>
 
       {missing.length > 0 && (
@@ -110,6 +105,50 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
   )
 }
 
+/**
+ * The agent new windows start with, chosen from the ones switched on, and the current one
+ * whatever its state. A block of its own, named by its row.
+ */
+function DefaultAgent({ settings }: { settings: SettingsState }) {
+  const id = useId()
+  const current = settings.defaultAgentId
+  // Shown at once; main's answer follows (it ignores an agent it doesn't know).
+  const [picked, setPicked] = useState(current)
+  useEffect(() => setPicked(current), [current])
+  const choices = settings.agents.filter(
+    (agent) => (agent.enabled && agent.status !== 'not-installed') || agent.id === current,
+  )
+  return (
+    <List>
+      <ListItem
+        heading={<label htmlFor={id}>Default agent</label>}
+        detail="New windows start with this agent."
+        trailing={
+          <Select
+            id={id}
+            value={picked}
+            onChange={(event) => {
+              const next = event.target.value as AgentId
+              setPicked(next)
+              gui.setDefaultAgent(next)
+            }}
+          >
+            {choices.map((agent) => (
+              <option key={agent.id} value={agent.id}>
+                {agent.name}
+              </option>
+            ))}
+          </Select>
+        }
+      />
+    </List>
+  )
+}
+
+/**
+ * The agents Gui can't find, folded while others are installed: a line each, and Install at
+ * its end. Open while none are, and while one installs from here.
+ */
 function NotInstalledSection({
   missing,
   defaultOpen,
@@ -123,49 +162,38 @@ function NotInstalledSection({
   useEffect(() => {
     if (defaultOpen) setOpen(true)
   }, [defaultOpen])
-
-  if (defaultOpen) {
-    return (
-      <SettingsGroup heading="Not installed">
-        <List>
-          {missing.map((agent) => (
-            <NotInstalledRow key={agent.id} agent={agent} onInstall={() => onInstall(agent.id)} />
-          ))}
-        </List>
-      </SettingsGroup>
-    )
-  }
+  const reveal = useReveal(open)
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-2">
-      <CollapsibleTrigger className="group/trigger no-drag inline-flex w-fit items-center gap-1 rounded-sm text-small font-medium text-muted transition-colors outline-none hover:text-fg focus-visible:ring-3 focus-visible:ring-line-strong">
-        <ChevronRight
-          className="size-3 shrink-0 transition-transform duration-(--duration-state) ease-(--easing-state) group-data-open/trigger:rotate-90 motion-reduce:transition-none"
-          aria-hidden="true"
-        />
-        <span>Not installed ({missing.length})</span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <List>
+    <SettingsGroup
+      heading={
+        <Disclosure tone="label" open={open} onOpenChange={setOpen}>
+          Not installed
+        </Disclosure>
+      }
+    >
+      {open && (
+        <List className={reveal}>
           {missing.map((agent) => (
             <NotInstalledRow key={agent.id} agent={agent} onInstall={() => onInstall(agent.id)} />
           ))}
         </List>
-      </CollapsibleContent>
-    </Collapsible>
+      )}
+    </SettingsGroup>
   )
 }
 
 /**
- * An agent Gui can't find. Claude Code and Codex: Gui downloads them here, with progress, and
- * a failure stays on this row. Other agents: their install page opens in the browser.
+ * An agent Gui can't find. Claude Code and Codex: Gui downloads them here, the download's
+ * progress where Install was, and a failure stays on this row. Other agents: Install opens
+ * their install page in the browser, and the row says what happens next.
  */
 function NotInstalledRow({ agent, onInstall }: { agent: AgentHealth; onInstall: () => void }) {
   const install = useAction()
   const [openedSite, setOpenedSite] = useState(false)
   const command = agent.command ?? agent.id
   const linkOut = !agent.install && agent.installUrl !== null
-  const working = agent.status === 'installing' || agent.status === 'checking'
+  const failed = agent.status === 'error'
 
   const start = () => {
     if (linkOut) setOpenedSite(true)
@@ -173,53 +201,62 @@ function NotInstalledRow({ agent, onInstall }: { agent: AgentHealth; onInstall: 
     void install.run(() => gui.installAgent(agent.id))
   }
 
-  const detail =
+  const trailing =
     agent.status === 'installing' ? (
-      <InstallProgress name={agent.name} progress={agent.progress} />
-    ) : agent.status === 'error' ? null : agent.install ? (
-      agent.message
-    ) : (
-      <>
-        Gui can’t find the <Code>{command}</Code> command on {THIS_COMPUTER}.
-      </>
-    )
-
-  const button = linkOut ? (
-    <Button trailingIcon={ExternalLink} onClick={start}>
-      Install from website
-    </Button>
-  ) : agent.install && agent.status === 'error' ? (
-    <Button loading={install.pending} onClick={start}>
-      Try again
-    </Button>
-  ) : agent.install ? (
-    <Button loading={install.pending || working} onClick={start}>
-      {agent.install === 'update' ? `Install ${agent.name} for Gui` : `Install ${agent.name}`}
-    </Button>
-  ) : null
+      <div className="w-40">
+        <InstallProgress name={agent.name} progress={agent.progress} />
+      </div>
+    ) : agent.status === 'checking' ? (
+      <AgentStatusLabel health={agent} />
+    ) : linkOut ? (
+      <Button
+        variant="ghost"
+        bleed="end"
+        trailingIcon={ExternalLink}
+        aria-label={`Install ${agent.name} from its website`}
+        onClick={start}
+      >
+        Install
+      </Button>
+    ) : agent.install ? (
+      <Button
+        loading={install.pending}
+        aria-label={
+          failed
+            ? undefined
+            : agent.install === 'update'
+              ? `Install ${agent.name} for Gui`
+              : `Install ${agent.name}`
+        }
+        onClick={start}
+      >
+        {failed ? 'Try again' : agent.install === 'update' ? 'Install for Gui' : 'Install'}
+      </Button>
+    ) : null
 
   return (
     <ListItem
-      align="start"
+      leading={<AgentIcon agentId={agent.id} small />}
       heading={
-        <>
-          <span className="truncate" title={agent.name}>
-            {agent.name}
-          </span>
-          {working && <AgentStatusLabel health={agent} />}
-          {agent.status === 'error' && <AgentStatusLabel health={agent} />}
-        </>
+        <span className="truncate" title={agent.name}>
+          {agent.name}
+        </span>
       }
-      detail={detail}
-      trailing={button}
+      trailing={trailing}
     >
-      {agent.status === 'error' && (
+      {/* Their own copy is one Gui can't use: the message says why, and what else to do. */}
+      {agent.install === 'update' && agent.status === 'not-installed' && agent.message && (
+        <p className="select-text text-pretty text-small text-muted">{withCode(agent.message)}</p>
+      )}
+      {failed && (
         <InlineError>{agent.message ?? `${agent.name} couldn’t be installed.`}</InlineError>
       )}
-      {agent.status === 'error' && agent.detail && <TechnicalDetails text={agent.detail} />}
+      {failed && agent.detail && <TechnicalDetails text={agent.detail} />}
       {openedSite && agent.status === 'not-installed' && (
         <p className="text-pretty text-small text-muted">
-          Finish installing on the website. Gui picks {agent.name} up on its own.
+          {withCode(
+            `Finish installing on the website. Gui looks for the \`${command}\` command and picks it up on its own.`,
+          )}
         </p>
       )}
       {install.error && <InlineError>{install.error}</InlineError>}
@@ -229,14 +266,17 @@ function NotInstalledRow({ agent, onInstall }: { agent: AgentHealth; onInstall: 
 
 type Editing = { kind: 'add' } | { kind: 'edit'; name: string } | null
 
+/**
+ * Agents the user added to agents.json, folded until there's one. Each is a row like an
+ * installed agent's, with Edit and Remove; adding and editing happen in the block, the form in
+ * the row's place. While agents.json can't be read, its problem is the first row, and nothing
+ * in it can be changed from here.
+ */
 function CustomAgents({ settings }: { settings: SettingsState }) {
   const { agents, customAgents, customAgentsError } = settings
   const [editing, setEditing] = useState<Editing>(null)
-  // While agents.json can't be read, nothing in it can be changed from here.
   const locked = customAgentsError !== null
   const adding = !locked && editing?.kind === 'add'
-  const empty = customAgents.length === 0 && !adding
-  const addDisabled = locked || editing !== null
 
   const opener = useRef<HTMLElement | null>(null)
   const startAdding = () => {
@@ -275,9 +315,9 @@ function CustomAgents({ settings }: { settings: SettingsState }) {
         key={entry.name}
         entry={entry}
         health={healthFor(entry)}
-        defaultAgentId={settings.defaultAgentId}
         home={settings.home}
         locked={locked}
+        editingOther={editing !== null}
         onEdit={() => {
           opener.current = document.activeElement as HTMLElement
           setEditing({ kind: 'edit', name: entry.name })
@@ -288,6 +328,7 @@ function CustomAgents({ settings }: { settings: SettingsState }) {
 
   // For people bringing their own agent; open when there's something in it.
   const [open, setOpen] = useState(customAgents.length > 0 || locked)
+  const reveal = useReveal(open)
 
   const disclosure = (
     <Disclosure tone="label" open={open} onOpenChange={setOpen}>
@@ -300,125 +341,167 @@ function CustomAgents({ settings }: { settings: SettingsState }) {
   return (
     <SettingsGroup
       heading={disclosure}
+      // While it can't be read, the problem's own row opens it.
       action={
-        <GroupAction onClick={() => gui.openCustomAgentsFile()}>Edit agents.json</GroupAction>
+        !locked && (
+          <GroupAction onClick={() => gui.openCustomAgentsFile()}>Edit agents.json</GroupAction>
+        )
+      }
+      description={
+        <span className={cn('block', reveal)}>For agents that use the Agent Client Protocol.</span>
       }
     >
-      {customAgentsError && <AgentsFileError message={customAgentsError} />}
-      {customAgents.length > 0 && <List>{customAgents.map(renderEntry)}</List>}
-      {empty && <p className="text-pretty text-small text-muted">No custom agents yet.</p>}
-
-      {adding ? (
-        <Card>
-          <CustomAgentForm original={null} onDone={stopEditing} />
-        </Card>
-      ) : (
-        <Button
-          icon={Plus}
-          className="self-start"
-          disabled={addDisabled}
-          data-add-custom-agent=""
-          onClick={startAdding}
-        >
-          Add agent
-        </Button>
-      )}
-
-      <p className="text-pretty text-caption text-subtle">
-        Supports agents using the Agent Client Protocol.
-      </p>
+      <List className={reveal}>
+        {customAgentsError && <AgentsFileError message={customAgentsError} />}
+        {customAgents.map(renderEntry)}
+        {!locked &&
+          (adding ? (
+            <li className="p-3">
+              <CustomAgentForm original={null} onDone={stopEditing} />
+            </li>
+          ) : (
+            <li>
+              <ListRow
+                flush
+                leading={
+                  <span className="flex size-5 shrink-0 items-center justify-center">
+                    <Plus className="size-3.5" aria-hidden="true" />
+                  </span>
+                }
+                heading="Add agent"
+                className="text-muted hover:text-fg disabled:opacity-50"
+                disabled={editing !== null}
+                data-add-custom-agent=""
+                onClick={startAdding}
+              />
+            </li>
+          ))}
+      </List>
     </SettingsGroup>
   )
 }
 
+/** agents.json didn't parse: the first row of the block, its icon carrying the color. */
 function AgentsFileError({ message }: { message: string }) {
   return (
-    <Card className="flex items-start gap-2">
-      <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden="true" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="font-medium">agents.json can’t be read</p>
-        <InlineError>{message}</InlineError>
-        <p className="text-pretty text-small text-muted">
-          Custom agents can’t be changed here until it’s fixed.
-        </p>
-      </div>
-      <Button className="-my-0.5" onClick={() => gui.openCustomAgentsFile()}>
-        Open agents.json
-      </Button>
-    </Card>
+    <ListItem
+      leading={
+        <span className="flex size-5 shrink-0 items-center justify-center">
+          <TriangleAlert className="size-3.5 text-danger" aria-hidden="true" />
+        </span>
+      }
+      heading="agents.json can’t be read"
+      detail={<span className="select-text wrap-anywhere">{message}</span>}
+      trailing={<Button onClick={() => gui.openCustomAgentsFile()}>Open agents.json</Button>}
+    />
   )
 }
 
 interface CustomAgentRowProps {
   entry: CustomAgentEntry
   health: AgentHealth | null
-  defaultAgentId: AgentId
   home: string
+  /** agents.json can't be read: no Edit or Remove */
   locked: boolean
+  /** Another row's form is open */
+  editingOther: boolean
   onEdit: () => void
 }
 
+/**
+ * A custom agent: an installed agent's row with its command, and Edit and Remove before the
+ * switch. Remove asks in the row itself: the question where the name was, Cancel and Remove
+ * where its controls were.
+ */
 function CustomAgentRow({
   entry,
   health,
-  defaultAgentId,
   home,
   locked,
+  editingOther,
   onEdit,
 }: CustomAgentRowProps) {
   const [confirming, setConfirming] = useState(false)
   const remove = useAction()
-  const commandLine = [entry.command, ...entry.args].join(' ')
-
-  const askRemove = () => setConfirming(true)
-  const cancelRemove = () => setConfirming(false)
-  const confirmRemove = () => void remove.run(() => gui.deleteCustomAgent(entry.name))
-
-  const detail = (
-    <>
-      <PathText path={commandLine} home={home} className="select-text text-caption text-subtle" />
-      {confirming && <p className="text-small text-muted">Remove {entry.name} from agents.json?</p>}
-    </>
+  const cancel = useRef<HTMLButtonElement>(null)
+  const id: AgentId = `${CUSTOM_AGENT_PREFIX}${entry.name}`
+  const command = (
+    <PathText
+      path={[entry.command, ...entry.args].join(' ')}
+      home={home}
+      // A 16px line, as the status beside it, so the row keeps its height while it asks.
+      className="select-text text-caption leading-4 text-subtle"
+    />
   )
 
-  const actions = confirming ? (
-    <>
-      <Button variant="ghost" disabled={remove.pending} onClick={cancelRemove}>
-        Cancel
-      </Button>
-      <Button
-        variant="destructive"
-        disabled={locked}
-        loading={remove.pending}
-        onClick={confirmRemove}
+  // Focus follows the question in and back out, for someone on the keyboard.
+  useEffect(() => {
+    if (confirming) cancel.current?.focus()
+  }, [confirming])
+  const stopConfirming = () => {
+    setConfirming(false)
+    requestAnimationFrame(() =>
+      document
+        .querySelector<HTMLElement>(`[data-custom-agent-remove=${JSON.stringify(entry.name)}]`)
+        ?.focus(),
+    )
+  }
+
+  if (confirming) {
+    return (
+      <ListItem
+        leading={<AgentIcon agentId={id} small />}
+        heading={<span className="text-pretty">Remove {entry.name} from agents.json?</span>}
+        detail={command}
+        trailing={
+          <>
+            <Button ref={cancel} variant="ghost" disabled={remove.pending} onClick={stopConfirming}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={locked}
+              loading={remove.pending}
+              onClick={() => void remove.run(() => gui.deleteCustomAgent(entry.name))}
+            >
+              Remove
+            </Button>
+          </>
+        }
       >
-        Remove
-      </Button>
-    </>
-  ) : (
-    <>
-      <Button
-        data-custom-agent-edit={entry.name}
-        variant="ghost"
-        disabled={locked}
-        onClick={onEdit}
-      >
-        Edit
-      </Button>
-      <Button variant="ghost" disabled={locked} onClick={askRemove}>
-        Remove
-      </Button>
-    </>
-  )
+        {remove.error && <InlineError>{remove.error}</InlineError>}
+      </ListItem>
+    )
+  }
 
   return (
     <AgentRow
+      agentId={id}
       name={entry.name}
       health={health}
-      defaultAgentId={defaultAgentId}
-      detail={detail}
-      actions={actions}
-      error={remove.error}
+      detail={command}
+      actions={
+        !locked && (
+          <>
+            <Button
+              data-custom-agent-edit={entry.name}
+              variant="ghost"
+              disabled={editingOther}
+              onClick={onEdit}
+            >
+              Edit
+            </Button>
+            <Button
+              data-custom-agent-remove={entry.name}
+              variant="ghost"
+              disabled={editingOther}
+              onClick={() => setConfirming(true)}
+            >
+              Remove
+            </Button>
+          </>
+        )
+      }
     />
   )
 }

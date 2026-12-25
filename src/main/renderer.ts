@@ -1,9 +1,16 @@
+import { cpus, freemem } from 'node:os'
 import { join } from 'node:path'
 import { app, powerMonitor, type WebContents } from 'electron'
 import { IS_MAC } from '../shared/platform'
 import { appEnding, sendCrashReport } from './crash-reports'
 import { openExternal } from './desktop-open'
-import { type Disturbance, stoppedResponding, watchForFreeze } from './frozen-page'
+import {
+  type Disturbance,
+  type Reading,
+  stoodStill,
+  stoppedResponding,
+  watchForFreeze,
+} from './frozen-page'
 import { execFile } from './process'
 import { RendererExits } from './renderer-exits'
 
@@ -65,6 +72,14 @@ const exits = new RendererExits(
   appEnding,
 )
 
+/** Pages reported for standing still: once tells what holds them, however often it does. */
+const stood = new Set<string>()
+
+/** Which page, not its full address: a file URL names the user's folders. */
+function pageName(wc: WebContents) {
+  return wc.getURL().split('/').pop()?.split(/[?#]/)[0] ?? 'unknown'
+}
+
 /**
  * Gui's own pages hold no state main doesn't have, so one whose renderer crashed loads again
  * and is sent it, instead of staying blank; so does one that froze, once its renderer is ended.
@@ -85,37 +100,57 @@ function keepAlive(wc: WebContents) {
     const reason = froze ?? details.reason
     froze = null
     console.error(`[gui] ${wc.getURL()} renderer gone (${reason})`)
-    // Which page, not its full address: a file URL names the user's folders.
-    const page = wc.getURL().split('/').pop()?.split(/[?#]/)[0] ?? 'unknown'
-    exits.gone(page, { ...details, reason }, () => {
+    exits.gone(pageName(wc), { ...details, reason }, () => {
       if (!mayReload()) return
       reloads.push(Date.now())
       wc.reload()
     })
   })
   watchForFreeze(wc, {
+    // On the Mac, a page that sat idle was locked up for good. On Windows and Linux one may only
+    // be waiting on the system (its sound, say), and comes back by itself.
+    patience: IS_MAC ? 2 : 5,
     trace: traceProcess,
     revive: (unanswered) => {
       if (!mayReload()) return
       froze = stoppedResponding(unanswered)
       wc.forcefullyCrashRenderer()
     },
-    processes: appProcesses,
+    cameBack: (unanswered) => {
+      const page = pageName(wc)
+      const message = `${page} ${stoodStill(unanswered)}`
+      console.error(`[gui] ${message}`)
+      if (stood.has(page)) return
+      stood.add(page)
+      sendCrashReport({ kind: 'renderer', message })
+    },
+    read: readUse,
     disturbance: () => disturbed,
   })
 }
 
-/** Gui's processes and the CPU time each has used, for telling a busy page from a stuck one. */
+/** Gui's processes and what each has used, for telling a busy page from a stuck one. */
 function appProcesses() {
   try {
-    return app.getAppMetrics().map(({ pid, type, cpu }) => ({
+    return app.getAppMetrics().map(({ pid, type, cpu, memory }) => ({
       pid,
       type,
       cpu: cpu.cumulativeCPUUsage,
+      memory,
     }))
   } catch {
     return []
   }
+}
+
+/** Those, and what the machine itself does: a page may only be waiting for its turn on it. */
+function readUse(): Reading {
+  const cores = { total: 0, idle: 0 }
+  for (const { times } of cpus()) {
+    cores.total += times.user + times.nice + times.sys + times.idle + times.irq
+    cores.idle += times.idle
+  }
+  return { processes: appProcesses(), cores, free: freemem() / 1024 }
 }
 
 /** When the machine last woke or its screen was unlocked, or Gui's GPU process went away. */

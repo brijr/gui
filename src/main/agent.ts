@@ -1,10 +1,12 @@
+import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import * as acp from '@agentclientprotocol/sdk'
 import { z } from 'zod'
 import { parseCommands } from '../shared/commands'
+import { IS_WINDOWS } from '../shared/platform'
 import {
   type AgentCommand,
   type AgentId,
@@ -14,6 +16,7 @@ import {
 } from '../shared/types'
 import {
   AgentMissingError,
+  cliVersion,
   meetsVersion,
   pinnedAgent,
   readCliVersion,
@@ -37,7 +40,7 @@ import {
   type PermissionPolicy,
   resolveAgent,
 } from './agents'
-import { AgentError, DetailedError, TimeoutError } from './errors'
+import { AgentError, AgentTooOldError, DetailedError, TimeoutError } from './errors'
 import { type CommandFallback, findAgentCommand } from './executables'
 import {
   type DeclaredControls,
@@ -96,18 +99,49 @@ async function requireExecutable(
   const path = (await findAgentCommand(command, fallback, env.PATH))?.path
   if (!path) {
     throw new AgentMissingError(
-      `${agent.name} isn't installed.`,
-      `\`${command}\` wasn't found on your login shell's PATH.`,
+      `${agent.name} isn’t installed.`,
+      `\`${command}\` wasn’t found on your login shell’s PATH.`,
     )
   }
   return path
+}
+
+/** OpenCode's and Antigravity's own programs are over 200 MB; a shim that starts one is a few MB. */
+const PROGRAM_BYTES = 50 * 1024 * 1024
+
+/**
+ * Names the exact program at `path`, so that any change to it is another name (nothing can set
+ * its ctime back). Null for one that may be a launcher, whose program can become an older one
+ * while the launcher stays as it is: a script (npm's, Muse's own) or a small shim, or a version
+ * manager's link to itself (mise, Volta), which goes by another name.
+ */
+async function programIdentity(path: string) {
+  // There a version manager's shim can be a copy of, or a hard link to, its own large .exe.
+  if (IS_WINDOWS) return null
+  try {
+    const real = await realpath(path)
+    const file = await stat(real, { bigint: true })
+    if (basename(real) !== basename(path) || file.size < PROGRAM_BYTES) return null
+    return [real, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(' ')
+  } catch {
+    return null
+  }
+}
+
+/** The programs `requireVersion` found new enough since Gui started, and for which version. */
+const newEnough = new Set<string>()
+
+/** Reads every agent's version again at its next start: the user asked Gui to look again. */
+export function forgetVersions() {
+  newEnough.clear()
 }
 
 /**
  * Refuses a CLI older than `minVersion` before it's started: an older one may not have the
  * command Gui runs, and take its arguments as something else (an older `muse` reads `acp` as a
  * prompt). A version Gui couldn't read isn't one that's too old: the check failed, and trying
- * again reads it again.
+ * again reads it again. Reading it starts the whole program, so one found new enough isn't
+ * read again until its file changes.
  */
 export async function requireVersion(
   agent: Pick<AgentDefinition, 'name'>,
@@ -115,19 +149,34 @@ export async function requireVersion(
   minVersion: { version: string; update: string },
   env: NodeJS.ProcessEnv,
 ) {
+  const program = await programIdentity(path)
+  const known = `${minVersion.version} ${program}`
+  if (program && newEnough.has(known)) return
   const read = await readCliVersion(path, env)
   if (read.version === null) {
-    const message = `Gui couldn't read ${agent.name}'s version, so it didn't start it. It may still be setting itself up. Try again in a moment.`
+    const message = `Gui couldn’t read ${agent.name}’s version, so it didn’t start it. It may still be setting itself up. Try again in a moment.`
     throw read.timedOut
       ? new TimeoutError(message, read.detail)
       : new DetailedError(message, read.detail)
   }
-  if (meetsVersion(read.version, minVersion.version)) return
-  throw new AgentError(
-    `Gui needs ${agent.name} ${minVersion.version} or newer (yours is ${read.version}). Update it by running \`${minVersion.update}\` in a terminal, then try again.`,
-    null,
-    'too_old',
+  if (meetsVersion(read.version, minVersion.version)) {
+    // Replaced meanwhile (agy updates itself as it runs), the version may be the other file's.
+    if (program && program === (await programIdentity(path))) newEnough.add(known)
+    return
+  }
+  throw new AgentTooOldError(
+    `Gui needs ${agent.name} ${minVersion.version} or newer. You have ${read.version}.`,
+    read.version,
+    minVersion.update,
   )
+}
+
+/** The version of the agent CLI the user installed, read afresh; null when Gui couldn't. */
+export async function installedVersion(id: AgentId) {
+  const [{ launch }, env] = await Promise.all([resolveAgent(id), getShellEnv()])
+  if (launch.kind !== 'command') return null
+  const found = await findAgentCommand(launch.command, launch.fallback, env.PATH)
+  return found && cliVersion(found.path, env)
 }
 
 async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promise<SpawnSpec> {
@@ -278,8 +327,23 @@ export function reportedModels(agentId: AgentId, provider: string): ModelSetting
   return reported.get(agentId)?.get(provider) ?? null
 }
 
+/** Fast mode as each agent's sessions last reported it, by agent and then by model. */
+const reportedFast = new Map<AgentId, Map<string, AgentSetting | null>>()
+
+/**
+ * Fast mode as `agentId` last reported it on `model`, from any of its sessions since Gui
+ * started: null when that model has none, undefined when no session has been on it yet.
+ */
+export function reportedFastMode(agentId: AgentId, model: string) {
+  return reportedFast.get(agentId)?.get(model)
+}
+
 function reportModels(agentId: AgentId, models: ModelSettings | null) {
-  if (!models?.provider) return
+  if (!models) return
+  const byModel = reportedFast.get(agentId) ?? new Map<string, AgentSetting | null>()
+  byModel.set(models.model.value, models.fast)
+  reportedFast.set(agentId, byModel)
+  if (!models.provider) return
   const byProvider = reported.get(agentId) ?? new Map<string, ModelSettings>()
   byProvider.set(models.provider.value, models)
   reported.set(agentId, byProvider)

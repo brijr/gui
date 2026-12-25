@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -118,5 +119,162 @@ describe('Recordings', () => {
     await recordings.discard(id)
     expect(existsSync(dirOf(id))).toBe(false)
     recordings.dispose()
+  })
+
+  test.each([false, true])(
+    'a clip whose stills are too large for it is kept to its end, with stills all through (narrated: %p)',
+    async (narrated) => {
+      const recordings = new Recordings(root)
+      const id = await recordings.start(narrated)
+      // As large as a still may be: a minute of these, one a second, is past the limit.
+      const large = new Uint8Array(3 * 1024 * 1024)
+      large.set(FRAME)
+      const seconds = narrated ? 180 : 60
+      for (let second = 0; second <= seconds; second++)
+        expect(await recordings.frame(id, second * 1000, large)).toBe(true)
+      expect(await recordings.video(id, FIRST)).toBe(true)
+      const clip = await recordings.finish(id, seconds * 1000)
+      expect(clip.durationMs).toBe(seconds * 1000)
+      const { timestamps } = await recordings.info(id)
+      expect(clip.frameCount).toBe(timestamps.length)
+      expect(timestamps.length * large.length).toBeLessThanOrEqual(128 * 1024 * 1024)
+      for (let index = 1; index < timestamps.length; index++)
+        expect(timestamps[index] - timestamps[index - 1]).toBeLessThanOrEqual(seconds * 1000 * 0.06)
+      expect(timestamps.at(-1)).toBeGreaterThan(seconds * 1000 * 0.94)
+      expect((await recordings.frameAt(id, clip.frameCount - 1)).index).toBe(clip.frameCount - 1)
+      await recordings.discard(id)
+      recordings.dispose()
+    },
+    // It writes 128 MB.
+    30_000,
+  )
+
+  test('more stills than a clip may have are passed over, and wrong ones still refused', async () => {
+    const recordings = new Recordings(root)
+    const id = await recordings.start(false)
+    for (let index = 0; index < 1830; index++) await recordings.frame(id, index * 33, FRAME)
+    expect(await recordings.frame(id, 60_900, FRAME)).toBe(true)
+    await expect(recordings.frame(id, 60_950, new Uint8Array([1, 2, 3]))).rejects.toThrow(
+      'Invalid recording frame.',
+    )
+    await expect(recordings.frame(id, 10, FRAME)).rejects.toThrow('Invalid frame timestamp.')
+    expect(await recordings.video(id, FIRST)).toBe(true)
+    const clip = await recordings.finish(id, 60_950)
+    expect(clip.frameCount).toBe(1830)
+    await recordings.discard(id)
+    expect(await recordings.frame(id, 61_000, FRAME)).toBe(false)
+    recordings.dispose()
+    // It writes 1830 files.
+  }, 30_000)
+})
+
+describe('Recordings.sweep', () => {
+  const HOUR = 60 * 60 * 1000
+  let projects = 0
+  /** A project of its own: each is swept once a launch. */
+  function project() {
+    const root = `/projects/swept-${++projects}`
+    const folder = join(userData, 'recordings', recordingProjectKey(root))
+    const recordings = new Recordings(root)
+    let reads = 0
+    return {
+      root,
+      folder,
+      recordings,
+      reads: () => reads,
+      /** Sweeps, with `referenced` standing for reading every saved chat. */
+      sweep: (referenced: () => Set<string> | null | Promise<Set<string> | null>) =>
+        recordings.sweep(async () => {
+          reads++
+          return referenced()
+        }),
+      async clip(ageMs: number, name: string = randomUUID()) {
+        await mkdir(join(folder, name), { recursive: true })
+        await writeFile(join(folder, name, 'manifest.json'), '{}')
+        const at = new Date(Date.now() - ageMs)
+        await utimes(join(folder, name), at, at)
+        return name
+      },
+      has: (id: string) => existsSync(join(folder, id)),
+    }
+  }
+
+  test('reads no chats for a project without a clip folder, or with an empty one', async () => {
+    const none = project()
+    await none.sweep(() => new Set())
+    expect(none.reads()).toBe(0)
+    const empty = project()
+    await mkdir(empty.folder, { recursive: true })
+    await empty.sweep(() => new Set())
+    expect(empty.reads()).toBe(0)
+  })
+
+  test('reads no chats when every clip is recent, or is not a clip', async () => {
+    const { clip, sweep, reads, has } = project()
+    const recent = await clip(HOUR / 2)
+    const other = await clip(2 * HOUR, 'not-a-clip')
+    await sweep(() => new Set())
+    expect(reads()).toBe(0)
+    expect([has(recent), has(other)]).toEqual([true, true])
+  })
+
+  test('reads no chats when a tab holds every old clip', async () => {
+    const { root, clip, sweep, reads, has } = project()
+    const id = await clip(2 * HOUR)
+    const tab = new Recordings(root)
+    tab.retain([id])
+    await sweep(() => new Set())
+    expect(reads()).toBe(0)
+    expect(has(id)).toBe(true)
+    tab.dispose()
+  })
+
+  test('removes only old clips no chat refers to and no tab holds, once a launch', async () => {
+    const { root, clip, sweep, reads, has } = project()
+    const orphan = await clip(2 * HOUR)
+    const referenced = await clip(2 * HOUR)
+    const held = await clip(2 * HOUR)
+    const recent = await clip(HOUR / 2)
+    const tab = new Recordings(root)
+    tab.retain([held])
+    await sweep(() => new Set([referenced]))
+    expect([orphan, referenced, held, recent].map(has)).toEqual([false, true, true, true])
+    const later = await clip(2 * HOUR)
+    await sweep(() => new Set())
+    expect(reads()).toBe(1)
+    expect(has(later)).toBe(true)
+    tab.dispose()
+  })
+
+  test('keeps a clip taken, referred to or changed while the chats are read', async () => {
+    const { root, folder, clip, sweep, has } = project()
+    const held = await clip(2 * HOUR)
+    const referenced = await clip(2 * HOUR)
+    const changed = await clip(2 * HOUR)
+    const orphan = await clip(2 * HOUR)
+    const tab = new Recordings(root)
+    let added = ''
+    await sweep(async () => {
+      tab.retain([held])
+      await utimes(join(folder, changed), new Date(), new Date())
+      added = await clip(0)
+      return new Set([referenced])
+    })
+    expect([held, referenced, changed, added, orphan].map(has)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ])
+    tab.dispose()
+  })
+
+  test('removes nothing when what the chats refer to is not known', async () => {
+    const { clip, sweep, reads, has } = project()
+    const id = await clip(2 * HOUR)
+    await sweep(() => null)
+    expect(reads()).toBe(1)
+    expect(has(id)).toBe(true)
   })
 })

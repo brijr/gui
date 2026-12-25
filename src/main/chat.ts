@@ -8,7 +8,7 @@ import type {
   RequestPermissionRequest,
   SessionNotification,
 } from '@agentclientprotocol/sdk'
-import { app, BrowserWindow, dialog, type MessageBoxOptions } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, type MessageBoxOptions } from 'electron'
 import { autoAnswersFor } from '../shared/auto-answer'
 import {
   boundedLocations,
@@ -21,7 +21,9 @@ import {
 import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
 import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
-import { pickRef } from '../shared/image-refs'
+import { pickRef, wordlessPrompt } from '../shared/image-refs'
+import { replyText } from '../shared/reply-text'
+import { type SketchStroke, sameSketch } from '../shared/sketch'
 import {
   type AgentCommand,
   type AgentId,
@@ -29,6 +31,7 @@ import {
   type CanvasCommit,
   type ChatMeta,
   type ChatSnapshot,
+  FAST_MODE,
   type FollowUp,
   type ImageAttachment,
   type ModelSettings,
@@ -47,13 +50,14 @@ import {
   type Turn,
   type TurnItem,
   type TurnStatus,
+  type VariationsShown,
   type Version,
 } from '../shared/types'
 import { AgentAuthError, type AgentInfo, AgentSession, type PermissionResolver } from './agent'
 import { AgentMissingError } from './agent-binaries'
 import { type PermissionRequest, parseModelSettings, QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
-import { declaresOwnPermissions, opensWebsites, type PermissionPolicy } from './agents'
+import { declaresOwnPermissions, opensWebsites, type PermissionPolicy, startsEarly } from './agents'
 import { trackTurn } from './analytics'
 import { turnStage } from './analytics-queue'
 import {
@@ -79,7 +83,7 @@ import {
 } from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
 import type { Checkpoints } from './checkpoints'
-import { type DetailedError, describeError, TimeoutError } from './errors'
+import { AgentTooOldError, type DetailedError, describeError, TimeoutError } from './errors'
 import {
   archiveChat,
   HistoryWriter,
@@ -162,6 +166,8 @@ export interface ChatOptions {
   toolAccess: (onReach: () => void) => McpSessionAccess | null
   /** The preview's viewport as the user sees it now, which each prompt names; null on a canvas's board */
   viewport: () => PromptViewport | null
+  /** What `picked` looked like before the user drew on it, for the turn's before image */
+  undrawnShot?: (picked: Picked) => string | null
   /** The user's guides over the preview while the rulers show them, which each prompt names */
   guides?: () => PromptGuides | null
   /** The canvas this chat is on, as each prompt describes it; absent in a project */
@@ -170,6 +176,11 @@ export interface ChatOptions {
   startupReport: (tools: boolean) => string
   /** A canvas's layout file, which Gui writes itself (see `BoardLayout`); absent in a project */
   layout?: BoardLayout
+  /**
+   * Asks the user to let the agent work in this canvas, which has no setup card to ask on;
+   * true once they agree. Absent in a project, whose card asks.
+   */
+  askTrust?: () => Promise<boolean>
 }
 
 /**
@@ -263,6 +274,10 @@ const CANCEL_SETTLE_MS = 10_000
  * to arrive: agents report them just after the session starts, not with it.
  */
 const COMMANDS_WAIT_MS = 2000
+/** An agent started for a message being typed stops this long after the typing does. */
+const UNSENT_AGENT_MS = 2 * 60_000
+/** And this long after the message is emptied; sending empties it too, a moment before. */
+const EMPTIED_AGENT_MS = 10_000
 /** Paths listed in the overwrite warning before it summarizes the rest. */
 const OVERWRITE_LIST_MAX = 8
 
@@ -271,13 +286,12 @@ const FIX_PROMPT = 'The app has errors. Find the cause and fix them.'
 /** What "Fix with agent" on a failed start asks; Gui's report on it rides along. */
 export const STARTUP_PROMPT = "My app won't start. Find out why and fix it."
 
-/** What an image sent without text asks for; also what the transcript and history show. */
-const imagePrompt = (count: number) =>
-  `Use the attached ${count === 1 ? 'image' : 'images'} as a reference.`
-
 /** What a message asks the agent; empty when there's nothing to send. */
-const messagePrompt = (text: string, images: ImageAttachment[]) =>
-  text.trim() || (images.length ? imagePrompt(images.length) : '')
+const messagePrompt = (
+  text: string,
+  images: ImageAttachment[],
+  recordings: RecordingAttachment[] = [],
+) => text.trim() || wordlessPrompt(images.length, recordings.length)
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -292,6 +306,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
+
+/** How an agent started before any message went; `error` when it began to start and failed. */
+interface EarlyStart {
+  started: boolean
+  error?: unknown
+}
+
+/** The one chat in Gui with an agent started for a message still being typed (draftTyped). */
+let earlyChat: ChatController | null = null
 
 /** Owns the conversation with one agent: turns, streaming updates, permissions, and checkpoints. */
 export class ChatController extends EventEmitter<ChatEvents> {
@@ -378,9 +401,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private skills: { agentId: AgentId; list: AgentCommand[] } | null = null
   /**
    * An agent starting before any message, so the command menu can list what it offers (see
-   * loadCommands). Resolves true once it's running; never rejects. The first turn waits on it.
+   * loadCommands). Resolves once it's running, or not; never rejects. The first turn waits on it.
    */
-  private warming: Promise<boolean> | null = null
+  private warming: Promise<EarlyStart> | null = null
   /** loadCommands' wait: the early start, then the commands it brings. */
   private commandsLoading: Promise<void> | null = null
   /**
@@ -388,6 +411,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * says so, as it would had it started the agent itself.
    */
   private newSessionNotice = false
+  /**
+   * The agent was started early and no message has gone to it: should it stop, nothing the
+   * user asked for did, and its empty session isn't one to pick back up.
+   */
+  private unused = false
+  private earlyTimer: NodeJS.Timeout | undefined
   /**
    * What each queued message (`meta.queue`, by id) takes to the agent: the full images and
    * what was picked, with its crops. The meta only carries thumbnails, to keep IPC small.
@@ -435,6 +464,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
       docked: options.docked,
       sidebarSide: getPrefs().chatSidebarSide,
       trafficLights: false,
+      windowControls: false,
+      maximized: false,
       tabRow: false,
       popped: false,
       redoTurnIds: saved?.redo?.turnIds ?? [],
@@ -442,6 +473,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       resumeTurnId: null,
       archived: null,
       problems: [],
+      variations: null,
       queue: [],
       queuePaused: false,
       queuePauseReason: null,
@@ -539,7 +571,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (!saved) throw new Error('That chat is no longer in the archive.')
     if (this.lock) throw new Error('Wait for the agent to finish first.')
     if (!(await this.replace(saved)))
-      throw new Error("This chat couldn't be archived, so it's still open.")
+      throw new Error('This chat couldn’t be archived, so it’s still open.')
   }
 
   /** The archive copy of this chat, for the archive itself and the "archived" notice. */
@@ -598,7 +630,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         this.patchMeta({
           ...(agentId !== this.meta.agentId ? this.agentFields(agentId) : {}),
           status: 'idle',
-          error: "This chat couldn't be archived, so it's still here.",
+          error: 'This chat couldn’t be archived, so it’s still here.',
           errorDetail: error instanceof Error ? error.message : String(error),
         })
       }
@@ -662,6 +694,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         : null
     this.hadSession = this.records.length > 0
     // Its agent was stopped with the chat it was started for.
+    this.settleEarly()
     this.warming = null
     this.commandsLoading = null
     this.newSessionNotice = false
@@ -741,6 +774,21 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (changed) this.patchMeta({ selection })
   }
 
+  setPickSketch(id: string, sketch: SketchStroke[] | undefined, screenshot: string | null) {
+    let changed = false
+    const selection = this.meta.selection.map((picked) => {
+      if (picked.id !== id || picked.kind !== 'region') return picked
+      if (sameSketch(picked.sketch, sketch) && picked.screenshot === screenshot) return picked
+      changed = true
+      if (sketch === undefined) {
+        const { sketch: _removed, ...rest } = picked
+        return { ...rest, screenshot }
+      }
+      return { ...picked, sketch, screenshot }
+    })
+    if (changed) this.patchMeta({ selection })
+  }
+
   setSelectionError(message: string) {
     this.patchMeta({ selectionError: message })
   }
@@ -769,6 +817,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (trafficLights !== this.meta.trafficLights) this.patchMeta({ trafficLights })
   }
 
+  setWindowControls(windowControls: boolean, maximized: boolean) {
+    if (windowControls !== this.meta.windowControls || maximized !== this.meta.maximized)
+      this.patchMeta({ windowControls, maximized })
+  }
+
   setTabRow(tabRow: boolean) {
     if (tabRow !== this.meta.tabRow) this.patchMeta({ tabRow })
   }
@@ -785,8 +838,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
     this.patchMeta({ problems })
   }
 
+  /** The versions the agent showed, for the row above the message box (null: none up). */
+  setVariations(variations: VariationsShown | null) {
+    if (variations === null && this.meta.variations === null) return
+    this.patchMeta({ variations })
+  }
+
   /**
-   * The user's model or effort choice, saved for this agent so later sessions start with
+   * The user's model, effort or Fast mode choice, saved for this agent so later sessions start with
    * it. A running session switches now when it's between turns, else before the next prompt.
    */
   setAgentSetting(configId: string, value: string) {
@@ -832,7 +891,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       return null
     }
     const epoch = this.epoch
-    const started = this.agent && this.agentInfo ? true : await this.warmUp()
+    const { started } = await this.warmUp()
     const agent = this.agent
     if (this.epoch !== epoch || this.active) return null
     // No agent to ask (the folder isn't trusted yet, say): the next session switches.
@@ -845,7 +904,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const refusal = await withTimeout(
         agent.setConfigOption(provider.id, value),
         SETTING_TIMEOUT_MS,
-        `${this.meta.agentName} didn't answer.`,
+        `${this.meta.agentName} didn’t answer.`,
       ).then(
         () => null,
         (error: unknown) => describeError(error).message,
@@ -1096,8 +1155,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
       } else this.enqueueEntry(entry)
       return true
     }
-    // An agent that isn't installed or signed in can't take it yet: it waits, with the setup
-    // step above it, and goes out once the agent is ready (refreshAgent).
+    // An agent that isn't installed or signed in, or is too old, can't take it yet: it waits,
+    // with the setup step above it, and goes out once the agent is ready (refreshAgent).
     if (needsSetup(this.meta.agent)) {
       if (!this.enqueue(text, images, recordings, followUp, textEdit, spoken)) return false
       this.patchMeta({ queuePaused: true, queuePauseReason: 'setup' })
@@ -1120,8 +1179,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Sends the latest turn's message again after it failed, with what it carried (the pick,
-   * images, clips). Messages held after the error follow it. While the agent needs setting up,
+   * Sends the latest turn's message again after it failed (or never started, the folder not
+   * being trusted), with what it carried (the pick, images, clips). Messages held after it
+   * follow. While the agent needs setting up,
    * it waits at the front of the queue, as a message sent then would.
    */
   retry(turnId: string): boolean {
@@ -1137,7 +1197,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const { images, recordings = [], followUp, textEdit, selection } = sent.payload
       const item: QueuedMessage = {
         id: randomUUID(),
-        prompt: messagePrompt(sent.text, images) || sent.text,
+        prompt: messagePrompt(sent.text, images, recordings) || sent.text,
         context: withoutScreenshots(selection),
         attachments: images.map(({ name, thumbnail }) => ({ name, thumbnail })),
         recordings,
@@ -1197,8 +1257,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Sets up the chat's agent from the chat: downloads it if Gui can, signs in, or checks it
-   * again (`agentHealth.connect`). Messages held for it go out once it's ready.
+   * Sets up the chat's agent from the chat: downloads it if Gui can, signs in, updates it, or
+   * checks it again (`agentHealth.connect`). Messages held for it go out once it's ready.
    */
   setUpAgent() {
     return agentHealth.connect(this.meta.agentId)
@@ -1230,11 +1290,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const item = this.meta.queue.find((queued) => queued.id === id)
     if (!item || this.steering.has(id)) return
     const payload = this.queued.get(id)
-    const prompt =
-      messagePrompt(text, payload?.images ?? []) ||
-      (item.recordings?.length
-        ? 'Inspect the attached preview recording, especially its animations.'
-        : '')
+    const prompt = messagePrompt(text, payload?.images ?? [], item.recordings)
     if (!prompt || prompt === item.prompt) return
     this.patchMeta({
       queue: this.meta.queue.map((queued) => (queued.id === id ? { ...queued, prompt } : queued)),
@@ -1411,6 +1467,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const record = this.active
     if (!record) return
     record.cancelRequested = true
+    record.turn.stoppedByUser = true
     // A stopping reply takes no more messages: one sent now is queued (`steerable`).
     this.endPrompting(record)
     this.resolvePendingPermissions(record)
@@ -1486,6 +1543,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * Undoes this turn and every later one by restoring the files those turns changed
    * to how they were before this turn began. Files only the user touched are left alone.
    */
+  /** Puts what the agent wrote in a turn on the clipboard; nothing when it wrote nothing. */
+  copyReply(turnId: string) {
+    const record = this.records.find((r) => r.turn.id === turnId)
+    const text = record ? replyText(record.turn.items) : ''
+    if (text) clipboard.writeText(text)
+  }
+
   async restoreTurn(turnId: string) {
     if (this.lock) throw new Error('Wait for the agent to finish first.')
     const record = this.records.find((r) => r.turn.id === turnId)
@@ -1504,7 +1568,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const later = this.records.filter((r) => r.turn.index >= record.turn.index)
       await this.requireCheckpoints(
         [before, baseline?.sha ?? null, ...later.map((r) => r.before)],
-        "so it can't be undone",
+        'so it can’t be undone',
       )
       const message = `before restoring message ${record.turn.index + 1}`
       const current = await this.checkpoints.snapshot(message)
@@ -1576,6 +1640,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return record?.turn.id ?? null
   }
 
+  /** A turn's before and after images, if it has them. */
+  previewOf(turnId: string) {
+    return this.records.find((r) => r.turn.id === turnId)?.turn.preview ?? null
+  }
+
   /** Adds the after-hot-reload image of the picked element to a finished turn. */
   setPreviewAfter(turnId: string, after: string | null, frame: PreviewFrame | null = null) {
     const record = this.records.find((r) => r.turn.id === turnId)
@@ -1602,7 +1671,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // The undo left these paths as they were before its first turn.
       const first = this.records.find((r) => point.turnIds.includes(r.turn.id))
       const restored = first?.before ?? null
-      await this.requireCheckpoints([point.sha, restored], "so they can't be redone")
+      await this.requireCheckpoints([point.sha, restored], 'so they can’t be redone')
       const paths = this.restorable(point.paths)
       if (restored) {
         const current = await this.checkpoints.snapshot('before redo')
@@ -1653,6 +1722,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.active || this.lock) this.history.changed()
     // The final save keeps the queue, so it's back when the chat next opens.
     const saved = this.history.close()
+    this.settleEarly()
     this.stopAgent()
     this.clearQueue()
     this.removeAllListeners()
@@ -1674,11 +1744,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     textEdit: TextEdit | null = queued?.textEdit ?? null,
     spoken: boolean = queued?.spoken === true,
   ): boolean {
-    const prompt =
-      messagePrompt(text, images) ||
-      (recordings.length
-        ? 'Inspect the attached preview recording, especially its animations.'
-        : '')
+    const prompt = messagePrompt(text, images, recordings)
     if (!prompt || this.lock || this.disposed) return false
 
     // A session command (/compact, /rename…) goes to the agent alone: the picked element
@@ -1706,7 +1772,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
         // pick's crop predates the turns that ran before it, so it can't stand for "before".
         preview:
           shown?.screenshot && !queued
-            ? { before: thumbnail(shown.screenshot), after: null }
+            ? {
+                before: thumbnail(this.options.undrawnShot?.(shown) ?? shown.screenshot),
+                after: null,
+              }
             : null,
         items: [],
         status: 'running',
@@ -1792,11 +1861,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     textEdit: TextEdit | null = null,
     spoken = false,
   ): QueueEntry | null {
-    const prompt =
-      messagePrompt(text, images) ||
-      (recordings.length
-        ? 'Inspect the attached preview recording, especially its animations.'
-        : '')
+    const prompt = messagePrompt(text, images, recordings)
     if (!prompt) return null
     const selection = this.outgoingSelection
     const item: QueuedMessage = {
@@ -1963,12 +2028,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.patchMeta({ status: 'working', redoTurnIds: [] })
       // buildPrompt drops them too; the turn still runs on the text.
       if (images.length && !info.supportsImages) {
-        const what = images.length === 1 ? "image wasn't" : "images weren't"
+        const what = images.length === 1 ? 'image wasn’t' : 'images weren’t'
         this.pushItem(record, {
           kind: 'notice',
           id: randomUUID(),
           tone: 'error',
-          text: `${this.meta.agentName} can't see images, so the attached ${what} sent.`,
+          text: `${this.meta.agentName} can’t see images, so the attached ${what} sent.`,
         })
       }
       // A session command goes alone, so Gui's instructions wait for the next message.
@@ -2025,7 +2090,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
             kind: 'notice',
             id: randomUUID(),
             tone: 'info',
-            text: `${this.meta.agentName} can't see recording frames, so it gets ${clip.narration?.status === 'done' ? 'what you said, ' : ''}where the pointer was and a timeline of what happened in the page instead: timing and elements, not appearance.`,
+            text: `${this.meta.agentName} can’t see recording frames, so it gets ${clip.narration?.status === 'done' ? 'what you said, ' : ''}where the pointer was and a timeline of what happened in the page instead: timing and elements, not appearance.`,
           })
         }
       }
@@ -2118,7 +2183,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       })
       if (this.active === record) this.setActive(null)
       if (this.lock === record) this.lock = null
-      const retryable = status === 'error' && this.lastSent?.turnId === record.turn.id
+      // One the user hasn't trusted the folder for goes again as it was, once they have.
+      const unsent = status === 'error' || pause === 'untrusted'
+      const retryable = unsent && this.lastSent?.turnId === record.turn.id
       if (!retryable && this.lastSent?.turnId === record.turn.id) this.lastSent = null
       this.flushTurn(record)
       if (retryable && live()) this.patchMeta({ retryTurnId: record.turn.id })
@@ -2142,12 +2209,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /**
    * Agents load the project's own agent settings (Claude Code's .claude/settings.json,
    * OpenCode's opencode.json and plugins, and so on), which can run commands, so none works
-   * in a project the user hasn't trusted. Nothing asks here: the setup card is where the user
-   * agrees, to running the project and to the agent working in it. Checked every turn: trust
-   * revoked in Settings stops the next one.
+   * in a project the user hasn't trusted. A project asks on its setup card, where the user
+   * agrees to running it and to the agent working in it. A canvas has no card, so the message
+   * waits here while a sheet asks (`askTrust`), and goes on once the user agrees. Checked every
+   * turn: trust revoked in Settings stops the next one.
    */
-  private confirmTrust() {
-    return isTrusted(this.root)
+  private async confirmTrust() {
+    if (await isTrusted(this.root)) return true
+    return (await this.options.askTrust?.()) === true
   }
 
   /** Untrusted: the turn ends unstarted, and an agent still running here (trust was revoked) stops. */
@@ -2156,7 +2225,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       kind: 'notice',
       id: randomUUID(),
       tone: 'info',
-      text: 'Not started: agree to start this project first, on its card.',
+      text: this.options.askTrust
+        ? 'Not started: you haven’t let your agent work in this canvas. Your next message asks again.'
+        : 'Not started: agree to start this project first, on its card.',
     })
     if (!this.agent) return
     this.stopAgent()
@@ -2205,7 +2276,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.knowsCommands()) return Promise.resolve()
     if (this.commandsLoading) return this.commandsLoading
     if (this.agent && this.agentInfo) return Promise.resolve()
-    const load = this.warmUp().then((started) => (started ? this.commandsArrive() : undefined))
+    const load = this.warmUp().then(({ started }) => (started ? this.commandsArrive() : undefined))
     this.commandsLoading = load
     void load.then(() => {
       if (this.commandsLoading === load) this.commandsLoading = null
@@ -2230,21 +2301,76 @@ export class ChatController extends EventEmitter<ChatEvents> {
     })
   }
 
+  /**
+   * The user is typing a message: the agent starts now, so Send doesn't wait for it. Nothing is
+   * sent, and nothing starts that Send itself would hold back (an agent to install or sign in
+   * to, a folder not trusted). Gui has one such agent at most, for the chat typed in last. One
+   * that fails isn't tried again until the message is sent, emptied or left alone.
+   */
+  draftTyped() {
+    if (earlyChat !== this) {
+      if (this.meta.agent?.status !== 'ready' || !startsEarly(this.meta.agentId)) return
+      // One that's here already, or on its way for the command menu, isn't this one's to stop.
+      if (this.warming || this.mustWait) return
+      earlyChat?.stopEarly()
+      earlyChat = this
+      void this.warmUp()
+    }
+    this.stopEarlyAfter(UNSENT_AGENT_MS)
+  }
+
+  /** The message being typed is gone (sent, or deleted). */
+  draftEmptied() {
+    if (earlyChat === this) this.stopEarlyAfter(EMPTIED_AGENT_MS)
+  }
+
+  private stopEarlyAfter(ms: number) {
+    clearTimeout(this.earlyTimer)
+    this.earlyTimer = setTimeout(() => this.stopEarly(), ms)
+    this.earlyTimer.unref()
+  }
+
+  /** The agent draftTyped started, if any, is a message's now, or gone. */
+  private settleEarly() {
+    clearTimeout(this.earlyTimer)
+    if (earlyChat === this) earlyChat = null
+  }
+
+  /** Stops the agent draftTyped started, running or still starting, unless a message has it. */
+  private stopEarly() {
+    this.settleEarly()
+    if (this.active) return
+    // Send mustn't wait for what's left of a start that was given up.
+    this.warming = null
+    if (!this.unused) return
+    this.stopAgent()
+    this.resumeSessionId = this.sessionId
+    if (this.meta.status === 'ready') this.patchMeta({ status: 'idle' })
+  }
+
+  /**
+   * A turn, restore or reset under way, an agent already starting, or an error the user hasn't
+   * retried yet: the next message deals with the agent, as it would anyway.
+   */
+  private get mustWait() {
+    return this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
+  }
+
   /** The early start behind loadCommands; one at a time, so typing `/` again starts nothing. */
-  private warmUp(): Promise<boolean> {
+  private warmUp(): Promise<EarlyStart> {
     if (this.warming) return this.warming
-    if (this.agent && this.agentInfo) return Promise.resolve(true)
-    // A turn, restore or reset under way, an agent already starting, or an error the user
-    // hasn't retried yet: the next message deals with the agent, as it would anyway.
-    const busy = this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
-    if (busy) return Promise.resolve(false)
+    if (this.agent && this.agentInfo) return Promise.resolve({ started: true })
+    if (this.mustWait) return Promise.resolve({ started: false })
     const epoch = this.epoch
-    const run = (async () => {
-      if (!(await isTrusted(this.root))) return false
-      if (this.epoch !== epoch || this.lock || this.agent) return false
+    const start = async (): Promise<EarlyStart> => {
+      if (!(await isTrusted(this.root))) return { started: false }
+      // Given up meanwhile (stopEarly), or no longer this chat's to start.
+      if (this.warming !== run || this.epoch !== epoch || this.lock || this.agent)
+        return { started: false }
       await this.ensureAgent(null)
-      return true
-    })().catch(() => false)
+      return { started: true }
+    }
+    const run = start().catch((error: unknown) => ({ started: false, error }))
     this.warming = run
     void run.then(() => {
       if (this.warming === run) this.warming = null
@@ -2259,25 +2385,36 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private async ensureAgent(
     record: TurnRecord | null,
   ): Promise<{ agent: AgentSession; info: AgentInfo }> {
+    if (record) this.settleEarly()
     if (record && this.warming) {
-      // Started early for the command menu: this turn takes that agent once it's up.
+      // Started early: this turn takes that agent once it's up.
       this.patchMeta({ status: 'starting', error: null, errorDetail: null })
-      await this.warming
+      const epoch = this.epoch
+      const { error } = await this.warming
+      // Stopped, or the chat closed, meanwhile: that agent is gone and no other should start.
+      if (record.cancelRequested || this.epoch !== epoch)
+        throw new Error(`${this.meta.agentName} was stopped while starting.`)
+      // This was the message's own start, only sooner: a second one would make it wait twice.
+      if (error) {
+        this.startFailed(error)
+        throw error
+      }
       if (this.agent && this.agentInfo && this.meta.status === 'starting') {
         this.patchMeta({ status: 'ready' })
       }
     }
-    if (record && this.newSessionNotice) {
-      this.newSessionNotice = false
-      this.pushNewSessionNotice(record)
-    }
     if (this.agent && this.agentInfo) {
-      if (!this.agent.restartsFor(this.policy())) return { agent: this.agent, info: this.agentInfo }
+      if (!this.agent.restartsFor(this.policy())) {
+        if (record && this.unused) this.takeEarlySession(record, this.agentInfo)
+        return { agent: this.agent, info: this.agentInfo }
+      }
       // The agent only takes Ask or Auto as a session starts: pick the conversation back
       // up under the new one.
       this.resumeSessionId = this.sessionId
     }
     this.stopAgent()
+    this.newSessionNotice = false
+    this.unused = record === null
     const name = this.meta.agentName
     if (record) this.patchMeta({ status: 'starting', error: null, errorDetail: null })
     const epoch = this.epoch
@@ -2309,7 +2446,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           permissions: this.policy(),
         }),
         START_TIMEOUT_MS,
-        `${name} didn't start within a minute. Check that it's installed and signed in.`,
+        `${name} didn’t start within a minute. Check that it’s installed and signed in.`,
       )
       if (this.agent !== agent) throw new Error(`${name} was stopped while starting.`)
       this.agentInfo = info
@@ -2320,7 +2457,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.refreshToolNotice()
       // The saved session was resumed or replaced; a failed start keeps it for next time.
       this.resumeSessionId = null
-      this.sessionId = info.sessionId
+      // A new session started early counts from its first message (takeEarlySession).
+      const counts = record !== null || info.resumed
+      if (counts) this.sessionId = info.sessionId
       if (info.resumed) {
         // It remembers earlier turns, and has the instructions if they got through.
         const variant = this.agentHasTools ? 'tools' : 'plain'
@@ -2341,24 +2480,37 @@ export class ChatController extends EventEmitter<ChatEvents> {
         models: this.nextModels(),
       })
       if (info.commands) this.rememberCommands(agent.agentId, info.commands)
-      this.hadSession = true
+      if (counts) this.hadSession = true
       return { agent, info }
     } catch (error) {
       if (this.agent === agent) {
         this.stopAgent()
-        // Started early, it fails quietly: the first message tries again and says why.
-        if (!record) throw error
-        const { message, detail } = describeError(error)
-        this.patchMeta({ status: 'error', error: message, errorDetail: detail })
-        // Gui thought the agent was there. Look again, so the chat's setup step (install,
-        // sign in) shows in place of this error from now on.
-        if (error instanceof AgentMissingError) void agentHealth.check(this.meta.agentId)
-        else void agentHealth.rescan()
+        // Started early, it fails quietly: a message says why.
+        if (record) this.startFailed(error)
       } else {
         agent.dispose()
       }
       throw error
     }
+  }
+
+  private startFailed(error: unknown) {
+    const { message, detail } = describeError(error)
+    this.patchMeta({ status: 'error', error: message, errorDetail: detail })
+    // Gui thought the agent was there. Look again, so the chat's setup step (install,
+    // update) shows in place of this error from now on.
+    if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
+      void agentHealth.check(this.meta.agentId)
+    else void agentHealth.rescan()
+  }
+
+  /** The first message to an agent started early: its session is now the one to pick back up. */
+  private takeEarlySession(record: TurnRecord, info: AgentInfo) {
+    this.unused = false
+    this.sessionId = info.sessionId
+    this.hadSession = true
+    if (this.newSessionNotice) this.pushNewSessionNotice(record)
+    this.newSessionNotice = false
   }
 
   /** Says what the agent can't reach of Gui's tools, under the message box (tool-reach.ts). */
@@ -2373,13 +2525,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
       kind: 'notice',
       id: randomUUID(),
       tone: 'info',
-      text: `Started a new chat with ${this.meta.agentName}. It doesn't remember earlier messages.`,
+      text: `Started a new chat with ${this.meta.agentName}. It doesn’t remember earlier messages.`,
     })
   }
 
   private stopAgent() {
     this.agent?.dispose()
     this.agent = null
+    this.unused = false
     this.toolAccess?.close()
     this.toolAccess = null
     this.agentInfo = null
@@ -2396,14 +2549,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /**
    * Brings the running session in line with the project's Ask or Auto, then the user's
    * saved choices: the provider first, since the models on offer depend on it, then the
-   * model, since the effort levels on offer can depend on it.
+   * model, since the effort levels on offer, and whether there's a Fast mode, can depend on it.
    * Never throws. During a turn, a refusal is a notice and the turn goes on with the
    * agent's own setting; between turns it stays quiet and the next turn tries again.
    */
   private applySettings(agent: AgentSession, record: TurnRecord | null) {
     const run = this.settingChanges.then(async () => {
       await this.applyPolicy(agent, record)
-      for (const key of ['provider', 'model', 'effort'] as const) {
+      for (const key of ['provider', 'model', 'effort', 'fast'] as const) {
         const setting = this.agent === agent ? this.sessionModels?.[key] : null
         if (!setting) continue
         const value = chosenValue(setting, savedAgentSettings(agent.agentId), this.refused)
@@ -2412,7 +2565,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           const models = await withTimeout(
             agent.setConfigOption(setting.id, value),
             SETTING_TIMEOUT_MS,
-            `${this.meta.agentName} didn't answer.`,
+            `${this.meta.agentName} didn’t answer.`,
           )
           if (this.agent !== agent) return
           this.sessionModels = models
@@ -2425,7 +2578,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
             kind: 'notice',
             id: randomUUID(),
             tone: 'info',
-            text: `Couldn't switch the ${key} to ${name(value)}, so this message uses ${name(setting.value)}.`,
+            text:
+              key !== 'fast'
+                ? `Couldn’t switch the ${key} to ${name(value)}, so this message uses ${name(setting.value)}.`
+                : value === FAST_MODE.on
+                  ? 'Couldn’t turn on Fast mode, so this message runs at normal speed.'
+                  : 'Couldn’t turn off Fast mode, so this message still uses it.',
             detail: describeError(error).message,
           })
         }
@@ -2456,7 +2614,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       failures = await withTimeout(
         agent.applyPermissions(policy),
         SETTING_TIMEOUT_MS,
-        `${this.meta.agentName} didn't answer.`,
+        `${this.meta.agentName} didn’t answer.`,
       )
     } catch (error) {
       failures = [describeError(error).message]
@@ -2472,7 +2630,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       kind: 'notice',
       id: randomUUID(),
       tone: 'info',
-      text: `Couldn't switch ${this.meta.agentName} to ${policy === 'ask' ? 'Ask' : 'Auto'}, so this message uses its own setting${mode ? ` (${mode})` : ''}.`,
+      text: `Couldn’t switch ${this.meta.agentName} to ${policy === 'ask' ? 'Ask' : 'Auto'}, so this message uses its own setting${mode ? ` (${mode})` : ''}.`,
       detail: failures.join('\n'),
     })
   }
@@ -2548,9 +2706,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private onAgentExit(agent: AgentSession, error: DetailedError) {
     if (this.agent !== agent) return
+    const { unused } = this
     this.stopAgent()
     // The next message restarts the agent; it should pick the conversation back up.
     this.resumeSessionId = this.sessionId
+    if (unused) {
+      // Started early, it goes quietly; a message waiting on it says why (ensureAgent).
+      if (!this.active) this.patchMeta({ status: 'idle' })
+      return
+    }
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 
@@ -2616,13 +2780,16 @@ export class ChatController extends EventEmitter<ChatEvents> {
           (i) => i.kind === 'tool' && i.id === update.toolCallId && ownedBy(i, owner),
         )
         if (item?.kind !== 'tool') return false
+        // Most updates of a running command only carry what it printed (Codex sends each piece),
+        // which the chat doesn't show or keep.
+        const before = JSON.stringify(item)
         if (update.title && item.toolKind !== 'preview') item.title = this.toolTitle(update.title)
         if (update.kind && item.toolKind !== 'preview') item.toolKind = update.kind
         if (update.status) item.status = update.status as ToolStatus
         // For how long a run of steps took.
         if (isFinished(item.status)) item.endedAt ??= Date.now()
         if (update.locations) Object.assign(item, this.toolLocations(update.locations))
-        return true
+        return JSON.stringify(item) !== before
       }
       // Subagents' sessions don't send these (SubagentRouter drops them).
       case 'plan': {
@@ -2921,7 +3088,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private async requireCheckpoints(shas: (string | null)[], consequence: string) {
     const needed = shas.filter((sha): sha is string => sha !== null)
     if (await this.checkpoints.hasCommits(needed)) return
-    throw new Error(`Gui's saved versions are missing (was their folder deleted?), ${consequence}.`)
+    throw new Error(`Gui’s saved versions are missing (was their folder deleted?), ${consequence}.`)
   }
 
   /**
@@ -2975,7 +3142,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
    */
   private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', folders: string[]) {
     if (folders.length === 0) return
-    const text = `${action} left ${folders.join(', ')} alone. Gui doesn't record folders with a git repository of their own, so it can't ${action.toLowerCase()} changes to them.`
+    const text = `${action} left ${folders.join(', ')} alone. Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`
     if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) return
     this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
   }
@@ -3011,7 +3178,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         kind: 'notice',
         id: randomUUID(),
         tone: 'error',
-        text: "Couldn't save a version, so this message can't be undone.",
+        text: 'Couldn’t save a version, so this message can’t be undone.',
         detail: describeError(error).message,
       })
       return null
@@ -3141,9 +3308,15 @@ function lastRecorded(turns: TurnRecord[]): Baseline | null {
   return null
 }
 
-/** Picks as turns and queued messages keep them: the crops went to the agent. */
+/** Picks as turns and queued messages keep them: the crops and sketches went to the agent. */
 function withoutScreenshots(selection: Picked[]): Picked[] {
-  return selection.map((picked) => ({ ...picked, screenshot: null }))
+  return selection.map((picked) => {
+    if (picked.kind === 'region') {
+      const { sketch: _sketch, ...rest } = picked
+      return { ...rest, screenshot: null }
+    }
+    return { ...picked, screenshot: null }
+  })
 }
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)

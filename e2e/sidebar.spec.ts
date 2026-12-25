@@ -29,13 +29,26 @@ function layout({ BrowserWindow, WebContentsView }: ElectronModule): Layout {
   const wins = BrowserWindow.getAllWindows()
   // The project's window first: the one with the preview in it.
   const views = (win: Electron.BrowserWindow) =>
-    win.contentView.children.filter(
-      (child): child is InstanceType<typeof WebContentsView> => child instanceof WebContentsView,
+    win.contentView.children.flatMap((child) =>
+      child instanceof WebContentsView
+        ? [child]
+        : child.children.filter(
+            (inner): inner is InstanceType<typeof WebContentsView> =>
+              inner instanceof WebContentsView,
+          ),
     )
   const isChat = (view: InstanceType<typeof WebContentsView>) =>
     view.webContents.getURL().endsWith('/chat.html')
   const isPreview = (view: InstanceType<typeof WebContentsView>) =>
     /^https?:\/\//.test(view.webContents.getURL())
+  const previewBounds = (win: Electron.BrowserWindow) => {
+    const view = views(win).find(isPreview)
+    if (!view) return null
+    const clip = win.contentView.children.find((child) => child.children.includes(view))
+    const local = view.getBounds()
+    const outer = clip?.getBounds() ?? { x: 0, y: 0 }
+    return { ...local, x: local.x + outer.x, y: local.y + outer.y }
+  }
   const main = wins.find((win) => views(win).some(isPreview)) ?? wins[0]
   const own = wins.find((win) => win !== main && views(win).some(isChat))
   const [width = 0, height = 0] = main?.getContentSize() ?? []
@@ -48,7 +61,7 @@ function layout({ BrowserWindow, WebContentsView }: ElectronModule): Layout {
     chat: chatView
       ? { bounds: chatView.getBounds(), visible: chatView.getVisible(), window: inOwn ? 1 : 0 }
       : null,
-    preview: main ? (views(main).find(isPreview)?.getBounds() ?? null) : null,
+    preview: main ? previewBounds(main) : null,
     lights: main?.getWindowButtonPosition() ?? null,
     morphing: ((globalThis as { guiMorphing?: Set<number> }).guiMorphing?.size ?? 0) > 0,
   }

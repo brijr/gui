@@ -286,14 +286,30 @@ function stripQuery(value: string): string {
   return value.replace(/[?#].*$/, '')
 }
 
+const PROJECT_ROOTS_CACHE_MAX = 32
+const projectRootsCache = new Map<string, string[]>()
+
 function projectRoots(projectRoot: string): string[] {
   const abs = resolve(projectRoot)
+  const cached = projectRootsCache.get(abs)
+  if (cached) {
+    projectRootsCache.delete(abs)
+    projectRootsCache.set(abs, cached)
+    return cached
+  }
+  let roots: string[]
   try {
     const real = realpathSync(abs)
-    return real === abs ? [abs] : [abs, real]
+    roots = real === abs ? [abs] : [abs, real]
   } catch {
     return [abs]
   }
+  projectRootsCache.set(abs, roots)
+  if (projectRootsCache.size > PROJECT_ROOTS_CACHE_MAX) {
+    const oldest = projectRootsCache.keys().next().value
+    if (oldest !== undefined) projectRootsCache.delete(oldest)
+  }
+  return roots
 }
 
 function remoteProjectRoots(projectRoot: string | null): string[] {

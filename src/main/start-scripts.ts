@@ -43,6 +43,18 @@ export async function scriptsOf(project: ProjectInfo): Promise<CurrentScripts> {
 }
 
 /**
+ * Whether the user explicitly picked `appDir` on `root` itself (never inherited from a main
+ * worktree): only a pick made on this checkout counts as consent to run a never-started app.
+ */
+export function isOwnAppPick(
+  apps: Record<string, string>,
+  root: string,
+  appDir: string | null,
+): boolean {
+  return !!appDir && apps[root] === appDir
+}
+
+/**
  * Whether starting now runs something the user hasn't agreed to: the app's script changed
  * since they did, or (for an app never started before) Gui chose it rather than the user.
  * A start command set in Gui was the user's, or approved by them.

@@ -2,9 +2,10 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { agentName } from '../src/shared/types'
+import { agentName, type DevServerStatus } from '../src/shared/types'
 import { sleep, TAKES_FOCUS, takesFocus, waitFor } from './helpers/env'
-import { devServerPids, killAll } from './helpers/processes'
+import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
+import { restartingApp } from './helpers/restarting-app'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -139,6 +140,94 @@ const logsOpen = async (session: GuiSession) => {
 }
 const drawerOpen = async (session: GuiSession) => (await session.state()).drawer.open
 
+/** The preview as the window had it, each time it changed (`recordPreview`). */
+interface Shown {
+  /** When, in ms from the start of the recording */
+  at: number
+  status: DevServerStatus
+  visible: boolean
+  /** The message of the card that says the app couldn't load, while it shows */
+  error: string | null
+}
+
+/** In the window: notes the dev server's status and the preview each time they change. */
+function recordPreview() {
+  const store = window as unknown as { guiShown: Shown[] }
+  store.guiShown = []
+  const start = performance.now()
+  let last = ''
+  window.gui.onState(({ devServer, preview }) => {
+    const shown = {
+      status: devServer.status,
+      visible: preview.visible,
+      error: preview.error?.message ?? null,
+    }
+    const key = JSON.stringify(shown)
+    if (key === last) return
+    last = key
+    store.guiShown.push({ at: Math.round(performance.now() - start), ...shown })
+  })
+}
+
+const recordedPreview = (session: GuiSession) =>
+  session.chrome.evaluate(() => (window as unknown as { guiShown: Shown[] }).guiShown)
+
+/**
+ * In Gui's main process, from now on: the address of each page that fails to load in the
+ * window's views, after Gui has heard of it (its own listeners come first).
+ */
+async function recordFailedLoads(session: GuiSession) {
+  await session.app.evaluate(({ webContents }) => {
+    const store = globalThis as unknown as { guiFailedLoads: string[] }
+    store.guiFailedLoads = []
+    for (const contents of webContents.getAllWebContents()) {
+      contents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+        // -3 is a load that another one took over.
+        if (isMainFrame && code !== -3) store.guiFailedLoads.push(url)
+      })
+    }
+  })
+}
+
+const forgetFailedLoads = (session: GuiSession) =>
+  session.app.evaluate(() => {
+    ;(globalThis as unknown as { guiFailedLoads: string[] }).guiFailedLoads = []
+  })
+
+/** Gui waits for the app's page: its load failed while the server runs, and no error shows. */
+async function waitingForPage(session: GuiSession) {
+  const failed = await session.app.evaluate(
+    () => (globalThis as unknown as { guiFailedLoads: string[] }).guiFailedLoads.length,
+  )
+  const { devServer, preview } = await session.state()
+  const waiting = devServer.status === 'running' && !preview.visible && !preview.error
+  return failed > 0 && waiting ? devServer : null
+}
+
+/**
+ * Listens at `url`'s port, on both loopback addresses, for `ms`: how many requests came. A
+ * preview still waiting for the app there would load its page.
+ */
+async function requestsAt(url: string, ms: number) {
+  const port = Number(new URL(url).port)
+  let requests = 0
+  const servers = ['127.0.0.1', '::1'].map((host) => {
+    const server = createHttpServer((_request, response) => {
+      requests++
+      response.setHeader('Content-Type', 'text/html')
+      response.end('<h1>Something else</h1>')
+    })
+    return new Promise<typeof server>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(port, host, () => resolve(server))
+    })
+  })
+  const listening = await Promise.all(servers)
+  await sleep(ms)
+  await Promise.all(listening.map((server) => new Promise((done) => server.close(done))))
+  return requests
+}
+
 test('preview history stops before the internal blank page and reload recovers a stranded preview', async ({
   launch,
 }) => {
@@ -204,6 +293,12 @@ test('the start tab offers project actions; a project fills the toolbar, without
   await expect(serverStatus(session)).toHaveAccessibleName('Dev server: Starting…')
   await expect(address(session)).toHaveValue('')
   await expect(address(session)).toHaveAttribute('placeholder', 'Starting…')
+  // Alone in the window, a message sits near its middle however short its words are.
+  const canvas = session.chrome.getByRole('main')
+  const area = await canvas.boundingBox()
+  const words = await canvas.getByText('Starting your app…', { exact: true }).boundingBox()
+  if (!area || !words) throw new Error('no message while the app starts')
+  expect(Math.abs(words.x + words.width / 2 - (area.x + area.width / 2))).toBeLessThan(48)
   await session.shot('starting')
 
   const state = await session.waitForPreview()
@@ -396,6 +491,177 @@ test('a preview that fails to load says why, and Try again loads it once it can'
   }
 })
 
+// A dev server can restart just as its page loads (Vite restarting itself right after it
+// starts, `node --watch` after an edit): Gui waits for it, as the user would, rather than say
+// the app couldn't load. app-wait.ts.
+test('an app whose server restarts as its page loads shows by itself, with no error', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  restartingApp(root, { closed: 1_500 })
+  await session.chrome.evaluate(recordPreview)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+
+  const loaded = await waitFor(
+    async () => {
+      const { preview } = await session.state()
+      return preview.visible || preview.error ? preview : null
+    },
+    'the page, or the message that it couldn’t load',
+    { timeout: 30_000 },
+  )
+  expect(loaded.error).toBeNull()
+  const preview = await session.previewPage()
+  // What the app answered once it was back, not before it went.
+  await expect(preview.locator('h1')).toHaveText('Page 2')
+  // Every state on the way: starting, then loading, then the page. Never the message.
+  const seen = await recordedPreview(session)
+  expect(seen.filter((shown) => shown.error)).toEqual([])
+  expect(seen.at(-1)).toMatchObject({ status: 'running', visible: true })
+})
+
+test('a page whose server went away before its script came loads again, and is never blank', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  restartingApp(root, { closed: 1_500, scripted: true })
+  await session.chrome.evaluate(recordPreview)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+
+  await waitFor(async () => (await session.state()).preview.visible, 'the page to show', {
+    timeout: 30_000,
+  })
+  const preview = await session.previewPage()
+  // Drawn as soon as it showed: the page that came first, without its script, never did.
+  expect(await preview.locator('h1').allTextContents()).toEqual(['Page 3'])
+  const seen = await recordedPreview(session)
+  expect(seen.filter((shown) => shown.error)).toEqual([])
+})
+
+test('an app that stays away says it couldn’t load, then shows by itself once it answers', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  // Its port closed, then hanging up on each connection, for longer than Gui waits.
+  restartingApp(root, { closed: 2_500, hangUp: 5_500 })
+  await session.chrome.evaluate(recordPreview)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+
+  // Today's message and buttons, once Gui has waited a few seconds.
+  const error = await waitFor(
+    async () => (await session.state()).preview.error,
+    'the message that it couldn’t load',
+    { timeout: 30_000 },
+  )
+  expect(error.message).toMatch(/^localhost:\d+ stopped answering\./)
+  await expect(session.chrome.getByText('Your app couldn’t load')).toBeVisible()
+  await expect(session.chrome.getByRole('button', { name: 'Try again' })).toBeVisible()
+
+  // Then the page, by itself, once the app answers.
+  await waitFor(
+    async () => {
+      const { preview } = await session.state()
+      return preview.visible && !preview.error
+    },
+    'the page',
+    { timeout: 30_000 },
+  )
+  await expect(session.chrome.getByText('Your app couldn’t load')).toHaveCount(0)
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText(/^Page \d+$/)
+
+  // It said it was loading, not that it couldn't, for the first few seconds; then the message
+  // stayed until the page was there, without going back to loading in between.
+  const seen = await recordedPreview(session)
+  const running = seen.find((shown) => shown.status === 'running')
+  const message = seen.findIndex((shown) => shown.error)
+  const page = seen.findIndex((shown) => shown.visible)
+  expect(running).toBeDefined()
+  expect(seen[message].at - (running?.at ?? 0)).toBeGreaterThan(4_500)
+  expect(seen.slice(message, page).filter((shown) => !shown.error)).toEqual([])
+  expect(seen.slice(page)).toEqual([expect.objectContaining({ visible: true, error: null })])
+})
+
+test('the wait for an app’s page ends when its server stops or its tab closes', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  // Gone for good once Gui has looked at it.
+  restartingApp(root, { closed: 600_000 })
+  await recordFailedLoads(session)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+  const canvas = session.chrome.getByRole('main')
+  // Longer than Gui's slowest look at a port it's waiting on.
+  const afterwards = 4_000
+
+  // Stopped from Gui once the message shows: the card says it isn't running instead, and
+  // something answering there later isn't loaded.
+  let server = await waitFor(() => waitingForPage(session), 'Gui to wait for the page')
+  await expect(canvas.getByText('Your app couldn’t load')).toBeVisible({ timeout: 15_000 })
+  await session.chrome.evaluate(() => window.gui.stopDevServer())
+  await expect(canvas.getByText('Your app isn’t running')).toBeVisible()
+  expect(await requestsAt(server.url ?? '', afterwards)).toBe(0)
+
+  // It quits by itself: the card that says it stopped, as for any app that quits.
+  await forgetFailedLoads(session)
+  await session.chrome.evaluate(() => window.gui.startDevServer())
+  server = await waitFor(() => waitingForPage(session), 'Gui to wait for the page again')
+  killAll(pidsInDirectory(root))
+  await expect(canvas.getByText('Your app stopped', { exact: true })).toBeVisible()
+  expect(await requestsAt(server.url ?? '', afterwards)).toBe(0)
+
+  // Its tab closes, and the project with it.
+  await forgetFailedLoads(session)
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  server = await waitFor(() => waitingForPage(session), 'Gui to wait for the page once more')
+  const { activeTab } = await session.state()
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await session.chrome.evaluate((id) => window.gui.closeTab(id), activeTab)
+  await waitFor(async () => {
+    const state = await session.state()
+    return state.tabs.length === 1 && !state.project
+  }, 'the tab to close')
+  expect(await requestsAt(server.url ?? '', afterwards)).toBe(0)
+})
+
+test('an app stopped or restarted while its page is on its way never says it couldn’t load', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  restartingApp(root, { holds: true })
+  await session.chrome.evaluate(recordPreview)
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+  const onItsWay = () =>
+    waitFor(async () => {
+      const { devServer, preview } = await session.state()
+      return devServer.status === 'running' && preview.loading ? devServer.url : null
+    }, 'the page to be on its way')
+  const canvas = session.chrome.getByRole('main')
+
+  await onItsWay()
+  await session.chrome.evaluate(() => window.gui.stopDevServer())
+  await expect(canvas.getByText('Your app isn’t running')).toBeVisible()
+  await waitFor(async () => !(await session.state()).preview.loading, 'nothing to be loading')
+
+  await session.chrome.evaluate(() => window.gui.startDevServer())
+  const before = await onItsWay()
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  await waitFor(async () => {
+    const { devServer } = await session.state()
+    return devServer.status !== 'running' || devServer.url !== before
+  }, 'the server to start over')
+  await onItsWay()
+  await sleep(500)
+  // The first load's failure, or the second's, came as its server went: never as an error.
+  const seen = await recordedPreview(session)
+  expect(seen.filter((shown) => shown.error)).toEqual([])
+})
+
 test('⌘B shows and hides the chat; ⌘L puts the cursor in its message box', async ({ launch }) => {
   test.skip(takesFocus, TAKES_FOCUS)
   const session = await launch({ fixture: 'vite' })
@@ -540,6 +806,7 @@ async function tooltipState({ BrowserWindow, WebContentsView }: ElectronModule) 
     (child): child is InstanceType<typeof WebContentsView> =>
       child instanceof WebContentsView &&
       child.webContents.getURL().startsWith('data:text/html') &&
+      child.webContents.getURL().includes('data-gui-tooltip') &&
       child.getVisible(),
   )
   if (!view) return null

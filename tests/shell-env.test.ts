@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { IS_LINUX, IS_WINDOWS } from '../src/shared/platform'
 
 // Gui's own Node.js lives under userData; here, nowhere it's installed.
 const userData = join(tmpdir(), 'gui-shell-env-no-user-data')
-mock.module('electron', () => ({ app: { isPackaged: false, getPath: () => userData } }))
+const app = { isPackaged: false, getPath: () => userData }
+mock.module('electron', () => ({ app }))
 const { loginShellPath, shellEnvLoader } = await import('../src/main/shell-env')
 
 /** What `$SHELL -ilc` prints: profile noise, the marker, then the env, NUL-separated. */
@@ -47,6 +49,47 @@ describe('PATH filtering', () => {
     const loader = shellEnvLoader(async () => shellOutput({}), home)
     const env = await loader.get()
     expect(env.PATH?.split(delimiter)).toEqual([bin])
+  })
+
+  // On a Mac each lookup in there waits for the automounter, and freezes the windows meanwhile.
+  test("adds Linux Homebrew's folder only on Linux", async () => {
+    const env = await shellEnvLoader(async () => shellOutput({ PATH: '/usr/bin' }), home).get()
+    const path = env.PATH?.split(delimiter) ?? []
+    expect(path.some((dir) => dir.startsWith('/home/'))).toBe(IS_LINUX)
+    expect(path.includes('/opt/homebrew/bin')).toBe(!IS_WINDOWS)
+  })
+})
+
+describe('GUI_E2E_AGENT_ENV', () => {
+  const inherited = { CODEX_HOME: '/Users/me/.codex', GUI_E2E_AGENT_ENV: '{"CODEX_HOME":"/test"}' }
+  const saved = Object.keys(inherited).map((key) => [key, process.env[key]] as const)
+  beforeEach(() => Object.assign(process.env, inherited))
+  afterEach(() => {
+    app.isPackaged = false
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  const profile = shellOutput({ CODEX_HOME: '/from/profile', PATH: '/usr/bin' })
+  const codexHome = async (output: string | null) =>
+    (await shellEnvLoader(async () => output, home).get()).CODEX_HOME
+
+  test("gives a test's agents a settings folder of their own, whatever the profile says", async () => {
+    expect(await codexHome(profile)).toBe('/test')
+    // The login shell didn't answer.
+    expect(await codexHome(null)).toBe('/test')
+  })
+
+  test('empty changes nothing', async () => {
+    process.env.GUI_E2E_AGENT_ENV = ''
+    expect(await codexHome(null)).toBeUndefined()
+  })
+
+  test('is ignored in the packaged app', async () => {
+    app.isPackaged = true
+    expect(await codexHome(null)).toBeUndefined()
+    if (process.platform !== 'win32') expect(await codexHome(profile)).toBe('/from/profile')
   })
 })
 

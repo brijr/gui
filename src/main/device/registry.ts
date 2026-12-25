@@ -1,31 +1,15 @@
 import { app } from 'electron'
 import type { DeviceKind } from '../../shared/device'
-import { type DeviceDriver, DeviceError } from './driver'
+import { getShellEnv } from '../shell-env'
+import { Android } from './android'
+import { androidUnavailable } from './android-setup'
+import type { DeviceDriver } from './driver'
 import { FakeDevice, type FakeStage } from './fake'
 import { eraseIPhones, IPhone } from './iphone'
 
-/** A phone with no driver yet. */
-const missing = (): DeviceDriver => ({
-  check: async () => ({
-    status: 'needs_setup',
-    reason: 'helper_missing',
-    message: 'This version of Gui can’t show this phone yet.',
-  }),
-  start: () => Promise.reject(new DeviceError('helper_missing', 'There’s nothing to start.')),
-  named: () => null,
-  open: async () => {},
-  launch: async () => {},
-  input: () => {},
-  settled: async () => {},
-  untypeable: () => [],
-  screenshot: () => Promise.reject(new DeviceError('helper_missing', 'There’s no screen.')),
-  refresh: () => {},
-  dispose: async () => {},
-})
-
 const drivers: Record<DeviceKind, () => DeviceDriver> = {
   iphone: () => new IPhone(),
-  android: missing,
+  android: () => new Android(),
 }
 
 /**
@@ -41,15 +25,29 @@ export function createDriver(kind: DeviceKind): DeviceDriver {
   return device
 }
 
-/** Erases what Gui's phones that aren't in use keep: Safari's cookies and storage. */
+/**
+ * Erases what Gui's phones that aren't in use keep: Safari's cookies and storage. An Android
+ * emulator keeps nothing (`keepEmulator`).
+ */
 export async function erasePhones() {
   if (!fake) await eraseIPhones()
 }
 
-/** Why this machine can't show that phone, whatever is installed on it; null when it can. */
+/** What can say where Android's tools are: Gui's own environment until the login shell's is read. */
+let env = process.env
+
+/** Reads the login shell's environment, which `deviceUnavailable` goes by from then on. */
+export async function lookForDevices() {
+  env = await getShellEnv()
+}
+
+/**
+ * Why this machine can't show that phone; null when it can. An iPhone is offered on every Mac,
+ * Android only where its emulator is installed.
+ */
 export function deviceUnavailable(kind: DeviceKind): string | null {
-  if (fake && kind === 'iphone') return null
-  if (kind === 'android') return 'Gui can’t show an Android phone yet.'
+  if (fake) return null
+  if (kind === 'android') return androidUnavailable({ env })
   if (process.platform === 'darwin') return null
   return 'iPhone previews need macOS.'
 }

@@ -4,8 +4,9 @@ import { Check, type IconComponent, Search, X } from './icons'
 import { PRESS, Spinner } from './ui'
 
 /*
- * Surfaces and layouts: containers, lists and the centered message. Panels and sheets are
- * radius-xl; cards, popovers, menus and thumbnails radius-lg; rows and controls radius-md.
+ * Surfaces and layouts: containers, lists and the centered message. Panels, sheets, popovers
+ * and lists of rows are radius-xl; cards and thumbnails radius-lg; rows and controls radius-md,
+ * so a row 6px inside a popover follows its corner.
  */
 
 const CARD_PADDING = {
@@ -203,12 +204,22 @@ export function Popover({
 }
 
 /**
- * A popover's search or filter field, unframed across its top edge: a search glyph, then the
- * text. The caret shows focus and the placeholder a field's color. Give it an aria-label.
+ * A popover's list of rows (a listbox, a menu): every row 6px in from the popover's edges,
+ * with a slim scrollbar that leaves them there, and edges that fade where there's more to
+ * scroll to. With a MenuRow's own 8px, their text starts 14px in, as a PopoverSearch's glyph
+ * and a PopoverNote's text do.
+ */
+export const POPOVER_LIST =
+  'min-h-0 overflow-y-auto overscroll-contain scroll-fade scrollbar-slim py-1.5 pl-1.5 scroll-stable-1.5'
+
+/**
+ * A popover's search or filter field, unframed across its top edge: a search glyph 14px in,
+ * then the text. The caret shows focus and the placeholder a field's color. Give it an
+ * aria-label.
  */
 export function PopoverSearch(props: Omit<ComponentProps<'input'>, 'className' | 'type'>) {
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b-hairline border-line px-2.5">
+    <div className="flex shrink-0 items-center gap-2 px-3.5">
       <Search className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
       <input
         type="text"
@@ -223,8 +234,8 @@ export function PopoverSearch(props: Omit<ComponentProps<'input'>, 'className' |
 
 /**
  * A line in a popover in place of its rows: loading, nothing yet, nothing matches. A MenuRow's
- * height inside the list's inset, with its text where theirs starts, so rows can take its place
- * without a jump.
+ * height with the list's inset above and below it (POPOVER_LIST), its text where theirs
+ * starts, so rows can take its place without a jump.
  */
 export function PopoverNote({
   loading = false,
@@ -236,7 +247,7 @@ export function PopoverNote({
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   return (
-    <p role="status" className="flex h-9 shrink-0 items-center gap-2 px-3 text-small text-muted">
+    <p role="status" className="flex h-10 shrink-0 items-center gap-2 px-3.5 text-small text-muted">
       {mounted && (
         <>
           {loading && <Spinner />}
@@ -259,11 +270,15 @@ interface MenuRowProps extends ComponentProps<'div'> {
   as?: 'div' | 'button'
 }
 
+/** Under the pointer or the arrow keys: the selected fill, the name at full strength, and
+ * secondary text kept off --subtle, which falls under 4.5:1 there. */
+const HIGHLIGHT = 'bg-selected text-fg [&_.text-subtle]:text-muted'
+const POINTED = 'hover:bg-selected hover:text-fg hover:[&_.text-subtle]:text-muted'
+
 /**
  * An option in a popover menu or listbox, 28px tall. Give it role="option" and its handlers.
- * Highlighted (under the pointer or the arrow keys) uses the accent tint, with
- * everything in it (icons, secondary text) in accent-text. Selected (the current choice) is
- * accent text and a check; highlighted too, it keeps the check.
+ * Highlighted (under the pointer or the arrow keys) takes the selected fill, without color;
+ * what's in it keeps its own. The current choice has a check at the end, nothing more.
  */
 export function MenuRow({
   highlighted,
@@ -280,10 +295,7 @@ export function MenuRow({
       className={cn(
         'flex h-7 items-center gap-2 rounded-md px-2 text-left text-small transition-opacity',
         PRESS,
-        selected && 'text-accent-text',
-        highlighted === undefined
-          ? 'hover:bg-accent-soft hover:text-accent-text hover:**:text-accent-text'
-          : highlighted && 'bg-accent-soft text-accent-text **:text-accent-text',
+        highlighted === undefined ? POINTED : highlighted && HIGHLIGHT,
         className,
       )}
       {...props}
@@ -302,7 +314,7 @@ export interface GroupLabelProps {
   className?: string
 }
 
-/** Names a group of rows or controls: caption, medium, subtle, sentence case. */
+/** Names a group of rows in a popover: caption, medium, subtle, sentence case. */
 export function GroupLabel({ children, id, tabIndex, as: Tag = 'p', className }: GroupLabelProps) {
   return (
     <Tag
@@ -316,21 +328,24 @@ export function GroupLabel({ children, id, tabIndex, as: Tag = 'p', className }:
 }
 
 interface SectionHeaderProps {
-  /** The GroupLabel's text */
+  /** The group's name */
   children: ReactNode
   id?: string
-  /** A small action at the end: a ghost sm Button, a TextButton */
+  /**
+   * A small action at the end: a ghost sm Button with bleed="end", so its label ends on the
+   * column's edge (GroupAction in Settings)
+   */
   action?: ReactNode
   className?: string
 }
 
-/** A GroupLabel with an action at the end of its line: "Agents ... Settings". */
+/** A group's heading, 13px semibold, with an action at the end of its line: "Agents ... Check again". */
 export function SectionHeader({ children, id, action, className }: SectionHeaderProps) {
   return (
     <div className={cn('flex min-h-6 items-center justify-between gap-2', className)}>
-      <GroupLabel id={id} as="h2">
+      <h2 id={id} className="text-body font-semibold">
         {children}
-      </GroupLabel>
+      </h2>
       {action && <div className="-my-1 flex shrink-0 items-center gap-1">{action}</div>}
     </div>
   )
@@ -344,31 +359,25 @@ interface PanelHeaderProps extends Omit<ComponentProps<'header'>, 'title'> {
   leading?: ReactNode
   /** IconButtons (sm) and other actions at the end */
   actions?: ReactNode
-  /** Leaves out the hairline under it, for a header over content of the same color */
-  borderless?: boolean
 }
 
 /**
- * The one header for panels, sheets and dialogs: 36px, heading at the start, actions at the end
- * (header recipe in styles.css). Children go between the two, for a header that needs more.
+ * The one header for panels and sheets: 36px, heading at the start, actions at the end (header
+ * recipe in styles.css), with no line under it. Children go between the two, for a header that
+ * needs more.
  */
 export function PanelHeader({
   heading,
   titleId,
   leading,
   actions,
-  borderless = false,
   className,
   children,
   ...props
 }: PanelHeaderProps) {
   return (
     <header
-      className={cn(
-        'flex h-9 shrink-0 items-center gap-1.5 pr-1.5 pl-3',
-        !borderless && 'border-b-hairline border-line',
-        className,
-      )}
+      className={cn('flex h-9 shrink-0 items-center gap-1.5 pr-1.5 pl-3', className)}
       {...props}
     >
       {leading}
@@ -388,14 +397,15 @@ export function PanelHeader({
   )
 }
 
+/** Only the icon takes the tone's color; the text stays the text's. */
 const BANNER_TONE = {
-  neutral: 'bg-surface text-muted',
-  warning: 'bg-warning-soft text-warning',
-  danger: 'bg-danger-soft text-danger',
+  neutral: 'text-muted',
+  warning: 'text-warning',
+  danger: 'text-danger',
 } as const
 
 interface BannerProps {
-  /** A 14px icon at the start */
+  /** A 14px icon at the start, in the tone's color */
   icon?: IconComponent
   tone?: keyof typeof BANNER_TONE
   /** Buttons at the end (sm) */
@@ -432,14 +442,13 @@ export function Banner({
     <div
       role={role}
       className={cn(
-        'flex shrink-0 items-center gap-2 pr-1.5 pl-3 text-small',
+        'flex shrink-0 items-center gap-2 bg-surface pr-1.5 pl-3 text-small text-fg',
         wrap ? 'min-h-9 flex-wrap gap-y-1.5 py-1.5' : 'h-9',
         edge === 'top' ? 'border-b-hairline border-line' : 'border-t-hairline border-line',
-        BANNER_TONE[tone],
         className,
       )}
     >
-      {Icon && <Icon className="size-3.5 shrink-0" aria-hidden="true" />}
+      {Icon && <Icon className={cn('size-3.5 shrink-0', BANNER_TONE[tone])} aria-hidden="true" />}
       {wrap ? (
         <div className="min-w-0 flex-1 basis-40 text-pretty wrap-anywhere">{children}</div>
       ) : (
@@ -455,66 +464,92 @@ export function Banner({
 /** A row's inset in a List (row recipe), for ListItem, a flush ListRow and their kin. */
 const ROW_INSET = 'px-3 py-2.5'
 
-/** Rows in a bordered, raised box divided by hairlines: settings groups, the app chooser. */
+/**
+ * Rows in a raised block with no border, hairlines between them inset 12px from both sides
+ * (divide-inset): settings groups, the app chooser.
+ */
 export function List({ className, ...props }: ComponentProps<'ul'>) {
   return (
-    <ul
-      className={cn(
-        'divide-y divide-hairline divide-line overflow-hidden rounded-lg border border-line bg-raised',
-        className,
-      )}
-      {...props}
-    />
+    <ul className={cn('divide-inset overflow-hidden rounded-xl bg-raised', className)} {...props} />
   )
 }
 
 interface ListItemProps {
-  /** The row's name, at body size and medium weight */
+  /** The row's name, at body size and regular weight */
   heading: ReactNode
   titleId?: string
   /** A secondary line under the heading (small, muted); a PathText for paths */
   detail?: ReactNode
+  /** Before the text: an agent's or a brand's own tile (AgentIcon small) */
+  leading?: ReactNode
   /** Controls at the end of the row */
   trailing?: ReactNode
-  /** More lines under the detail: messages, errors, details toggles */
+  /**
+   * More lines under the detail: messages, errors, details toggles. They start under the text
+   * and run under the controls too, so the controls stay beside the first two lines.
+   */
   children?: ReactNode
-  /** start: trailing controls line up with the heading rather than the row's middle */
+  /** start: the tile and the controls line up with the heading rather than the lines' middle */
   align?: 'center' | 'start'
   /** Dims the heading, e.g. for something switched off */
   quiet?: boolean
 }
 
-/** A static row in a List: heading, a secondary line, trailing controls. */
+/** A ListItem's columns: the tile and the controls take what they need, the text the rest. */
+const ITEM_COLUMNS = {
+  text: 'grid-cols-[minmax(0,1fr)]',
+  leading: 'grid-cols-[auto_minmax(0,1fr)]',
+  trailing: 'grid-cols-[minmax(0,1fr)_auto]',
+  both: 'grid-cols-[auto_minmax(0,1fr)_auto]',
+} as const
+
+/** A static row in a List: a tile, heading, a secondary line, trailing controls. */
 export function ListItem({
   heading,
   titleId,
   detail,
+  leading,
   trailing,
   children,
   align = 'center',
   quiet = false,
 }: ListItemProps) {
+  const columns = leading ? (trailing ? 'both' : 'leading') : trailing ? 'trailing' : 'text'
   return (
     <li
-      className={cn('flex gap-3', ROW_INSET, align === 'center' ? 'items-center' : 'items-start')}
+      className={cn(
+        'grid gap-x-3',
+        ITEM_COLUMNS[columns],
+        ROW_INSET,
+        align === 'center' ? 'items-center' : 'items-start',
+      )}
     >
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div
-          id={titleId}
-          className={cn('flex min-w-0 items-center gap-2 font-medium', quiet && 'text-muted')}
-        >
+      {leading && <div className="flex">{leading}</div>}
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div id={titleId} className={cn('flex min-w-0 items-center gap-2', quiet && 'text-muted')}>
           {heading}
         </div>
         {detail && <div className="min-w-0 text-pretty text-small text-muted">{detail}</div>}
-        {children}
       </div>
       {trailing && <div className="-my-1 flex shrink-0 items-center gap-2">{trailing}</div>}
+      {children && (
+        // 2px under the lines above, kept on the first line itself, so one that's hidden
+        // leaves no gap.
+        <div
+          className={cn(
+            'flex min-w-0 flex-col gap-0.5 *:first:mt-0.5',
+            leading ? 'col-start-2 -col-end-1' : 'col-span-full',
+          )}
+        >
+          {children}
+        </div>
+      )}
     </li>
   )
 }
 
 interface ListRowProps extends ComponentProps<'button'> {
-  /** The row's name, medium weight; a string truncates. A node lays out in a row (a name and its status). */
+  /** The row's name; a string truncates. A node lays out in a row (a name and its status). */
   heading: ReactNode
   /** A secondary line: a PathText for paths */
   detail?: ReactNode
@@ -526,7 +561,7 @@ interface ListRowProps extends ComponentProps<'button'> {
   actions?: ReactNode
   /** Edge to edge inside a List; otherwise a rounded row in open space */
   flush?: boolean
-  /** The one in use: accent-soft, with no hover (give it aria-current) */
+  /** The one in use: the selected fill, with no hover (give it aria-current) */
   selected?: boolean
 }
 
@@ -546,9 +581,9 @@ export function ListRow({
     <button
       type="button"
       className={cn(
-        'flex w-full min-w-0 items-center gap-3 text-left transition-[background-color,opacity] disabled:pointer-events-none',
+        'group flex w-full min-w-0 items-center gap-3 text-left transition-[background-color,opacity] disabled:pointer-events-none',
         // With actions, the row around it takes the hover, so the button doesn't add its own.
-        selected ? 'bg-accent-soft' : cn(!actions && 'hover:bg-hover', PRESS),
+        selected ? 'bg-selected' : cn(!actions && 'hover:bg-hover', PRESS),
         flush ? `${ROW_INSET} focus-visible:-outline-offset-2` : 'rounded-md px-2 py-1.5',
         !!actions && 'flex-1',
         className,
@@ -557,7 +592,7 @@ export function ListRow({
     >
       {leading}
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="flex min-w-0 items-center gap-2 font-medium">
+        <span className="flex min-w-0 items-center gap-2">
           {typeof heading === 'string' ? (
             <span className="truncate" title={heading}>
               {heading}
@@ -567,8 +602,15 @@ export function ListRow({
           )}
         </span>
         {detail && (
+          // A step up on the hover and selected fills: over a popover's --overlay, dark --subtle
+          // would fall under 4.5:1 there.
           <span
-            className="min-w-0 truncate text-caption text-subtle"
+            className={cn(
+              'min-w-0 truncate text-caption transition-colors',
+              selected
+                ? 'text-muted'
+                : 'text-subtle group-hover:text-muted group-focus-within:text-muted',
+            )}
             title={typeof detail === 'string' ? detail : undefined}
           >
             {detail}
@@ -589,14 +631,17 @@ export function ListRow({
 }
 
 const MESSAGE_TONE = {
-  neutral: 'bg-fill text-muted',
-  danger: 'bg-danger-soft text-danger',
+  neutral: 'text-muted',
+  danger: 'text-danger',
 } as const
 
 interface MessageProps {
-  /** A 16px icon in a 32px circle, so titles sit at the same height in every state; loading: a spinner */
+  /**
+   * A 16px icon on its own, in a 20px slot above the heading, so headings sit at the same height
+   * in every state; loading: a 16px spinner there
+   */
   icon: IconComponent | 'loading'
-  /** The circle's color: danger for errors, neutral otherwise */
+  /** The icon's color: danger for errors, muted otherwise */
   tone?: keyof typeof MESSAGE_TONE
   /** Leave it out when the explanation says it all */
   heading?: ReactNode
@@ -639,21 +684,18 @@ export function Message({
         className,
       )}
     >
-      <span
-        className={cn(
-          'flex size-8 shrink-0 items-center justify-center rounded-full',
-          MESSAGE_TONE[tone],
-        )}
-      >
-        {Icon === 'loading' ? (
-          <Spinner size="md" />
-        ) : (
-          <Icon className="size-4" aria-hidden="true" />
-        )}
-      </span>
-      <div role={role} className="flex flex-col gap-1">
-        {heading && <p className="font-semibold text-balance">{heading}</p>}
-        {children && <div className="flex flex-col gap-1 text-pretty text-muted">{children}</div>}
+      <div className="flex flex-col items-start gap-2">
+        <span className={cn('flex h-5 shrink-0 items-center', MESSAGE_TONE[tone])}>
+          {Icon === 'loading' ? (
+            <Spinner size="md" />
+          ) : (
+            <Icon className="size-4" aria-hidden="true" />
+          )}
+        </span>
+        <div role={role} className="flex flex-col gap-1">
+          {heading && <p className="font-semibold text-balance">{heading}</p>}
+          {children && <div className="flex flex-col gap-1 text-pretty text-muted">{children}</div>}
+        </div>
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>

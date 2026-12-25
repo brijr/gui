@@ -1,12 +1,13 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef } from 'react'
 import { THIS_COMPUTER } from '../../../shared/platform'
 import type { AgentBinarySource, AgentHealth } from '../../../shared/types'
 import { gui } from '../lib/api'
+import { SwapLabel, useCopied } from '../lib/copied'
 import { TechnicalDetails } from '../lib/disclosure'
-import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { Check, ExternalLink, TriangleAlert } from '../lib/icons'
-import { Button, Progress, Spinner } from '../lib/ui'
+import { Button, Code, Progress, Spinner } from '../lib/ui'
+import { useAction } from '../settings/use-action'
 
 interface AgentNextStepProps {
   name: string
@@ -64,17 +65,10 @@ export function AgentNextStep(props: AgentNextStepProps) {
 }
 
 function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
-  const [error, setError] = useState<string | null>(null)
-
-  // Install and sign-in report their own failures through `health`; this catches IPC failures.
-  const perform = async (action: () => Promise<void>) => {
-    setError(null)
-    try {
-      await action()
-    } catch (err) {
-      setError(readableError(err))
-    }
-  }
+  // Install and sign-in report their own failures through `health`; this catches the rest: IPC,
+  // and a terminal that didn't open.
+  const action = useAction()
+  const { error } = action
 
   if (!health) {
     return (
@@ -92,14 +86,15 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
     )
   }
 
-  const setUp = onSetUp && (() => void perform(onSetUp))
+  const setUp = onSetUp && (() => void action.run(onSetUp))
   // Claude Code and Codex: Gui downloads the CLI. Other agents: opens their install page.
-  const install = setUp ?? (() => void perform(() => gui.installAgent(health.id)))
+  const install = setUp ?? (() => void action.run(() => gui.installAgent(health.id)))
   const check = setUp ?? (() => gui.checkAgents())
   // Looks for the CLI again and checks it, never downloads: setting up would install Gui's copy
   // over a Claude Code the user just updated.
+  const lookAgain = () => gui.checkAgents(health.id)
   const checkAgain = (
-    <Button variant="ghost" onClick={() => gui.checkAgents(health.id)}>
+    <Button variant="ghost" onClick={lookAgain}>
       Check again
     </Button>
   )
@@ -157,7 +152,7 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
           {health.signIn ? (
             <Button
               variant="primary"
-              onClick={setUp ?? (() => void perform(() => gui.signIn(health.id)))}
+              onClick={setUp ?? (() => void action.run(() => gui.signIn(health.id)))}
             >
               {health.signIn.label}
             </Button>
@@ -165,6 +160,27 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
             checkAgain
           )}
         </Step>
+      )
+    case 'too-old':
+      return (
+        <Step
+          tone="warning"
+          text={health.message ?? `${name} is too old for Gui.`}
+          note={health.update && <Code>{health.update.command}</Code>}
+          error={error}
+        >
+          <UpdateButton variant="primary" health={health} action={action} onUpdate={onSetUp} />
+          {checkAgain}
+        </Step>
+      )
+    case 'updating':
+      return (
+        <div className="flex flex-col items-start gap-2">
+          <Waiting text={health.message ?? `Updating ${name}…`} />
+          <Button variant="ghost" bleed="start" onClick={lookAgain}>
+            Check again
+          </Button>
+        </div>
       )
     case 'error':
       return (
@@ -187,6 +203,41 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
         </Step>
       )
   }
+}
+
+/**
+ * Updates the user's own CLI, which is too old for Gui: runs its update in their terminal, or
+ * copies the command where Gui can't open one (Windows). `action` shows what went wrong.
+ */
+export function UpdateButton({
+  health,
+  action,
+  variant,
+  onUpdate = () => gui.connectAgent(health.id),
+}: {
+  health: AgentHealth
+  action: ReturnType<typeof useAction>
+  variant?: 'primary'
+  onUpdate?: () => Promise<void>
+}) {
+  const [copied, setCopied] = useCopied()
+  const copies = health.update?.inTerminal === false
+  // A terminal that didn't open is the button's failure: gone with it, as the agent is checked.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only as the button goes.
+  useEffect(() => action.clear, [])
+  const update = async () => {
+    await onUpdate()
+    if (copies) setCopied(true)
+  }
+  return (
+    <Button variant={variant} loading={action.pending} onClick={() => void action.run(update)}>
+      {copies ? (
+        <SwapLabel active={copied} idle="Copy command" activeText="Copied" />
+      ) : (
+        `Update ${health.name}`
+      )}
+    </Button>
+  )
 }
 
 const BINARY_SOURCES: Record<AgentBinarySource, string> = {
@@ -251,8 +302,8 @@ export function InstallProgress({
 
 function Waiting({ text }: { text: string }) {
   return (
-    <p className="flex items-center gap-2 text-small text-muted">
-      <Spinner />
+    <p className="flex gap-2 text-pretty text-small text-muted">
+      <Spinner className="mt-0.5" />
       {text}
     </p>
   )
@@ -260,8 +311,8 @@ function Waiting({ text }: { text: string }) {
 
 interface StepProps {
   text: string
-  /** More about why, in plain words (the agent's own sign-in message) */
-  note?: string
+  /** Under the text: more about why (the agent's own sign-in message), or the command to run */
+  note?: ReactNode
   /** Specifics only some people want (commands, paths), behind a Details toggle */
   details?: string
   tone?: 'warning' | 'danger'

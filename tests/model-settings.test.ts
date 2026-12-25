@@ -39,6 +39,7 @@ describe('parseModelSettings', () => {
         value: 'gateway',
         options: choices(['gateway', 'codex', 'grok']),
       },
+      fast: null,
     })
   })
 
@@ -79,5 +80,31 @@ describe('parseModelSettings', () => {
     expect(parseModelSettings(broken)?.model.id).toBe('model')
     // A provider alone isn't a model choice.
     expect(parseModelSettings([fx[0] as acp.SessionConfigOption])).toBeNull()
+  })
+
+  // As codex-acp 2.6 reports a model with a fast tier.
+  const model = select('model', 'model', 'gpt-5', ['gpt-5', 'mini'])
+  const fast = select('fast-mode', 'model_config', 'off', ['off', 'on'], 'Fast mode')
+
+  test('finds Codex’s Fast mode, and none on a model without it', () => {
+    expect(parseModelSettings([model, fast])?.fast).toEqual({
+      id: 'fast-mode',
+      value: 'off',
+      options: choices(['off', 'on']),
+    })
+    expect(parseModelSettings([model])?.fast).toBeNull()
+  })
+
+  test('never takes another setting for Fast mode', () => {
+    const others = [
+      // fx's, Claude's, and one only named so.
+      select('fast', 'model', 'off', ['off', 'on'], 'Fast mode'),
+      select('fast', 'model_config', 'off', ['on', 'off'], 'Fast mode'),
+      select('speed', 'model_config', 'off', ['off', 'on'], 'Fast mode'),
+      // The same id without the two choices Gui sets, and in a form it didn't ask for.
+      select('fast-mode', 'model_config', 'auto', ['auto', 'on']),
+      { ...fast, type: 'boolean', currentValue: true } as unknown as acp.SessionConfigOption,
+    ]
+    for (const other of others) expect(parseModelSettings([model, other])?.fast).toBeNull()
   })
 })

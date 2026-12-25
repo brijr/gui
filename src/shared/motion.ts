@@ -22,10 +22,12 @@ export interface SpringConfig {
  * Critically damped by default: nothing bounces unless the user threw it. A throw's spring is
  * a little underdamped (about 1.5% overshoot from rest, more with the throw's speed handed to
  * it) and a little slower, so the momentum reads as carried into the landing rather than cut
- * off, without a wobble.
+ * off, without a wobble. Something closing back the way it opened goes on `exit`, a little
+ * quicker, as exits are (styles.css).
  */
 export const SPRINGS = {
   default: { damping: 1, response: 0.35 },
+  exit: { damping: 1, response: 0.28 },
   thrown: { damping: 0.8, response: 0.4 },
 } as const satisfies Record<string, SpringConfig>
 

@@ -57,11 +57,11 @@ describe.skipIf(!available)('transcribe', () => {
     )
     const failed = await helper('failed', 'echo "The file is not audio." >&2; exit 1')
     await expect(transcribe('in.wav', new AbortController().signal, failed)).rejects.toThrow(
-      "Couldn't transcribe: The file is not audio.",
+      'Couldn’t transcribe: The file is not audio.',
     )
     const garbled = await helper('garbled', `echo '{"segments":"no"}'`)
     await expect(transcribe('in.wav', new AbortController().signal, garbled)).rejects.toThrow(
-      "Couldn't read the transcript.",
+      'Couldn’t read the transcript.',
     )
     await expect(
       transcribe('in.wav', new AbortController().signal, join(dir, 'missing')),

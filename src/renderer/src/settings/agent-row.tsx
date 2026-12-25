@@ -1,6 +1,7 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useId, useState } from 'react'
 import type { AgentHealth, AgentId } from '../../../shared/types'
-import { Badge } from '../components/ui/badge'
+import { UpdateButton } from '../agents/agent-card'
+import { AgentIcon } from '../agents/agent-icon'
 import { Button } from '../components/ui/button'
 import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
@@ -8,36 +9,47 @@ import { TechnicalDetails } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { ListItem } from '../lib/surface'
+import { Code } from '../lib/ui'
 import { AgentOffLabel, AgentStatusLabel } from './agent-status'
 import { useAction } from './use-action'
 
 interface AgentRowProps {
+  agentId: AgentId
   name: string
   /** Null until main reports this agent */
   health: AgentHealth | null
-  /** The agent new windows start with: that row says Default, the others offer Use */
-  defaultAgentId: AgentId
-  /** Extra lines under the name */
+  /** On the status's line, after it: a custom agent's command */
   detail?: ReactNode
-  /** Buttons shown before the switch */
+  /** Buttons before the switch: a custom agent's Edit and Remove */
   actions?: ReactNode
   /** A failed action on this row, shown in the danger color */
   error?: string | null
 }
 
-/** One agent in a settings list: name, status, sign-in, Use (or Default), and the on/off switch. */
-export function AgentRow({ name, health, defaultAgentId, detail, actions, error }: AgentRowProps) {
+/**
+ * One agent in a settings list: its own icon, its name with its status under it, then Sign in,
+ * Update or Try again and the on/off switch, the switches in one column. The status word carries
+ * the color; what the agent said and its Details come under those two lines in the text's own
+ * colors, and only a failed action here is red.
+ */
+export function AgentRow({ agentId, name, health, detail, actions, error }: AgentRowProps) {
+  const switchId = useId()
   const [signInError, setSignInError] = useState<string | null>(null)
   const retry = useAction()
   // A disabled agent isn't checked, so whatever status it last had would mislead.
   const live = health?.enabled ? health : null
   const enabled = live !== null
   const busy = live?.status === 'checking' || live?.status === 'signing-in'
+  // What the agent said, unless it only says its status again ("Amp is not signed in.").
+  const message =
+    live && live.status !== 'ready' && live.message !== `${name} is not signed in.`
+      ? live.message
+      : null
 
-  const signIn = async (agentId: AgentId) => {
+  const signIn = async (id: AgentId) => {
     setSignInError(null)
     try {
-      await gui.signIn(agentId)
+      await gui.signIn(id)
     } catch (err) {
       setSignInError(readableError(err))
     }
@@ -56,20 +68,18 @@ export function AgentRow({ name, health, defaultAgentId, detail, actions, error 
 
   return (
     <ListItem
-      align="start"
+      leading={<AgentIcon agentId={agentId} small />}
       quiet={!enabled}
       heading={
-        <>
-          <label htmlFor={`agent-switch-${health?.id ?? name}`} className="truncate" title={name}>
-            {name}
-          </label>
+        <label htmlFor={switchId} className="truncate" title={name}>
+          {name}
+        </label>
+      }
+      detail={
+        <span className="flex min-w-0 items-center gap-2">
           {live ? <AgentStatusLabel health={live} /> : health && <AgentOffLabel />}
-          {health?.id === defaultAgentId && (
-            <Badge variant="default" title="New windows start with this agent">
-              Default
-            </Badge>
-          )}
-        </>
+          {detail}
+        </span>
       }
       trailing={
         <>
@@ -82,25 +92,16 @@ export function AgentRow({ name, health, defaultAgentId, detail, actions, error 
               {live.signIn.label}
             </Button>
           )}
+          {live?.status === 'too-old' && <UpdateButton health={live} action={retry} />}
           {live?.status === 'error' && (
             <Button loading={retry.pending} onClick={() => tryAgain(live)}>
               Try again
             </Button>
           )}
-          {live && live.id !== defaultAgentId && live.status !== 'not-installed' && (
-            <Button
-              variant="ghost"
-              title="Start new windows with this agent"
-              aria-label={`Use ${name}`}
-              onClick={() => gui.setDefaultAgent(live.id)}
-            >
-              Use
-            </Button>
-          )}
           {actions}
           {/* The switch's name is the agent's; its track says whether it's on. */}
           <Switch
-            id={`agent-switch-${health?.id ?? name}`}
+            id={switchId}
             checked={enabled}
             onCheckedChange={toggle}
             aria-label={name}
@@ -109,16 +110,11 @@ export function AgentRow({ name, health, defaultAgentId, detail, actions, error 
         </>
       }
     >
-      {detail}
-      {/* An error says what went wrong in the danger color; other states explain themselves quietly. */}
-      {live?.status === 'error' ? (
-        <InlineError>{live.message ?? `${name} isn’t working right now.`}</InlineError>
-      ) : (
-        live &&
-        live.status !== 'ready' &&
-        live.message && (
-          <p className="select-text text-pretty text-small text-muted">{live.message}</p>
-        )
+      {message && <p className="select-text text-pretty text-small text-muted">{message}</p>}
+      {live?.status === 'too-old' && live.update && (
+        <p className="select-text text-caption text-subtle">
+          <Code>{live.update.command}</Code>
+        </p>
       )}
       {live?.status === 'error' && live.detail && <TechnicalDetails text={live.detail} />}
       {signInError && <InlineError>{signInError}</InlineError>}

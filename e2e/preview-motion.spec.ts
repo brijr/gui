@@ -115,7 +115,7 @@ test('preview_motion films a transition and a keyframe animation, and undoes slo
   expect(await playbackProgress(page)).toBeGreaterThan(240)
   expect(await reducedMotion(page)).toBe(false)
 
-  // Both are undone when filming fails too; caps say what to do instead.
+  // Both are undone when filming fails too; a time over the cap is refused, naming the cap.
   const [failed, tooLong] = await ask(session, [
     {
       name: 'preview_motion',
@@ -128,5 +128,5 @@ test('preview_motion films a transition and a keyframe animation, and undoes slo
   expect(await playbackProgress(page)).toBeGreaterThan(240)
   expect(await reducedMotion(page)).toBe(false)
   expect(tooLong.isError).toBe(true)
-  expect(textOf(tooLong)).toContain('capped at 5000 ms')
+  expect(textOf(tooLong)).toContain('5000')
 })

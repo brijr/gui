@@ -26,13 +26,15 @@ const AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Models`
  * effort is flat, and refuses "max". A `mode` setting stands in for the categories Gui
  * ignores. "signed-out" turns every session down until the user signs in. "providers" adds a
  * provider setting, as fx has: Gateway lists the long list, Codex two models of its own, and
- * Grok isn't signed in. A message saying SLOW keeps its turn running until it's stopped. With
+ * Grok isn't signed in. "fast" adds Codex's Fast mode to the short list, on every model but
+ * Atlas; "fast-refused" won't turn it on. A message saying SLOW keeps its turn running until it's stopped. With
  * a `gate` file, its health check's session waits for that file to exist.
  */
 const AGENT_SCRIPT = String.raw`
 const { appendFileSync, existsSync } = require('node:fs')
 const [log, size, gate] = process.argv.slice(2)
-const state = { provider: 'gateway', llm: 'swift', depth: 'medium' }
+const state = { provider: 'gateway', llm: 'swift', depth: 'medium', 'fast-mode': 'off' }
+const fast = size.startsWith('fast')
 const CODEX = [{ value: 'gpt-5-codex', name: 'GPT-5 Codex' }, { value: 'gpt-5', name: 'GPT-5' }]
 let held = null
 const PROVIDERS = {
@@ -48,7 +50,7 @@ const PROVIDERS = {
   'Moonshot AI': ['Kimi K2', 'Kimi K2 Turbo'],
 }
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9.]+/g, '-')
-const models = () => size === 'short'
+const models = () => size === 'short' || fast
   ? ['Swift', 'Sage', 'Atlas'].map((name) => ({ value: slug(name), name }))
   : state.provider === 'codex' ? CODEX
   : [
@@ -74,6 +76,11 @@ const configOptions = () => size === 'none' ? [MODE] : [
   { id: 'depth', name: 'Thinking', category: 'thought_level', type: 'select',
     currentValue: state.depth,
     options: ['Low', 'Medium', 'High', 'Max'].map((name) => ({ value: name.toLowerCase(), name })) },
+  ...(fast && state.llm !== 'atlas'
+    ? [{ id: 'fast-mode', name: 'Fast mode', description: '1.5x speed, increased usage',
+        category: 'model_config', type: 'select', currentValue: state['fast-mode'],
+        options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] }]
+    : []),
 ]
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const handle = ({ id, method, params }) => {
@@ -104,6 +111,9 @@ const handle = ({ id, method, params }) => {
   }
   if (method === 'session/set_config_option') {
     if (params.value === 'max') return write({ id, error: { code: -32602, message: 'Max is not on this plan' } })
+    if (size === 'fast-refused' && params.value === 'on') {
+      return write({ id, error: { code: -32603, message: 'Fast mode is not on this plan' } })
+    }
     if (params.value === 'grok') {
       return write({ id, error: { code: -32603, message: "Grok isn't signed in. Run fx login grok." } })
     }
@@ -140,7 +150,7 @@ process.stdin.on('data', (chunk) => {
  */
 const STAND_INS_ONLY = { disabledAgents: AGENTS.map((agent) => agent.id) }
 
-type Kind = 'long' | 'short' | 'none' | 'signed-out' | 'providers'
+type Kind = 'long' | 'short' | 'none' | 'signed-out' | 'providers' | 'fast' | 'fast-refused'
 
 interface Call {
   pid: number
@@ -229,6 +239,7 @@ function pickerOf(session: GuiSession) {
     options: dialog.getByRole('option'),
     effort: dialog.getByRole('group', { name: 'Effort' }),
     provider: dialog.getByRole('group', { name: 'Provider' }),
+    fast: dialog.getByRole('switch', { name: 'Fast mode' }),
     tabs,
     /** Recent, an agent's, by name */
     tab: (name: string) => tabs.getByRole('tab', { name, exact: true }),
@@ -348,11 +359,11 @@ test('the model picker searches the models, sets the model and effort, and new s
   // The chat has started: another agent's model would start a new one, and it says so.
   await expect(dialog.getByText('A model from another agent starts a new chat.')).toBeVisible()
   await session.shot('model-picker-recent')
-  // The agent's tab lists its models, and says how many.
+  // The agent's tab lists its models under its name.
   await tab('Models').click()
   await expect(tab('Models')).toHaveAttribute('aria-selected', 'true')
   await expect(tab('Recent')).toHaveAttribute('aria-selected', 'false')
-  await expect(dialog.getByText('41 models')).toBeVisible()
+  await expect(dialog.getByText('Models', { exact: true })).toBeVisible()
   await expect(provider).toHaveCount(0)
   await expect(button).toHaveAttribute('aria-expanded', 'true')
   await expect(search).toBeFocused()
@@ -546,7 +557,7 @@ test('the model picker searches the models, sets the model and effort, and new s
     expect.objectContaining({
       kind: 'notice',
       tone: 'info',
-      text: "Couldn't switch the effort to Max, so this message uses High.",
+      text: 'Couldn’t switch the effort to Max, so this message uses High.',
     }),
   )
   expect(third.meta.models?.effort?.value).toBe('high')
@@ -647,7 +658,6 @@ test('an agent with providers: the picker switches provider, lists its models, a
   await expect(choice('Codex')).toHaveAttribute('aria-pressed', 'true')
   await expect(dialog.getByRole('alert')).toHaveCount(0)
   await expect(options).toHaveText(['GPT-5 Codex', 'GPT-5'])
-  await expect(dialog.getByText('2 models')).toBeVisible()
   await modelsAre(session, 'gpt-5-codex', 'medium')
   await session.shot('model-picker-provider')
   await options.filter({ hasText: /^GPT-5$/ }).click()
@@ -727,6 +737,143 @@ test('an agent with providers: the picker switches provider, lists its models, a
   expect(turn.meta.models?.model.value).toBe('gpt-5')
 })
 
+test('Fast mode is off until it’s switched on in the picker, and the closed button says when it’s on', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: STAND_INS_ONLY })
+  await session.declineConsentDialogs()
+  const runs = await addAgent(session, 'fast')
+  const { chat } = session
+  const { dialog, search, options, effort, fast, tab } = pickerOf(session)
+  const named = (name: string) => chat.getByRole('button', { name, exact: true })
+  const fastIs = (value: string | null) =>
+    waitFor(
+      async () => ((await models(session))?.fast?.value ?? null) === value,
+      `Fast mode ${value}`,
+    )
+
+  // Off, and never set, until the user says so.
+  await modelsAre(session, 'swift', 'medium')
+  expect(await send(session, 'Hello')).toBe(true)
+  await session.waitForTurn(0)
+  expect(configCalls(runs()[0])).toEqual([])
+  await named('Model: Swift, effort Medium').click()
+  await expect(fast).toHaveAttribute('aria-checked', 'false')
+  await expect(fast).toHaveAccessibleDescription('1.5x speed, uses more of your plan')
+  await shots(session, 'fast-mode-off')
+
+  // From the keyboard, after the effort levels. The picker stays where it is, once it's done
+  // easing open.
+  await dialog.evaluate((picker) => {
+    for (const animation of picker.getAnimations()) animation.finish()
+  })
+  const before = await dialog.boundingBox()
+  await effort.getByRole('button', { name: 'Max' }).focus()
+  await chat.keyboard.press('Tab')
+  await expect(fast).toBeFocused()
+  await chat.keyboard.press('Space')
+  await expect(fast).toHaveAttribute('aria-checked', 'true')
+  await waitFor(() => configCalls(runs()[0]).length === 1, 'the Fast mode change')
+  expect(configCalls(runs()[0])).toEqual([{ configId: 'fast-mode', value: 'on' }])
+  expect(await dialog.boundingBox()).toEqual(before)
+  await shots(session, 'fast-mode-on')
+  await chat.keyboard.press('Escape')
+  await expect(named('Model: Swift, effort Medium, Fast mode on')).toBeFocused()
+  await expect(named('Model: Swift, effort Medium, Fast mode on')).toContainText('Fast')
+  await chat.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await shots(session, 'fast-mode-closed')
+
+  // At the panel's smallest, the switch still fits, with models to choose above it.
+  await chat.evaluate(() => {
+    window.gui.resizeChat('bottom-left', 10_000, -10_000)
+    window.gui.endResizeChat()
+  })
+  const panel = chat.locator('[data-chat-panel]')
+  await waitFor(async () => {
+    const box = await panel.boundingBox()
+    return box && box.width <= 320 && box.height <= 360
+  }, 'the smallest panel')
+  await named('Model: Swift, effort Medium, Fast mode on').click()
+  await tab('Models').click()
+  await expect(fast).toBeInViewport({ ratio: 1 })
+  const rowsBox = await pickerOf(session).list.boundingBox()
+  expect(rowsBox?.height).toBeGreaterThan(80)
+  await shots(session, 'fast-mode-small')
+  await chat.keyboard.press('Escape')
+
+  // Gone on a model without it, and on again, as it was left, on one that has it.
+  const pick = async (from: string, name: string) => {
+    await named(from).click()
+    await search.fill(name)
+    await expect(options).toHaveText([name])
+    await search.press('Enter')
+    await expect(dialog).toBeHidden()
+  }
+  await pick('Model: Swift, effort Medium, Fast mode on', 'Atlas')
+  await fastIs(null)
+  await named('Model: Atlas, effort Medium').click()
+  await tab('Models').click()
+  await expect(effort).toBeVisible()
+  await expect(fast).toHaveCount(0)
+  await chat.keyboard.press('Escape')
+  await pick('Model: Atlas, effort Medium', 'Sage')
+  await fastIs('on')
+
+  // A new chat keeps it, as it does the effort, and says so before its first message.
+  await chat.evaluate(() => window.gui.newSession())
+  await waitFor(async () => (await session.chatSnapshot()).turns.length === 0, 'the new chat')
+  await expect(named('Model: Sage, effort Medium, Fast mode on')).toBeVisible()
+  expect(await send(session, 'Hello again')).toBe(true)
+  await session.waitForTurn(0)
+  expect(configCalls(runs()[1])).toEqual([
+    { configId: 'llm', value: 'sage' },
+    { configId: 'fast-mode', value: 'on' },
+  ])
+
+  // Switched off during a turn, by its label: it holds from the next message.
+  expect(await send(session, 'SLOW')).toBe(true)
+  await waitFor(
+    () => (runs()[1] ?? []).filter((call) => call.method === 'session/prompt').length === 2,
+    'the slow turn',
+  )
+  await named('Model: Sage, effort Medium, Fast mode on').click()
+  await dialog.getByText('Fast mode', { exact: true }).click()
+  await expect(fast).toHaveAttribute('aria-checked', 'false')
+  await chat.keyboard.press('Escape')
+  await expect(named('Model: Sage, effort Medium')).toBeVisible()
+  expect(configCalls(runs()[1])).toHaveLength(2)
+  await chat.evaluate(() => window.gui.cancel())
+  await session.waitForTurn(1)
+  expect(await send(session, 'And now')).toBe(true)
+  await session.waitForTurn(2)
+  expect(configCalls(runs()[1]).slice(2)).toEqual([{ configId: 'fast-mode', value: 'off' }])
+})
+
+test('Fast mode the agent refuses goes back off, and the message says so', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', prefs: STAND_INS_ONLY })
+  await session.declineConsentDialogs()
+  await addAgent(session, 'fast-refused')
+  await modelsAre(session, 'swift', 'medium')
+  await session.chat.getByRole('button', { name: 'Model: Swift, effort Medium' }).click()
+  const { fast } = pickerOf(session)
+  await fast.click()
+  await expect(fast).toHaveAttribute('aria-checked', 'true')
+  expect(await send(session, 'Hello')).toBe(true)
+  const { turn, meta } = await session.waitForTurn(0)
+  expect(turn.status).toBe('done')
+  expect(turn.items).toContainEqual(
+    expect.objectContaining({
+      kind: 'notice',
+      text: 'Couldn’t turn on Fast mode, so this message runs at normal speed.',
+      detail: 'Fast mode is not on this plan',
+    }),
+  )
+  expect(meta.models?.fast?.value).toBe('off')
+  await expect(
+    session.chat.getByRole('button', { name: 'Model: Swift, effort Medium', exact: true }),
+  ).toBeVisible()
+})
+
 const OTHER: AgentId = `${CUSTOM_AGENT_PREFIX}Other`
 
 const agentIs = (session: GuiSession, id: AgentId) =>
@@ -786,7 +933,7 @@ test('an empty chat takes another agent’s model from the picker, which leaves 
   expect(names[0]).toBe('Recent')
   expect(names.indexOf('Other')).toBeGreaterThan(names.indexOf('Models'))
   await expect(picker.tab('Other')).toHaveAttribute('title', 'Other')
-  await expect(picker.dialog.getByRole('button', { name: 'Agent Settings…' })).toBeVisible()
+  await expect(picker.dialog.getByRole('button', { name: 'Agent settings' })).toBeVisible()
 
   // ←/→ go along the tabs, each shown as it's reached.
   await picker.tab('Models').focus()
@@ -802,7 +949,6 @@ test('an empty chat takes another agent’s model from the picker, which leaves 
   await picker.tab('Other').click()
   await expect(picker.search).toBeFocused()
   await expect(picker.options).toHaveText(['Swift', 'Sage', 'Atlas'])
-  await expect(picker.dialog.getByText('3 models')).toBeVisible()
   await expect(picker.effort).toHaveCount(0)
   await expect(
     picker.dialog.getByText('A model from another agent starts a new chat.'),
@@ -843,8 +989,8 @@ test('an empty chat takes another agent’s model from the picker, which leaves 
   await expect(picker.options.first()).toContainText('Other')
   await expect(picker.options.first()).toHaveAttribute('aria-selected', 'true')
 
-  // This chat only: the default agent is still Settings' own, and Agent Settings… opens there.
-  await picker.dialog.getByRole('button', { name: 'Agent Settings…' }).click()
+  // This chat only: the default agent is still Settings' own, and Agent settings opens there.
+  await picker.dialog.getByRole('button', { name: 'Agent settings' }).click()
   await expect(picker.dialog).toHaveCount(0)
   const settings = await settingsPage(session)
   await expect(settings.getByRole('heading', { level: 1, name: 'Agents' })).toBeVisible()
@@ -917,9 +1063,9 @@ test('a started chat: another agent’s model starts a new chat, and while it wo
   expect((await snapshot()).meta.agentId).toBe(AGENT)
   expect((await snapshot()).meta.status).toBe('working')
 
-  // Stop and Switch: the turn stops, this chat is archived, and Other starts on Sage.
+  // Stop and switch: the turn stops, this chat is archived, and Other starts on Sage.
   await found('Other').click()
-  await question.getByRole('button', { name: 'Stop and Switch' }).click()
+  await question.getByRole('button', { name: 'Stop and switch' }).click()
   await expect(picker.dialog).toHaveCount(0)
   await agentIs(session, OTHER)
   await waitFor(async () => {
@@ -998,7 +1144,7 @@ test('New chat while a reply runs asks first, as the picker does; with none it s
 
   // Yes: the turn stops and the chat is archived, as New chat always did.
   await newChat.click()
-  await question.getByRole('button', { name: 'Stop and Start New Chat' }).click()
+  await question.getByRole('button', { name: 'Stop and start new chat' }).click()
   await expect(question).toHaveCount(0)
   await waitFor(async () => {
     const { turns, meta } = await snapshot()

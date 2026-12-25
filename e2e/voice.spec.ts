@@ -30,7 +30,15 @@ const handle = ({ id, method, params }) => {
     const text = params.prompt.filter((block) => block.type === 'text').map((block) => block.text).join('\n')
     const content = { type: 'text', text }
     write({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content } } })
-    return write({ id, result: { stopReason: 'end_turn' } })
+    const done = () => write({ id, result: { stopReason: 'end_turn' } })
+    if (!text.includes('HOLD')) return done()
+    const release = require('node:path').join(__dirname, 'release')
+    const wait = setInterval(() => {
+      if (!require('node:fs').existsSync(release)) return
+      clearInterval(wait)
+      done()
+    }, 100)
+    return
   }
   write({ id, error: { code: -32601, message: 'Method not found' } })
 }
@@ -263,6 +271,137 @@ test('Voice mode: words said at the page go into the chat as said aloud; Return,
     await expect(said.locator('[data-pick-ref]')).toHaveText(['1Heading'])
     await said.scrollIntoViewIfNeeded()
     await session.shot('voice-in-chat')
+  } finally {
+    rmSync(doors, { recursive: true, force: true })
+  }
+})
+
+test('Voice mode: typing directly while listening stops the mic to fix heard words without clicking first', async ({
+  launch,
+}) => {
+  const doors = mkdtempSync(join(tmpdir(), 'gui-voice-fix-e2e-'))
+  try {
+    const stub = join(doors, 'gui-transcribe')
+    writeFileSync(stub, STUB)
+    chmodSync(stub, 0o755)
+    const wav = join(doors, 'voice.wav')
+    toneWav(wav)
+
+    const session = await launch({
+      fixture: 'vite',
+      env: { GUI_E2E_VOICE_HELPER: stub, GUI_E2E_VOICE_AUDIO: wav },
+    })
+    await chooseStandIn(session)
+    await session.waitForPreview()
+
+    await session.chrome.getByRole('button', { name: 'Voice mode' }).click()
+    await waitFor(async () => (await session.state()).preview.voice, 'Voice mode on')
+    const overlay = await session.pickPage()
+
+    const index = await turnCount(session)
+    const buttonBox = await session.viewBox('button.counter')
+    await session.overlayGesture({
+      x: buttonBox.x + buttonBox.width / 2,
+      y: buttonBox.y + buttonBox.height / 2,
+    })
+    await expect(inputOf(overlay)).toHaveValue(/Make this/)
+    await expect(voiceOf(overlay)).toHaveAttribute('data-pick-voice', 'listening')
+    const beforeFix = await inputOf(overlay).inputValue()
+    await inputOf(overlay).press('Backspace')
+    await expect(voiceOf(overlay)).toHaveCount(0)
+    await expect(inputOf(overlay)).not.toHaveAttribute('readonly', '')
+    await inputOf(overlay).pressSequentially('! now')
+    const fixed = await inputOf(overlay).inputValue()
+    expect(fixed).toBe(`${beforeFix.slice(0, -1)}! now`)
+    await inputOf(overlay).press('Enter')
+    const { turn } = await session.waitForTurn(index, 30_000)
+    expect(turn.prompt).toBe(`[Selection 1] ${fixed}`)
+    expect(tagsOf(turn.context)).toEqual(['button'])
+    expect(echoOf(turn)).toMatch(SAID_ALOUD)
+  } finally {
+    rmSync(doors, { recursive: true, force: true })
+  }
+})
+
+/** Quiet transcriber stub: signals ready and waits on stdin, never emitting words. */
+const QUIET_STUB = `#!/bin/sh
+echo '{"ready":true}'
+cat >/dev/null
+`
+
+test('Voice mode: typing from scratch stops the mic and sends (or queues) without touching the chat draft', async ({
+  launch,
+}) => {
+  const doors = mkdtempSync(join(tmpdir(), 'gui-voice-type-e2e-'))
+  try {
+    const stub = join(doors, 'gui-transcribe')
+    writeFileSync(stub, QUIET_STUB)
+    chmodSync(stub, 0o755)
+    const wav = join(doors, 'voice.wav')
+    toneWav(wav)
+
+    const session = await launch({
+      fixture: 'vite',
+      env: { GUI_E2E_VOICE_HELPER: stub, GUI_E2E_VOICE_AUDIO: wav },
+    })
+    await chooseStandIn(session)
+    await session.waitForPreview()
+
+    await session.chat.locator('[data-composer]').fill('Later: the footer')
+    const button = session.chrome.getByRole('button', { name: 'Voice mode' })
+    await button.click()
+    await waitFor(async () => (await session.state()).preview.voice, 'Voice mode on')
+    const overlay = await session.pickPage()
+
+    // Click button and immediately type while nothing has been heard: mic stops, words send as
+    // typed (not marked said aloud), and HOLD keeps the turn running so the next comment queues.
+    const counter = await session.viewBox('button.counter')
+    await session.overlayGesture({
+      x: counter.x + counter.width / 2,
+      y: counter.y + counter.height / 2,
+    })
+    await expect(voiceOf(overlay)).toHaveAttribute('data-pick-voice', 'listening')
+    const heldIndex = await turnCount(session)
+    await inputOf(overlay).pressSequentially('HOLD this one')
+    await expect(voiceOf(overlay)).toHaveCount(0)
+    await expect(inputOf(overlay)).toHaveValue('HOLD this one')
+    await inputOf(overlay).press('Enter')
+    await waitFor(
+      async () => (await session.chatSnapshot()).turns[heldIndex]?.status === 'running',
+      'held turn running',
+    )
+
+    // While the agent works, typing in Voice mode queues the next comment with its pick.
+    const heading = await session.viewBox('h1')
+    await session.overlayGesture({
+      x: heading.x + heading.width / 2,
+      y: heading.y + heading.height / 2,
+    })
+    await expect(voiceOf(overlay)).toHaveAttribute('data-pick-voice', 'listening')
+    await inputOf(overlay).pressSequentially('and this one')
+    await inputOf(overlay).press('Enter')
+    await waitFor(
+      async () => (await session.chatSnapshot()).meta.queue.length === 1,
+      'Voice mode comment queued',
+    )
+    const [queued] = (await session.chatSnapshot()).meta.queue
+    expect(queued?.prompt).toBe('[Selection 1] and this one')
+    expect(tagsOf(queued?.context ?? [])).toEqual(['h1'])
+
+    writeFileSync(join(session.fixture.base, 'release'), 'go')
+    const first = await session.waitForTurn(heldIndex, 30_000)
+    expect(echoOf(first.turn)).not.toMatch(SAID_ALOUD)
+    const second = await session.waitForTurn(heldIndex + 1, 30_000)
+    expect(second.turn.prompt).toBe('[Selection 1] and this one')
+    expect(echoOf(second.turn)).not.toMatch(SAID_ALOUD)
+
+    // Existing chat draft survived untouched.
+    await session.chrome.evaluate(() => window.gui.stopSelecting())
+    await waitFor(async () => !(await session.state()).preview.selecting, 'Design mode off')
+    const draft = await session.chat
+      .locator('[data-composer]')
+      .evaluate((box) => (box.textContent ?? '').replace(/\s+/g, ' ').trim())
+    expect(draft).toBe('Later: the footer')
   } finally {
     rmSync(doors, { recursive: true, force: true })
   }

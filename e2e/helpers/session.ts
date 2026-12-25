@@ -11,6 +11,7 @@ import {
   type SetupConsent,
   type WindowState,
 } from '../../src/shared/types'
+import { agentHomes } from './agent-homes'
 import { electronExecutable, REPO_ROOT, sleep, waitFor } from './env'
 import type { FixtureCopy, FixtureName } from './fixtures'
 
@@ -23,7 +24,8 @@ const FLOATING_PREFS = { chatSidebar: false, chatCorner: { x: 'right', y: 'botto
 /**
  * GUI_AGENT_STAND_INS for a run: built-in agents to launch as other commands, so a stand-in
  * gets that agent's own settings. Read fresh each time; nothing is replaced until a test
- * writes it.
+ * writes it. Other agents installed on this Mac are never started, only Claude Code and Codex
+ * (with empty settings folders, agent-homes.ts), unless a run sets it to '' in its `env`.
  */
 export const standInsFile = (copy: FixtureCopy) => join(copy.base, 'agent-stand-ins.json')
 const PREVIEW_URL = /^http:\/\/(localhost|[a-z0-9-]+\.localhost|127\.0\.0\.1|\[::1\])[:/]/
@@ -41,6 +43,8 @@ export interface LaunchOptions {
   colorScheme?: 'light' | 'dark'
   /** More environment for the app, e.g. the `SHELL` its terminals start */
   env?: Record<string, string>
+  /** More command-line switches for the app, e.g. `--mute-audio` */
+  args?: string[]
   /**
    * Reduce motion, whatever the machine is set to (CI's runner has it on): 'no-preference'
    * (the default) moves things, 'reduce' doesn't. Main gets it through GUI_E2E_REDUCED_MOTION,
@@ -94,11 +98,33 @@ async function captureLayers(api: ElectronModule, chrome: string): Promise<Layer
   const [width = 0, height = 0] = win.getContentSize()
   const out = [{ x: 0, y: 0, url: (await win.webContents.capturePage()).toDataURL() }]
   for (const child of win.contentView.children) {
-    if (!(child instanceof WebContentsView) || !child.getVisible()) continue
-    const bounds = child.getBounds()
-    if (bounds.width < 2 || bounds.height < 2) continue
-    const image = await child.webContents.capturePage()
-    out.push({ x: bounds.x, y: bounds.y, url: image.toDataURL() })
+    if (child instanceof WebContentsView) {
+      if (!child.getVisible()) continue
+      const bounds = child.getBounds()
+      if (bounds.width < 2 || bounds.height < 2) continue
+      const image = await child.webContents.capturePage()
+      out.push({ x: bounds.x, y: bounds.y, url: image.toDataURL() })
+      continue
+    }
+    // A clipping View (the preview's): its children clipped to its bounds, in window coords.
+    if (!child.getVisible()) continue
+    const clip = child.getBounds()
+    for (const inner of child.children) {
+      if (!(inner instanceof WebContentsView) || !inner.getVisible()) continue
+      const local = inner.getBounds()
+      const left = Math.max(clip.x, clip.x + local.x)
+      const top = Math.max(clip.y, clip.y + local.y)
+      const right = Math.min(clip.x + clip.width, clip.x + local.x + local.width)
+      const bottom = Math.min(clip.y + clip.height, clip.y + local.y + local.height)
+      if (right - left < 2 || bottom - top < 2) continue
+      const image = await inner.webContents.capturePage({
+        x: left - (clip.x + local.x),
+        y: top - (clip.y + local.y),
+        width: right - left,
+        height: bottom - top,
+      })
+      out.push({ x: left, y: top, url: image.toDataURL() })
+    }
   }
   return { width, height, out }
 }
@@ -124,15 +150,43 @@ function overlayGesture(
   { BrowserWindow, WebContentsView }: ElectronModule,
   { from, to, add, clicks = 1 }: OverlayGesture,
 ) {
-  const views = BrowserWindow.getAllWindows().flatMap((win) =>
-    win.contentView.children.filter((view) => view instanceof WebContentsView),
-  )
-  const overlayView = views.find((view) => view.webContents.getURL().endsWith('/pick.html'))
-  const preview = views.find((view) => /^https?:/.test(view.webContents.getURL()))
-  if (!overlayView || !preview) throw new Error('The pick overlay or the preview is missing')
+  type Contents = InstanceType<typeof WebContentsView>
+  const wins = BrowserWindow.getAllWindows()
+  // The overlay fills a View that holds its place in the window.
+  const isOverlay = (view: Electron.View) =>
+    view instanceof WebContentsView && view.webContents.getURL().endsWith('/pick.html')
+  const overlayPlace = wins
+    .flatMap((win) => win.contentView.children)
+    .find((view) => view.children.some(isOverlay))
+  const overlayView = overlayPlace?.children.find(isOverlay) as Contents | undefined
+  // Zoomed in, the preview sits in its clipping View: its window bounds add the clip's.
+  const isPreview = (view: Contents) => /^https?:/.test(view.webContents.getURL())
+  let preview: Contents | undefined
+  let page = { x: 0, y: 0 }
+  for (const win of wins) {
+    for (const child of win.contentView.children) {
+      if (child instanceof WebContentsView) {
+        if (!isPreview(child)) continue
+        preview = child
+        page = child.getBounds()
+      } else {
+        const inner = child.children.find(
+          (view): view is Contents => view instanceof WebContentsView && isPreview(view),
+        )
+        if (!inner) continue
+        preview = inner
+        const outer = child.getBounds()
+        const local = inner.getBounds()
+        page = { x: outer.x + local.x, y: outer.y + local.y }
+      }
+      break
+    }
+    if (preview) break
+  }
+  if (!overlayPlace || !overlayView || !preview)
+    throw new Error('The pick overlay or the preview is missing')
   const overlay = overlayView.webContents
-  const shown = overlayView.getBounds()
-  const page = preview.getBounds()
+  const shown = overlayPlace.getBounds()
   const modifiers: ('shift' | 'leftbuttondown')[] = add ? ['shift'] : []
   const at = ({ x, y }: Point) => ({
     x: Math.round(x + page.x - shown.x),
@@ -311,18 +365,27 @@ export class GuiSession {
     return preview.locator(selector).evaluate((el, prop) => getComputedStyle(el)[prop], property)
   }
 
-  /** The overlay Gui lays over the preview while the user picks. */
+  /**
+   * The overlay Gui lays over the preview while the user picks. Its page loads on first use, so
+   * this asks for it as the pointer on Design mode's button does; while picking, it's drawn.
+   */
   async pickPage(): Promise<Page> {
+    await this.chrome.evaluate(() => window.gui.readyPick())
     const find = () =>
       this.app
         .context()
         .pages()
         .find((page) => page.url().endsWith('/pick.html'))
-    return waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    const overlay = await waitFor(find, 'the pick overlay', { timeout: 30_000 })
+    await overlay.waitForLoadState()
+    if ((await this.state()).preview.selecting)
+      await overlay.getByRole('application', { name: 'Design mode' }).waitFor({ timeout: 10_000 })
+    return overlay
   }
 
   /** A click (or with `to`, a drag) in the pick overlay, without waiting for what it does. */
   async overlayGesture(at: Point, options: { to?: Point; add?: boolean } = {}) {
+    await this.pickPage()
     const gesture: OverlayGesture = { from: at, to: options.to ?? null, add: options.add ?? false }
     await this.app.evaluate(overlayGesture, gesture)
   }
@@ -597,14 +660,15 @@ export async function launchGui(
   const reducedMotion = options.reducedMotion ?? 'no-preference'
   const app = await electron.launch({
     executablePath: electronExecutable(),
-    args: [REPO_ROOT, `--user-data-dir=${copy.userData}`],
+    args: [REPO_ROOT, `--user-data-dir=${copy.userData}`, ...(options.args ?? [])],
     env: launchEnv({
       // amp-acp records every session it starts, a health check's included. Keep those in
       // the test's profile rather than the developer's ~/.local/state.
       AMP_ACP_STATE_DIR: join(copy.userData, 'amp-acp'),
+      ...agentHomes(copy.base),
+      GUI_AGENT_STAND_INS: standInsFile(copy),
       ...options.env,
       GUI_OPEN: options.open === 'recent' ? '' : copy.root,
-      GUI_AGENT_STAND_INS: standInsFile(copy),
       GUI_E2E_REDUCED_MOTION: reducedMotion === 'reduce' ? '1' : '0',
     }),
     colorScheme: options.colorScheme ?? 'light',

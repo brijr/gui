@@ -21,6 +21,7 @@ import {
   DEVICE_UNDRAWN,
   type DeviceFrame,
   type DeviceInput,
+  type DeviceKind,
   type RunningDevice,
 } from '../../../shared/device'
 import { noteFieldMode, type PhonePicks, type Point, type Rect } from '../../../shared/types'
@@ -29,7 +30,7 @@ import { Button } from '../lib/ui'
 import { DRAG_THRESHOLD, DraggedArea, isArea, PickedOutline, rectBetween } from '../pick/area'
 import { fieldHasWords, PickNoteField } from '../pick/note-field'
 import { DeviceFrame as FrameEdge } from './device-frame'
-import { FramePainter } from './device-frames'
+import { ANDROID_TRIES, FramePainter } from './device-frames'
 import {
   devicePixelAt,
   POINTER,
@@ -48,6 +49,7 @@ const LINE = 16
  */
 export function DeviceScreen({
   device,
+  kind = 'iphone',
   session,
   selecting,
   agentActive = false,
@@ -55,6 +57,7 @@ export function DeviceScreen({
   views,
 }: {
   device: RunningDevice
+  kind?: DeviceKind
   session: string
   /** Design mode is on: a drag picks an area, and the phone gets none of it */
   selecting: boolean
@@ -79,9 +82,12 @@ export function DeviceScreen({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => (canvas.current ? watch(session, canvas.current) : undefined), [session])
+  useEffect(
+    () => (canvas.current ? watch(session, canvas.current, kind) : undefined),
+    [session, kind],
+  )
 
-  const placed = placeDevice(device, { x: 0, y: 0, ...size })
+  const placed = placeDevice(device, { x: 0, y: 0, ...size }, kind)
   const { bounds, radius } = placed
   // As they are now, for the wheel's listener and a press that outlasts a render.
   const now = useRef({ placed, device, session })
@@ -437,19 +443,26 @@ const within = (at: Point, rect: Rect) =>
   at.x >= rect.x && at.y >= rect.y && at.x <= rect.x + rect.width && at.y <= rect.y + rect.height
 
 /** Draws a phone's frames on `canvas` until told to stop (shared/device.ts). */
-function watch(session: string, canvas: HTMLCanvasElement) {
+function watch(session: string, canvas: HTMLCanvasElement, kind: DeviceKind) {
   let port: MessagePort | null = null
   const painter = new FramePainter(
     canvas,
     () => port?.postMessage(DEVICE_UNDRAWN),
     () => port?.postMessage(DEVICE_NEED_KEY),
+    Date.now,
+    kind === 'android' ? ANDROID_TRIES : 1,
   )
   const onPort = (event: MessageEvent) => {
     if (event.source !== window || event.data?.type !== DEVICE_PORT) return
     if (event.data.session !== session) return
     const opened = event.ports[0]
     if (!opened) return
-    window.removeEventListener('message', onPort)
+    // Stay listening so a newer port replaces an earlier one (e.g. React StrictMode double-effect
+    // sends two watchDevice calls; the first port arrives already closed before the live second one).
+    if (port) {
+      port.onmessage = null
+      port.close()
+    }
     port = opened
     opened.onmessage = ({ data: frame }: MessageEvent<DeviceFrame>) => {
       void painter.draw(frame).finally(() => opened.postMessage(null))

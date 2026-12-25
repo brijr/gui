@@ -349,7 +349,9 @@ test('a turn reads as steps, permission cards ask in macOS order, effort levels 
   expect(JSON.stringify(big).length).toBeLessThan(MAX_TOOL_TITLE * 2)
   expect(many.locations).toHaveLength(MAX_TOOL_LOCATIONS)
   expect(many.moreLocations).toBe(250 - MAX_TOOL_LOCATIONS)
-  const written = chat.getByRole('article').nth(6)
+  // The newest turn; turns far above the view aren't mounted, so counting from the top would
+  // depend on how tall the earlier ones are.
+  const written = chat.getByRole('article').last()
   await written.getByRole('button', { name: /^2 steps/ }).click()
   await expect(written.getByRole('list', { name: 'Steps' }).getByRole('listitem')).toHaveText([
     /^Run a command\s*cat > src\/data\.txt <<'EOF'/,

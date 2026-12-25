@@ -12,6 +12,7 @@ import { describeElement } from '../src/main/prompt'
 import { pickLabel, pickName } from '../src/renderer/src/chat/picks'
 import { MAX_EXPO_ANSWER, MAX_EXPO_MAP_PARTS, MAX_EXPO_SOURCES } from '../src/shared/bounded'
 import { viewPoint } from '../src/shared/coords'
+import type { DeviceKind } from '../src/shared/device'
 import type { ElementContext } from '../src/shared/types'
 import { type FakeMetro, fakeMetro, framesOf as frames, EXPO_GO as GO } from './fixtures/fake-metro'
 import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
@@ -118,6 +119,15 @@ describe('what the app and its server say', () => {
     expect(
       mapUrl('http://localhost:8081/node_modules/expo-router/entry.bundle?platform=ios', 8081),
     ).toBe('http://127.0.0.1:8081/node_modules/expo-router/entry.map?platform=ios')
+    expect(
+      mapUrl(
+        'http://127.0.0.1:8081/index.bundle//&platform=android&dev=true&sourcePaths=url-server&hot=false',
+        8081,
+      ),
+    ).toBe('http://127.0.0.1:8081/index.map?platform=android&dev=true&hot=false')
+    expect(mapUrl('http://127.0.0.1:8081/index.bundle?sourcePaths=url-server', 8081)).toBe(
+      'http://127.0.0.1:8081/index.map',
+    )
     for (const bad of [
       'http://127.0.0.1:9/index.bundle?a=b',
       'http://evil.test:8081/index.bundle?a=b',
@@ -174,10 +184,79 @@ describe('what the app and its server say', () => {
   })
 
   test('what’s run in the app is Gui’s own, with the point as numbers', () => {
-    const script = viewScript({ x: 1.5, y: '2); evil(' as unknown as number })
-    expect(script).toEndWith('(1.5, NaN)')
-    for (const text of [RUN_SCRIPT, viewScript({ x: 1, y: 2 })])
+    const script = viewScript({ x: 1.5, y: '2); evil(' as unknown as number }, 'iphone')
+    expect(script).toEndWith('(1.5, NaN, false)')
+    for (const text of [RUN_SCRIPT, viewScript({ x: 1, y: 2 }, 'android')])
       expect(() => new Function(`return ${text}`)).not.toThrow()
+  })
+
+  test('on Android, negative root viewport offsets are shifted back into screen points', () => {
+    const g = globalThis as Record<string, unknown>
+    const prev = {
+      began: g.__BUNDLE_START_TIME__,
+      hook: g.__REACT_DEVTOOLS_GLOBAL_HOOK__,
+      fabric: g.nativeFabricUIManager,
+    }
+    const evalBox = (rootRect: number[], childRect: number[], kind: DeviceKind = 'android') => {
+      const rootNode = { id: 'root' }
+      const childNode = { id: 'child' }
+      const childHost = {
+        tag: 5,
+        type: 'Text',
+        stateNode: { node: childNode },
+        _debugStack: { stack: 'Error\n    at http://127.0.0.1:8081/index.bundle?dev=true:10:5' },
+        return: null,
+        child: null,
+        sibling: null,
+      }
+      const rootHost = {
+        tag: 5,
+        type: 'RCTView',
+        stateNode: { node: rootNode, canonical: { publicInstance: {} } },
+        child: childHost,
+        sibling: null,
+      }
+      g.__BUNDLE_START_TIME__ = 123
+      g.nativeFabricUIManager = {
+        getBoundingClientRect: (node: unknown) => (node === rootNode ? rootRect : childRect),
+      }
+      g.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        renderers: new Map([
+          [
+            1,
+            {
+              rendererConfig: {
+                getInspectorDataForViewAtPoint: (
+                  _view: unknown,
+                  _x: number,
+                  _y: number,
+                  cb: (got: { closestInstance: unknown }) => void,
+                ) => cb({ closestInstance: childHost }),
+              },
+            },
+          ],
+        ]),
+        getFiberRoots: () => [{ current: { tag: 3, child: rootHost } }],
+      }
+      const raw = JSON.parse(
+        new Function(`return ${viewScript({ x: 50, y: 180 }, kind)}`)() as string,
+      )
+      return raw.found[0][0].box
+    }
+    try {
+      // Android edge-to-edge with negative status-bar inset (-24dp) shifts back to screen dp.
+      expect(evalBox([0, -24, 411, 914], [24, 122, 363, 76])).toEqual([24, 146, 363, 76])
+      // Landscape display cutout on left (-32dp) shifts horizontally too.
+      expect(evalBox([-32, 0, 914, 411], [10, 40, 100, 30])).toEqual([42, 40, 100, 30])
+      // A root at (0, 0) or further in stays as it is, and so does an iPhone's, wherever it is.
+      expect(evalBox([0, 0, 402, 874], [24, 146, 363, 76])).toEqual([24, 146, 363, 76])
+      expect(evalBox([0, 50, 402, 824], [24, 146, 363, 76])).toEqual([24, 146, 363, 76])
+      expect(evalBox([0, -24, 402, 874], [24, 122, 363, 76], 'iphone')).toEqual([24, 122, 363, 76])
+    } finally {
+      g.__BUNDLE_START_TIME__ = prev.began
+      g.__REACT_DEVTOOLS_GLOBAL_HOOK__ = prev.hook
+      g.nativeFabricUIManager = prev.fabric
+    }
   })
 
   test('a path is the project’s', () => {
@@ -266,11 +345,11 @@ describe('the view at a point', () => {
 
   const reopen = () => {
     metro.reload()
-    views.open(metro.port, DEVICE)
+    views.open(metro.port, DEVICE, 'iphone')
   }
   const open = async () => {
     await new Promise((resolve) => setTimeout(resolve, 5))
-    views.open(metro.port, DEVICE)
+    views.open(metro.port, DEVICE, 'iphone')
   }
   const look = (x = 15, y = 25, signal?: AbortSignal) => views.viewAt(viewPoint(x, y), signal)
 
@@ -290,7 +369,7 @@ describe('the view at a point', () => {
     // One connection and one map for as long as the app runs.
     expect(await look()).toMatchObject({ kind: 'view' })
     expect(metro).toMatchObject({ connections: 1, maps: 1, reloads: 0 })
-    expect([...new Set(metro.asked)]).toEqual([RUN_SCRIPT, viewScript({ x: 15, y: 25 })])
+    expect([...new Set(metro.asked)]).toEqual([RUN_SCRIPT, viewScript({ x: 15, y: 25 }, 'iphone')])
   })
 
   test('is the project’s use of a library’s component, whatever that calls itself', async () => {

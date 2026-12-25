@@ -117,7 +117,7 @@ async function confirmReplace(target: string) {
   const { response } = await dialog.showMessageBox({
     type: 'warning',
     message: `Replace ${target}?`,
-    detail: "A gui command that Gui didn't install is already there. Replacing it deletes it.",
+    detail: 'A gui command that Gui didn’t install is already there. Replacing it deletes it.',
     buttons: ['Replace', 'Cancel'],
     defaultId: 1,
     cancelId: 1,
@@ -139,13 +139,13 @@ async function linuxPathHint(target: string) {
   const path = (await getShellEnv()).PATH?.split(delimiter) ?? []
   if (path.includes(dir)) return []
   return [
-    `${dir} isn't on your PATH yet. Add it in your shell's profile, for example: export PATH="$HOME/.local/bin:$PATH"`,
+    `${dir} isn’t on your PATH yet. Add it in your shell’s profile, for example: export PATH="$HOME/.local/bin:$PATH"`,
   ]
 }
 
 async function installCliCore(): Promise<CliActionResult> {
   if (IS_WINDOWS) {
-    throw new Error("The gui command isn't available on Windows yet.")
+    throw new Error('The gui command isn’t available on Windows yet.')
   }
   if (!IS_MAC && !app.isPackaged) {
     throw new Error(
@@ -202,7 +202,7 @@ async function installCliCore(): Promise<CliActionResult> {
   }
   const skill = await runSkillCommand('setup').catch(
     (error: unknown) =>
-      `Couldn't install the agent skill: ${error instanceof Error ? error.message : String(error)}`,
+      `Couldn’t install the agent skill: ${error instanceof Error ? error.message : String(error)}`,
   )
   const message = [
     'In a new terminal window, run gui in a project folder to open it here and start its dev server.',
@@ -220,7 +220,7 @@ export function installCliFromSettings(): Promise<CliActionResult> {
 /** Removes Gui's open-in-gui agent skill from Settings (inline feedback, no alert box). */
 export async function removeAgentSkillFromSettings(): Promise<CliActionResult> {
   if (IS_WINDOWS) {
-    return { message: "The agent skill isn't available on Windows yet." }
+    return { message: 'The agent skill isn’t available on Windows yet.' }
   }
   const message = await runSkillCommand('remove')
   return { message }
@@ -234,14 +234,14 @@ export async function removeAgentSkillFromSettings(): Promise<CliActionResult> {
 export async function installCliFromMenu(onChanged?: () => void) {
   if (IS_WINDOWS) {
     dialog.showErrorBox(
-      "Couldn't install the gui command",
-      "The gui command isn't available on Windows yet.",
+      'Couldn’t install the gui command',
+      'The gui command isn’t available on Windows yet.',
     )
     return
   }
   if (!IS_MAC && !app.isPackaged) {
     dialog.showErrorBox(
-      "Couldn't install the gui command",
+      'Couldn’t install the gui command',
       'Install a packaged build of Gui, such as the AppImage, to use the gui command.',
     )
     return
@@ -266,7 +266,7 @@ export async function installCliFromMenu(onChanged?: () => void) {
     })
   } catch (error) {
     dialog.showErrorBox(
-      "Couldn't install the gui command",
+      'Couldn’t install the gui command',
       error instanceof Error ? error.message : String(error),
     )
   }
@@ -277,7 +277,7 @@ export async function removeAgentSkillFromMenu(onChanged?: () => void) {
   if (IS_WINDOWS) {
     await dialog.showMessageBox({
       message: 'The open-in-gui agent skill',
-      detail: "The agent skill isn't available on Windows yet.",
+      detail: 'The agent skill isn’t available on Windows yet.',
     })
     return
   }
@@ -287,7 +287,7 @@ export async function removeAgentSkillFromMenu(onChanged?: () => void) {
     await dialog.showMessageBox({ message: 'The open-in-gui agent skill', detail })
   } catch (error) {
     dialog.showErrorBox(
-      "Couldn't remove the agent skill",
+      'Couldn’t remove the agent skill',
       error instanceof Error ? error.message : String(error),
     )
   }

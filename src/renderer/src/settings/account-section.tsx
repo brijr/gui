@@ -8,45 +8,30 @@ import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
-import { CircleUser } from '../lib/icons'
 import { List, ListItem } from '../lib/surface'
-import { Spinner } from '../lib/ui'
+import { Link, Spinner } from '../lib/ui'
 import { useAccount } from '../lib/use-account'
-import { IdentityCard, IdentityTile, SettingsGroup } from './settings-group'
+import { SettingsGroup, withoutTryAgain } from './settings-group'
 
 /** Said when the user closes the browser sign-in themselves: not an error. */
 const SIGN_IN_CANCELLED = 'Sign-in was cancelled.'
 
-/** Settings → Account: the Gui account, and the crash reports and usage data Gui sends (signed in or not). */
+/**
+ * Settings → Account: the Gui account (who's signed in and the product-update emails, one
+ * block), the crash reports and usage data Gui sends (signed in or not), and a closing note
+ * about cost with the terms and privacy policy.
+ */
 export function AccountSection({ settings }: { settings: SettingsState }) {
   return (
     <>
       <AccountDetails />
-      <SettingsGroup heading="Cost and policies">
-        <p className="text-pretty text-small text-muted">
-          Gui is free. Connect your own AI agent account and plan; you pay the agent provider
-          directly. Gui adds no AI usage charges.
-        </p>
-        <p className="flex gap-4 text-small">
-          <a
-            className="relative rounded-sm text-accent-text underline-offset-2 before:absolute before:-inset-1 hover:underline active:opacity-70 active:transition-none transition-opacity"
-            href="https://usegui.com/terms"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Terms
-          </a>
-          <a
-            className="relative rounded-sm text-accent-text underline-offset-2 before:absolute before:-inset-1 hover:underline active:opacity-70 active:transition-none transition-opacity"
-            href="https://usegui.com/privacy"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Privacy policy
-          </a>
-        </p>
-      </SettingsGroup>
       <Privacy crashReports={settings.crashReports} shareUsage={settings.shareUsage} />
+      <p className="text-pretty text-small text-muted">
+        Gui is free. You pay your agent’s provider directly.{' '}
+        <Link href="https://usegui.com/terms">Terms</Link>
+        {' · '}
+        <Link href="https://usegui.com/privacy">Privacy policy</Link>
+      </p>
     </>
   )
 }
@@ -92,7 +77,9 @@ type Profile =
 
 /**
  * Who's signed in, the product-update emails, and signing out, after which the start screen
- * asks to sign in again. Signed out, it signs in from here too.
+ * asks again (unless the user continued without an account): one block of rows without a
+ * heading, the account's row naming it. Loading, signed out, waiting for the browser and a
+ * failure are that row with other words. Signed out, it signs in from here too.
  */
 function AccountDetails() {
   const state = useAccount()
@@ -127,39 +114,36 @@ function AccountDetails() {
   const stale = profile.kind === 'loaded' && profile.signedIn !== signedIn
   if (!state || profile.kind === 'loading' || stale)
     return (
-      // The signed-in card's shape, so what's below doesn't move much when it loads.
-      <div role="status">
-        <IdentityCard
-          leading={
-            <IdentityTile>
-              <Spinner />
-            </IdentityTile>
+      <List>
+        <ListItem
+          // As tall as the two-line row that replaces it.
+          heading={
+            <span role="status" className="flex min-h-9 items-center">
+              Checking your Gui account…
+            </span>
           }
-          heading="Checking your Gui account…"
+          trailing={<Spinner className="text-muted" />}
         />
-      </div>
+      </List>
     )
 
   if (!state.configured)
-    return <p className="text-pretty text-muted">Gui accounts aren’t available in this build.</p>
+    return (
+      <List>
+        <ListItem quiet heading="Gui accounts aren’t available in this build." />
+      </List>
+    )
 
   // Signed in, but the account didn't load (offline, the service down): not signed out.
   if (profile.kind === 'failed')
     return (
-      <IdentityCard
-        leading={
-          <IdentityTile>
-            <CircleUser className="size-4" aria-hidden="true" />
-          </IdentityTile>
-        }
-        heading="Your account didn’t load"
-        detail="You’re still signed in. Check your connection, then try again."
-      >
-        <InlineError>{profile.message}</InlineError>
-        <Button className="self-start" onClick={() => setAttempt((n) => n + 1)}>
-          Try again
-        </Button>
-      </IdentityCard>
+      <List>
+        <ListItem
+          heading="Your account didn’t load"
+          detail={<InlineError>{withoutTryAgain(profile.message)}</InlineError>}
+          trailing={<Button onClick={() => setAttempt((n) => n + 1)}>Try again</Button>}
+        />
+      </List>
     )
 
   if (!profile.profile)
@@ -198,44 +182,41 @@ function AccountDetails() {
       .finally(() => setSigningOut(false))
   }
 
+  const name = account.name ?? account.email ?? 'Gui account'
   return (
-    <>
-      <IdentityCard
-        leading={
-          <IdentityTile>
-            <CircleUser className="size-4" aria-hidden="true" />
-          </IdentityTile>
+    <List>
+      <ListItem
+        heading={
+          <span className="truncate" title={name}>
+            {name}
+          </span>
         }
-        heading={account.name ?? account.email ?? 'Gui account'}
         detail={account.name && account.email ? account.email : undefined}
         trailing={
-          <Button variant="ghost" loading={signingOut} onClick={signOut}>
+          <Button variant="ghost" bleed="end" loading={signingOut} onClick={signOut}>
             Sign out
           </Button>
         }
       >
         {signOutError && <InlineError>{signOutError}</InlineError>}
-      </IdentityCard>
-      <SettingsGroup heading="Email">
-        <List>
-          {/* Applies at once, so a switch, like every other setting */}
-          <ListItem
-            heading={<label htmlFor="email-updates">Email me about new Gui features</label>}
-            detail={account.email ? undefined : 'Your account has no email.'}
-            trailing={
-              <Switch
-                checked={account.updates}
-                disabled={saving || signingOut || !account.email}
-                onCheckedChange={setUpdates}
-                id="email-updates"
-                aria-label="Email me about new Gui features"
-              />
-            }
+      </ListItem>
+      {/* Applies at once, so a switch, like every other setting */}
+      <ListItem
+        heading={<label htmlFor="email-updates">Email me about new Gui features</label>}
+        detail={account.email ? undefined : 'Your account has no email.'}
+        trailing={
+          <Switch
+            checked={account.updates}
+            disabled={saving || signingOut || !account.email}
+            onCheckedChange={setUpdates}
+            id="email-updates"
+            aria-label="Email me about new Gui features"
           />
-        </List>
+        }
+      >
         {saveError && <InlineError>{saveError}</InlineError>}
-      </SettingsGroup>
-    </>
+      </ListItem>
+    </List>
   )
 }
 
@@ -262,39 +243,37 @@ function SignedOut({ expired }: { expired: boolean }) {
   }
 
   return (
-    <IdentityCard
-      leading={
-        <IdentityTile>
-          <CircleUser className="size-4" aria-hidden="true" />
-        </IdentityTile>
-      }
-      heading={expired ? 'Sign in again' : 'You’re signed out'}
-      detail={
-        expired ? 'Your Gui sign-in has expired.' : 'Sign in with Google, GitHub, or your email.'
-      }
-      trailing={
-        !waiting && (
-          <Button variant="default" onClick={signIn}>
-            Sign in
-          </Button>
-        )
-      }
-    >
-      {waiting && (
-        <>
-          <p role="status" className="flex items-center gap-2 text-small text-muted">
-            <Spinner />
-            Finish signing in with your browser…
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={signIn}>Open browser again</Button>
-            <Button variant="ghost" onClick={cancel}>
-              Cancel
+    <List>
+      {waiting ? (
+        <ListItem
+          heading={<span role="status">Finish signing in with your browser</span>}
+          detail="Sign in there with Google, GitHub, or your email."
+          trailing={
+            <>
+              <Button onClick={signIn}>Open browser again</Button>
+              <Button variant="ghost" bleed="end" onClick={cancel}>
+                Cancel
+              </Button>
+            </>
+          }
+        />
+      ) : (
+        <ListItem
+          heading={expired ? 'Sign in again' : 'You’re signed out'}
+          detail={
+            expired
+              ? 'Your Gui sign-in has expired.'
+              : 'Sign in with Google, GitHub, or your email.'
+          }
+          trailing={
+            <Button variant="default" onClick={signIn}>
+              Sign in
             </Button>
-          </div>
-        </>
+          }
+        >
+          {error && <SignInError message={error} />}
+        </ListItem>
       )}
-      {error && <SignInError message={error} />}
-    </IdentityCard>
+    </List>
   )
 }

@@ -22,7 +22,8 @@ test('the home page shows the live download count next to Download for Mac', asy
 test('the home page hides the download count when the worker has none', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('[data-download-count]')).toBeHidden()
-  await expect(page.getByText('downloads')).toHaveCount(0)
+  await expect(page.locator('[data-download-count]')).toHaveText('')
+  await expect(page.getByText(/\b\d[\d,]* downloads\b/i)).toHaveCount(0)
 })
 
 test('the home page ignores extra fields on the download count', async ({ page }) => {

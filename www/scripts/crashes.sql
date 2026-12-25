@@ -9,4 +9,4 @@ FROM crashes
 WHERE created_at > unixepoch() - 7 * 86400
 GROUP BY kind, message
 ORDER BY reports DESC
-LIMIT 50;
+LIMIT 200;

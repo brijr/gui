@@ -45,22 +45,27 @@ interface MainStore {
   guiMorphing?: Set<number>
 }
 
-/** Runs in main, in a task of its own: the preview view of the first window. */
+/** Runs in main, in a task of its own: the preview view of the first window, in window coordinates. */
 async function liveView({ BrowserWindow, WebContentsView }: ElectronModule) {
   await new Promise<void>((resolve) => setImmediate(() => resolve()))
   const win = BrowserWindow.getAllWindows()[0]
-  const view = win?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+  if (!win) return null
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^https?:\/\//.test(view.webContents.getURL())
+  // Zoomed in, the preview sits in its clipping View: its window bounds add the clip's.
+  const clip = win.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
   )
-  if (!win || !view) return null
-  const [width = 0, height = 0] = win.getContentSize()
+  const view = (clip ?? win.contentView).children.find(isPreview)
+  if (!(view instanceof WebContentsView)) return null
+  const local = view.getBounds()
+  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
   const morphing = ((globalThis as unknown as MainStore).guiMorphing?.size ?? 0) > 0
   return {
-    bounds: view.getBounds(),
-    visible: view.getVisible(),
+    bounds: { ...local, x: local.x + outer.x, y: local.y + outer.y },
+    visible: clip ? clip.getVisible() && view.getVisible() : view.getVisible(),
     morphing,
-    content: { width, height },
+    content: { width: win.getContentSize()[0] ?? 0, height: win.getContentSize()[1] ?? 0 },
   }
 }
 
@@ -83,11 +88,15 @@ interface ViewSample {
 function startSampling({ BrowserWindow, WebContentsView }: ElectronModule) {
   const store = globalThis as unknown as MainStore
   const win = BrowserWindow.getAllWindows()[0]
-  const view = win?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+  if (!win) throw new Error('No window')
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^https?:\/\//.test(view.webContents.getURL())
+  // The preview always sits in its clipping View: its window bounds add the clip's.
+  const clip = win.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
   )
-  if (!view) throw new Error('No preview view')
+  const view = (clip ?? win.contentView).children.find(isPreview)
+  if (!(view instanceof WebContentsView)) throw new Error('No preview view')
   const chat = win?.contentView.children.find(
     (child): child is InstanceType<typeof WebContentsView> =>
       child instanceof WebContentsView && child.webContents.getURL().endsWith('/chat.html'),
@@ -100,7 +109,15 @@ function startSampling({ BrowserWindow, WebContentsView }: ElectronModule) {
   const sample = () => {
     const t = performance.now() - start
     const chatBounds = chat?.getVisible() ? chat.getBounds() : null
-    samples.push({ t, bounds: view.getBounds(), visible: view.getVisible(), chat: chatBounds })
+    const local = view.getBounds()
+    const outer = clip?.getBounds() ?? { x: 0, y: 0 }
+    const visible = clip ? clip.getVisible() && view.getVisible() : view.getVisible()
+    samples.push({
+      t,
+      bounds: { ...local, x: local.x + outer.x, y: local.y + outer.y },
+      visible,
+      chat: chatBounds,
+    })
   }
   // One now: an instant change can land before the first interval.
   sample()
@@ -584,22 +601,28 @@ test('zoom steps, focus mode and docking resize the page, and land on their exac
   const session = await launch({ fixture: 'vite' })
   const { view: desktop } = await ready(session)
 
-  // Zoom in on Desktop: the view stays, and the page lays out narrower and narrower inside it
-  // as it's drawn larger, like a browser zooming smoothly.
-  const zoom = await withEvidence(session, 'zoom-in', () =>
-    record(session, () => session.chrome.evaluate(() => window.gui.zoomPreview(1)), 'zoomed in'),
+  // Zooming in on Desktop is the preview camera, as on the board: the view grows past the
+  // canvas at once (no layout morph: the page keeps its layout width and is magnified),
+  // clipped to the canvas, and the page doesn't lay itself out again.
+  await session.chrome.evaluate(() => window.gui.zoomPreview(1))
+  await waitFor(async () => (await session.state()).preview.zoom === 1.25, 'the zoom at 125%')
+  const zoomedView = await waitFor(async () => {
+    const view = await session.app.evaluate(liveView)
+    return view && Math.abs(view.bounds.width - Math.round(desktop.bounds.width * 1.25)) <= 1
+      ? view
+      : null
+  }, 'the preview drawn at 125%, clipped to the canvas')
+  expect(zoomedView.bounds.height).toBeGreaterThan(desktop.bounds.height)
+  expect(await (await session.previewPage()).evaluate(() => innerWidth)).toBe(
+    Math.round(desktop.bounds.width),
   )
-  expect(zoom.end.expected).toEqual(desktop.bounds)
-  expect(viewPath(zoom.samples).length).toBe(1)
-  const zoomed = Math.round(desktop.bounds.width / 1.1)
-  const zooming = zoom.widths.filter(
-    (width) => width < desktop.bounds.width - 5 && width > zoomed + 5,
-  )
-  expect(zooming.length).toBeGreaterThan(1)
-  expect(Math.abs((zoom.widths.at(-1) ?? 0) - zoomed)).toBeLessThanOrEqual(1)
-  expect((await session.state()).preview.zoom).toBe(1.1)
-  await record(session, () => session.chrome.evaluate(() => window.gui.zoomPreview(0)), 'at 100%')
-  expect((await session.state()).preview.zoom).toBe(1)
+  // Back to 100%: the view fits the canvas again.
+  await session.chrome.evaluate(() => window.gui.zoomPreview(0))
+  await waitFor(async () => (await session.state()).preview.zoom === 1, 'the zoom at 100%')
+  await waitFor(async () => {
+    const view = await session.app.evaluate(liveView)
+    return view && same(view.bounds, desktop.bounds) ? view : null
+  }, 'the preview filling the canvas again')
 
   // Focus mode: the preview grows up into the toolbar's room as the bars fade and slide away.
   const focus = await withEvidence(session, 'focus-enter', () =>

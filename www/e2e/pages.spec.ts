@@ -2,16 +2,17 @@ import { expect, test } from '@playwright/test'
 
 // /docs and /changelog: each renders, and the home page's footer links to both.
 
-for (const [name, path, heading] of [
-  ['Docs', '/docs', 'What you need'],
-  ['Changelog', '/changelog', '0.1.0-alpha.1'],
+for (const [name, path, heading, h1] of [
+  ['Download', '/download', 'Mac', 'Download Gui'],
+  ['Docs', '/docs', 'What you need', 'Docs'],
+  ['Changelog', '/changelog', '0.1.0-alpha.1', 'Changelog'],
 ] as const) {
   test(`the home page footer opens ${name}`, async ({ page }) => {
     await page.goto('/')
     await page.locator('footer').getByRole('link', { name, exact: true }).click()
     await expect(page).toHaveURL(`http://127.0.0.1:4329${path}`)
     await expect(page).toHaveTitle(`${name} — Gui`)
-    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: h1 })).toBeVisible()
     await expect(page.getByRole('heading', { level: 2, name: heading, exact: true })).toBeVisible()
     await expect(page.locator('link[rel=canonical]')).toHaveAttribute(
       'href',

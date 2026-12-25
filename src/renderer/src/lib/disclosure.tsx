@@ -6,7 +6,7 @@ import { PRESS } from './ui'
 interface DisclosureProps extends Omit<ComponentProps<'button'>, 'onToggle'> {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** label: the size and color of a GroupLabel, for a collapsible group heading */
+  /** label: a SectionHeader's 13px semibold heading, for a group that folds (Settings) */
   tone?: 'default' | 'label'
 }
 
@@ -50,7 +50,7 @@ export function Disclosure({
         // 4px off a parent sized to fit it (a SectionHeader's label) and wrap the label.
         '-ml-1 flex h-6 min-w-0 max-w-[calc(100%+0.25rem)] items-center gap-1 rounded-sm px-1 text-left transition-[color,background-color,opacity] hover:bg-hover hover:text-fg',
         PRESS,
-        tone === 'default' ? 'text-small text-muted' : 'text-caption font-medium text-subtle',
+        tone === 'default' ? 'text-small text-muted' : 'text-body font-semibold text-fg',
         className,
       )}
       {...props}

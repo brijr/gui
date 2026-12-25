@@ -40,13 +40,13 @@ describe.skipIf(process.platform === 'win32')('opening a terminal for sign-in', 
       app('quitting-terminal'),
     ])
     await expect(attempt).rejects.toThrow(
-      "Couldn't open a terminal: broken-terminal, quitting-terminal failed to start.",
+      'Couldn’t open a terminal: broken-terminal, quitting-terminal failed to start.',
     )
   })
 
   test('without any terminal app, it says none was found', async () => {
     await expect(launchTerminal('/tmp/sign-in.sh', env, [app('missing-terminal')])).rejects.toThrow(
-      "Couldn't find a terminal app.",
+      'Couldn’t find a terminal app.',
     )
   })
 })

@@ -41,6 +41,17 @@ export const FRAME_LABEL_HEIGHT = 24
 /** Chromium's emulation needs a positive scale; a canvas this small shows nothing useful anyway. */
 const MIN_FRAME_SCALE = 0.05
 
+/** The largest scale (up to 1) at which a frame of `size` fits `area`, with its margins and label. */
+export function frameFitScale(size: { width: number; height: number }, area: Rect) {
+  const room = {
+    width: area.width - FRAME_MARGIN * 2,
+    height: area.height - FRAME_MARGIN * 2 - FRAME_LABEL_HEIGHT,
+  }
+  const fit = Math.min(1, room.width / size.width, room.height / size.height)
+  // In thousandths, so a layout that changed nothing re-emulates nothing.
+  return Math.max(MIN_FRAME_SCALE, Math.floor(fit * 1000) / 1000)
+}
+
 /**
  * Where a device frame of `size` goes in `area`: centered with its label above it, at its
  * size or scaled down to fit (or to `zoom`), never up.
@@ -50,13 +61,7 @@ export function placeFrame(
   area: Rect,
   zoom: number | null = null,
 ): { bounds: Rect; scale: number } {
-  const room = {
-    width: area.width - FRAME_MARGIN * 2,
-    height: area.height - FRAME_MARGIN * 2 - FRAME_LABEL_HEIGHT,
-  }
-  const fit = Math.min(1, room.width / size.width, room.height / size.height)
-  // In thousandths, so a layout that changed nothing re-emulates nothing.
-  const largest = Math.max(MIN_FRAME_SCALE, Math.floor(fit * 1000) / 1000)
+  const largest = frameFitScale(size, area)
   const scale = zoom === null ? largest : Math.min(zoom, largest)
   const width = Math.round(size.width * scale)
   const height = Math.round(size.height * scale)

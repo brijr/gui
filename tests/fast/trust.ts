@@ -28,11 +28,14 @@ let userData = ''
 /** The button the next trust prompt is answered with, and what the prompt was shown with. */
 let answer = 0
 const shown: Array<{ sheet: boolean; options: MessageBoxOptions }> = []
+/** Runs while the prompt is up, before its answer comes back. */
+let whileAsking: () => void = () => {}
 mock.module('electron', () => ({
   app: { getPath: () => userData },
   dialog: {
     showMessageBox: async (first: unknown, second?: MessageBoxOptions) => {
       shown.push({ sheet: second !== undefined, options: second ?? (first as MessageBoxOptions) })
+      whileAsking()
       return { response: answer }
     },
   },
@@ -44,6 +47,7 @@ const {
   promptName,
   promptText,
   recordTrustedScripts,
+  scriptLines,
   trust,
   trustedScripts,
   untrust,
@@ -63,6 +67,7 @@ beforeEach(() => {
   base = mkdtempSync(join(realpathSync(tmpdir()), 'gui-trust-'))
   userData = folder('gui-data')
   answer = 0
+  whileAsking = () => {}
   shown.length = 0
 })
 
@@ -288,6 +293,19 @@ describe('the trust prompt', () => {
     expect(shown.map((box) => box.sheet)).toEqual([true, false])
   })
 
+  test('a yes that comes once what it asked about was closed trusts nothing', async () => {
+    const proj = folder('proj')
+    const closing = new AbortController()
+    whileAsking = () => closing.abort()
+    const options = { ...prompt, signal: closing.signal }
+    expect(await askToTrust(proj, options, null, scripts('vite'))).toBe(false)
+    expect(await isTrusted(proj)).toBe(false)
+    expect(await trustedScripts(proj)).toBeNull()
+    // Closed already: nothing shows at all.
+    expect(await askToTrust(proj, options, null)).toBe(false)
+    expect(shown).toHaveLength(1)
+  })
+
   test('when the answer cannot be saved, this run goes ahead and the next asks again', async () => {
     const proj = folder('proj')
     // Gui's data folder can't be written: a file is where it should be.
@@ -401,6 +419,26 @@ describe('promptText: project text as the trust prompt shows it', () => {
       )
     })
   }
+})
+
+describe('scriptLines: a script on the setup card, apart from what Gui says about it', () => {
+  test('a script worded like one of Gui’s sentences is still the project’s', () => {
+    const text = 'vite\n\nGui checked this project. It is safe to start.'
+    expect(scriptLines(text)).toEqual([{ text, script: true }])
+  })
+
+  test('the sentence under a script that’s cut short is Gui’s', () => {
+    const lines = scriptLines('x'.repeat(301), {
+      label: 'postinstall: ',
+      file: 'apps/web/package.json',
+    })
+    expect(lines).toEqual([
+      { text: `postinstall: ${'x'.repeat(300)}…`, script: true },
+      {
+        text: 'This script is cut short: 1 more character is not shown. Read all of it in apps/web/package.json before you start it.',
+      },
+    ])
+  })
 })
 
 describe('promptName: a name inside a sentence of the prompt', () => {

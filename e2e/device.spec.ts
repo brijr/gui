@@ -59,14 +59,22 @@ test('a phone in place of the web preview', async ({ launch }) => {
   const state = () => chrome.evaluate(() => window.gui.getState())
   await expect.poll(async () => (await state()).preview.visible).toBe(true)
   const shown = () =>
-    app.evaluate(({ BrowserWindow, WebContentsView }) =>
-      BrowserWindow.getAllWindows()[0]?.contentView.children.some(
-        (view) =>
-          view instanceof WebContentsView &&
-          /^http:/.test(view.webContents.getURL()) &&
-          view.getVisible(),
-      ),
-    )
+    app.evaluate(({ BrowserWindow, WebContentsView }) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      if (!win) return false
+      // The preview sits in its clipping View; both have to be visible.
+      const isPage = (view: (typeof win.contentView.children)[number]) =>
+        view instanceof WebContentsView &&
+        /^http:/.test(view.webContents.getURL()) &&
+        view.getVisible()
+      return win.contentView.children.some(
+        (child) =>
+          isPage(child) ||
+          (!(child instanceof WebContentsView) &&
+            child.getVisible() &&
+            child.children.some(isPage)),
+      )
+    })
   expect(await shown()).toBe(true)
 
   await chrome.evaluate(() => window.gui.setPreviewTarget('iphone'))
@@ -156,14 +164,19 @@ async function onPhone(session: GuiSession) {
 /** Runs in main: whether the app's page is on screen. */
 const pageShown = (session: GuiSession) =>
   session.app.evaluate(({ BrowserWindow, WebContentsView }) =>
-    BrowserWindow.getAllWindows().some((win) =>
-      win.contentView.children.some(
-        (view) =>
-          view instanceof WebContentsView &&
-          /^http:/.test(view.webContents.getURL()) &&
-          view.getVisible(),
-      ),
-    ),
+    BrowserWindow.getAllWindows().some((win) => {
+      const isPage = (view: (typeof win.contentView.children)[number]) =>
+        view instanceof WebContentsView &&
+        /^http:/.test(view.webContents.getURL()) &&
+        view.getVisible()
+      return win.contentView.children.some(
+        (child) =>
+          isPage(child) ||
+          (!(child instanceof WebContentsView) &&
+            child.getVisible() &&
+            child.children.some(isPage)),
+      )
+    }),
   )
 
 /** Runs in the chrome: a fingerprint of what the phone's screen shows now. */
@@ -184,6 +197,7 @@ test('the toolbar shows the phone, drawn in the page’s place, and a viewport t
     'Tablet',
     'Mobile',
     'iPhone',
+    'Android',
     'Custom Size…',
   ])
   await expect(viewportButton(chrome)).toHaveAccessibleName('Viewport: iPhone')
@@ -952,19 +966,12 @@ test.describe('an Expo project', () => {
     await expect(marker).toContainText('Text')
     await expect(marker).toHaveAttribute('title', 'Text “Hello”\nCard · Card.js:3')
     await session.shot('phone-view')
-    // Picking goes on, with the pick's comment field open. A click on the pick only closes the
-    // field and keeps the pick; a click there again drops it. The app got none of it.
+    // The app got none of it, and picking goes on: a click there again drops it.
+    expect(await app.evaluate(lines)).toEqual([])
     expect((await session.state()).preview.selecting).toBe(true)
-    const field = overlay.getByRole('dialog', { name: 'Comment on selection 1' })
-    await expect(field).toBeVisible()
-    await click()
-    await expect(field).toHaveCount(0)
-    expect(await picked()).toMatchObject([{ id: view?.id }])
-    await expect(outlined).toHaveText('1')
     await click()
     await expect.poll(picked).toEqual([])
     await expect(outlined).toHaveCount(0)
-    expect(await app.evaluate(lines)).toEqual([])
 
     // A view that can't be told is picked as an area; none at all, and that's said.
     metro.found = [[{ ...text, frames: framesOf() }]]
@@ -1018,8 +1025,19 @@ test.describe('an Expo project', () => {
     const lookAfresh = async () => {
       const launched = await launches()
       writeFileSync(card, `${readFileSync(card, 'utf8')}// ${Math.random()}\n`)
-      await click()
-      await expect.poll(launches).toBe((launched ?? 0) + 1)
+      // Retry clicking until the previous pick's `phonePicks.busy` patch has reached the renderer.
+      await expect
+        .poll(
+          async () => {
+            const current = await launches()
+            if (current === launched && !(await session.state()).preview.phonePicks.busy) {
+              await click()
+            }
+            return launches()
+          },
+          { intervals: [500], timeout: 20_000 },
+        )
+        .toBe((launched ?? 0) + 1)
     }
     const { length: had } = await picked()
     await lookAfresh()

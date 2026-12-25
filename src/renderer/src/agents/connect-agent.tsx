@@ -4,8 +4,8 @@ import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { ChevronRight } from '../lib/icons'
-import { Card, List, ListRow } from '../lib/surface'
-import { Spinner, TextButton } from '../lib/ui'
+import { List, ListRow } from '../lib/surface'
+import { Button, Spinner } from '../lib/ui'
 import { AgentNextStep } from './agent-card'
 import { AgentIcon } from './agent-icon'
 
@@ -48,7 +48,7 @@ export function ConnectAgent({
   agentId: AgentId
   onOtherAgents: () => void
 }) {
-  const root = useRef<HTMLDivElement>(null)
+  const root = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const element = root.current
     return () => {
@@ -76,7 +76,7 @@ export function ConnectAgent({
   }
 
   return (
-    <Card ref={root} as="section" aria-labelledby="connect-heading" className="flex flex-col gap-3">
+    <section ref={root} aria-labelledby="connect-heading" className="flex flex-col gap-3">
       <div className="flex flex-col gap-0.5">
         <h2 id="connect-heading" className="font-semibold">
           Connect your AI
@@ -86,7 +86,8 @@ export function ConnectAgent({
           with your browser.
         </p>
       </div>
-      <List aria-labelledby="connect-heading">
+      {/* Out by the rows' inset, so their text lines up with the words over them */}
+      <List aria-labelledby="connect-heading" className="-mx-3">
         {CHOICES.map((choice) => {
           const health = healthOf(choice.id)
           const busy = chosen === choice.id && health !== null && BUSY.has(health.status)
@@ -124,9 +125,9 @@ export function ConnectAgent({
         })}
       </List>
       {error && <InlineError>{error}</InlineError>}
-      <TextButton tone="muted" className="self-start" onClick={onOtherAgents}>
+      <Button variant="ghost" bleed="start" className="self-start" onClick={onOtherAgents}>
         Use another agent
-      </TextButton>
-    </Card>
+      </Button>
+    </section>
   )
 }

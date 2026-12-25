@@ -2,19 +2,46 @@ import type { PermissionOption, RequestPermissionRequest } from '@agentclientpro
 import { autoOption } from '../shared/auto-answer'
 import type { AgentId } from '../shared/types'
 import { getPrefs, setPrefs } from './prefs'
+import { mainWorktreeRoot } from './worktree'
 
 /**
  * Auto mode (`ChatMeta.autoApprove`): on for every project unless the user turned it off
- * there, which prefs remember by project root. Chats follow it through `prefsEvents`.
+ * there, which prefs remember by project root. A linked git worktree with no choice of its
+ * own inherits its main checkout's setting, while toggling inside a worktree changes only
+ * that worktree (recorded in `askRoots` or `autoRoots`) and never loosens or alters main.
  */
 export function setAutoApprove(root: string, on: boolean) {
-  const roots = getPrefs().askRoots
-  if (roots.includes(root) !== on) return
-  setPrefs({ askRoots: on ? roots.filter((saved) => saved !== root) : [...roots, root] })
+  const { askRoots, autoRoots } = getPrefs()
+  if (on) {
+    const nextAsk = askRoots.includes(root) ? askRoots.filter((saved) => saved !== root) : askRoots
+    const isWorktree = mainWorktreeRoot(root) !== null
+    const nextAuto = isWorktree
+      ? autoRoots.includes(root)
+        ? autoRoots
+        : [...autoRoots, root]
+      : autoRoots.includes(root)
+        ? autoRoots.filter((saved) => saved !== root)
+        : autoRoots
+    if (nextAsk !== askRoots || nextAuto !== autoRoots) {
+      setPrefs({ askRoots: nextAsk, autoRoots: nextAuto })
+    }
+    return
+  }
+  const nextAuto = autoRoots.includes(root)
+    ? autoRoots.filter((saved) => saved !== root)
+    : autoRoots
+  const nextAsk = askRoots.includes(root) ? askRoots : [...askRoots, root]
+  if (nextAsk !== askRoots || nextAuto !== autoRoots) {
+    setPrefs({ askRoots: nextAsk, autoRoots: nextAuto })
+  }
 }
 
 export function isAutoApprove(root: string) {
-  return !getPrefs().askRoots.includes(root)
+  const { askRoots, autoRoots } = getPrefs()
+  if (askRoots.includes(root)) return false
+  if (autoRoots.includes(root)) return true
+  const main = mainWorktreeRoot(root)
+  return !main || !askRoots.includes(main)
 }
 
 const JSON_FILE = 'json[c5]?'

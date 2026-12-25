@@ -23,12 +23,12 @@ function Switch({
     <SwitchPrimitive
       data-size={size}
       className={cn(
-        'peer group/switch no-drag relative inline-flex shrink-0 items-center rounded-full border p-px transition-[background-color,border-color,opacity] outline-none',
-        'focus-visible:ring-3 focus-visible:ring-line-strong',
+        // Focus: the global neutral outline, as every other control has.
+        'peer group/switch no-drag relative inline-flex shrink-0 items-center rounded-full border p-px transition-[background-color,border-color,opacity]',
         'data-[size=default]:h-4 data-[size=default]:w-7 data-[size=sm]:h-3.5 data-[size=sm]:w-6',
         'data-checked:border-transparent data-checked:bg-accent',
         'data-unchecked:border-edge data-unchecked:bg-fill',
-        'data-disabled:cursor-not-allowed data-disabled:opacity-40',
+        'data-disabled:cursor-not-allowed data-disabled:opacity-50',
         PRESS,
         className,
       )}

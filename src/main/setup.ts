@@ -11,6 +11,7 @@ import {
   expandPatterns,
   LOCKFILES,
   type PackageJson,
+  type PackageManagerFallback,
   readPackageJson,
   realRelative,
   workspacePatterns,
@@ -23,10 +24,10 @@ const ENV_LOCALS = ['.env', '.env.local', '.env.development.local']
 const ENV_TARGET = '.env.local'
 
 const MISSING_TOOL: Record<PackageManager, string> = {
-  bun: `bun isn't installed on ${THIS_COMPUTER}. Install it from bun.sh, then try again.`,
-  pnpm: `pnpm isn't installed on ${THIS_COMPUTER}. Install it from pnpm.io (or run \`corepack enable pnpm\`), then try again.`,
-  yarn: `Yarn isn't installed on ${THIS_COMPUTER}. Install it from yarnpkg.com (or run \`corepack enable yarn\`), then try again.`,
-  npm: `Node.js isn't set up on ${THIS_COMPUTER} yet. Set it up from the card above, then try again.`,
+  bun: `bun isn’t installed on ${THIS_COMPUTER}. Install it from bun.sh, then try again.`,
+  pnpm: `pnpm isn’t installed on ${THIS_COMPUTER}. Install it from pnpm.io (or run \`corepack enable pnpm\`), then try again.`,
+  yarn: `Yarn isn’t installed on ${THIS_COMPUTER}. Install it from yarnpkg.com (or run \`corepack enable yarn\`), then try again.`,
+  npm: `Node.js isn’t set up on ${THIS_COMPUTER} yet. Set it up from the card above, then try again.`,
 }
 
 export const installCommand = (pm: PackageManager) => `${pm} install`
@@ -58,9 +59,10 @@ export function packageManagerOf(command: string): PackageManager | null {
 export async function detectSetup(
   project: ProjectInfo,
   apps: WorkspaceApp[] | null,
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<ProjectSetup | null> {
   const [installs, env] = await Promise.all([
-    apps ? [] : installsNeeded(project),
+    apps ? [] : installsNeeded(project, fallback),
     detectEnv(project.root, project.appDir),
   ])
   return settleSetup({ apps, dependencies: installs.length ? 'missing' : 'ok', env })
@@ -105,33 +107,48 @@ const DEPENDENCY_FIELDS = [
 ] as const
 /** Lockfiles past this are hashed by their size and time, not read. */
 const MAX_HASHED_FILE = 64 * 1024 * 1024
+/** Bounded cache of lockfile/config content hashes, validated by stat metadata on each call. */
+const FILE_STAMP_CACHE_MAX = 256
+/**
+ * Never trust a stat-only cache hit on a file touched within this window: on Windows NTFS
+ * (~15.6 ms clock tick) and coarse filesystems, an in-place same-length overwrite can keep
+ * identical size, inode, mtimeNs, and ctimeNs.
+ */
+const FILE_STAMP_RACY_NS = 2_000_000_000n
+const fileStampCache = new Map<
+  string,
+  { size: bigint; mtimeNs: bigint; ctimeNs: bigint; ino: bigint; stamp: string }
+>()
 
 /**
  * Where the project installs: its root when that declares dependencies, and the folder its
  * app runs in when that has a package.json of its own outside the root's workspaces (an
  * app in `web/` next to a backend). Each comes with its stamp.
  */
-export async function installTargets(project: ProjectInfo): Promise<InstallTarget[]> {
+export async function installTargets(
+  project: ProjectInfo,
+  fallback: PackageManagerFallback = 'npm',
+): Promise<InstallTarget[]> {
   const { root, appDir } = project
   const rootPkg = await readPackageJson(root)
   const targets: InstallTarget[] = []
   const workspaces = await expandPatterns(root, await workspacePatterns(root, rootPkg))
   if (rootPkg && declaresDependencies(rootPkg)) {
-    targets.push({
-      dir: '',
-      packageManager: await detectPackageManager(root, rootPkg),
-      stamp: await dependencyStamp(root, rootPkg, workspaces),
-    })
+    const [packageManager, stamp] = await Promise.all([
+      detectPackageManager(root, rootPkg, fallback),
+      dependencyStamp(root, rootPkg, workspaces),
+    ])
+    targets.push({ dir: '', packageManager, stamp })
   }
   if (appDir && !workspaces.includes(appDir) && (await realRelative(root, join(root, appDir)))) {
     const appPkg = await readPackageJson(join(root, appDir))
     if (appPkg && declaresDependencies(appPkg)) {
       const dir = join(root, appDir)
-      targets.push({
-        dir: appDir,
-        packageManager: await detectPackageManager(dir, appPkg),
-        stamp: await dependencyStamp(dir, appPkg, []),
-      })
+      const [packageManager, stamp] = await Promise.all([
+        detectPackageManager(dir, appPkg, fallback),
+        dependencyStamp(dir, appPkg, []),
+      ])
+      targets.push({ dir: appDir, packageManager, stamp })
     }
   }
   return targets
@@ -143,9 +160,12 @@ export async function installTargets(project: ProjectInfo): Promise<InstallTarge
  * (a `git pull`, the agent adding a package). One Gui never installed but that has its
  * node_modules is taken as installed, and its stamp recorded from then on.
  */
-export async function installsNeeded(project: ProjectInfo): Promise<InstallTarget[]> {
+export async function installsNeeded(
+  project: ProjectInfo,
+  fallback: PackageManagerFallback = 'npm',
+): Promise<InstallTarget[]> {
   const [targets, recorded] = await Promise.all([
-    installTargets(project),
+    installTargets(project, fallback),
     installedStamps(project.root),
   ])
   const needed: InstallTarget[] = []
@@ -163,8 +183,12 @@ export async function installsNeeded(project: ProjectInfo): Promise<InstallTarge
 }
 
 /** After an install succeeds: what it installed from (lockfiles change as it runs). */
-export async function recordInstalled(project: ProjectInfo, dir: string) {
-  const target = (await installTargets(project)).find((t) => t.dir === dir)
+export async function recordInstalled(
+  project: ProjectInfo,
+  dir: string,
+  fallback: PackageManager = 'npm',
+) {
+  const target = (await installTargets(project, fallback)).find((t) => t.dir === dir)
   if (target) await recordInstall(project.root, dir, target.stamp)
 }
 
@@ -181,11 +205,16 @@ export async function dependencyStamp(
   const fields = (p: PackageJson | null) =>
     JSON.stringify(DEPENDENCY_FIELDS.map((field) => [field, p?.[field as keyof PackageJson]]))
   hash.update(fields(pkg))
-  for (const workspace of workspaces) {
-    hash.update(`\0${workspace}\0${fields(await readPackageJson(join(dir, workspace)))}`)
+  const files = [...LOCKFILES.map(([name]) => name), ...INSTALL_CONFIG]
+  const [workspacePkgs, fileStamps] = await Promise.all([
+    Promise.all(workspaces.map((workspace) => readPackageJson(join(dir, workspace)))),
+    Promise.all(files.map((name) => fileStamp(join(dir, name)))),
+  ])
+  for (let i = 0; i < workspaces.length; i++) {
+    hash.update(`\0${workspaces[i]}\0${fields(workspacePkgs[i])}`)
   }
-  for (const name of [...LOCKFILES.map(([name]) => name), ...INSTALL_CONFIG]) {
-    hash.update(`\0${name}\0${await fileStamp(join(dir, name))}`)
+  for (let i = 0; i < files.length; i++) {
+    hash.update(`\0${files[i]}\0${fileStamps[i]}`)
   }
   return hash.digest('hex')
 }
@@ -193,13 +222,51 @@ export async function dependencyStamp(
 /** A regular file's contents (its size and time when huge); '' when there's none. */
 export async function fileStamp(path: string): Promise<string> {
   try {
-    const info = await stat(path)
-    if (!info.isFile()) return ''
-    if (info.size > MAX_HASHED_FILE) return `${info.size}:${info.mtimeMs}`
-    return createHash('sha256')
+    const info = await stat(path, { bigint: true })
+    if (!info.isFile()) {
+      fileStampCache.delete(path)
+      return ''
+    }
+    if (info.size > BigInt(MAX_HASHED_FILE)) {
+      fileStampCache.delete(path)
+      return `${info.size}:${info.mtimeMs}`
+    }
+    const nowNs = BigInt(Date.now()) * 1_000_000n
+    const settled =
+      nowNs - info.mtimeNs >= FILE_STAMP_RACY_NS && nowNs - info.ctimeNs >= FILE_STAMP_RACY_NS
+    const cached = fileStampCache.get(path)
+    if (
+      settled &&
+      cached &&
+      cached.size === info.size &&
+      cached.mtimeNs === info.mtimeNs &&
+      cached.ctimeNs === info.ctimeNs &&
+      cached.ino === info.ino
+    ) {
+      fileStampCache.delete(path)
+      fileStampCache.set(path, cached)
+      return cached.stamp
+    }
+    const stamp = createHash('sha256')
       .update(await readFile(path))
       .digest('hex')
+    fileStampCache.delete(path)
+    if (settled) {
+      fileStampCache.set(path, {
+        size: info.size,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+        ino: info.ino,
+        stamp,
+      })
+      if (fileStampCache.size > FILE_STAMP_CACHE_MAX) {
+        const oldest = fileStampCache.keys().next().value
+        if (oldest !== undefined) fileStampCache.delete(oldest)
+      }
+    }
+    return stamp
   } catch {
+    fileStampCache.delete(path)
     return ''
   }
 }

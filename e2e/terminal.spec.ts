@@ -481,11 +481,11 @@ test("the dev server's flood reaches the drawer in a few messages, only while it
   expect((await measureFlood(session, 'logs-', 2)).messagesPerSecond).toBe(0)
   expect((await logs()).end - hidden).toBeGreaterThan(1_000_000)
 
-  // Stopped, it says so under the last of the flood.
+  // Stopped, it says so quietly under the last of the flood, without what it printed dying.
   await session.chrome.evaluate(() => window.gui.stopDevServer())
   await waitFor(async () => (await session.state()).devServer.status === 'idle', 'the stop')
   await session.chrome.evaluate(() => window.gui.showLogs())
-  await expect.poll(() => screenText(rows)).toContain('[process exited with code')
+  await expect.poll(() => screenText(rows)).toContain('Stopped')
   await expect.poll(() => screenText(rows)).toContain('gui-server-flood')
 })
 
@@ -694,12 +694,21 @@ test('on Linux, plain Ctrl keys reach the shell and Ctrl+Shift keys copy, paste 
 /** Runs in main: where the preview's view is in the window, and the window's content size. */
 function previewPlace({ BrowserWindow, WebContentsView }: typeof import('electron/main')) {
   const win = BrowserWindow.getAllWindows()[0]
-  const preview = win?.contentView.children.find(
-    (child): child is InstanceType<typeof WebContentsView> =>
-      child instanceof WebContentsView && /^https?:\/\//.test(child.webContents.getURL()),
+  if (!win) return { bounds: null, morphing: false }
+  // The preview sits in its clipping View: its window bounds add the clip's.
+  const isPreview = (view: (typeof win.contentView.children)[number]) =>
+    view instanceof WebContentsView && /^https?:\/\//.test(view.webContents.getURL())
+  const clip = win.contentView.children.find(
+    (child) => !(child instanceof WebContentsView) && child.children.some(isPreview),
   )
+  const preview = (clip ?? win.contentView).children.find(isPreview)
+  const local = preview instanceof WebContentsView ? preview.getBounds() : null
+  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
   const morphing = (globalThis as { guiMorphing?: Set<number> }).guiMorphing?.size ?? 0
-  return { bounds: preview?.getBounds() ?? null, morphing: morphing > 0 }
+  return {
+    bounds: local ? { ...local, x: local.x + outer.x, y: local.y + outer.y } : null,
+    morphing: morphing > 0,
+  }
 }
 
 test("the drawer's top edge drags it taller; the preview, the shell and the logs follow, and Gui remembers it", async ({

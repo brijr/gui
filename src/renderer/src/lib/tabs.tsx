@@ -9,16 +9,18 @@ import { IconButton } from './ui'
  * button. Two looks, one per kind of tablist:
  *
  * - document: the window's tab strip, where each tab is a whole project. The shown tab is a
- *   raised page with an edge, like a browser's, rather than the accent-soft of every other
+ *   raised page with an edge, like a browser's, rather than the selected fill of every other
  *   selection; it's the one exception to that rule, so use it nowhere else.
  * - segment: tabs that switch what a panel shows (the drawer's dev server and terminals).
- *   Selected is accent-soft with accent text, as any other selection.
+ *   Selected is the selected fill with the full text color, as any other selection: no color.
  *
  * Either way the rest are muted and fill as the pointer passes. Only the selected tab is in
  * the tab order (roving focus); the arrow keys, Home and End move the keyboard and the
  * selection together (rovingTabKeyDown). A tab's close button is for the pointer and hidden
  * from assistive tech; from the keyboard, Delete on a tab closes it. Not Backspace: pressed
- * by habit, as if in a field, it would end a whole project.
+ * by habit, as if in a field, it would end a whole project. In the tab strip it shows only
+ * with the pointer or the keyboard on the tab, over the end of the name, which has the whole
+ * tab at rest.
  *
  * Transitions are the caller's, as the tab strip's change while a tab is dragged: give a tab
  * `transition-[color,background-color]` at least, and its label TAB_LABEL's opacity one.
@@ -35,7 +37,7 @@ const LOOK: Record<TabLook, { selected: string; rest: string }> = {
     rest: 'border border-transparent text-muted hover:bg-hover hover:text-fg',
   },
   segment: {
-    selected: 'bg-accent-soft text-accent-text',
+    selected: 'bg-selected text-fg',
     rest: 'text-muted hover:bg-hover hover:text-fg',
   },
 }
@@ -47,7 +49,7 @@ export function tabClass(look: TabLook, selected: boolean) {
 
 /**
  * The tab itself (the button with role="tab"): its mark and name, filling the wrapper. Add the
- * inset (pr-7 where a close button sits over the end) and PRESS.
+ * inset (pr-7 where a close button is always over the end) and PRESS.
  */
 export const TAB_LABEL =
   'flex h-full min-w-0 items-center gap-1.5 rounded-md text-left text-small font-medium transition-opacity'
@@ -178,32 +180,65 @@ interface TabCloseButtonProps {
   name: string
   onClose: () => void
   /**
-   * always (default): shown whenever the tab is. hover: faded out until the pointer is over
-   * the tab or it has focus, for a row of fixed-width tabs where most aren't shown (the tab
-   * strip's). Tabs as wide as their names keep it, or a hidden one would leave a gap.
+   * always (default): shown whenever the tab is, its label keeping pr-7 for it. Tabs as wide as
+   * their names keep it, or a hidden one would leave a gap. hover: for the tab strip's document
+   * tabs, which are a fixed width and give it all to the name at rest. It shows with the pointer
+   * on the tab or the keyboard's focus in it, over the end of the name, on the tab's own fill
+   * with a short fade.
    */
   reveal?: 'always' | 'hover'
+  /** With `reveal="hover"`: the tab is the selected one, whose fill differs */
+  selected?: boolean
 }
 
+/** With the pointer on a tab, or the keyboard's focus in it (not after a click). */
+const REVEALED =
+  'opacity-0 group-hover:opacity-100 group-has-focus-visible:opacity-100 transition-opacity duration-(--motion-pop) motion-reduce:duration-(--motion-fade)'
+
 /**
- * A tab's ×, over the end of its label (which keeps pr-7 for it). Hidden from assistive tech
- * and out of the tab order: the keyboard closes a tab with Delete instead.
+ * A document tab's fill as one solid color, for what lies over its name: the selected one is
+ * raised; the rest are --hover on the strip's --surface (LOOK) while the pointer is on them.
  */
-export function TabCloseButton({ name, onClose, reveal = 'always' }: TabCloseButtonProps) {
+const SOLID_FILL = { selected: 'bg-raised', rest: 'bg-surface tint' }
+
+/**
+ * A tab's ×, over the end of its label. Hidden from assistive tech and out of the tab order:
+ * the keyboard closes a tab with Delete instead.
+ */
+export function TabCloseButton({
+  name,
+  onClose,
+  reveal = 'always',
+  selected = false,
+}: TabCloseButtonProps) {
+  const hover = reveal === 'hover'
+  const fill = selected ? SOLID_FILL.selected : SOLID_FILL.rest
   return (
-    <IconButton
-      label={`Close ${name}`}
-      icon={X}
-      size="sm"
-      aria-hidden="true"
-      tabIndex={-1}
-      // Keeps focus where it was rather than on a button hidden from assistive tech.
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onClose}
-      className={cn(
-        'absolute right-0.5 before:absolute before:-inset-0.5 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade)',
-        reveal === 'hover' && 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+    <>
+      {hover && (
+        // The tab's fill under the button, with the name fading out under its leading edge.
+        <span
+          aria-hidden="true"
+          className={cn('pointer-events-none absolute inset-y-0 right-0 flex', REVEALED)}
+        >
+          <span className={cn('w-3 mask-l-from-0', fill)} />
+          <span className={cn('w-7 rounded-r-md', fill)} />
+        </span>
       )}
-    />
+      <IconButton
+        label={`Close ${name}`}
+        icon={X}
+        size="sm"
+        aria-hidden="true"
+        tabIndex={-1}
+        // Keeps focus where it was rather than on a button hidden from assistive tech.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onClose}
+        className={cn(
+          'absolute right-0.5 before:absolute before:-inset-0.5 before:no-drag duration-(--motion-pop) motion-reduce:duration-(--motion-fade)',
+          hover && REVEALED,
+        )}
+      />
+    </>
   )
 }

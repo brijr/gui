@@ -1,0 +1,517 @@
+---
+import { releases } from '../changelog'
+import Base from '../layouts/Base.astro'
+
+const latest = releases[0]
+const githubReleases = 'https://github.com/brijr/gui/releases'
+---
+
+<Base
+  title="Download — Gui"
+  description="Download Gui for Mac (Apple silicon and Intel), Windows (x64), or Linux (x86_64 and arm64)."
+  path="/download"
+>
+  <div class="top">
+    <a class="mark" href="/" aria-label="Gui home page">
+      <img src="/brand/gui-mark.svg" alt="" width="40" height="40" />
+    </a>
+    {latest && (
+      <a class="version-pill" href="/changelog">
+        {latest.version}
+      </a>
+    )}
+  </div>
+
+  <h1>Download Gui</h1>
+  <p class="intro">
+    Pick your platform below. Gui is free and open source. Bring your own coding agent. You do
+    not need an account.
+  </p>
+
+  <div class="platforms">
+    <section class="platform" id="mac" data-platform="mac">
+      <div class="platform-head">
+        <div>
+          <h2>Mac</h2>
+          <p class="req">Apple silicon (M1 or later) or Intel · macOS 13 or later</p>
+        </div>
+        <span class="detected-pill" data-detected hidden>This computer</span>
+      </div>
+
+      <div class="actions">
+        <a
+          class="dl-button"
+          data-primary-action
+          href="/download/Gui-arm64.dmg"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+          </svg>
+          <span>Download for Apple silicon</span>
+        </a>
+        <a
+          class="dl-button"
+          href="/download/Gui-x64.dmg"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+          </svg>
+          <span>Download for Intel</span>
+        </a>
+      </div>
+
+      <div class="cmd-block">
+        <span class="cmd-label">Or install with Homebrew</span>
+        <div class="cmd-row">
+          <pre><code>brew install --cask brijr/gui/gui</code></pre>
+          <button
+            class="copy-btn"
+            type="button"
+            data-copy="brew install --cask brijr/gui/gui"
+            aria-label="Copy Homebrew command"
+          >
+            Copy
+          </button>
+        </div>
+      </div>
+
+      <p class="meta">Open the disk image and drag Gui to Applications. Updates automatically. iPhone previews require Apple silicon; voice features require macOS 26 or later.</p>
+    </section>
+
+    <section class="platform" id="windows" data-platform="windows">
+      <div class="platform-head">
+        <div>
+          <h2>Windows</h2>
+          <p class="req">Windows 10 or 11 (x64)</p>
+        </div>
+        <span class="detected-pill" data-detected hidden>This computer</span>
+      </div>
+
+      <div class="actions">
+        <a
+          class="dl-button"
+          data-primary-action
+          href="/download/Gui-x64-setup.exe"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+          </svg>
+          <span>Download Gui-setup.exe</span>
+        </a>
+      </div>
+
+      <p class="meta">Signed per-user installer — installs with no admin prompt and updates automatically in the background.</p>
+    </section>
+
+    <section class="platform" id="linux" data-platform="linux">
+      <div class="platform-head">
+        <div>
+          <h2>Linux</h2>
+          <p class="req">Intel / AMD (x86_64) and ARM (arm64)</p>
+        </div>
+        <span class="detected-pill" data-detected hidden>This computer</span>
+      </div>
+
+      <div class="cmd-block">
+        <span class="cmd-label">Recommended · adds Gui to your app launcher and updates itself</span>
+        <div class="cmd-row">
+          <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
+          <button
+            class="copy-btn"
+            data-primary-action
+            type="button"
+            data-copy="curl -fsSL https://usegui.com/install.sh | sh"
+            aria-label="Copy Linux install command"
+          >
+            Copy
+          </button>
+        </div>
+      </div>
+
+      <div class="linux-grid">
+        <div class="arch-col">
+          <h3>Intel / AMD (x86_64)</h3>
+          <div class="file-links">
+            <a class="file-link" href="/download/Gui-x86_64.AppImage">
+              <span class="file-name">AppImage</span>
+              <span class="file-note">Self-updating</span>
+            </a>
+            <a class="file-link" href="/download/Gui-amd64.deb">
+              <span class="file-name">.deb package</span>
+              <span class="file-note">Debian / Ubuntu</span>
+            </a>
+          </div>
+        </div>
+        <div class="arch-col">
+          <h3>ARM (arm64)</h3>
+          <div class="file-links">
+            <a class="file-link" href="/download/Gui-arm64.AppImage">
+              <span class="file-name">AppImage</span>
+              <span class="file-note">Self-updating</span>
+            </a>
+            <a class="file-link" href="/download/Gui-arm64.deb">
+              <span class="file-name">.deb package</span>
+              <span class="file-note">Debian / Ubuntu</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <p class="meta">
+        Make an AppImage executable with <code>chmod +x Gui-x86_64.AppImage</code> (or <code>Gui-arm64.AppImage</code>). The <code>.deb</code> package does not auto-update.
+      </p>
+    </section>
+  </div>
+
+  <p class="more">
+    Looking for checksums or an older build? See{' '}
+    <a href={githubReleases} target="_blank" rel="noopener">GitHub Releases</a>, read the{' '}
+    <a href="/changelog">changelog</a>, or check <a href="/docs#start">what you need to get started</a>.
+  </p>
+
+  <footer>
+    <a href="/">Gui</a> · <a href="/download" aria-current="page">Download</a> ·{' '}
+    <a href="/docs">Docs</a> · <a href="/changelog">Changelog</a> ·{' '}
+    <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a>
+  </footer>
+</Base>
+
+<script>
+  const ua = navigator.userAgent
+  const phone =
+    /iPhone|iPad|iPod|Android/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+  const detected = phone
+    ? null
+    : /Windows/.test(ua)
+      ? 'windows'
+      : /Linux/.test(ua)
+        ? 'linux'
+        : /Macintosh/.test(ua)
+          ? 'mac'
+          : null
+
+  const active = detected ?? 'mac'
+  const section = document.querySelector<HTMLElement>(`[data-platform="${active}"]`)
+  if (section) {
+    if (detected) {
+      section.dataset.current = 'true'
+      const pill = section.querySelector<HTMLElement>('[data-detected]')
+      if (pill) pill.hidden = false
+    }
+    const primary = section.querySelector<HTMLElement>('[data-primary-action]')
+    if (primary) primary.dataset.primary = 'true'
+  }
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    button.addEventListener('click', async () => {
+      const text = button.dataset.copy ?? ''
+      if (!text) return
+      try {
+        await navigator.clipboard.writeText(text)
+        button.textContent = 'Copied'
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          button.textContent = 'Copy'
+        }, 1500)
+      } catch {
+        const code = button.closest('.cmd-row')?.querySelector('code')
+        if (code) {
+          const range = document.createRange()
+          range.selectNodeContents(code)
+          const sel = window.getSelection()
+          sel?.removeAllRanges()
+          sel?.addRange(range)
+        }
+      }
+    })
+  }
+</script>
+
+<style>
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    margin-bottom: var(--s-5);
+  }
+  .mark {
+    display: block;
+    width: fit-content;
+  }
+  .version-pill {
+    padding: var(--s-1) var(--s-3);
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    font-size: var(--t-small);
+    font-weight: 400;
+    line-height: 1.2;
+    color: var(--muted);
+    text-decoration: none;
+    font-variant-numeric: tabular-nums;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .version-pill:hover {
+      color: var(--fg);
+      border-color: var(--muted);
+    }
+  }
+  h1 {
+    font-size: 2.5rem;
+    line-height: 1.08;
+    letter-spacing: -0.035em;
+    font-weight: 250;
+    margin-bottom: var(--s-3);
+  }
+  .intro {
+    color: var(--muted);
+    margin-bottom: var(--s-5);
+  }
+  .platforms {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-4);
+  }
+  .platform {
+    padding: var(--s-4);
+    border: 1px solid var(--rule);
+    border-radius: 0.75rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-3);
+    scroll-margin-top: var(--s-4);
+  }
+  .platform[data-current='true'] {
+    border-color: light-dark(rgba(0, 102, 255, 0.35), rgba(77, 148, 255, 0.45));
+  }
+  .platform-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--s-3);
+  }
+  h2 {
+    font-size: var(--t-section);
+    font-weight: 400;
+    letter-spacing: -0.025em;
+  }
+  .req {
+    margin-top: var(--s-1);
+    font-size: var(--t-small);
+    font-weight: 380;
+    color: var(--muted);
+  }
+  .detected-pill {
+    padding: 0.2rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    background: light-dark(rgba(0, 102, 255, 0.09), rgba(77, 148, 255, 0.16));
+    color: light-dark(#0055d6, #7cb2ff);
+  }
+  .detected-pill[hidden] {
+    display: none;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s-2);
+  }
+  .dl-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.65rem 1.2rem;
+    border: 1px solid var(--rule);
+    border-radius: 999px;
+    background: light-dark(#fff, rgba(255, 255, 255, 0.05));
+    color: var(--fg);
+    font-size: 1rem;
+    font-weight: 450;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    text-decoration: none;
+    transition: opacity 150ms ease, transform 150ms ease, border-color 150ms ease;
+  }
+  .dl-button[data-primary='true'] {
+    border-color: transparent;
+    background: #0066ff;
+    color: #fff;
+  }
+  .dl-button svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex: none;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .dl-button:hover {
+      opacity: 0.86;
+    }
+    .dl-button:not([data-primary='true']):hover {
+      opacity: 1;
+      border-color: var(--muted);
+    }
+  }
+  .dl-button:active {
+    transform: scale(0.98);
+  }
+  .dl-button:focus-visible,
+  .copy-btn:focus-visible,
+  .file-link:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+  }
+  .cmd-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .cmd-label {
+    font-size: var(--t-small);
+    font-weight: 380;
+    color: var(--muted);
+  }
+  .cmd-row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--s-2);
+    padding: var(--s-2) var(--s-2) var(--s-2) var(--s-3);
+    border: 1px solid var(--rule);
+    border-radius: 0.5rem;
+    background: light-dark(rgba(0, 0, 0, 0.025), rgba(255, 255, 255, 0.035));
+  }
+  .cmd-row pre {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    overflow-x: auto;
+    margin: 0;
+    padding-right: 0.75rem;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 1rem), transparent);
+  }
+  .cmd-row pre::-webkit-scrollbar {
+    display: none;
+  }
+  .cmd-row code {
+    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-size: 0.84rem;
+    white-space: nowrap;
+    user-select: all;
+  }
+  .copy-btn {
+    flex: none;
+    appearance: none;
+    padding: 0.35rem 0.75rem;
+    border: 1px solid var(--rule);
+    border-radius: 0.375rem;
+    background: light-dark(#fff, rgba(255, 255, 255, 0.06));
+    color: var(--fg);
+    font: inherit;
+    font-size: var(--t-small);
+    font-weight: 450;
+    cursor: pointer;
+    min-width: 4.25rem;
+    transition: opacity 150ms ease, border-color 150ms ease, transform 150ms ease;
+  }
+  .copy-btn[data-primary='true'] {
+    border-color: transparent;
+    background: #0066ff;
+    color: #fff;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .copy-btn:hover {
+      border-color: var(--muted);
+    }
+    .copy-btn[data-primary='true']:hover {
+      opacity: 0.88;
+      border-color: transparent;
+    }
+  }
+  .copy-btn:active {
+    transform: scale(0.97);
+  }
+  .linux-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: var(--s-3);
+    padding-top: var(--s-1);
+  }
+  @media (min-width: 34rem) {
+    .linux-grid {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+  .arch-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  h3 {
+    font-size: var(--t-small);
+    font-weight: 450;
+    color: var(--muted);
+  }
+  .file-links {
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+  }
+  .file-link {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s-2);
+    padding: 0.55rem 0.8rem;
+    border: 1px solid var(--rule);
+    border-radius: 0.5rem;
+    text-decoration: none;
+    background: light-dark(#fff, rgba(255, 255, 255, 0.03));
+    transition: border-color 150ms ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .file-link:hover {
+      border-color: var(--muted);
+    }
+  }
+  .file-name {
+    font-size: 0.95rem;
+    font-weight: 450;
+  }
+  .file-note {
+    font-size: 0.8rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .meta {
+    font-size: var(--t-small);
+    font-weight: 380;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  .meta code {
+    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-size: 0.85em;
+  }
+  .more {
+    margin-top: var(--s-5);
+    font-size: 1rem;
+    color: var(--muted);
+  }
+  footer {
+    margin-top: var(--s-6);
+    font-size: var(--t-small);
+    font-weight: 380;
+    letter-spacing: 0.01em;
+    color: var(--muted);
+  }
+</style>

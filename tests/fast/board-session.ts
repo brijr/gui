@@ -24,6 +24,8 @@ let competingPage: { path: string; html: string } | null = null
 let failedPage: string | null = null
 let frameWrite: { path: string; gate: Promise<void>; calls: number } | null = null
 let unreadableFrames: string | null = null
+/** Stands in for a page being captured; null is one that couldn't be */
+let rendering: ((frame: string, url: string) => Promise<unknown>) | null = null
 
 // The interleaving probe controls delivery; real recursive watcher delivery is covered in Electron.
 mock.module('node:fs', () => ({
@@ -88,8 +90,8 @@ mock.module('../../src/main/board', () => ({
 }))
 mock.module('../../src/main/board-capture-renderer', () => ({
   OffscreenBoardRenderer: class {
-    render() {
-      return Promise.resolve(null)
+    render(frame: { id: string }, url: string) {
+      return rendering ? rendering(frame.id, url) : Promise.resolve(null)
     }
     dispose() {}
   },
@@ -474,6 +476,78 @@ try {
   )
   await served.dispose()
 
+  // A shared file that changes has only the pages that asked the server for it captured again,
+  // and a frame Gui makes is captured once, though the watcher tells of its page too.
+  const get = (url: string) =>
+    new Promise<number>((done, fail) => {
+      const { host, port, pathname } = new URL(url)
+      const headers = { host, 'sec-fetch-dest': 'image' }
+      request({ host: '127.0.0.1', port, path: pathname, headers }, (res) => {
+        res.resume()
+        done(res.statusCode ?? 0)
+      })
+        .on('error', fail)
+        .end()
+    })
+  const jpeg = {
+    getSize: () => ({ width: 400, height: 300 }),
+    toJPEG: () => Buffer.from('jpeg'),
+    resize: () => jpeg,
+  }
+  const asks: Record<string, string> = { spaced: 'my%20hero.svg', back: 'icons%5Ca.svg' }
+  const captured: string[] = []
+  rendering = async (id, url) => {
+    captured.push(id)
+    if (asks[id]) await get(url.replace(/frames\/.*$/, `assets/${asks[id]}`))
+    return jpeg
+  }
+  const sharing = await board(
+    'sharing',
+    ['spaced', 'back', 'none'].map((id, i) => ({
+      id,
+      name: id,
+      x: i * 500,
+      y: 0,
+      width: 400,
+      height: 300,
+    })),
+  )
+  const idle = async () => {
+    const { captures, timers } = sharing as unknown as {
+      captures: { jobs: Set<unknown> }
+      timers: Map<string, unknown>
+    }
+    for (let still = 0; still < 10; still++) {
+      await new Promise((done) => setTimeout(done, 2))
+      if (captures.jobs.size || timers.size) still = 0
+    }
+    return captured.splice(0).sort()
+  }
+  const told: string[] = []
+  sharing.on('frameChanged', (id) => told.push(id))
+  assert.deepEqual(await idle(), ['back', 'none', 'spaced'])
+  sharing.setOpen('none')
+  const put = async (path: string) => {
+    await nativeFs.writeFile(join(sharing.root, path), path)
+    emitWatch(sharing.root, path)
+  }
+  await put('.DS_Store')
+  assert.deepEqual(await idle(), [])
+  assert.equal(told.length, 0)
+  await put('assets/attached.jpg')
+  assert.deepEqual(await idle(), [])
+  assert.ok(told.includes('none'), 'The open page may use more than its thumbnail did')
+  await put('assets/my hero.svg')
+  assert.deepEqual(await idle(), ['spaced'])
+  await nativeFs.mkdir(join(sharing.root, 'assets', 'icons'))
+  await put('assets/icons/a.svg')
+  assert.deepEqual(await idle(), ['back'])
+  await sharing.create({ name: 'Made', width: 400, height: 300 })
+  emitWatch(sharing.root, 'frames/made.html')
+  assert.deepEqual(await idle(), ['made'])
+  await sharing.dispose()
+  rendering = null
+
   // A canvas in a folder of the user's (inside a repo, beside its .git) is served only from
   // that folder: its pages and assets, never its manifest, nothing hidden, nothing userRepo it,
   // links out of it included.
@@ -495,6 +569,11 @@ try {
   if (CAN_SYMLINK_FILES) {
     await nativeFs.symlink(join(userRepo, 'secret.txt'), join(repoCanvas, 'assets', 'out.svg'))
     await nativeFs.symlink(join(repoCanvas, 'canvas.json'), join(repoCanvas, 'assets', 'm.json'))
+    await nativeFs.symlink(join(repoCanvas, '.env'), join(repoCanvas, 'assets', 'env-link.txt'))
+    await nativeFs.symlink(
+      join(repoCanvas, '.git', 'config'),
+      join(repoCanvas, 'assets', 'git-link.txt'),
+    )
   }
   await nativeFs.writeFile(
     join(repoCanvas, 'canvas.json'),
@@ -520,11 +599,14 @@ try {
   const token = at.pathname.split('/')[1]
   assert.equal(await status(at.pathname), 200)
   assert.equal(await status(`/${token}/assets/logo.svg`), 200)
+  assert.equal(await status(`/${token}/%ZZ`), 400, 'malformed percent-encoding must return 400')
   for (const path of [
     'canvas.json',
     'CANVAS.JSON',
     'assets/escape/secret.txt',
-    ...(CAN_SYMLINK_FILES ? ['assets/m.json', 'assets/out.svg'] : []),
+    ...(CAN_SYMLINK_FILES
+      ? ['assets/m.json', 'assets/out.svg', 'assets/env-link.txt', 'assets/git-link.txt']
+      : []),
     '.git/config',
     '%2egit/config',
     '.env',
@@ -824,6 +906,7 @@ try {
   competingPage = null
   failedPage = null
   unreadableFrames = null
+  rendering = null
   await Promise.allSettled(openBoards.map((value) => value.dispose()))
   await nativeFs.rm(base, { recursive: true, force: true })
 }

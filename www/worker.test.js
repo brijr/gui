@@ -300,7 +300,7 @@ test('a file replaced while its range was worked out is sent whole', async () =>
       return object
     },
   }
-  const response = await get('/download', { range: 'bytes=4-' })
+  const response = await get('/download/Gui-arm64.dmg', { range: 'bytes=4-' })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-range')).toBeNull()
   expect(response.headers.get('etag')).toBe('"a longer new release"')
@@ -322,9 +322,20 @@ test('HEAD has the headers of a release file and none of it', async () => {
   expect(asked).toEqual([`head ${ZIP}`])
 })
 
-test('/download is the alpha DMG until a release uploads Gui-arm64.dmg', async () => {
+test('/download serves the download picker page for every platform and is not counted', async () => {
   files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-  const response = await get('/download')
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  for (const agent of [MAC, WINDOWS, LINUX_CHROME, ANDROID, 'curl/8.7.1', '']) {
+    const response = await get('/download', agent ? { 'user-agent': agent } : {})
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe('site')
+  }
+  expect(await counted()).toEqual([])
+})
+
+test('/download/Gui-arm64.dmg is the alpha DMG until a release uploads Gui-arm64.dmg', async () => {
+  files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
+  const response = await get('/download/Gui-arm64.dmg')
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui.dmg"')
   expect(response.headers.get('cache-control')).toBe('no-cache')
@@ -334,10 +345,10 @@ test('/download is the alpha DMG until a release uploads Gui-arm64.dmg', async (
   expect(await counted()).toEqual([{ file: 'Gui-alpha-arm64.dmg' }])
 })
 
-test('/download is Gui-arm64.dmg once a release has uploaded it', async () => {
+test('/download/Gui-arm64.dmg is Gui-arm64.dmg once a release has uploaded it', async () => {
   files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
   files['Gui-arm64.dmg'] = 'newest dmg'
-  const response = await get('/download')
+  const response = await get('/download/Gui-arm64.dmg')
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui.dmg"')
   expect(response.headers.get('cache-control')).toBe('no-cache')
@@ -346,14 +357,35 @@ test('/download is Gui-arm64.dmg once a release has uploaded it', async () => {
   expect(asked).toEqual(['head Gui-arm64.dmg', 'get Gui-arm64.dmg'])
 })
 
-test('/download is not found when the bucket has neither DMG', async () => {
-  expect((await get('/download')).status).toBe(404)
+test('/download/Gui-arm64.dmg is not found when the bucket has neither DMG', async () => {
+  expect((await get('/download/Gui-arm64.dmg')).status).toBe(404)
   expect(await counted()).toEqual([])
 })
 
-test('HEAD /download has the headers of the DMG and is not counted', async () => {
+test('/download/Gui-x64.dmg is the alpha Intel DMG until a release uploads Gui-x64.dmg', async () => {
+  files['Gui-alpha-x64.dmg'] = 'alpha intel dmg'
+  const response = await get('/download/Gui-x64.dmg')
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-Intel.dmg"')
+  expect(response.headers.get('cache-control')).toBe('no-cache')
+  expect(await response.text()).toBe('alpha intel dmg')
+  expect(await counted()).toEqual([{ file: 'Gui-alpha-x64.dmg' }])
+})
+
+test('/download/Gui-x64.dmg is Gui-x64.dmg once a release has uploaded it', async () => {
+  files['Gui-alpha-x64.dmg'] = 'alpha intel dmg'
+  files['Gui-x64.dmg'] = 'newest intel dmg'
+  const response = await get('/download/Gui-x64.dmg')
+  expect(response.status).toBe(200)
+  expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-Intel.dmg"')
+  expect(await response.text()).toBe('newest intel dmg')
+  expect(await counted()).toEqual([{ file: 'Gui-x64.dmg' }])
+  expect(asked).toEqual(['head Gui-x64.dmg', 'get Gui-x64.dmg'])
+})
+
+test('HEAD /download/Gui-arm64.dmg has the headers of the DMG and is not counted', async () => {
   files['Gui-arm64.dmg'] = 'newest dmg'
-  const response = await get('/download', {}, 'HEAD')
+  const response = await get('/download/Gui-arm64.dmg', {}, 'HEAD')
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui.dmg"')
   expect(response.headers.get('accept-ranges')).toBe('bytes')
@@ -363,9 +395,12 @@ test('HEAD /download has the headers of the DMG and is not counted', async () =>
   expect(await counted()).toEqual([])
 })
 
-test('a /download that resumes part way through is sent the rest and is not counted', async () => {
+test('a direct download that resumes part way through is sent the rest and is not counted', async () => {
   files['Gui-arm64.dmg'] = 'newest dmg'
-  const response = await get('/download', { range: 'bytes=7-', 'if-range': '"newest dmg"' })
+  const response = await get('/download/Gui-arm64.dmg', {
+    range: 'bytes=7-',
+    'if-range': '"newest dmg"',
+  })
   expect(response.status).toBe(206)
   expect(response.headers.get('content-range')).toBe('bytes 7-9/10')
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui.dmg"')
@@ -373,18 +408,18 @@ test('a /download that resumes part way through is sent the rest and is not coun
   expect(await counted()).toEqual([])
 })
 
-test('a /download asked for in parts is counted once, for the range from the first byte to the end', async () => {
+test('a direct download asked for in parts is counted once, for the range from the first byte to the end', async () => {
   files['Gui-arm64.dmg'] = 'newest dmg'
-  expect((await get('/download', { range: 'bytes=0-' })).status).toBe(206)
-  expect((await get('/download', { range: 'bytes=5-' })).status).toBe(206)
-  expect((await get('/download', { range: 'bytes=50-' })).status).toBe(416)
+  expect((await get('/download/Gui-arm64.dmg', { range: 'bytes=0-' })).status).toBe(206)
+  expect((await get('/download/Gui-arm64.dmg', { range: 'bytes=5-' })).status).toBe(206)
+  expect((await get('/download/Gui-arm64.dmg', { range: 'bytes=50-' })).status).toBe(416)
   expect(await counted()).toEqual([{ file: 'Gui-arm64.dmg' }])
 })
 
 for (const range of ['bytes=0-0', 'bytes=0-4', 'bytes=0-9', 'bytes=-10', 'bytes=0-4,5-']) {
-  test(`a /download of ${range} is still sent but is not counted`, async () => {
+  test(`a direct download of ${range} is still sent but is not counted`, async () => {
     files['Gui-arm64.dmg'] = 'newest dmg'
-    const response = await get('/download', { range })
+    const response = await get('/download/Gui-arm64.dmg', { range })
     expect(response.ok).toBe(true)
     await response.arrayBuffer()
     expect(await counted()).toEqual([])
@@ -397,54 +432,14 @@ const LINUX_CHROME = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/
 const LINUX_ARM_FIREFOX = 'Mozilla/5.0 (X11; Linux aarch64; rv:146.0) Gecko/20100101 Firefox/146.0'
 const ANDROID =
   'Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36 Chrome/142.0 Mobile Safari/537.36'
-
-test('/download on a Mac is the DMG', async () => {
-  files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-  const response = await get('/download', { 'user-agent': MAC })
-  expect(response.status).toBe(200)
-  expect(await response.text()).toBe('alpha dmg')
-  expect(await counted()).toEqual([{ file: 'Gui-alpha-arm64.dmg' }])
-})
-
-for (const [agent, page] of [
-  [LINUX_CHROME, '/download/linux'],
-  [LINUX_ARM_FIREFOX, '/download/linux-arm64'],
-]) {
-  test(`/download on Linux is the download page, ${page}, and is not counted`, async () => {
-    files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-    const response = await get('/download', { 'user-agent': agent })
-    expect(response.status).toBe(303)
-    expect(response.headers.get('location')).toBe(`https://usegui.com${page}`)
-    expect(await counted()).toEqual([])
-  })
-}
-
-test('/download on a phone goes back to the page, though Android says it is Linux', async () => {
-  const response = await get('/download', { 'user-agent': ANDROID })
-  expect(response.status).toBe(303)
-  expect(response.headers.get('location')).toBe('https://usegui.com/#mac-only')
-  expect(await counted()).toEqual([])
-})
-
 const WINDOWS =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0 Safari/537.36'
 const WINDOWS_FIREFOX =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0'
 
-for (const agent of [WINDOWS, WINDOWS_FIREFOX]) {
-  test(`/download on Windows goes back to the page until a Windows build exists: ${agent}`, async () => {
-    files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-    const response = await get('/download', { 'user-agent': agent })
-    expect(response.status).toBe(303)
-    expect(response.headers.get('location')).toBe('https://usegui.com/#windows')
-    expect(await counted()).toEqual([])
-  })
-}
-
-test('/download on Windows is the alpha installer once published, and is counted', async () => {
-  files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
+test('/download/Gui-x64-setup.exe is the alpha Windows installer until a stable release uploads it', async () => {
   files['Gui-alpha-x64-setup.exe'] = 'alpha win'
-  const response = await get('/download', { 'user-agent': WINDOWS })
+  const response = await get('/download/Gui-x64-setup.exe', { 'user-agent': WINDOWS })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-setup.exe"')
   expect(response.headers.get('cache-control')).toBe('no-cache')
@@ -452,36 +447,15 @@ test('/download on Windows is the alpha installer once published, and is counted
   expect(await counted()).toEqual([{ file: 'Gui-alpha-x64-setup.exe' }])
 })
 
-test('/download on Windows is the stable installer once a stable release uploads it', async () => {
+test('/download/Gui-x64-setup.exe is the stable installer once a stable release uploads it', async () => {
   files['Gui-alpha-x64-setup.exe'] = 'alpha win'
   files['Gui-x64-setup.exe'] = 'stable win'
-  const response = await get('/download', { 'user-agent': WINDOWS_FIREFOX })
+  const response = await get('/download/Gui-x64-setup.exe', { 'user-agent': WINDOWS_FIREFOX })
   expect(response.status).toBe(200)
   expect(response.headers.get('content-disposition')).toBe('attachment; filename="Gui-setup.exe"')
   expect(await response.text()).toBe('stable win')
   expect(await counted()).toEqual([{ file: 'Gui-x64-setup.exe' }])
 })
-
-test('/download/Gui-x64-setup.exe serves the Windows installer directly and counts it', async () => {
-  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
-  const response = await get('/download/Gui-x64-setup.exe', { 'user-agent': MAC })
-  expect(response.status).toBe(200)
-  expect(response.headers.get('content-disposition')).toBe(
-    'attachment; filename="Gui-x64-setup.exe"',
-  )
-  expect(await response.text()).toBe('alpha win')
-  expect(await counted()).toEqual([{ file: 'Gui-alpha-x64-setup.exe' }])
-})
-
-for (const agent of ['curl/8.7.1', '']) {
-  test(`/download by ${agent || 'a client without a user agent'} is still the DMG`, async () => {
-    files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-    const response = await get('/download', agent ? { 'user-agent': agent } : {})
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe('alpha dmg')
-    expect(await counted()).toEqual([{ file: 'Gui-alpha-arm64.dmg' }])
-  })
-}
 
 test('a Linux download is the alpha copy until a stable release uploads its own', async () => {
   files['Gui-alpha-x86_64.AppImage'] = 'alpha appimage'
@@ -504,14 +478,9 @@ test('a Linux download is the stable copy once there is one', async () => {
   expect(await counted()).toEqual([{ file: 'Gui-arm64.deb' }])
 })
 
-test('/download/ serves only the Linux and Windows downloads; anything else there is the site', async () => {
+test('/download/ serves only the known platform downloads; anything else there is the site', async () => {
   files['Gui-0.1.0-alpha.15-x86_64.AppImage'] = 'versioned'
-  files['Gui-alpha-arm64.dmg'] = 'alpha dmg'
-  for (const path of [
-    '/download/linux',
-    '/download/Gui-0.1.0-alpha.15-x86_64.AppImage',
-    '/download/Gui-arm64.dmg',
-  ]) {
+  for (const path of ['/download/linux', '/download/Gui-0.1.0-alpha.15-x86_64.AppImage']) {
     expect(await (await get(path)).text()).toBe('site')
   }
   expect((await get('/download/Gui-amd64.deb')).status).toBe(404)
@@ -1304,7 +1273,7 @@ test('downloads and update checks past the count limit are still sent, just not 
   files['Gui-arm64.dmg'] = 'newest dmg'
   const ip = { 'cf-connecting-ip': '203.0.113.7' }
   for (let i = 0; i < 3; i++) {
-    const download = await get('/download', ip)
+    const download = await get('/download/Gui-arm64.dmg', ip)
     expect(await download.text()).toBe('newest dmg')
     const feed = await get('/releases/alpha-mac.yml', ip)
     expect(await feed.text()).toBe('version: 0.1.0-alpha.15')

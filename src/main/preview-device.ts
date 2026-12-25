@@ -1,6 +1,7 @@
 import { deviceRect, pointsFromDevice } from '../shared/coords'
 import {
   DEVICE_NAMES,
+  DEVICE_NOUNS,
   type DeviceKind,
   type PreviewTarget,
   type RunningDevice,
@@ -10,6 +11,8 @@ import type { ProjectResources } from './project-resources'
 
 const UDID_LIFETIME_NOTE =
   'This UDID belongs to this running phone session only — read it again after a restart, use only this UDID, and never erase, delete, or shut it down.'
+const ANDROID_SERIAL_LIFETIME_NOTE =
+  'This serial belongs to this running emulator session only — read it again after a restart, use only this serial, and never wipe or shut it down.'
 
 /** Tab state and actions that `preview_device` reads and drives. */
 export interface PreviewDeviceHost {
@@ -138,7 +141,7 @@ export async function switchPreviewDevice(
     const serverNote = host.hasPhoneUrl()
       ? ''
       : " Its screen won't be shown until the app's dev server is running (check dev_server_logs)."
-    return `The ${DEVICE_NAMES[target]} is still starting${doing}.${serverNote} Call preview_device again without a target to check.`
+    return `The ${DEVICE_NOUNS[target]} is still starting${doing}.${serverNote} Call preview_device again without a target to check.`
   }
   if (state.status === 'failed' || state.status === 'needs_setup') {
     const current = device.state
@@ -181,12 +184,18 @@ export function describeRunningPhone(
   const lead = options.switched
     ? `Switched the preview to ${DEVICE_NAMES[kind]} (${state.name}, ${size}).`
     : `The preview is on ${DEVICE_NAMES[kind]} (${state.name}, ${size}).`
-  const sim = identity ? ` Simulator: "${identity.name}" (UDID: ${identity.udid}).` : ''
-  const udidNote = identity ? ` ${UDID_LIFETIME_NOTE}` : ''
-  const appHost = options.expo ? 'Expo Go' : 'Safari'
-  const appKind = options.expo ? 'the Expo app in Expo Go' : 'the web app in Safari'
+  const android = kind === 'android'
+  const sim = identity
+    ? android
+      ? ` Emulator: "${identity.name}" (serial: ${identity.udid}).`
+      : ` Simulator: "${identity.name}" (UDID: ${identity.udid}).`
+    : ''
+  const udidNote = identity ? ` ${android ? ANDROID_SERIAL_LIFETIME_NOTE : UDID_LIFETIME_NOTE}` : ''
+  const browser = android ? 'Chrome' : 'Safari'
+  const appHost = options.expo ? 'Expo Go' : browser
+  const appKind = options.expo ? 'the Expo app in Expo Go' : `the web app in ${browser}`
   if (!options.shown) {
-    return `${lead}${sim} The ${DEVICE_NAMES[kind]} is running, but its screen isn't shown until the app's dev server is running (check dev_server_logs).${udidNote}`
+    return `${lead}${sim} The ${DEVICE_NOUNS[kind]} is running, but its screen isn't shown until the app's dev server is running (check dev_server_logs).${udidNote}`
   }
   if (options.openingPage) {
     return `${lead}${sim} Gui is still opening the app in ${appHost} — check with preview_screenshot or preview_device shortly.${udidNote}`
@@ -195,5 +204,8 @@ export function describeRunningPhone(
   if (!identity) {
     return `${lead}${expoNote} A dev-server restart or preview_reload reopens ${appKind}.`
   }
-  return `${lead}${sim}${expoNote} You can install and launch a native iOS app on this simulator with xcrun simctl and Gui will stream its screen; a dev-server restart or preview_reload reopens ${appKind} over it.${udidNote}`
+  const nativeHint = android
+    ? `You can install and launch a native Android app on this emulator with adb -s ${identity.udid}`
+    : 'You can install and launch a native iOS app on this simulator with xcrun simctl'
+  return `${lead}${sim}${expoNote} ${nativeHint} and Gui will stream its screen; a dev-server restart or preview_reload reopens ${appKind} over it.${udidNote}`
 }

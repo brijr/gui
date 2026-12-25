@@ -4,7 +4,8 @@ import { REDUCED_MOTION_QUERY, type Spring } from '../../../shared/motion'
 /*
  * The renderers' side of src/shared/motion.ts: one requestAnimationFrame loop that steps every
  * running spring, and the user's reduced-motion setting. Springs here write styles straight to
- * the element each frame (transform and opacity only), never through React state.
+ * the element each frame (transform and opacity, and a toolbar toggle's width: styles.css),
+ * never through React state.
  */
 
 const reducedMotion = matchMedia(REDUCED_MOTION_QUERY)

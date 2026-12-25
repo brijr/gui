@@ -5,10 +5,11 @@ export interface AccountProfile {
 }
 
 /**
- * Whether Gui has an account service (`configured`), needs an account before it opens
- * projects (`required`), and has a saved session (`signedIn`). Read without the network or
- * the Keychain, so the start screen knows at once. `note`: what the sign-in screen says once
- * a sign-in finds no keyring on Linux, where the session lasts only until Gui quits.
+ * Whether Gui has an account service (`configured`), asks for an account before it opens
+ * projects (`required`, until the user continues without one), and has a saved session
+ * (`signedIn`). Read without the network or the Keychain, so the start screen knows at once.
+ * `note`: what the sign-in screen says once a sign-in finds no keyring on Linux, where the
+ * session lasts only until Gui quits.
  */
 export interface AccountState {
   configured: boolean

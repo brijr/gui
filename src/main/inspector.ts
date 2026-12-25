@@ -24,7 +24,7 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
-import { awaitCapture } from './page-capture'
+import { awaitCapture, whileDrawing } from './page-capture'
 import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
@@ -178,13 +178,31 @@ const MAX_FILE_STACK = 5
  * The only part of extraction that runs as page JavaScript: React's fiber data is
  * reachable nowhere else. Everything it returns is untrusted and validated in main.
  * Plain JS string so bundling can't inject helpers that don't exist in the page.
+ * `wait`: give React time to reach the element when the page is still hydrating.
  */
-const REACT_INFO = `async function () {
+export const REACT_INFO = `async function (wait) {
   const el = this
-  const fiberKey = () => Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+  const keyOf = (node) => Object.keys(node).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+  const fiberKey = () => keyOf(el)
+  // Whether the element is in HTML React was handed (dangerouslySetInnerHTML) or that a script
+  // drew, so no fiber will come. React gives an element its fiber after everything inside it,
+  // and a boundary still to hydrate is a child, so an element with a fiber and no child holds
+  // nothing of React's. Another root in between may still be hydrating, or be started soon
+  // after the page loads, with nothing to show for it until then.
+  const foreign = () => {
+    const page = performance.getEntriesByType('navigation')[0]
+    if (!page || !page.loadEventEnd || performance.now() - page.loadEventEnd < 3000) return false
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (node._reactRootContainer || Object.keys(node).some((k) => k.startsWith('__reactContainer'))) return false
+      const fiber = node[keyOf(node)]
+      // Either of the two copies React keeps may be the stale one.
+      if (fiber) return !fiber.child && !(fiber.alternate && fiber.alternate.child)
+    }
+    return false
+  }
   // Server-rendered React pages are clickable before hydration attaches fibers.
   const ssr = self.__next_f || self.__NEXT_DATA__ || self.__reactRouterContext || self.__remixContext
-  for (let i = 0; ssr && !fiberKey() && i < 30; i++) await new Promise((r) => setTimeout(r, 100))
+  for (let i = 0; wait && ssr && !fiberKey() && !foreign() && i < 30; i++) await new Promise((r) => setTimeout(r, 100))
 
   const path = []
   for (let node = el; node && node.nodeType === 1 && path.length < 6; node = node.parentElement) {
@@ -617,6 +635,9 @@ export interface InspectorSession {
   withoutHighlight<T>(fn: () => Promise<T>): Promise<T>
 }
 
+/** How long the CSS domain stays on after the last read of an element's styles. */
+const CSS_IDLE_MS = 3000
+
 /** Finding, highlighting and reading elements over the Chrome DevTools Protocol. */
 export class Inspector extends EventEmitter<InspectorEvents> {
   private readonly dbg
@@ -643,6 +664,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.dbg = wc.debugger
     this.dbg.on('detach', () => this.emit('detach'))
     wc.on('did-navigate', this.onNavigated)
+    wc.on('did-start-navigation', this.onLeaving)
   }
 
   /** A new document: put the viewport back, whatever a capture under the last one left. */
@@ -718,11 +740,17 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     backendNodeId: number,
     projectRoot: string | null,
     devOrigin: string | null,
-    options: { screenshot?: boolean; remote?: boolean; allowedOrigin?: string } = {},
+    options: {
+      screenshot?: boolean
+      remote?: boolean
+      allowedOrigin?: string
+      /** false: read what React has now, for an element already waited for */
+      waitForReact?: boolean
+    } = {},
   ): Promise<ElementContext> {
     await this.ready()
     // Page JavaScript that may wait for hydration; it holds no node ids, so it runs unlocked.
-    const pendingReact = this.reactInfo(backendNodeId)
+    const pendingReact = this.reactInfo(backendNodeId, options.waitForReact !== false)
     const { described, outer, rect, viewport, styles, lineage, shot } = await this.exclusive(
       async () => {
         const [described, outer, rect, viewport, { styles, lineage }] = await Promise.all([
@@ -801,14 +829,17 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     await this.ready()
     return this.exclusive(async () => {
       const { nodeId } = await this.pushNode(backendNodeId)
-      await this.cmd('CSS.enable')
-      const [matched, platformFonts, bgRaw] = await Promise.all([
-        this.cmd<MatchedStylesPayload>('CSS.getMatchedStylesForNode', { nodeId }).catch(() => null),
-        this.cmd<{ fonts: PlatformFontUsage[] }>('CSS.getPlatformFontsForNode', { nodeId }).catch(
-          () => null,
-        ),
-        hasText ? this.callOn(backendNodeId, BACKGROUND_LAYERS).catch(() => null) : null,
-      ])
+      const [matched, platformFonts, bgRaw] = await this.withCss(() =>
+        Promise.all([
+          this.cmd<MatchedStylesPayload>('CSS.getMatchedStylesForNode', { nodeId }).catch(
+            () => null,
+          ),
+          this.cmd<{ fonts: PlatformFontUsage[] }>('CSS.getPlatformFontsForNode', { nodeId }).catch(
+            () => null,
+          ),
+          hasText ? this.callOn(backendNodeId, BACKGROUND_LAYERS).catch(() => null) : null,
+        ]),
+      )
       const tokens = extractTokens(matched)
       const renderedFonts = formatRenderedFonts(platformFonts?.fonts)
       let contrast: ContrastInfo | undefined
@@ -859,22 +890,23 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     await this.ready()
     return this.exclusive(async () => {
       const { nodeId } = await this.pushNode(backendNodeId)
-      await this.cmd('CSS.enable')
-      const classes = state === 'focus' ? ['focus', 'focus-visible', 'focus-within'] : [state]
-      await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: classes })
-      try {
-        const { computedStyle } = await this.cmd<{
-          computedStyle: { name: string; value: string }[]
-        }>('CSS.getComputedStyleForNode', { nodeId })
-        const value = (name: string) => computedStyle.find((style) => style.name === name)?.value
-        const settle = transitionTime(value('transition-duration'), value('transition-delay'))
-        if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle))
-        return await this.computedStyles(nodeId)
-      } finally {
-        await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(
-          () => undefined,
-        )
-      }
+      return this.withCss(async () => {
+        const classes = state === 'focus' ? ['focus', 'focus-visible', 'focus-within'] : [state]
+        await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: classes })
+        try {
+          const { computedStyle } = await this.cmd<{
+            computedStyle: { name: string; value: string }[]
+          }>('CSS.getComputedStyleForNode', { nodeId })
+          const value = (name: string) => computedStyle.find((style) => style.name === name)?.value
+          const settle = transitionTime(value('transition-duration'), value('transition-delay'))
+          if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle))
+          return await this.computedStyles(nodeId)
+        } finally {
+          await this.cmd('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] }).catch(
+            () => undefined,
+          )
+        }
+      })
     })
   }
 
@@ -1052,9 +1084,19 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     return awaitCapture(this.wc, sent, COMMAND_TIMEOUT_MS, () => this.emit('emulationLost'))
   }
 
+  /** Runs `act` with the page drawing frames even while it's out of sight (page-capture.ts). */
+  whileDrawing<T>(unseen: boolean, act: () => Promise<T>): Promise<T> {
+    return whileDrawing(this.wc, unseen, act)
+  }
+
   dispose() {
     this.removeAllListeners()
-    if (!this.wc.isDestroyed()) this.wc.off('did-navigate', this.onNavigated)
+    if (this.cssIdle) clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    if (!this.wc.isDestroyed()) {
+      this.wc.off('did-navigate', this.onNavigated)
+      this.wc.off('did-start-navigation', this.onLeaving)
+    }
     if (this.dbg.isAttached()) this.dbg.detach()
   }
 
@@ -1072,7 +1114,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       }
       throw error
     })
-    if (!nodeId) throw new Error(`No element matches ${selector}`)
+    if (!nodeId)
+      throw new Error(
+        `No element matches ${selector}; call preview_snapshot to see current selectors`,
+      )
     const { node } = await this.cmd<{ node: { backendNodeId: number } }>('DOM.describeNode', {
       nodeId,
     })
@@ -1165,12 +1210,46 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
   }
 
+  /** Uses of the CSS domain under way, and the wait before it's turned off after the last. */
+  private cssUses = 0
+  private cssIdle: NodeJS.Timeout | null = null
+
+  /**
+   * Runs `fn` with the CSS domain on, and off again once nothing has read styles for a while
+   * (reads come in runs) or a new page starts: left on, Chromium reads every stylesheet again
+   * on each later load, seconds for a big one built with `insertRule`.
+   */
+  private async withCss<T>(fn: () => Promise<T>): Promise<T> {
+    this.cssUses++
+    if (this.cssIdle) clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    try {
+      await this.cmd('CSS.enable')
+      return await fn()
+    } finally {
+      if (--this.cssUses === 0) this.cssIdle = setTimeout(this.cssOff, CSS_IDLE_MS)
+    }
+  }
+
+  private readonly cssOff = () => {
+    if (!this.cssIdle) return
+    clearTimeout(this.cssIdle)
+    this.cssIdle = null
+    if (this.dbg.isAttached()) void this.cmd('CSS.disable').catch(() => undefined)
+  }
+
+  private readonly onLeaving = (event: { isMainFrame: boolean; isSameDocument: boolean }) => {
+    if (event.isMainFrame && !event.isSameDocument) this.cssOff()
+  }
+
   /** Unlocked; `inspect` holds the lock around it. */
   private async computedStyles(nodeId: number) {
-    await this.cmd('CSS.enable')
-    const { computedStyle } = await this.cmd<{
-      computedStyle: { name: string; value: string }[]
-    }>('CSS.getComputedStyleForNode', { nodeId })
+    const { computedStyle } = await this.withCss(() =>
+      this.cmd<{ computedStyle: { name: string; value: string }[] }>(
+        'CSS.getComputedStyleForNode',
+        { nodeId },
+      ),
+    )
     const computed = new Map(computedStyle.map(({ name, value }) => [name, value]))
     for (const [shorthand, longhands] of Object.entries(BOX_SHORTHANDS)) {
       const values = longhands.map((name) => computed.get(name) ?? '')
@@ -1191,7 +1270,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   /** Untrusted page data: bounded in time and validated field by field. */
-  private async reactInfo(backendNodeId: number): Promise<ReactInfo | null> {
+  private async reactInfo(backendNodeId: number, wait: boolean): Promise<ReactInfo | null> {
     let objectId: string | undefined
     try {
       const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
@@ -1200,7 +1279,13 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       objectId = object.objectId
       const call = this.cmd<{ result: { value: unknown }; exceptionDetails?: unknown }>(
         'Runtime.callFunctionOn',
-        { objectId, functionDeclaration: REACT_INFO, returnByValue: true, awaitPromise: true },
+        {
+          objectId,
+          functionDeclaration: REACT_INFO,
+          arguments: [{ value: wait }],
+          returnByValue: true,
+          awaitPromise: true,
+        },
       )
       const timeout = new Promise<null>((resolve) => setTimeout(resolve, REACT_TIMEOUT_MS, null))
       const response = await Promise.race([call, timeout])

@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict'
 import { type ChatTurnUpdate, TurnPublisher } from '../../src/shared/chat-transport'
+import { wordlessPrompt } from '../../src/shared/image-refs'
 import type { ChatMeta, ChatSnapshot, Turn, UnsentPart } from '../../src/shared/types'
 
 const listeners = new Map<string, (value: never) => void>()
 const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Error) => void }[] = []
 /** The message being written, as main holds it. */
 const unsent: NonNullable<ChatSnapshot['unsent']> = {}
+let keepUnsentCalls = 0
+/** How often main heard that a message is being typed. */
+let draftsTyped = 0
+/** Where each file is on disk; one that isn't there has no path. */
+const filePaths = new Map<File, string>()
 const gui = new Proxy(
   {},
   {
@@ -13,10 +19,13 @@ const gui = new Proxy(
       if (name === 'getChat')
         return () =>
           new Promise<ChatSnapshot>((resolve, reject) => requests.push({ resolve, reject }))
+      if (name === 'filePathOf') return (file: File) => filePaths.get(file) ?? ''
       if (name === 'keepUnsent')
         return (part: UnsentPart, json: string) => {
+          keepUnsentCalls++
           unsent[part] = json
         }
+      if (name === 'draftTyped') return () => draftsTyped++
       if (name.startsWith('on'))
         return (listener: (value: never) => void) => {
           listeners.set(name, listener)
@@ -44,7 +53,7 @@ Object.assign(globalThis, {
   },
   matchMedia: () => media,
 })
-const { connectChat, useChat } = await import('../../src/renderer/src/chat/store')
+const { connectChat, typeDraft, useChat } = await import('../../src/renderer/src/chat/store')
 const meta = { queue: [], selection: [], docked: true } as unknown as ChatMeta
 const turn: Turn = {
   id: 'turn',
@@ -265,8 +274,10 @@ say('onRecordingUpdate', { id: 'clip', narration: { status: 'done', text: 'other
 assert.equal(serializeDraft(useChat.getState().draft.doc).text, '[Image 1] make it blue')
 // The page loads again (it froze or crashed): the message is as it was, its pick, picture and
 // clip in place.
-const { applyDraft, setFollowUp } = await import('../../src/renderer/src/chat/store')
-const { createDraft } = await import('../../src/renderer/src/chat/draft')
+const { applyDraft, noteSend, setFollowUp, settleSend } = await import(
+  '../../src/renderer/src/chat/store'
+)
+const { createDraft, draftText } = await import('../../src/renderer/src/chat/draft')
 const picked = { ...meta, queue: [], selection: [{ id: 'pick' }] } as unknown as ChatMeta
 emit('onChatReset', { meta: picked, turns: [], revisions: {} })
 await new Promise((resolve) => setTimeout(resolve, 10))
@@ -301,9 +312,361 @@ update()
 requests.shift()?.resolve({ meta, turns: [], revisions: {}, unsent: { draft: unsent.draft } })
 await new Promise((resolve) => setTimeout(resolve, 10))
 assert.equal(message().text, '')
+
+// Stopping a reply restores its prompt text into an empty composer without orphan pick/image refs,
+// never overwrites an existing draft or follow-up, and ignores turns Gui cancelled on its own.
+const makeRunning = (id: string, index: number, prompt: string, extra?: Partial<Turn>): Turn => ({
+  id,
+  index,
+  prompt,
+  context: [],
+  items: [],
+  status: 'running',
+  startedAt: 1,
+  endedAt: null,
+  error: null,
+  changes: null,
+  reverted: false,
+  ...extra,
+})
+const publishTurn = (next: Turn) => emit('onChatTurn', structuredClone(publisher.update(next)))
+
+const stopped = makeRunning('stop-1', 1, '[Selection 1] make the button blue [Image 1]', {
+  context: [{ selector: 'button', label: 'Button', url: 'http://localhost/' } as never],
+  attachments: [{ name: 'shot.png', thumbnail: 'data:,' }],
+})
+publishTurn(stopped)
+publishTurn({ ...stopped, status: 'cancelled', stoppedByUser: true })
+assert.equal(message().text, 'make the button blue')
+
+// The files in it come back as files.
+useChat.setState({ draft: createDraft(), ...empty })
+const link = '[@a b.pdf](</tmp/a b.pdf>)'
+const withFile = makeRunning('stop-file', 2, `Read ${link} by [Image 1]`, {
+  attachments: [{ name: 'shot.png', thumbnail: 'data:,' }],
+})
+publishTurn(withFile)
+publishTurn({ ...withFile, status: 'cancelled', stoppedByUser: true })
+assert.equal(message().text, `Read ${link} by`)
+assert.deepEqual(message().order.file, ['/tmp/a b.pdf'])
+
+// Existing draft is preserved when another turn stops.
+useChat.setState({ draft: createDraft('make the button blue') })
+const stopped2 = makeRunning('stop-2', 2, 'other prompt')
+publishTurn(stopped2)
+publishTurn({ ...stopped2, status: 'cancelled', stoppedByUser: true })
+assert.equal(message().text, 'make the button blue')
+
+// Active follow-up is preserved too.
+useChat.setState({ draft: createDraft(), ...empty, followUp: 'earlier-turn' })
+const stopped3 = makeRunning('stop-3', 3, 'do not clobber follow-up')
+publishTurn(stopped3)
+publishTurn({ ...stopped3, status: 'cancelled', stoppedByUser: true })
+assert.equal(message().text, '')
+
+// Cancelling without stoppedByUser (e.g. starting a new chat) leaves the box empty.
+useChat.setState({ draft: createDraft(), ...empty })
+const swapped = makeRunning('stop-4', 4, 'cleared by new chat')
+publishTurn(swapped)
+publishTurn({ ...swapped, status: 'cancelled' })
+assert.equal(message().text, '')
+
+// Images or a recording sent without words went with Gui's own, which stay out of the box.
+const shot = { name: 'shot.png', thumbnail: 'data:,' }
+const wordless: [string, Partial<Turn>][] = [
+  [wordlessPrompt(1, 0), { attachments: [shot] }],
+  [wordlessPrompt(2, 0), { attachments: [shot, shot] }],
+  [wordlessPrompt(0, 1), { recordings: [{ id: 'clip' } as never] }],
+]
+for (const [i, [prompt, extra]] of wordless.entries()) {
+  const alone = makeRunning(`stop-alone-${i}`, 5 + i, prompt, extra)
+  publishTurn(alone)
+  publishTurn({ ...alone, status: 'cancelled', stoppedByUser: true })
+  assert.equal(message().text, '')
+}
+
+// A stop that comes while the message still rises out of the box puts it back all the same:
+// the box empties with the rise, then has the words again.
+const box = {
+  focus: () => {},
+  closest: () => null,
+  style: { setProperty: () => {}, removeProperty: () => {} },
+  getBoundingClientRect: () => ({ top: 0, left: 0, bottom: 20, right: 20, width: 20, height: 20 }),
+}
+Object.assign(globalThis, {
+  innerWidth: 100,
+  innerHeight: 100,
+  CSS: { escape: (text: string) => text },
+})
+Object.assign(document, { querySelector: () => box })
+media.matches = false
+const quick = makeRunning('stop-quick', 8, 'Compare [Image 1]', { attachments: [shot] })
+applyDraft(useChat.getState().draft.tr.insertText('Compare [Image 1]'))
+noteSend('Compare [Image 1]', [])
+publishTurn(quick)
+settleSend(true, 'Compare [Image 1]', [])
+publishTurn({ ...quick, status: 'cancelled', stoppedByUser: true })
+// The rise has begun and holds both updates.
+assert.equal(useChat.getState().turnsById['stop-quick'], undefined)
+applyTransition()
+assert.equal(useChat.getState().turnsById['stop-quick']?.status, 'cancelled')
+assert.equal(message().text, 'Compare')
+media.matches = true
+
 disconnectAgain()
 await new Promise((resolve) => setTimeout(resolve, 280))
 assert.equal(requests.length, 0)
+// Rapid typing coalesces keepUnsent IPC calls instead of sending on every keystroke, and flushes on disconnect.
+const disconnectDebounce = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 10))
+keepUnsentCalls = 0
+for (const ch of 'hello world') {
+  applyDraft(useChat.getState().draft.tr.insertText(ch))
+}
+assert.equal(keepUnsentCalls, 0)
+await new Promise((resolve) => setTimeout(resolve, 280))
+assert.equal(keepUnsentCalls, 1)
+keepUnsentCalls = 0
+applyDraft(useChat.getState().draft.tr.insertText('!'))
+assert.equal(keepUnsentCalls, 0)
+disconnectDebounce()
+assert.equal(keepUnsentCalls, 1)
+
+// Files go in as pieces that are their paths, each once; what can't is said.
+const { attachFiles } = await import('../../src/renderer/src/chat/store')
+const { MAX_FILES, MAX_IMAGES } = await import('../../src/shared/bounded')
+const fileAt = (path: string, type = '') => {
+  const file = new File(['x'], path.split('/').at(-1) ?? '', { type })
+  filePaths.set(file, path)
+  return file
+}
+const files = () => serializeDraft(useChat.getState().draft.doc).order.file
+const notice = () => useChat.getState().notice
+requests.length = 0
+const disconnectFiles = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 10))
+useChat.setState({ draft: createDraft(), ...empty })
+const site = fileAt('/tmp/Site')
+await attachFiles([fileAt('/tmp/a.pdf'), site, fileAt('/tmp/a.pdf')], false, new Set([site]))
+await attachFiles([fileAt('/tmp/a.pdf')], false)
+assert.deepEqual(files(), ['/tmp/a.pdf', '/tmp/Site/'])
+assert.equal(notice(), null)
+await attachFiles([new File(['x'], 'from the web.pdf')], false)
+assert.equal(notice(), 'Couldn’t attach from the web.pdf.')
+await attachFiles([fileAt('/tmp/a<b.pdf')], false)
+assert.equal(notice(), 'Couldn’t attach a<b.pdf.')
+// An image that can't be read (nothing here can read one) goes in as a file when it's on disk.
+await attachFiles([fileAt('/tmp/photo.heic', 'image/heic')], false)
+assert.deepEqual(files(), ['/tmp/a.pdf', '/tmp/Site/', '/tmp/photo.heic'])
+assert.equal(notice(), null)
+await attachFiles([new File(['x'], 'pasted.heic', { type: 'image/heic' })], false)
+assert.equal(notice(), 'Couldn’t read pasted.heic. Try a PNG or JPEG.')
+await attachFiles(
+  Array.from({ length: MAX_FILES }, (_, i) => fileAt(`/tmp/${i}.txt`)),
+  false,
+)
+assert.equal(files().length, MAX_FILES)
+assert.equal(notice(), `Up to ${MAX_FILES} files or folders per message.`)
+
+// Loaded again, the page still has them.
+const beforeReload = files()
+disconnectFiles()
+useChat.setState({ draft: createDraft() })
+requests.length = 0
+const disconnectReload = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {}, unsent: { draft: unsent.draft } })
+await new Promise((resolve) => setTimeout(resolve, 10))
+assert.deepEqual(files(), beforeReload)
+
+// An image from main counts the ones still loading.
+useChat.setState({
+  attachments: Array.from({ length: MAX_IMAGES - 1 }, (_, i) => ({
+    id: `img-${i}`,
+    name: `img-${i}.png`,
+    mimeType: 'image/png' as const,
+    data: 'AAAA',
+    thumbnail: 'data:,',
+  })),
+  pendingImages: 1,
+  notice: null,
+})
+say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thumbnail: 'data:,' })
+assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
+assert.equal(notice(), `Up to ${MAX_IMAGES} images per message.`)
+disconnectReload()
+
+// Main hears that a message is being typed, at most once a second; what's put there otherwise
+// isn't typed.
+const restored = { draft: JSON.stringify(createDraft('Brought back').doc) }
+useChat.setState({ draft: createDraft(), attachments: [], pendingImages: 0 })
+requests.length = 0
+const disconnectTyping = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {}, unsent: restored })
+await new Promise((resolve) => setTimeout(resolve, 10))
+const type = (text: string) => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.insertText(text, draft.selection.from, draft.selection.to))
+}
+const clear = () => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.delete(0, draft.doc.content.size))
+}
+assert.equal(draftText(useChat.getState().draft.doc), 'Brought back')
+assert.equal(draftsTyped, 0)
+// Moving the caret changes nothing in it.
+typeDraft(useChat.getState().draft.tr.setMeta('moved', true))
+assert.equal(draftsTyped, 0)
+const realNow = performance.now
+let now = realNow.call(performance)
+performance.now = () => now
+type('!')
+now += 900
+type('!')
+assert.equal(draftsTyped, 1)
+now += 100
+type('!')
+assert.equal(draftsTyped, 2)
+// Emptied, and with spaces only, it isn't; the next words are heard at once.
+clear()
+type('  ')
+assert.equal(draftsTyped, 2)
+type('M')
+assert.equal(draftsTyped, 3)
+performance.now = realNow
+clear()
+disconnectTyping()
+
+// Text streaming into a chat nobody can see goes in together; everything else at once, in order.
+requests.length = 0
+const disconnectUnseen = connectChat()
+publisher.clear()
+const reply = makeRunning('unseen', 0, 'Write')
+reply.items.push({ id: 'words', kind: 'text', text: '' })
+const other = makeRunning('unseen-2', 1, 'Write more')
+other.items.push({ id: 'thinking', kind: 'thought', text: '' })
+const publishBoth = () => {
+  publisher.clear()
+  publisher.update(reply)
+  publisher.update(other)
+  return { meta, turns: structuredClone([reply, other]), revisions: publisher.revisions() }
+}
+requests.shift()?.resolve({ ...publishBoth(), seen: false })
+await new Promise((resolve) => setTimeout(resolve, 10))
+emit('onChatSeen', false)
+let writes = 0
+const stopCounting = useChat.subscribe((state, previous) => {
+  if (state.turns !== previous.turns) writes++
+})
+/** What the page's chat is `writes` after; `shown` false while its text still waits. */
+const expectWrites = (count: number, shown = true) => {
+  assert.equal(writes, count)
+  const { turnsById } = useChat.getState()
+  const same = [reply, other].every(
+    (next) => JSON.stringify(turnsById[next.id]) === JSON.stringify(next),
+  )
+  assert.equal(same, shown)
+  writes = 0
+}
+let word = 0
+const stream = (next: Turn, count: number) => {
+  for (let i = 0; i < count; i++) {
+    const [item] = next.items
+    assert.ok(item?.kind === 'text' || item?.kind === 'thought')
+    item.text += `${word++} `
+    emit('onChatTurn', structuredClone(publisher.update(next)))
+  }
+}
+stream(reply, 5)
+stream(other, 5)
+expectWrites(0, false)
+// In sight again: all there before the page is drawn, and each update as it comes from then on.
+let turnsAsSeen: string | undefined
+const stopWatching = useChat.subscribe((state, previous) => {
+  if (state.seen && !previous.seen) turnsAsSeen = JSON.stringify(state.turns)
+})
+emit('onChatSeen', true)
+stopWatching()
+assert.equal(turnsAsSeen, JSON.stringify([reply, other]))
+expectWrites(10)
+stream(reply, 3)
+expectWrites(3)
+// Nothing was left to go in twice.
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(0)
+// With nobody looking, it still goes in every second, or sooner when much has come.
+emit('onChatSeen', false)
+stream(reply, 4)
+expectWrites(0, false)
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(4)
+stream(reply, 59)
+expectWrites(0, false)
+stream(reply, 1)
+expectWrites(60)
+// A step, the reply's end and news of the chat each come after the text before them.
+stream(reply, 2)
+reply.items.push({
+  id: 'step',
+  kind: 'tool',
+  title: 'Read app.ts',
+  toolKind: 'read',
+  status: 'completed',
+  locations: [],
+  startedAt: 1,
+  endedAt: 2,
+} as never)
+emit('onChatTurn', structuredClone(publisher.update(reply)))
+expectWrites(3)
+stream(reply, 2)
+emit('onChatMeta', { ...meta, error: 'News' })
+expectWrites(2)
+stream(other, 2)
+Object.assign(other, { status: 'done', endedAt: 2 })
+emit('onChatTurn', structuredClone(publisher.update(other)))
+expectWrites(3)
+// An update that got lost among them: one snapshot is asked for, and later text waits for it.
+stream(reply, 1)
+publisher.update(Object.assign(reply, { items: [{ ...reply.items[0], text: 'lost' }] }))
+stream(reply, 2)
+assert.equal(requests.length, 0)
+emit('onChatSeen', true)
+assert.equal(requests.length, 1)
+const lost = { meta, turns: structuredClone([reply, other]), revisions: publisher.revisions() }
+emit('onChatSeen', false)
+stream(reply, 2)
+requests.shift()?.resolve(lost)
+await new Promise((resolve) => setTimeout(resolve, 10))
+// The one before the gap, the snapshot, and the two since.
+expectWrites(4)
+// One that fails is reported, and those after it still go in.
+const reported: unknown[] = []
+Object.assign(globalThis, { reportError: (error: unknown) => reported.push(error) })
+stream(reply, 1)
+const failing = useChat.subscribe(() => {
+  failing()
+  throw new Error('Could not draw')
+})
+stream(reply, 2)
+emit('onChatSeen', true)
+assert.equal(reported.length, 1)
+expectWrites(3)
+// Another chat, or the page let go: what waited for the old one is gone with it.
+emit('onChatSeen', false)
+stream(reply, 3)
+emit('onChatReset', { meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 1050))
+assert.deepEqual(useChat.getState().turns, [])
+assert.equal(requests.length, 0)
+emit('onChatReset', publishBoth())
+writes = 0
+stream(reply, 3)
+disconnectUnseen()
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(0, false)
+assert.equal(requests.length, 0)
+stopCounting()
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image and an unsent message kept across a reload.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, stopped-reply prompt restoration, and text streamed out of sight.',
 )

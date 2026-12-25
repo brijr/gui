@@ -2,12 +2,15 @@ import { Fragment, type Node, Slice } from 'prosemirror-model'
 import type { EditorState } from 'prosemirror-state'
 import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view'
 import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
+import { createRoot } from 'react-dom/client'
+import { fileName, isFolder } from '../../../shared/file-links'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
+import { FileText, Folder } from '../lib/icons'
 import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
-import { applyDraft, pickById, pieceAttached, useChat } from './store'
+import { pickById, pieceAttached, typeDraft, useChat } from './store'
 
 /** The picks' markers in the order the draft has them, for their numbers. */
 let numbered: { doc: Node; ids: string[] } | null = null
@@ -31,6 +34,12 @@ export const PIECE = 'inline-flex max-w-56 items-baseline gap-1 pr-1.5 leading-4
 export const PICK_PIECE = 'rounded-full bg-accent-soft pl-px text-accent-text'
 /** An image is neutral, led by its thumbnail, its corners two pixels around the thumbnail's. */
 export const IMAGE_PIECE = 'rounded-md bg-fill pl-0.5 text-muted'
+/** A file or folder is neutral as an image is, led by its icon. */
+export const FILE_PIECE = 'rounded-md bg-fill pl-1 text-muted'
+export function FileIcon({ path }: { path: string }) {
+  const Icon = isFolder(path) ? Folder : FileText
+  return <Icon className="size-3 shrink-0 self-center" aria-hidden="true" />
+}
 /** A pick's number: the page's badge, small. */
 export const PICK_NUMBER =
   'flex h-3.5 min-w-3.5 shrink-0 items-center justify-center self-center rounded-full bg-accent px-0.5 text-caption leading-none font-medium text-accent-fg tabular-nums'
@@ -94,6 +103,16 @@ const PIECE_VIEWS: Record<
       return picked ? pickName(picked) : ''
     },
   },
+  file: {
+    draw(dom, path) {
+      dom.title = path
+      const name = document.createElement('span')
+      name.className = 'truncate'
+      name.textContent = shortName(fileName(path))
+      dom.replaceChildren(name)
+    },
+    text: fileName,
+  },
 }
 
 const redraws = new Set<() => void>()
@@ -107,12 +126,19 @@ function pieceView(node: Node): NodeView {
   // than the line, so a piece never moves it; in a selection, it takes the selection's tint.
   dom.className = cn(
     PIECE,
-    kind === 'pick' ? PICK_PIECE : IMAGE_PIECE,
+    { pick: PICK_PIECE, image: IMAGE_PIECE, file: FILE_PIECE }[kind],
     'data-selected:bg-(--selection)',
   )
   const draw = () => PIECE_VIEWS[kind].draw(dom, node.attrs.id)
   draw()
-  redraws.add(draw)
+  // A file's never changes, and its icon is the app's own, drawn before the name.
+  const icon = kind === 'file' ? document.createElement('span') : null
+  const iconRoot = icon && createRoot(icon)
+  if (icon) {
+    icon.className = 'contents'
+    dom.prepend(icon)
+    iconRoot?.render(<FileIcon path={node.attrs.id} />)
+  } else redraws.add(draw)
   // Pointing at a pick's marker shows which it is in the page.
   let hovered = false
   if (kind === 'pick') {
@@ -130,6 +156,8 @@ function pieceView(node: Node): NodeView {
     ignoreMutation: () => true,
     destroy: () => {
       redraws.delete(draw)
+      // After React is done with what it's drawing now, which may be what takes the box away.
+      if (iconRoot) queueMicrotask(() => iconRoot.unmount())
       if (hovered) gui.hoverSelection(null)
     },
   }
@@ -226,7 +254,8 @@ function plainSlice(text: string) {
   )
 }
 
-const pieceCount = (doc: Node) => pieceIds(doc, 'pick').length + pieceIds(doc, 'image').length
+const pieceCount = (doc: Node) =>
+  (['pick', 'image', 'file'] as const).reduce((n, kind) => n + pieceIds(doc, kind).length, 0)
 
 /**
  * Puts the browser's caret in the text where the draft's caret is. ProseMirror takes the end
@@ -251,7 +280,7 @@ export interface PromptEditorHandle {
 interface PromptEditorProps {
   ref?: Ref<PromptEditorHandle>
   onKeyDown(event: KeyboardEvent): boolean
-  /** Images pasted: true when it took the paste */
+  /** Files pasted: true when it took the paste */
   onPaste(event: ClipboardEvent): boolean
   attributes: Record<string, string>
   placeholder: string
@@ -325,13 +354,13 @@ export function PromptEditor({
         cut: (editorView) => remember(editorView),
         copy: (editorView) => remember(editorView),
       },
-      dispatchTransaction: applyDraft,
+      dispatchTransaction: typeDraft,
     })
     view.current = editor
     // The store's draft is the truth: the view follows it, whoever changed it.
     const unsubscribe = useChat.subscribe((state, previous) => {
       if (state.draft !== editor.state) editor.updateState(state.draft)
-      // A marker or image just put in at the caret: typing goes after it.
+      // A marker, image or file just put in at the caret: typing goes after it.
       if (
         state.draft.doc !== previous.draft.doc &&
         pieceCount(state.draft.doc) > pieceCount(previous.draft.doc)

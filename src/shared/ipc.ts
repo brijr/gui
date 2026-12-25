@@ -5,6 +5,8 @@ import type { DevicePoint, DeviceRect } from './coords'
 import type { DeviceInput, PreviewTarget } from './device'
 import type { FindCommand, FindResult } from './find'
 import type { GitHubState } from './github'
+import type { PreviewPan } from './preview-view'
+import type { SketchStroke } from './sketch'
 import type { GuiSound } from './sounds'
 import type { SymbolImages } from './symbols'
 import type { TooltipRequest } from './tooltip'
@@ -18,6 +20,7 @@ import type {
   ChatSnapshot,
   ChatSummary,
   CliActionResult,
+  ComparisonSide,
   CustomAgentEntry,
   CustomViewport,
   DrawerTab,
@@ -40,6 +43,7 @@ import type {
   SettingsSection,
   SettingsState,
   SidebarSlide,
+  SpeechSheetAction,
   StartCommandInput,
   StorageKind,
   TerminalId,
@@ -47,6 +51,7 @@ import type {
   UnsentPart,
   VariationAction,
   Viewport,
+  ViewportFrame,
   WhileWorking,
   WindowState,
 } from './types'
@@ -68,6 +73,7 @@ export const Invoke = {
   accountProfile: 'account:profile',
   accountSignIn: 'account:sign-in',
   accountCancel: 'account:cancel',
+  accountSkip: 'account:skip',
   accountSignOut: 'account:sign-out',
   accountUpdates: 'account:updates',
   githubState: 'github:state',
@@ -79,6 +85,7 @@ export const Invoke = {
   send: 'chat:send',
   sendPageComment: 'pick:send-comment',
   restoreTurn: 'chat:restore',
+  copyReply: 'chat:copy-reply',
   arrangeSelection: 'chat:arrange-selection',
   redo: 'chat:redo',
   fixProblems: 'chat:fix-problems',
@@ -136,6 +143,7 @@ export const Send = {
   openAgentSettings: 'settings:open-agents',
   showChatMenu: 'menu:chat',
   showProjectMenu: 'menu:project',
+  showWorktreeMenu: 'menu:worktrees',
   setAgent: 'agent:set',
   checkAgents: 'agents:check',
   installNode: 'node:install',
@@ -149,6 +157,12 @@ export const Send = {
   setViewport: 'preview:viewport',
   addViewportPreset: 'preview:add-viewport-preset',
   zoomPreview: 'preview:zoom',
+  /** The pick overlay's ⌃/⌘ + wheel at a point over the page: zooms the preview's camera there */
+  zoomPreviewAt: 'preview:zoom-at',
+  /** Middle-button drag over the pick overlay: pans the preview's camera */
+  panPreview: 'preview:pan',
+  /** Fits the preview's camera to its viewport (the address bar's percent pill) */
+  fitPreview: 'preview:fit',
   setPreviewTarget: 'preview:target',
   watchDevice: 'device:watch',
   deviceInput: 'device:input',
@@ -157,11 +171,14 @@ export const Send = {
   voiceCaptureFailed: 'voice:capture-failed',
   voiceComment: 'voice:comment',
   toggleSelect: 'preview:select',
+  readyPick: 'preview:select-ready',
   stopSelecting: 'preview:select-stop',
   pickHover: 'pick:hover',
   pickElement: 'pick:element',
   pickArea: 'pick:area',
   setPickNote: 'pick:set-note',
+  setPickSketch: 'pick:set-sketch',
+  setPickDrawing: 'pick:drawing',
   removePick: 'pick:remove',
   setPickNoteEditing: 'pick:note-editing',
   setPickNoteDraft: 'pick:note-draft',
@@ -171,11 +188,6 @@ export const Send = {
   editPreviewText: 'pick:edit-text',
   pickWheel: 'pick:wheel',
   endGuide: 'pick:end-guide',
-  variations: 'pick:variations',
-  variationsSize: 'pick:variations-size',
-  grabVariations: 'pick:variations-grab',
-  dragVariations: 'pick:variations-drag',
-  endDragVariations: 'pick:variations-drag-end',
   toggleRulers: 'rulers:toggle',
   findInPage: 'preview:find',
   stopFindInPage: 'preview:find-stop',
@@ -187,6 +199,13 @@ export const Send = {
   setFocusMode: 'layout:focus-mode',
   setShortcutsOpen: 'layout:shortcuts',
   setViewportSheetOpen: 'layout:viewport-sheet',
+  speechSheet: 'layout:speech-sheet',
+  openComparison: 'chat:open-comparison',
+  closeComparison: 'layout:close-comparison',
+  windowMinimize: 'window:minimize',
+  windowToggleMaximize: 'window:toggle-maximize',
+  windowClose: 'window:close',
+  showAppMenu: 'window:app-menu',
   toggleChat: 'chat:toggle',
   setDrawerOpen: 'drawer:open',
   setDrawerHeight: 'drawer:height',
@@ -220,11 +239,13 @@ export const Send = {
   chatBoxHeight: 'chat:box-height',
   holdChat: 'chat:hold',
   chatDrafted: 'chat:drafted',
+  draftTyped: 'chat:draft-typed',
   keepUnsent: 'chat:keep-unsent',
   removeQueued: 'chat:queue-remove',
   editQueued: 'chat:queue-edit',
   moveQueued: 'chat:queue-move',
   sendQueuedNow: 'chat:queue-send',
+  variations: 'chat:variations',
   retry: 'chat:retry',
   resume: 'chat:resume',
   commitCanvas: 'chat:canvas-commit',
@@ -318,6 +339,8 @@ export const Events = {
   /** Whether anyone can see the chat page (true) or it's out of sight (false) */
   chatSeen: 'chat:seen',
   morph: 'layout:morph',
+  /** Live device-frame geometry while panning or zooming the preview camera (`ViewportFrame`) */
+  previewFrame: 'preview:frame',
   /** The chat sidebar mid-slide (`SidebarSlide`) */
   sidebarSlide: 'layout:sidebar-slide',
   /** Main's motion needs the page's frames (true) or is done with them (false) */
@@ -329,6 +352,8 @@ export const Events = {
   find: 'find',
   /** A session's id and, transferred with it, the port its frames come through */
   devicePort: 'device:port',
+  /** Transferred with it, the port the pictures under a sheet come through (`SheetStillsMessage`) */
+  sheetStills: 'sheet:stills',
   /** The preview's matches as Chromium finds them (`FindResult`) */
   findResult: 'find:result',
   settings: 'settings',
@@ -339,6 +364,9 @@ export const Events = {
   /** Play one of Gui's synthesized chimes in the chrome renderer (`GuiSound`) */
   playSound: 'sound:play',
 } as const
+
+/** What the preload hands the chrome page a sheet's port in (`Events.sheetStills`). */
+export const SHEET_STILLS_PORT = 'gui:sheet-stills'
 
 /** What a menu in main asks the board to do: rename a frame or the canvas in place, zoom to fit. */
 export type BoardCommand =
@@ -432,7 +460,7 @@ export interface GuiApi {
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.
    */
   cloneProject(repo: string): Promise<void>
-  /** Whether Gui needs an account and has one, read without the network. */
+  /** Whether Gui asks for an account and has one, read without the network. */
   getAccount(): Promise<AccountState>
   onAccount(cb: (state: AccountState) => void): Unsubscribe
   /** The signed-in account from the service; null when signed out. */
@@ -444,6 +472,8 @@ export interface GuiApi {
    */
   accountSignIn(): Promise<void>
   cancelAccountSignIn(): Promise<void>
+  /** Gui opens without an account, now and from then on. Ends a sign-in under way. */
+  continueWithoutAccount(): Promise<void>
   signOutAccount(): Promise<void>
   setAccountUpdates(updates: boolean): Promise<void>
   /** True bypasses the short-lived listing cache for an explicit refresh. */
@@ -474,16 +504,18 @@ export interface GuiApi {
    * Pop Out itself; Archived Chats comes back as `onChatMenuChoice`.
    */
   showChatMenu(at: { x: number; y: number }): void
-  showProjectMenu(): void
+  showProjectMenu(at?: Point): void
+  /** The repository's worktrees, under the branch's name; main lists them and opens the chosen one */
+  showWorktreeMenu(at: Point): void
 
   /** A new canvas, opened in this tab if it's a start screen, otherwise in a new one */
   newBoard(): void
   /** One of the start screen's canvases */
   openBoard(id: string): void
   /** The start screen's menu for one of its canvases: open, reveal, delete */
-  showRecentBoardMenu(id: string): void
+  showRecentBoardMenu(id: string, at?: Point): void
   /** The canvas's menu under its name in the toolbar */
-  showBoardMenu(): void
+  showBoardMenu(at?: Point): void
   /** A frame's context menu on the board, at `at` in the window, or at the pointer */
   showFrameMenu(id: string, at?: Point): void
   /** The sizes a new frame can be, under the toolbar's Frame button at `at` */
@@ -515,7 +547,7 @@ export interface GuiApi {
   boardAddSection(ids: string[]): void
   boardRenameSection(id: string, name: string): void
   /** The section goes; its frames stay */
-  boardDeleteSection(id: string): void
+  boardDeleteSection(ids: string[]): void
   /** A section's context menu on the board, at `at` in the window, or at the pointer */
   showSectionMenu(id: string, at?: Point): void
   boardRenameFrame(id: string, name: string): void
@@ -563,7 +595,9 @@ export interface GuiApi {
   restartToUpdate(): void
   /**
    * Gets the agent working in one step: downloads it if Gui can (or opens its install
-   * page), then runs its sign-in. Progress and the outcome arrive through `WindowState.agents`.
+   * page), then runs its sign-in. One that's too old: runs its update in the user's terminal, or
+   * copies the command (`AgentHealth.update`). Progress and the outcome arrive through
+   * `WindowState.agents`.
    */
   connectAgent(agentId: AgentId): Promise<void>
 
@@ -580,7 +614,7 @@ export interface GuiApi {
   /** Moves the tab to `index` in the strip (drag to reorder) */
   moveTab(id: string, index: number): void
   /** The tab's context menu: close it, close the others, move it to a new window */
-  showTabMenu(id: string): void
+  showTabMenu(id: string, at?: Point): void
 
   /** Project setup (`WindowState.setup`): pick the monorepo app to preview */
   chooseApp(dir: string): void
@@ -605,8 +639,16 @@ export interface GuiApi {
    * there of that size takes the new name. Ignored outside CUSTOM_VIEWPORT_SIDE.
    */
   addViewportPreset(name: string, width: number, height: number): void
-  /** Zooms the viewport shown in (`step` 1), out (-1), or back to 100% or fitting (0) */
+  /** Zooms the viewport shown in (`step` 1), out (-1), or to 100% (0), like the View menu */
   zoomPreview(step: 1 | -1 | 0): void
+  /** Fits the viewport shown in the canvas again (the address bar's percent pill) */
+  fitPreview(): void
+  /** ⌃/⌘ + wheel over the pick overlay at `at` (its own pixels): zooms the preview there */
+  zoomPreviewAt(at: Point, deltaY: number, ctrlKey: boolean, metaKey: boolean): void
+  /** Middle-button drag over the pick overlay: pans the preview's camera */
+  panPreview(pan: PreviewPan): void
+  /** Live device-frame geometry during preview camera pans and zooms, without full state patches */
+  onPreviewFrame(cb: (frame: ViewportFrame) => void): Unsubscribe
   /**
    * Shows the project's page in the web preview or on a phone (`PreviewState.devices`), and
    * keeps it for the project. The phone already chosen, once it failed, is tried again.
@@ -632,6 +674,8 @@ export interface GuiApi {
   /** What a pick's field shows of the comment said into it (null: none); the overlay only */
   onPickVoice(cb: (voice: PickVoice | null) => void): Unsubscribe
   toggleSelect(): void
+  /** The pointer came to Design mode's button: its overlay loads, to be there by the click */
+  readyPick(): void
   /** Ends element picking (the chat bubble's click, Esc over the preview) */
   stopSelecting(): void
   /**
@@ -648,6 +692,10 @@ export interface GuiApi {
   pickArea(rect: Rect): void
   /** Sets or clears the inline design note on a picked item (empty clears it) */
   setPickNote(id: string, note: string): void
+  /** Sets or clears freehand sketch strokes on a selected area (empty clears them) */
+  setPickSketch(id: string, strokes: SketchStroke[]): void
+  /** Whether the pick overlay is currently drawing strokes on a selected area (keeps focus & Esc) */
+  setPickDrawing(drawing: boolean): void
   /** Removes a picked item from the current Design-mode selection */
   removePick(id: string): void
   /** Whether the inline note popover in the pick overlay is open (keeps keyboard focus and Esc) */
@@ -676,18 +724,6 @@ export interface GuiApi {
   pickWheel(at: Point, deltaX: number, deltaY: number): void
   /** The user clicked the agent's walkthrough away */
   endGuide(): void
-  /** The variations bar: flip, Use this, discard (docs/variations.md) */
-  variations(action: VariationAction): void
-  /** The variations bar's size, so main fits the overlay to it */
-  variationsSize(width: number, height: number): void
-  /** The pointer pressed the variations bar, to drag it; a bar still landing stops there */
-  grabVariations(): void
-  dragVariations(dx: number, dy: number): void
-  /**
-   * Lets go of the variations bar: it springs into the page's corner nearest to where a throw
-   * at `velocity` (px/s) would come to rest
-   */
-  endDragVariations(velocity?: { x: number; y: number }): void
   /** What the overlay draws (see `PickOverlayState`) */
   onPickState(cb: (state: PickOverlayState) => void): Unsubscribe
   /** Shows or hides the rulers and guides over the preview (⇧R) */
@@ -721,6 +757,15 @@ export interface GuiApi {
   setShortcutsOpen(open: boolean): void
   /** Shows or closes Custom Size…'s sheet (`WindowState.viewportSheetOpen`) */
   setViewportSheetOpen(open: boolean): void
+  /** A button of the sheet that offers the speech model (`WindowState.speechSheet`) */
+  speechSheet(action: SpeechSheetAction): void
+  /**
+   * From the chat: a turn's before and after images, over the window, larger, starting with
+   * the one clicked (`WindowState.comparison`)
+   */
+  openComparison(turnId: string, show: ComparisonSide): void
+  /** From the chrome: closes the before and after (`WindowState.comparison`) */
+  closeComparison(): void
   /** Shows or hides the chat panel, as the toolbar's button does */
   toggleChat(): void
 
@@ -803,11 +848,15 @@ export interface GuiApi {
   holdChat(held: boolean): void
   /** The message box has something to send (text or attachments): the panel stays open. */
   chatDrafted(drafted: boolean): void
+  /** The user is typing a message: its agent can start. At most once a second. */
+  draftTyped(): void
   /**
    * A part of the message being written, as JSON. Main only holds it, in memory, to give back
    * to a chat page that loads again after it crashed or froze (`ChatSnapshot.unsent`).
    */
   keepUnsent(part: UnsentPart, json: string): void
+  /** Where a file the user chose, dropped or pasted is on disk; empty when it isn't on disk. */
+  filePathOf(file: File): string
   /**
    * Starts a turn, or queues the message while the agent is busy (`meta.queue`). Resolves
    * false only when it wasn't accepted (e.g. empty, or no project). `followUp` is the id of
@@ -834,6 +883,8 @@ export interface GuiApi {
   moveQueued(id: string, index: number): void
   /** Runs the next queued message now (when idle), resuming a paused queue */
   sendQueuedNow(): void
+  /** The versions row above the message box: flip, Use this, close (docs/variations.md) */
+  variations(action: VariationAction): void
   /**
    * Sends one queued message ahead of the rest: now when idle (a paused queue's others
    * stay held); while the agent works, into its reply when it can (`ChatMeta.canSteer`),
@@ -851,7 +902,7 @@ export interface GuiApi {
   /** Auto mode on or off (see `ChatMeta.autoApprove`) */
   setAutoApprove(on: boolean): void
   /**
-   * The user's pick for one of `ChatMeta.models` (its `model` or `effort` setting, by id).
+   * The user's pick for one of `ChatMeta.models` (its `model`, `effort` or `fast` setting, by id).
    * Ignored unless `value` is one of that setting's current options.
    */
   setAgentSetting(settingId: string, value: string): void
@@ -879,6 +930,8 @@ export interface GuiApi {
   /** Stops one subagent of the running turn (its item's id); the agent goes on. */
   stopSubagent(turnId: string, subagent: string): void
   restoreTurn(turnId: string): Promise<void>
+  /** Puts what the agent wrote in this turn on the clipboard (`replyText`), as Markdown */
+  copyReply(turnId: string): Promise<void>
   redo(): Promise<void>
   /**
    * Archives this chat and starts an empty one (`ChatMeta.archived` offers it back), on
@@ -944,11 +997,12 @@ export interface GuiApi {
    */
   /**
    * Arms a capture of the preview. `narrate` also asks for the microphone; `narrated` says
-   * whether it was given, and `notice` why not.
+   * whether it was given, and `notice` why not. Null when it can't yet: a sheet offers the
+   * speech model it needs instead (`WindowState.speechSheet`).
    */
   startRecording(
     narrate?: boolean,
-  ): Promise<{ id: string; narrated: boolean; notice: string | null }>
+  ): Promise<{ id: string; narrated: boolean; notice: string | null } | null>
   saveRecordingFrame(id: string, timestampMs: number, jpeg: Uint8Array): Promise<boolean>
   /** The clip's next piece of WebM video, in order, as the recorder makes it */
   saveRecordingVideo(id: string, chunk: Uint8Array): Promise<boolean>
@@ -1050,4 +1104,12 @@ export interface GuiApi {
   clearRecent(): Promise<void>
   /** Asks to confirm, then clears; false when the user cancelled */
   clearStorage(kind: StorageKind): Promise<boolean>
+  /** Minimizes the window hosting the caller (Linux custom title bar) */
+  windowMinimize(): void
+  /** Toggles maximize / restore on the window hosting the caller (Linux custom title bar) */
+  windowToggleMaximize(): void
+  /** Closes the window hosting the caller (Linux custom title bar) */
+  windowClose(): void
+  /** Opens the application menu at `at` (Linux custom title bar) */
+  showAppMenu(at?: Point): void
 }

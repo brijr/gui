@@ -7,6 +7,7 @@ import {
 } from 'electron'
 import type { BoardFrameLayout, SharpRequest } from '../shared/board'
 import { type BoardCaptureRenderer, UnresponsiveFrameError } from './board-capture'
+import { isLoopback } from './loopback'
 
 const LOAD_TIMEOUT_MS = 8000
 const READY_TIMEOUT_MS = 1500
@@ -55,12 +56,31 @@ function canvasSession() {
  * The caller bounds this whole wait, including stalled images and fonts. */
 const READY_SCRIPT = `(async () => {
   const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  await paint();
-  const images = [...document.images].map(image => {
-    if (image.loading === 'lazy') image.loading = 'eager';
-    return image.decode();
-  });
-  await Promise.allSettled([document.fonts.ready, ...images]);
+  const seen = new WeakSet();
+  const waitForAssets = async (doc) => {
+    if (seen.has(doc)) return;
+    seen.add(doc);
+    await paint();
+    const images = [...doc.images].map(async image => {
+      if (image.loading === 'lazy') image.loading = 'eager';
+      if (!image.complete) {
+        await new Promise(resolve => {
+          image.addEventListener('load', resolve, { once: true });
+          image.addEventListener('error', resolve, { once: true });
+        });
+      }
+      await image.decode();
+    });
+    const frames = [...doc.querySelectorAll('iframe')].map(async frame => {
+      const hasSource = frame.hasAttribute('srcdoc') || (frame.src && frame.src !== 'about:blank');
+      if (hasSource && frame.contentDocument?.URL === 'about:blank') {
+        await new Promise(resolve => frame.addEventListener('load', resolve, { once: true }));
+      }
+      if (frame.contentDocument) await waitForAssets(frame.contentDocument);
+    });
+    await Promise.allSettled([doc.fonts.ready, ...images, ...frames]);
+  };
+  await waitForAssets(document);
   await paint();
 })()`
 
@@ -116,10 +136,43 @@ async function load(wc: WebContents, url: string, signal: AbortSignal) {
  */
 const MAX_WORKERS = 2
 
+const MAX_SCROLL_OFFSET = 1_000_000
+
+/**
+ * Sanitizes scroll offsets read from an untrusted frame before passing them into a screenshot
+ * clip rectangle: non-finite, negative, or absurdly large values collapse to 0..MAX_SCROLL_OFFSET.
+ */
+export function sanitizeScrollOffset(value: unknown): [number, number] {
+  if (!Array.isArray(value) || value.length < 2) return [0, 0]
+  const [rawX, rawY] = value
+  const clamp = (n: unknown) =>
+    typeof n === 'number' && Number.isFinite(n) ? Math.min(Math.max(n, 0), MAX_SCROLL_OFFSET) : 0
+  return [clamp(rawX), clamp(rawY)]
+}
+
+/**
+ * Navigation policy for an offscreen canvas capture worker: main frames stay on `about:blank` or
+ * the active canvas's own `origin`; subframes allow only `http(s):` or `about:blank`/`about:srcdoc`
+ * and cannot reach other loopback services on Gui's machine.
+ */
+export function isAllowedCaptureNavigation(
+  url: string,
+  origin: string,
+  isMainFrame: boolean,
+): boolean {
+  if (url === 'about:blank') return true
+  if (url.startsWith(`${origin}/`)) return true
+  if (isMainFrame) return false
+  const allowedScheme = /^https?:/i.test(url) || /^about:(blank|srcdoc)(?:[?#]|$)/i.test(url)
+  if (!allowedScheme) return false
+  return !isLoopback(url)
+}
+
 /** Reusable workers per board, one a scale; they have no frame document while idle. */
 export class OffscreenBoardRenderer implements BoardCaptureRenderer {
   /** By scale, the one used longest ago first */
   private workers = new Map<number, BrowserWindow>()
+  private workerOrigin = new WeakMap<WebContents, string>()
   private disposed = false
 
   render(
@@ -179,15 +232,16 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
       // The clip is in the document's pixels; the thumbnail is of the viewport, wherever the
       // page scrolled itself to.
       const scroll = await settleWithin(
-        wc.executeJavaScript('[scrollX, scrollY]').then(
-          (value: unknown) => value,
-          () => null,
-        ),
+        wc
+          .executeJavaScriptInIsolatedWorld(1001, [{ code: '[window.scrollX, window.scrollY]' }])
+          .then(
+            (value: unknown) => value,
+            () => null,
+          ),
         PROBE_TIMEOUT_MS,
         signal,
       )
-      const [left, top] =
-        Array.isArray(scroll) && scroll.every((n) => typeof n === 'number') ? scroll : [0, 0]
+      const [left, top] = sanitizeScrollOffset(scroll)
       const tools = wc.debugger
       try {
         tools.attach('1.3')
@@ -291,6 +345,7 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     const existing = this.workers.get(scale)
     this.workers.delete(scale)
     if (existing && !existing.isDestroyed()) {
+      this.workerOrigin.set(existing.webContents, origin)
       this.workers.set(scale, existing)
       return existing
     }
@@ -317,11 +372,25 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     })
     this.workers.set(scale, window)
     const wc = window.webContents
+    this.workerOrigin.set(wc, origin)
     wc.setAudioMuted(true)
+    wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     wc.stopPainting()
     wc.setWindowOpenHandler(() => ({ action: 'deny' }))
+    const activeOrigin = () => this.workerOrigin.get(wc) ?? origin
     wc.on('will-navigate', (event, url) => {
-      if (url !== 'about:blank' && !url.startsWith(`${origin}/`)) event.preventDefault()
+      if (!isAllowedCaptureNavigation(url, activeOrigin(), true)) event.preventDefault()
+    })
+    wc.on('will-redirect', (event, url, _isInPlace, isMainFrame) => {
+      if (!isAllowedCaptureNavigation(url, activeOrigin(), isMainFrame)) event.preventDefault()
+    })
+    wc.on('will-frame-navigate', (event) => {
+      if (!isAllowedCaptureNavigation(event.url, activeOrigin(), event.isMainFrame))
+        event.preventDefault()
+    })
+    wc.on('select-bluetooth-device', (event, _devices, callback) => {
+      event.preventDefault()
+      callback('')
     })
     return window
   }

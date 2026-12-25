@@ -10,6 +10,7 @@ import { motionMs, usePresence } from '../lib/motion'
 import {
   GroupLabel,
   ListRow,
+  POPOVER_LIST,
   Popover,
   PopoverNote,
   type PopoverPlacement,
@@ -19,13 +20,22 @@ import {
 import { timeAgo } from '../lib/time'
 import { Button, IconButton, Spinner, TIGHT_HIT_AREA } from '../lib/ui'
 
+/**
+ * A row's height: its title's line (13px text, 18px), the line under it (11px, 14px) and 6px
+ * above and below, kept while it asks before deleting or is renamed.
+ */
+const ROW = 'h-11'
+
+/** A row's fill where something lies over it: --hover over the popover's --overlay, as the row's. */
+const ROW_FILL = 'bg-overlay group-focus-within:tint group-hover:tint'
+
 /** Lists longer than this get a filter field. */
 const FILTER_AFTER = 8
 const PAGE = 50
 
 /**
  * The project's archived chats, to reopen, rename or delete: a popover under `anchor` (the
- * header's More button, whose menu opens it).
+ * header's More button, whose menu opens it), across the chat on the message box's edges.
  */
 export function ArchivePopover({
   open,
@@ -41,7 +51,7 @@ export function ArchivePopover({
   const listId = useId()
   // Placed under the button each time it opens.
   useEffect(() => {
-    if (open && anchor.current) setPlacement(placePopover(anchor.current))
+    if (open && anchor.current) setPlacement(onComposerEdges(anchor.current))
   }, [open, anchor])
   if (!shown || !placement) return null
   return (
@@ -54,6 +64,26 @@ export function ArchivePopover({
       onClose={onClose}
     />
   )
+}
+
+/**
+ * Under `button`, from one edge of the message box to the other, as the model picker opens off
+ * it: the transcript beside it isn't left showing in a sliver of cut words. Where there's no
+ * message box, against the button's end.
+ */
+function onComposerEdges(button: HTMLElement): PopoverPlacement {
+  const placement = placePopover(button)
+  const frame = button.closest('[data-chat-panel]')?.querySelector('[data-popover-anchor]')
+  const edges = frame?.getBoundingClientRect()
+  if (!edges?.width) return placement
+  const box = button.getBoundingClientRect()
+  const x = Math.round(Math.min(Math.max(box.left + box.width / 2 - edges.left, 0), edges.width))
+  return {
+    ...placement,
+    left: edges.left,
+    width: edges.width,
+    origin: `${x}px ${placement.top === null ? '100%' : '0'}`,
+  }
 }
 
 /** Every typed word appears in the chat's title or first message, ignoring case. */
@@ -195,9 +225,9 @@ function ArchiveList({ id, open, placement, button, onClose }: ArchiveListProps)
       }}
       placement={placement}
     >
-      <div className="flex shrink-0 flex-col gap-0.5 border-b-hairline border-line px-3 pt-2.5 pb-2">
-        <GroupLabel as="h2">Archived chats</GroupLabel>
-      </div>
+      <GroupLabel as="h2" className="shrink-0 px-3.5 pt-3 pb-1">
+        Archived chats
+      </GroupLabel>
       {filterable && (
         <PopoverSearch
           aria-label="Filter archived chats"
@@ -216,7 +246,7 @@ function ArchiveList({ id, open, placement, button, onClose }: ArchiveListProps)
       ) : shown.length === 0 ? (
         <PopoverNote>No chats match</PopoverNote>
       ) : (
-        <ul className="min-h-0 overflow-y-auto scroll-stable overscroll-contain p-1">
+        <ul className={POPOVER_LIST}>
           {shown.slice(0, limit).map((chat) => (
             <ArchivedRow
               key={chat.id}
@@ -249,11 +279,7 @@ function ArchiveList({ id, open, placement, button, onClose }: ArchiveListProps)
           )}
         </ul>
       )}
-      {error && (
-        <InlineError className="shrink-0 border-t-hairline border-line px-3 py-2">
-          {error}
-        </InlineError>
-      )}
+      {error && <InlineError className="shrink-0 px-3.5 pt-1 pb-3">{error}</InlineError>}
     </Popover>,
     document.body,
   )
@@ -309,9 +335,10 @@ function ArchivedRow({
     .filter(Boolean)
     .join(' · ')
 
+  // Asking or renaming, a row keeps its height (ROW), its text where the title's starts.
   if (renaming) {
     return (
-      <li ref={row} className="px-1 py-1">
+      <li ref={row} className={cn(ROW, 'flex items-center')}>
         <RenameField
           name={name}
           initial={chat.title ?? chat.prompt}
@@ -324,8 +351,8 @@ function ArchivedRow({
 
   if (deleting) {
     return (
-      <li ref={row} className="flex items-center gap-2 rounded-md bg-hover px-2 py-1.5">
-        <span className="min-w-0 flex-1 text-small text-fg">Delete this chat for good?</span>
+      <li ref={row} className={cn(ROW, 'flex items-center gap-2 rounded-md bg-hover pr-1 pl-2')}>
+        <span className="min-w-0 flex-1 truncate text-body">Delete this chat for good?</span>
         <Button size="sm" variant="ghost" onClick={onCancelDelete}>
           Cancel
         </Button>
@@ -337,46 +364,59 @@ function ArchivedRow({
   }
 
   return (
-    <li ref={row}>
+    <li ref={row} className="relative">
       <ListRow
-        heading={<span className="w-full truncate text-small font-normal text-fg">{name}</span>}
+        heading={<span className="w-full truncate">{name}</span>}
         detail={detail}
         title={`Open “${name}”`}
         aria-disabled={disabled}
         onClick={() => {
           if (!disabled) onOpen()
         }}
-        className="focus-visible:-outline-offset-2 disabled:opacity-60 [&>span]:gap-0.5"
+        className={cn(ROW, 'focus-visible:-outline-offset-2 disabled:opacity-60')}
+        // Over the end of the row rather than beside it, so at rest the title has the whole
+        // width. Shown with the pointer or the keyboard on the row (busy, a spinner stays),
+        // on the row's own fill, the title fading out under it.
         actions={
-          busy ? (
-            <Spinner className="mx-1.5 text-muted" />
-          ) : (
-            <div
-              className={cn(
-                'flex shrink-0 items-center opacity-0 transition-opacity',
-                'group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100',
+          <div
+            className={cn(
+              'absolute inset-y-0 right-0 flex transition-opacity',
+              busy
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100',
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(ROW_FILL, 'pointer-events-none w-4 mask-l-from-0')}
+            />
+            <div className={cn(ROW_FILL, 'flex items-center rounded-r-md pr-1')}>
+              {busy ? (
+                <Spinner className="mx-1.5 text-muted" />
+              ) : (
+                <>
+                  <IconButton
+                    className={TIGHT_HIT_AREA}
+                    size="sm"
+                    label={`Rename ${name}`}
+                    title="Rename"
+                    icon={Pencil}
+                    aria-disabled={disabled}
+                    onClick={onStartRename}
+                  />
+                  <IconButton
+                    className={TIGHT_HIT_AREA}
+                    size="sm"
+                    label={`Delete ${name}`}
+                    title="Delete"
+                    icon={Trash2}
+                    aria-disabled={disabled}
+                    onClick={onStartDelete}
+                  />
+                </>
               )}
-            >
-              <IconButton
-                className={TIGHT_HIT_AREA}
-                size="sm"
-                label={`Rename ${name}`}
-                title="Rename"
-                icon={Pencil}
-                aria-disabled={disabled}
-                onClick={onStartRename}
-              />
-              <IconButton
-                className={TIGHT_HIT_AREA}
-                size="sm"
-                label={`Delete ${name}`}
-                title="Delete"
-                icon={Trash2}
-                aria-disabled={disabled}
-                onClick={onStartDelete}
-              />
             </div>
-          )
+          </div>
         }
       />
     </li>
@@ -406,6 +446,8 @@ function RenameField({
     <Input
       autoFocus
       aria-label={`Name for ${name}`}
+      // Its text where the title's was, 14px in.
+      className="px-1.75"
       defaultValue={initial}
       maxLength={120}
       onFocus={(event) => event.currentTarget.select()}

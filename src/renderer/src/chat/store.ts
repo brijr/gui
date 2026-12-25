@@ -1,7 +1,9 @@
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { create } from 'zustand'
-import { MAX_IMAGES } from '../../../shared/bounded'
+import { MAX_FILES, MAX_IMAGES } from '../../../shared/bounded'
 import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-transport'
+import { fileLink, folderPath } from '../../../shared/file-links'
+import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
 import {
   type ChatFloat,
   type ChatMeta,
@@ -17,6 +19,7 @@ import { gui } from '../lib/api'
 import {
   appendText,
   createDraft,
+  hasMessage,
   hasWords,
   insertPieces,
   type PieceKind,
@@ -27,7 +30,7 @@ import {
   serializeDraft,
   setText,
 } from './draft'
-import { type DraftImage, ImageError, imageFiles, prepareImage } from './images'
+import { type DraftImage, ImageError, isImageFile, prepareImage } from './images'
 import { applyInOrder, forgetSeen, type Move, markSeen, rowKeys, transition } from './transitions'
 
 interface ChatStore {
@@ -59,7 +62,8 @@ interface ChatStore {
   /**
    * Someone can see this page, as main says (`onChatSeen`): false while its tab is in the
    * background, the chat is hidden, or its window is minimized or hidden. Everything is still
-   * taken in then; only what's there to be looked at stops (spinners, the Working count).
+   * taken in then, streamed text once a second (`receiveTurnUpdate`); only what's there to be
+   * looked at stops (spinners, the Working count).
    */
   seen: boolean
 }
@@ -149,6 +153,8 @@ let loaded = false
  */
 function setSeen(seen: boolean) {
   if (seen === useChat.getState().seen) return
+  // Back in sight, the first frame drawn has everything.
+  flushUnseen()
   document.documentElement.toggleAttribute('data-unseen', !seen)
   useChat.setState({ seen })
 }
@@ -168,6 +174,8 @@ export function pieceAttached(kind: PieceKind, id: string): boolean {
       return useChat.getState().attachments.some((image) => image.id === id)
     case 'pick':
       return pickById(id) !== null
+    case 'file':
+      return true
   }
 }
 
@@ -274,9 +282,26 @@ function newDraft(text = ''): EditorState {
   return createDraft(text, pieceAttached)
 }
 
-/** A change to the draft, from the message box or from outside it. */
+/** A change to the draft that isn't typing (typeDraft). */
 export function applyDraft(tr: Transaction) {
   useChat.setState(({ draft }) => ({ draft: draft.apply(tr) }))
+}
+
+const TYPED_EVERY_MS = 1000
+let typedAt = Number.NEGATIVE_INFINITY
+
+/**
+ * A change made in the message box itself. Main hears of it, so the agent starts with the first
+ * words (`draftTyped`); a message put there any other way (brought back, an example) isn't typed.
+ */
+export function typeDraft(tr: Transaction) {
+  applyDraft(tr)
+  if (!tr.docChanged) return
+  if (!hasWords(useChat.getState().draft.doc)) typedAt = Number.NEGATIVE_INFINITY
+  else if (performance.now() - typedAt >= TYPED_EVERY_MS) {
+    typedAt = performance.now()
+    gui.draftTyped()
+  }
 }
 
 function editDraft(change: (draft: EditorState) => Transaction) {
@@ -298,21 +323,47 @@ function clearDraft() {
   useChat.setState({ draft: newDraft() })
 }
 
-/**
- * Main has everything this page shows except the message being written, so each part of that
- * goes to main as it changes: a chat that froze or crashed loads again with it.
- */
-function keepUnsent(state: ChatStore, previous: ChatStore) {
-  for (const part of UNSENT_PARTS) {
+const UNSENT_DEBOUNCE_MS = 250
+const pendingUnsent = new Set<(typeof UNSENT_PARTS)[number]>()
+let unsentTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Sends any queued unsent draft/attachment parts to main immediately. */
+export function flushUnsent() {
+  if (unsentTimer) {
+    clearTimeout(unsentTimer)
+    unsentTimer = null
+  }
+  if (pendingUnsent.size === 0) return
+  const state = useChat.getState()
+  const parts = [...pendingUnsent]
+  pendingUnsent.clear()
+  for (const part of parts) {
     const now = part === 'draft' ? state.draft.doc : state[part]
-    const before = part === 'draft' ? previous.draft.doc : previous[part]
-    if (now === before) continue
     // Without a canvas image's full-quality copy, a Blob, which JSON can't hold.
     gui.keepUnsent(
       part,
       JSON.stringify(now, (key, value) => (key === 'asset' ? undefined : value)),
     )
   }
+}
+
+/**
+ * Main has everything this page shows except the message being written, so each part of that
+ * goes to main as it changes: a chat that froze or crashed loads again with it. Coalesced over
+ * a short debounce window while typing, and flushed immediately on send or page unload.
+ */
+function keepUnsent(state: ChatStore, previous: ChatStore) {
+  let changed = false
+  for (const part of UNSENT_PARTS) {
+    const now = part === 'draft' ? state.draft.doc : state[part]
+    const before = part === 'draft' ? previous.draft.doc : previous[part]
+    if (now === before) continue
+    pendingUnsent.add(part)
+    changed = true
+  }
+  if (!changed) return
+  if (unsentTimer) clearTimeout(unsentTimer)
+  unsentTimer = setTimeout(flushUnsent, UNSENT_DEBOUNCE_MS)
 }
 
 function restoreUnsent({ draft, ...rest }: NonNullable<ChatSnapshot['unsent']>) {
@@ -322,8 +373,8 @@ function restoreUnsent({ draft, ...rest }: NonNullable<ChatSnapshot['unsent']>) 
   useChat.setState({ draft: createDraft(doc, pieceAttached) })
 }
 
-/** Whether the draft has anything to send besides its pieces. */
-export const draftHasWords = (draft: EditorState) => hasWords(draft.doc)
+/** Whether the draft has anything to send besides its images and picks. */
+export const draftHasWords = (draft: EditorState) => hasMessage(draft.doc)
 
 /** Follow up on an earlier turn: the composer shows it, and the next message takes it along. */
 export function setFollowUp(followUp: string | null) {
@@ -352,12 +403,41 @@ function attachImages(images: DraftImage[]) {
   focusComposer()
 }
 
-export async function attachFiles(files: Iterable<File>, canvas: boolean) {
-  const { images, rejected } = imageFiles(files)
+/**
+ * Files and folders as pieces at the caret, each path once. Returns what to say about one that
+ * couldn't go in: `problem`, or that it couldn't.
+ */
+function attachPaths(files: File[], folders?: Set<File>, problem?: string) {
+  const had = pieceIds(useChat.getState().draft.doc, 'file')
+  const paths = new Set(had)
+  let notice: string | null = null
+  for (const file of files) {
+    const found = gui.filePathOf(file)
+    const path = folders?.has(file) ? folderPath(found) : found
+    if (!found || !fileLink(path)) notice ??= problem ?? `Couldn’t attach ${file.name}.`
+    else if (paths.size < MAX_FILES || paths.has(path)) paths.add(path)
+    else notice = `Up to ${MAX_FILES} files or folders per message.`
+  }
+  const added = [...paths].slice(had.length)
+  if (added.length > 0) {
+    editDraft((draft) => insertPieces(draft, 'file', added))
+    focusComposer()
+  }
+  return notice
+}
+
+/** Images go along as images, everything else as a path; so does an image Gui can't read. */
+export async function attachFiles(files: File[], canvas: boolean, folders?: Set<File>) {
+  const isImage = (file: File) => isImageFile(file) && !folders?.has(file)
+  const images = files.filter(isImage)
+  const notice = attachPaths(
+    files.filter((file) => !isImage(file)),
+    folders,
+  )
   const { attachments, pendingImages } = useChat.getState()
   const room = Math.max(0, MAX_IMAGES - attachments.length - pendingImages)
   const accepted = images.slice(0, room)
-  setNotice(images.length > room ? `Up to ${MAX_IMAGES} images per message.` : (rejected ?? null))
+  setNotice(images.length > room ? `Up to ${MAX_IMAGES} images per message.` : notice)
   const settle = (change: number) =>
     useChat.setState(({ pendingImages }) => ({ pendingImages: pendingImages + change }))
   settle(accepted.length)
@@ -365,7 +445,12 @@ export async function attachFiles(files: Iterable<File>, canvas: boolean) {
     try {
       attachImages([await prepareImage(file, canvas)])
     } catch (error) {
-      setNotice(error instanceof ImageError ? error.message : `Couldn’t attach ${file.name}.`)
+      const problem = attachPaths(
+        [file],
+        undefined,
+        error instanceof ImageError ? error.message : undefined,
+      )
+      if (problem) setNotice(problem)
     } finally {
       settle(-1)
     }
@@ -405,7 +490,8 @@ export function removeAttachments(ids: string[]) {
 
 /** An image main prepared for the draft, such as a screenshot of the preview. */
 function attachFromMain(image: ImageAttachment) {
-  if (useChat.getState().attachments.length >= MAX_IMAGES) {
+  const { attachments, pendingImages } = useChat.getState()
+  if (attachments.length + pendingImages >= MAX_IMAGES) {
     setNotice(`Up to ${MAX_IMAGES} images per message.`)
     return
   }
@@ -565,6 +651,7 @@ function clearSent(
   removeAttachments(images)
   removeRecordings(recordings)
   sentDone()
+  flushUnsent()
 }
 
 /** Queued messages the user removed: they leave, rather than wait for a turn to move into. */
@@ -691,6 +778,40 @@ function onMeta(meta: ChatMeta) {
 }
 
 function onTurn(turn: Turn) {
+  if (turn.status !== 'cancelled') {
+    applyTurn(turn)
+    return
+  }
+  // In order, as its own update is: a stop can come while the message still rises out of the
+  // box, before the turn is here and the box has emptied.
+  let stopped = false
+  applyInOrder(() => {
+    stopped = useChat.getState().turnsById[turn.id]?.status === 'running'
+  })
+  applyTurn(turn)
+  applyInOrder(() => {
+    if (stopped) restoreStopped(turn)
+  })
+}
+
+/**
+ * A reply the user stopped: its message goes back in the box to edit and send again, unless
+ * they've started another. Gui's own words stay put: a text edit's message, or what images or
+ * a recording went with when the user wrote nothing.
+ */
+function restoreStopped(turn: Turn) {
+  if (!turn.stoppedByUser || turn.textEdit || turn.editedFile) return
+  const { draft, attachments, recordings, followUp } = useChat.getState()
+  if (draftHasWords(draft) || attachments.length > 0 || recordings.length > 0 || followUp) return
+  const images = turn.attachments?.length ?? 0
+  if (turn.prompt === wordlessPrompt(images, turn.recordings?.length ?? 0)) return
+  const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length })
+  if (!text) return
+  setDraft(text)
+  focusComposer()
+}
+
+function applyTurn(turn: Turn) {
   const existing = useChat.getState().turnsById[turn.id]
   if (!existing) {
     const held = starting?.item.prompt === turn.prompt ? releaseStarting() : null
@@ -803,6 +924,8 @@ function onTurn(turn: Turn) {
 }
 
 function onReset(snapshot: ChatSnapshot) {
+  // The snapshot has them, or they're another chat's.
+  dropUnseen()
   cancelRecoveryRetry()
   recoveryRequired = false
   const generation = ++recoveryGeneration
@@ -843,6 +966,59 @@ function cancelRecoveryRetry() {
 }
 let recoveryMeta: ChatMeta | null = null
 let recoveryUpdates: ChatTurnUpdate[] = []
+
+/** How often the text streamed into a chat nobody can see is drawn. */
+const UNSEEN_DRAW_MS = 1000
+/** As many updates as wait for that: a hidden page's timers may run only once a minute. */
+const MAX_UNSEEN_UPDATES = 60
+/** Streamed text nobody can see yet, in the order it came. */
+let unseenUpdates: ChatTurnUpdate[] = []
+let unseenTimer: ReturnType<typeof setTimeout> | null = null
+
+function dropUnseen() {
+  if (unseenTimer) clearTimeout(unseenTimer)
+  unseenTimer = null
+  const updates = unseenUpdates
+  unseenUpdates = []
+  return updates
+}
+
+/** Applies what waits, in order; one that fails doesn't take the rest with it. */
+function flushUnseen() {
+  for (const update of dropUnseen()) {
+    try {
+      onTurnUpdate(update)
+    } catch (error) {
+      reportError(error)
+    }
+  }
+}
+
+/** Only text added to the end of what's there: nothing but the transcript reads it. */
+function onlyText(update: ChatTurnUpdate) {
+  return (
+    update.kind === 'patch' &&
+    !update.order &&
+    Object.keys(update.fields).length === 0 &&
+    update.items.every((item) => item.kind === 'append')
+  )
+}
+
+/**
+ * Each update as it comes, except text streaming into a chat nobody can see: parsing and
+ * drawing that 30 times a second is work for nothing, so it waits to be drawn together. Anything
+ * else (a step, a permission card, the reply's end) goes in at once, after the text before it.
+ */
+function receiveTurnUpdate(update: ChatTurnUpdate) {
+  if (useChat.getState().seen || recovering || recoveryRequired || !onlyText(update)) {
+    flushUnseen()
+    onTurnUpdate(update)
+    return
+  }
+  unseenUpdates.push(update)
+  if (unseenUpdates.length >= MAX_UNSEEN_UPDATES) flushUnseen()
+  else unseenTimer ??= setTimeout(flushUnseen, UNSEEN_DRAW_MS)
+}
 
 function onTurnUpdate(update: ChatTurnUpdate) {
   if (recovering) {
@@ -920,10 +1096,11 @@ export function connectChat() {
   loaded = false
   const offs = [
     gui.onChatMeta((meta) => {
+      flushUnseen()
       if (recovering || recoveryRequired) recoveryMeta = meta
       else onMeta(meta)
     }),
-    gui.onChatTurn(onTurnUpdate),
+    gui.onChatTurn(receiveTurnUpdate),
     gui.onChatReset(onReset),
     // Here rather than in the composer, which isn't mounted while the panel is a bubble.
     gui.onChatAttach(attachFromMain),
@@ -957,8 +1134,20 @@ export function connectChat() {
         useChat.setState({ askNewChat: true })
     }),
   ]
+  const hasWindowEvents =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+  if (hasWindowEvents) {
+    window.addEventListener('pagehide', flushUnsent)
+    window.addEventListener('beforeunload', flushUnsent)
+  }
   refreshTransport()
   return () => {
+    flushUnsent()
+    if (hasWindowEvents) {
+      window.removeEventListener('pagehide', flushUnsent)
+      window.removeEventListener('beforeunload', flushUnsent)
+    }
+    dropUnseen()
     recoveryGeneration++
     cancelRecoveryRetry()
     recovering = false

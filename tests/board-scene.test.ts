@@ -251,7 +251,7 @@ test('the canvas gets each section around its frames, and which is picked', () =
     { id: 't', name: 'T', frames: ['b'] },
     { id: 'gone', name: 'G', frames: ['z'] },
   ]
-  const areas = sectionAreas(sections, frames, 't')
+  const areas = sectionAreas(sections, frames, ['t'])
   expect(areas.map(({ id, picked }) => [id, picked])).toEqual([
     ['s', false],
     ['t', true],

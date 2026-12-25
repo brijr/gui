@@ -1,4 +1,6 @@
-import { extendTailwindMerge } from 'tailwind-merge'
+import { extendTailwindMerge, validators } from 'tailwind-merge'
+
+const { isNumber } = validators
 
 /*
  * Joins class names, and where two set the same thing (`pl-3` then `pl-1.5`), the later one
@@ -6,7 +8,7 @@ import { extendTailwindMerge } from 'tailwind-merge'
  * Tailwind's own scales; these are Gui's (styles.css), so `text-small` reads as a size rather
  * than a color, and `z-chrome` as a layer.
  */
-const merge = extendTailwindMerge({
+const merge = extendTailwindMerge<'scroll-stable' | 'scroll-fade'>({
   override: {
     theme: {
       color: [
@@ -18,6 +20,7 @@ const merge = extendTailwindMerge({
         'line-strong',
         'fill',
         'hover',
+        'selected',
         'fg',
         'muted',
         'subtle',
@@ -33,7 +36,9 @@ const merge = extendTailwindMerge({
         'danger',
         'danger-soft',
         'knob',
+        'thumb',
         'edge',
+        'control-line',
         'tile',
         'tile-fg',
         'tile-edge',
@@ -52,6 +57,17 @@ const merge = extendTailwindMerge({
   extend: {
     classGroups: {
       z: [{ z: ['sticky', 'chrome', 'popover'] }],
+      // scroll-stable-3: the right padding a scroller keeps beside its scrollbar (styles.css)
+      'scroll-stable': [{ 'scroll-stable': [isNumber] }],
+      // Which of a scroller's edges fade: both, or the bottom alone
+      'scroll-fade': ['scroll-fade', 'scroll-fade-bottom'],
+    },
+    conflictingClassGroups: {
+      p: ['scroll-stable'],
+      px: ['scroll-stable'],
+      pr: ['scroll-stable'],
+      pe: ['scroll-stable'],
+      'scroll-stable': ['pr', 'pe'],
     },
   },
 })

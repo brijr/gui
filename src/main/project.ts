@@ -179,7 +179,17 @@ export async function readPackageJson(dir: string): Promise<PackageJson | null> 
   }
 }
 
-export async function detectPackageManager(root: string, pkg: PackageJson | null) {
+/**
+ * The package manager of a project that names none, or how to find it: a function is only
+ * called for such a project, so no other one waits for the answer (the login shell's PATH).
+ */
+export type PackageManagerFallback = PackageManager | (() => Promise<PackageManager>)
+
+export async function detectPackageManager(
+  root: string,
+  pkg: PackageJson | null,
+  fallback: PackageManagerFallback = 'npm',
+) {
   const declared = pkg?.packageManager?.split('@')[0]
   if (declared === 'bun' || declared === 'pnpm' || declared === 'yarn' || declared === 'npm') {
     return declared
@@ -187,7 +197,7 @@ export async function detectPackageManager(root: string, pkg: PackageJson | null
   for (const [file, pm] of LOCKFILES) {
     if (await exists(join(root, file))) return pm
   }
-  return 'npm'
+  return typeof fallback === 'function' ? fallback() : fallback
 }
 
 function scriptOf(pkg: PackageJson | null, name: string): DevScript | null {
@@ -473,6 +483,7 @@ function commands(script: string): string[][] {
  */
 export function startFramework(project: ProjectInfo, choosing: boolean): Framework {
   if (choosing) return 'unknown'
+  if (project.staticSite && !project.devScript) return 'other'
   if (!project.devScript) return 'none'
   for (const words of commands(project.devScript)) {
     // Not one of FRAMEWORK_BINS: those also say a workspace package is a web app.
@@ -725,16 +736,23 @@ export interface DetectedProject {
 export async function detectProject(
   root: string,
   preferredApp: string | null = null,
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
-  const packageManager = await detectPackageManager(root, pkg)
-  const base = { root, name: pkg?.name || basename(root), packageManager }
+  const packageManager = await detectPackageManager(root, pkg, fallback)
+  const base = {
+    root,
+    name: pkg?.name || basename(root),
+    packageManager,
+    ...(pkg ? {} : { noPackageJson: true }),
+  }
   const rootChoice = chooseDevScript(pkg)
   const run = (
     script: DevScript | null,
     appDir: string | null,
     expo: PackageJson | false = false,
     command: string | null = null,
+    staticSite = false,
   ): ProjectInfo => ({
     ...base,
     devCommand: command ?? (script ? `${packageManager} run ${script.name}` : null),
@@ -743,6 +761,7 @@ export async function detectProject(
     custom: null,
     productionScript: script || expo ? null : rootChoice.production,
     expo: null,
+    ...(staticSite ? { staticSite: true } : {}),
     ...(expo && expoStart(expo, script, packageManager)),
   })
 
@@ -762,7 +781,9 @@ export async function detectProject(
   const candidates = [...(rootApp ? [rootApp] : []), ...(await findApps(root, pkg))]
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
-    return { project: run(rootScript, null, rootExpo), apps: [], choosing: false }
+    const staticSite =
+      !rootScript && !rootExpo && !rootChoice.production && (await hasStaticIndex(root))
+    return { project: run(rootScript, null, rootExpo, null, staticSite), apps: [], choosing: false }
   }
 
   const apps = candidates.map(({ dir, name }) => ({ dir, name }))
@@ -928,6 +949,15 @@ async function workspaceMember(root: string, dir: string): Promise<WorkspaceMemb
   if (!(await expandPatterns(root, patterns)).includes(appDir)) return null
   const { apps } = await detectProject(root)
   return apps.some((app) => app.dir === appDir) ? { root, appDir } : null
+}
+
+/** Whether `root` has a contained non-hidden regular `index.html` file Gui can serve statically. */
+async function hasStaticIndex(root: string): Promise<boolean> {
+  const index = join(root, 'index.html')
+  const rel = await realRelative(root, index)
+  if (!rel || rel.split('/').some((part) => part.startsWith('.'))) return false
+  const info = await stat(index).catch(() => null)
+  return info?.isFile() ?? false
 }
 
 /** The folder the app runs in, inside its project. */

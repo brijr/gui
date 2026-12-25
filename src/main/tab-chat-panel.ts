@@ -3,7 +3,6 @@ import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
-import { IS_MAC } from '../shared/platform'
 import type {
   ChatFloat,
   ChatForm,
@@ -28,7 +27,7 @@ import {
 } from './chat-presentation'
 import { DockMorph } from './dock-morph'
 import { dockTarget, existingDockTarget } from './dock-target'
-import { windowChrome } from './os'
+import { chatTitleBarChrome, windowChrome } from './os'
 import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
 import type { PreviewMorph } from './preview-morph'
@@ -36,7 +35,6 @@ import type { ProjectResources } from './project-resources'
 import { clamp, inCanvas } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { followSurface, surfaceColor } from './theme'
-import type { FloatingChat } from './variations-bar'
 import { focusWindow, showWindow } from './window-presentation'
 
 const PANEL_MIN = { width: 320, height: 360 }
@@ -93,8 +91,6 @@ export interface ChatPanelOwner {
   /** Docks the chat (on `side`, or the last one) or floats it, as ⇧⌘D does. */
   setDocked(docked: boolean, side?: DockSide): void
   layout(): void
-  /** The chat was laid out (or moved a frame): what floats beside it follows. */
-  chatPlaced(): void
   /** Returns keyboard focus from the bubble back to the page, picker overlay, or window. */
   focusPage(): void
 }
@@ -243,6 +239,25 @@ export class ChatPanel {
     return this.chatShown || !!this.popout
   }
 
+  /**
+   * The chat is on its way somewhere: flying, sliding, turning between card and sidebar,
+   * changing form, or in the user's hands (dragged, resized). A picture of it now would soon
+   * be out of place (`ProjectTab.stillViews`).
+   */
+  get moving() {
+    return (
+      this.flight !== null ||
+      this.morphFlight !== null ||
+      this.heldAt !== null ||
+      this.dockSlide !== null ||
+      this.shape !== null ||
+      this.morphing !== null ||
+      this.collapsing !== null ||
+      this.resizing !== null ||
+      this.drag !== null
+    )
+  }
+
   private get chatShown() {
     return (
       !this.tab.state.remote &&
@@ -352,6 +367,8 @@ export class ChatPanel {
     this.tab.chatView.setVisible(true)
     this.layoutPopout()
     win.on('resize', () => this.layoutPopout())
+    win.on('maximize', () => this.layoutPopout())
+    win.on('unmaximize', () => this.layoutPopout())
     // Its own window, with its own coming and going (it hides with its tab).
     const shownChanged = () => this.syncSeen()
     win.on('show', shownChanged)
@@ -413,7 +430,14 @@ export class ChatPanel {
     if (!win || win.isDestroyed()) return
     const [width, height] = win.getContentSize()
     this.tab.chatView.setBounds({ x: 0, y: 0, width, height })
-    this.tab.resources.chat?.setTrafficLights(true)
+    const chrome = chatTitleBarChrome({
+      docked: false,
+      side: getPrefs().chatSidebarSide,
+      popped: true,
+      fullScreen: false,
+    })
+    this.tab.resources.chat?.setTrafficLights(chrome.trafficLights)
+    this.tab.resources.chat?.setWindowControls(chrome.windowControls, win.isMaximized())
   }
 
   private popoutBounds() {
@@ -897,9 +921,30 @@ export class ChatPanel {
   }
 
   /**
-   * A pick landed, and picking goes on: as a pick always has, it brings the chat back (out of
-   * focus mode, or ⌘B's hiding), docked, floating or popped out as it was, where its marker
-   * is. The keyboard stays at the page, in the pick's comment field.
+   * A pick landed in Design mode: the keyboard goes to the message box, where its marker is,
+   * and picking goes on. As a pick always has, it brings the chat back to write about it (out
+   * of focus mode, or ⌘B's hiding), docked, floating or popped out as it was.
+   */
+  focusAfterPick() {
+    if (!this.tab.hasProject || this.tab.state.remote) return
+    this.tab.leaveFocusMode()
+    this.cancelCollapse()
+    this.untuck()
+    if (this.popout) {
+      if (!this.tab.host.isActive(this.tab)) return
+      focusWindow(this.popout)
+    } else {
+      this.showPanel()
+      if (!this.tab.host.isActive(this.tab)) return
+    }
+    this.tab.chatView.webContents.focus()
+    this.tab.sendChat(Events.chatFocus, null)
+  }
+
+  /**
+   * A pick landed in Voice mode: brings the chat back (out of focus mode, or ⌘B's hiding),
+   * docked, floating or popped out as it was, while the keyboard stays at the page in the
+   * Voice comment field.
    */
   showAfterPick() {
     if (!this.tab.hasProject || this.tab.state.remote) return
@@ -957,8 +1002,9 @@ export class ChatPanel {
 
   /**
    * The user pressed in the page (the preview, a website over it, or the board): the floating
-   * chat, not in use, hides to its bubble, as while picking. Not with a draft or a waiting
-   * card in it, while picking (already its bubble), docked or popped out.
+   * chat, not in use, hides to its bubble, as while picking. Not with a draft, a waiting card
+   * or a set of versions to choose from in it (its row is where the user flips them), while
+   * picking (already its bubble), docked or popped out.
    */
   pagePressed() {
     const chat = this.tab.resources.chat
@@ -966,7 +1012,7 @@ export class ChatPanel {
     // (theirs does while the agent works as well).
     if (this.tab.agentInput) return
     if (this.tucked || !chat || !this.chatShown || this.docked) return
-    if (this.drafted || chat.awaitingPermission) return
+    if (this.drafted || chat.awaitingPermission || chat.meta.variations) return
     if (this.tab.state.preview.selecting) return
     this.tucked = true
     this.tab.layout()
@@ -987,7 +1033,6 @@ export class ChatPanel {
     if (this.tab.disposed || !this.tab.host.isActive(this.tab)) return
     this.placeChat()
     this.syncSeen()
-    this.tab.chatPlaced()
   }
 
   /**
@@ -1018,22 +1063,6 @@ export class ChatPanel {
       this.tab.sendChat(Events.chatSeen, seen)
     }
     return seen
-  }
-
-  /**
-   * The floating chat (panel or bubble) where it's drawn in the window, and the corner it's
-   * anchored by; null docked or hidden.
-   */
-  floatingChat(): FloatingChat | null {
-    if (!this.chatShown || this.docked) return null
-    const view = this.tab.chatView.getBounds()
-    const rect = {
-      x: view.x + PANEL_SHADOW_MARGIN,
-      y: view.y + PANEL_SHADOW_MARGIN,
-      width: view.width - PANEL_SHADOW_MARGIN * 2,
-      height: view.height - PANEL_SHADOW_MARGIN * 2,
-    }
-    return { rect, corner: { x: this.anchor.x, y: this.anchor.y } }
   }
 
   private placeChat() {
@@ -1067,9 +1096,18 @@ export class ChatPanel {
     }
     this.tab.chatView.setVisible((showChat || leaving) && !covered)
     // Docked on the other side from another tab (or Settings): this one's border follows.
-    this.tab.resources.chat?.setSidebarSide(getPrefs().chatSidebarSide)
-    this.tab.resources.chat?.setTrafficLights(
-      docked && getPrefs().chatSidebarSide === 'left' && !this.tab.host.win.isFullScreen(),
+    const side = getPrefs().chatSidebarSide
+    const chrome = chatTitleBarChrome({
+      docked,
+      side,
+      popped: false,
+      fullScreen: this.tab.host.win.isFullScreen(),
+    })
+    this.tab.resources.chat?.setSidebarSide(side)
+    this.tab.resources.chat?.setTrafficLights(chrome.trafficLights)
+    this.tab.resources.chat?.setWindowControls(
+      chrome.windowControls,
+      this.tab.host.win.isMaximized(),
     )
     // Taller chrome than the toolbar alone: the tab row is showing beside the sidebar.
     this.tab.resources.chat?.setTabRow(docked && this.tab.host.chromeHeight > TOOLBAR_HEIGHT)
@@ -1467,7 +1505,12 @@ export class ChatPanel {
       card: Math.round(card * 1000) / 1000,
       radius: Math.round(shape.radius * card * 100) / 100,
       side: shape.side,
-      trafficLights: IS_MAC && shape.side === 'left' && !this.tab.host.win.isFullScreen(),
+      trafficLights: chatTitleBarChrome({
+        docked: true,
+        side: shape.side,
+        popped: false,
+        fullScreen: this.tab.host.win.isFullScreen(),
+      }).trafficLights,
       tabRow: this.tab.host.chromeHeight > TOOLBAR_HEIGHT,
       reveal: shape.reveal,
     })

@@ -1,11 +1,26 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Page } from '@playwright/test'
+import { AGENTS } from '../src/shared/types'
 import { waitFor } from './helpers/env'
 import { expect, test } from './helpers/test'
 
 // Exercise the real launch paths and Amp's bundled adapter with local fake CLIs.
 // No credentials, network calls, or paid agent turns are used.
+
+/** The fakes are found on PATH, as a user's own CLI is, rather than set as stand-ins. */
+const FROM_PATH = { GUI_AGENT_STAND_INS: '' }
+
 for (const id of ['amp', 'devin', 'cursor', 'fx'] as const) {
   test(`${id} is selectable and streams a CLI response`, async ({ launch }) => {
     const scratch = mkdtempSync(join(tmpdir(), 'gui-cli-'))
@@ -20,6 +35,7 @@ for (const id of ['amp', 'devin', 'cursor', 'fx'] as const) {
       const session = await launch({
         fixture: 'vite',
         env: {
+          ...FROM_PATH,
           SHELL: shell,
           PATH: `${scratch}:${process.env.PATH}`,
           GUI_CLI_LOG: log,
@@ -117,7 +133,12 @@ test('antigravity is selectable, takes Gui’s tools, starts in its Auto mode, a
   try {
     const session = await launch({
       fixture: 'vite',
-      env: { SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}`, GUI_CLI_LOG: log },
+      env: {
+        ...FROM_PATH,
+        SHELL: fakeShell(scratch),
+        PATH: `${scratch}:${process.env.PATH}`,
+        GUI_CLI_LOG: log,
+      },
     })
     await session.waitForPreview()
     await session.chrome.evaluate(() => window.gui.setAgent('antigravity'))
@@ -167,6 +188,123 @@ test('antigravity reads as not installed, with its install page, until it is on 
   expect(health.installUrl).toBe('https://antigravity.google/docs/getting-started?tab=cli')
 })
 
+// OpenCode as an old npm install has it: two updates away from the version Gui runs. The updates
+// are the test's: the script Gui would open in Terminal is only read.
+test('opencode: one that’s too old is updated from the chat and Settings, and takes the waiting message', async ({
+  launch,
+}) => {
+  test.skip(process.platform !== 'darwin', 'Gui opens Terminal another way elsewhere')
+  const scratch = mkdtempSync(join(tmpdir(), 'gui-cli-'))
+  const bin = join(scratch, 'bin')
+  const version = join(scratch, 'version')
+  mkdirSync(bin)
+  // The whole PATH: what the dev server needs, and none of the developer's own agents.
+  for (const tool of ['bun', 'node']) {
+    symlinkSync(
+      execFileSync('/usr/bin/which', [tool], { encoding: 'utf8' }).trim(),
+      join(bin, tool),
+    )
+  }
+  const cli = join(bin, 'opencode')
+  const printVersion = `if (process.argv[2] === '--version') {
+  console.log(require('node:fs').readFileSync(${JSON.stringify(version)}, 'utf8'))
+  process.exit(0)
+}`
+  writeFileSync(cli, `#!${process.execPath}\n${printVersion}\n${DEVIN_SCRIPT}`)
+  chmodSync(cli, 0o755)
+  writeFileSync(version, '0.14.7')
+  try {
+    const session = await launch({
+      fixture: 'vite',
+      open: 'recent',
+      prefs: {
+        agentId: 'opencode',
+        disabledAgents: AGENTS.map(({ id }) => id).filter((id) => id !== 'opencode'),
+      },
+      env: {
+        ...FROM_PATH,
+        GUI_PATH: `${bin}:/usr/bin:/bin`,
+        GUI_CLI_LOG: join(scratch, 'calls.jsonl'),
+      },
+    })
+    const { app, chat, chrome } = session
+    // Nothing opens: what would have run in Terminal is kept instead.
+    await app.evaluate(({ shell }) => {
+      const store = globalThis as unknown as { guiTerminal: string[] }
+      store.guiTerminal = []
+      shell.openPath = async (path) => {
+        const { readFileSync, rmSync } = process.getBuiltinModule('node:fs')
+        store.guiTerminal.push(readFileSync(path, 'utf8'))
+        rmSync(path)
+        return ''
+      }
+    })
+    const ran = () =>
+      app.evaluate(() => (globalThis as unknown as { guiTerminal: string[] }).guiTerminal)
+    /** The user comes back to Gui from their terminal, `opencode` now at `now`. */
+    const comeBack = async (now: string) => {
+      writeFileSync(version, now)
+      await app.evaluate(({ app, BrowserWindow }) => {
+        app.emit('browser-window-focus', {}, BrowserWindow.getAllWindows()[0])
+      })
+    }
+    const shots = async (page: Page, name: string) => {
+      if (process.env.GUI_E2E_SHOTS !== '1') return
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme })
+        await page.screenshot({ path: test.info().outputPath(`${name}-${colorScheme}.png`) })
+      }
+    }
+
+    // The start screen offers the update, not another agent.
+    await expect(chrome.getByRole('button', { name: 'Update OpenCode' })).toBeVisible()
+    await expect(chrome.getByText('Connect your AI')).toHaveCount(0)
+    await shots(chrome, 'start-too-old')
+    await chrome.evaluate((root) => window.gui.openRecent(root), session.fixture.root)
+
+    // In the chat before anything is sent, and a message sent now waits for it.
+    await expect(chat.getByText('You have 0.14.7.')).toBeVisible()
+    await expect(chat.getByText('opencode upgrade', { exact: true })).toBeVisible()
+    await shots(chat, 'chat-too-old')
+    expect(await chat.evaluate(() => window.gui.send('Hello from Gui'))).toBe(true)
+    expect((await session.chatSnapshot()).turns).toHaveLength(0)
+
+    await chrome.evaluate(() => window.gui.openSettings('agents'))
+    const findSettings = () =>
+      app
+        .context()
+        .pages()
+        .find((page) => page.url().endsWith('/settings.html'))
+    const settings = await waitFor(findSettings, 'the Settings window')
+    await expect(settings.getByText('Update needed')).toBeVisible()
+    await expect(settings.getByText('Unavailable')).toHaveCount(0)
+    await shots(settings, 'settings-too-old')
+
+    await chat.getByRole('button', { name: 'Update OpenCode' }).click()
+    await expect(chat.getByText('Come back to Gui when it’s done.')).toBeVisible()
+    await expect(settings.getByText('Updating', { exact: true })).toBeVisible()
+    expect(await ran()).toHaveLength(1)
+    expect((await ran())[0]).toContain("-lic 'opencode upgrade; echo")
+    await shots(chat, 'chat-updating')
+    await shots(settings, 'settings-updating')
+
+    // Updated, and too old still: once more, from Settings this time.
+    await comeBack('0.15.0')
+    await expect(settings.getByText('You have 0.15.0.')).toBeVisible()
+    await settings.getByRole('button', { name: 'Update OpenCode' }).click()
+    await waitFor(async () => (await ran()).length === 2, 'the second update')
+    expect((await ran())[1]).toContain("-lic 'opencode upgrade; echo")
+
+    await comeBack('opencode v2.6.7')
+    const { turn } = await session.waitForTurn(0)
+    expect(turn).toMatchObject({ prompt: 'Hello from Gui', status: 'done' })
+    await expect(chat.getByRole('button', { name: /Update OpenCode|Check again/ })).toHaveCount(0)
+    await expect(settings.getByText('Ready', { exact: true })).toBeVisible()
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
 // fx refuses to start without a login; jcode starts but fails each session until its setup
 // has run, behind the Go ACP SDK's "Internal error"; Antigravity starts but refuses a session
 // with ACP's auth_required and nothing more when it has no login. Gui offers their sign-in
@@ -188,7 +326,7 @@ for (const [id, command, says] of [
     try {
       const session = await launch({
         fixture: 'vite',
-        env: { SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}` },
+        env: { ...FROM_PATH, SHELL: fakeShell(scratch), PATH: `${scratch}:${process.env.PATH}` },
       })
       await session.waitForPreview()
       await session.chrome.evaluate((agentId) => window.gui.setAgent(agentId), id)

@@ -1,8 +1,8 @@
 ---
 import TextPage from '../../components/TextPage.astro'
 
-// Where /download sends a Linux browser (worker.js): /download/linux, or /download/linux-arm64
-// when the browser says it runs on ARM. Chrome always says x86_64, so each page links the other.
+// Direct Linux download pages kept for existing bookmarks and links: /download/linux and
+// /download/linux-arm64. Chrome always says x86_64, so each page links the other.
 // Both lead with the same command: public/install.sh picks the processor itself. The files are
 // the worker's /download/<name>, the newest release's copy.
 export function getStaticPaths() {
@@ -32,7 +32,10 @@ const otherProcessor = arch === 'arm64' ? 'Intel or AMD' : 'ARM'
     run <code>chmod +x {appImage} && ./{appImage}</code>. On Debian or Ubuntu, you can install the{' '}
     <a href={`/download/Gui-${deb}.deb`}>.deb package</a> instead. It does not update itself.
   </p>
-  <p>On an {otherProcessor} computer? <a href={`/download/${other}`}>Download Gui for {otherProcessor}</a>.</p>
+  <p>
+    On an {otherProcessor} computer? <a href={`/download/${other}`}>Download Gui for {otherProcessor}</a>,
+    or see <a href="/download">all download options</a>.
+  </p>
 </TextPage>
 
 <style>

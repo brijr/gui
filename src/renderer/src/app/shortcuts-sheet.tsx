@@ -35,7 +35,7 @@ function Sheet({ open }: { open: boolean }) {
       // Only read: the sheet itself has the keyboard, so the arrow keys scroll it, rather than
       // its close button showing a focus ring from the start.
       focusSelf
-      className="flex flex-col gap-5 px-4 pt-3 pb-5"
+      className="flex flex-col gap-5"
     >
       {SHORTCUT_GROUPS.map((group) => (
         <ShortcutGroup

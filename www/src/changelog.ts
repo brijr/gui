@@ -11,12 +11,125 @@ export interface Release {
 
 export const releases: Release[] = [
   {
-    version: '0.1.0-alpha.43',
-    date: '2026-12-17',
+    version: '0.1.0-alpha.53',
+    date: '2026-12-24',
     changes: [
-      'In Design Mode, clicking something on the page now opens a comment field beside it. Type what should change and press Return, and the comment goes straight into the chat with what you picked.',
-      'New Voice mode on macOS 26 or later: turn it on with the microphone button beside Design Mode, or View → Voice Mode (⌥⌘V). Click something and say what should change. Your words appear as you speak, and when you pause the comment goes into the chat. Speech is turned into text on your Mac, and no sound is kept.',
-      'Fixed a bug that left images blank on the canvas until you opened a frame. Gui refreshes existing thumbnails when you reopen a canvas.',
+      'Preview on Android: with Android Studio’s emulator installed, pick Android in the viewport menu. Web apps open in Chrome on your own virtual phone and Expo apps open in Expo Go, and you can tap, type and pick components in either. Gui never saves anything to that virtual phone.',
+      'Record with Voice now works on Windows: talk and point while you record, and your agent gets your words with where you were pointing. The first time, Gui asks whether to download a speech model (672 MB, once). It understands English and 24 other European languages, your voice stays on your computer, and Settings → Storage deletes the model.',
+      'When OpenCode, Antigravity CLI or Muse Code is too old for Gui, one button updates it in your terminal, and messages you send meanwhile go out once it’s ready. On Windows, the button copies the command.',
+      'OpenCode 1 works in Gui again, from version 1.0.0.',
+      'On Mac and Linux, a project with a lockfile opens right away instead of waiting for your login shell, which can take seconds with nvm or oh-my-zsh. With dev servers that print their address only after they build, the preview opens up to two seconds sooner. Long saved chats load sooner, too.',
+      'Pick Markdown text, highlighted code or a chart on a server-rendered React page, such as a Next.js one, without the three-second wait. Only a page that has just loaded can still make you wait.',
+      'Recording a page that adds a long list no longer freezes it. With 5,000 rows added at once, that was 1.8 seconds.',
+      'Gui keeps your computer less busy. An open terminal rests when nothing in it changes, a chat you can’t see takes about a fifth of the processor time it did while your agent writes, and a file added to a canvas’s folder redraws only the frames that use it, instead of all of them.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.52',
+    date: '2026-12-24',
+    changes: [
+      'Open the canvases you already have: the project menu lists the ones in your project’s folder, including any that arrive with a git pull. For a canvas kept somewhere else, choose Open Existing Canvas… and pick its canvas.json, or open that file with Gui.',
+      'If a git pull leaves a conflict in a canvas’s canvas.json, the canvas still opens. Gui keeps the frames from both versions and saves a clean file.',
+      'Use Gui with a dev server you already run, such as Rails, Django or Docker: click Set or Change next to Dev server command, choose Already running and enter its address, or run gui --url <address> in the project’s folder. Gui doesn’t start or stop that server.',
+      'Draw on an area you selected: click its pencil button and mark it up in red. Your agent gets the area’s screenshot with your drawing on it.',
+      'Turn on Codex Fast mode in the model menu, on models that offer it. It runs at 1.5x speed and uses more of your plan.',
+      'With new Expo versions, picking something in the iPhone preview finds its component and source file again, instead of only marking an area.',
+      'When a folder has no package.json and no index.html, Gui says so, instead of saying package.json has no script to start the app.',
+      'When you open a folder or a canvas.json with Gui while it’s already running, its window comes to the front, even if it was minimized.',
+      'The Mac download opens to a new window that shows where to drag Gui to install it.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.51',
+    date: '2026-12-23',
+    changes: [
+      'Brings everything in 0.1.0-alpha.50 to Linux, where that version wasn’t released. Nothing else changes on Mac or Windows.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.50',
+    date: '2026-12-23',
+    changes: [
+      'If your repository has more than one git worktree, click the branch name in the toolbar to open another one in its own tab, or go to its tab if it’s already open.',
+      'On a canvas, Shift-click section names to select several sections and move them together. Delete removes only the sections and keeps their frames.',
+      'Voice mode listens once your Mac has the speech model, instead of saying “The speech model is ready” again and again.',
+      'Your agent can work in a canvas made outside Gui, cloned, or moved to another folder. Your first message there asks you to allow it; before, every message was blocked.',
+      'When a canvas has no room for more frames, Gui says so when you add, paste or duplicate one, instead of doing nothing or only beeping.',
+      'When a message doesn’t start because you haven’t agreed to let your agent work there, Retry sends it again as it was.',
+      'Ruler guides you clear in a linked git worktree stay cleared the next time you open it.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.49',
+    date: '2026-12-22',
+    changes: [
+      'Zoom the preview around the pointer with a trackpad pinch or Ctrl/⌘+scroll, from 5% to 200%, and drag with the middle mouse button to move it. The page keeps its layout, and an app that uses these gestures itself still gets them. ⌘0 is now 100% at every screen size; click the percent in the address bar to fit the page again.',
+      'Open a plain folder with an index.html, with no package.json or Node.js needed. The preview reloads when a file changes and stays where you scrolled.',
+      'If your computer has Bun but no Node.js, Gui now uses Bun for new projects and for projects that don’t name a package manager or have a lockfile, instead of asking to set up Node.js.',
+      'A linked git worktree now starts with its main checkout’s settings: start command, monorepo app, Auto or Ask, web or iPhone preview, guides and agent. Changes you make in the worktree stay there, and Gui still asks before it runs a new worktree’s scripts.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.48',
+    date: '2026-12-22',
+    changes: [
+      'You can use Gui without an account: choose Continue without signing in on the start screen. You only need an account to connect GitHub, and you can sign in later in Settings → Account.',
+      'Attach any file or folder to a chat message: paste it, drop it on the chat, or pick files with the paperclip. Each one shows once in your message, by name, and the agent gets its path.',
+      'Gui now runs on Intel Macs with macOS 13 or later. iPhone previews still need Apple silicon.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.47',
+    date: '2026-12-22',
+    changes: [
+      'On Windows, closing Gui with an update waiting now shows the update’s progress. Before, Gui was gone for a while without a word, and a shortcut opened in that time could be deleted. This update brings a lost Start menu shortcut back.',
+      'Signing in works on networks that need a proxy, and on computers with a company’s own certificate. When Gui can’t reach its account service, it says why, instead of “fetch failed”.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.46',
+    date: '2026-12-22',
+    changes: [
+      'Fixed a freeze on Windows: when an agent finished, the window could stand still and then reload, because Gui’s chime waited for the computer’s sound driver. A slow paste now gets time to arrive, too, instead of the chat reloading.',
+      'A calmer look: the chat, toolbar, start screen, Settings, dialogs and menus have fewer boxes, less color and less to read. The toolbar keeps every tool, and the one that’s on opens to show its name.',
+      'Click a change’s before or after picture in the chat to see it large, then use ← and → to go between the two.',
+      'If your app’s server restarts while its page loads, Gui waits and shows the page by itself, instead of saying it couldn’t load or staying blank. When Gui stops a website in the preview from opening a local address, the page stays as it was.',
+      'On Linux, menus now look like the rest of Gui.',
+      'OpenCode now needs version 2.2.6 or later, and its Install button opens the right page.',
+      'When cloning or making a project fails, Gui says why in plain words.',
+      'When a part of Gui doesn’t answer for some seconds, the crash report now says whether a click, a key or a paste came just before (never which key, or what you pasted) and how busy your computer was. Settings → Account turns crash reports off.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.45',
+    date: '2026-12-21',
+    changes: [
+      'Fixed a file-change caching issue on Windows that could miss rapid .env and config edits, and shipped the Windows build alongside Mac and Linux.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.44',
+    date: '2026-12-21',
+    changes: [
+      'Stopping an agent reply now puts your message back in the message box so you can tweak and resend it.',
+      'On Linux, Gui now uses an integrated title bar with the menu, settings, and window controls built in.',
+      'Notification chimes are cleaner, softer, and easier to tell apart.',
+      'Fixed incomplete iframe thumbnails on the canvas and blank before/after comparisons in chat.',
+      'Faster project opens, smoother canvas rendering and zooming, streamlined agent preview and canvas tools, and tightened preview and capture security.',
+    ],
+  },
+  {
+    version: '0.1.0-alpha.43',
+    date: '2026-12-21',
+    changes: [
+      'New Voice mode on macOS 26 or later: turn it on with the microphone button beside Design Mode, or View → Voice Mode (⌥⌘V). Click something and say what should change. Your words appear beside what you picked as you speak, and when you pause the comment goes into the chat — or click or start typing in the field to fix words before sending. Speech is turned into text on your Mac, and no sound is kept.',
+      'Versions to choose from now show in a row right above the chat’s message box instead of floating over the page, so they never cover what you’re designing.',
+      'Hover a finished reply in chat to copy what the agent wrote as Markdown, without its tool steps.',
+      'Add your own preview sizes from Custom Size… in the viewport menu or a canvas’s Frame menu, and remove them in Settings → General → Preview sizes.',
+      'Design mode now picks through empty pointer-events: none overlays while still picking disabled buttons and icons, and pick badges on the page keep the message box’s numbers even when an earlier pick has nothing to outline.',
+      'On Linux without a keyring, you can now sign in and use Gui for as long as it stays open, and missing notification services no longer show an error dialog when a turn finishes. On Windows, Gui’s notifications clear from the notification center once you look at that chat.',
+      'Dev servers and installs now find the same tools as your terminal even when a login profile reorders or resets PATH, the preview skips websocket-only ports (like Bun’s debugger) until your web app is up, Claude Code prompts you to sign in before your first message when signed out, and an older Claude Code or Codex earlier on PATH no longer hides a supported copy.',
+      'Fixed a bug that left images blank on the canvas until you opened a frame (and a race that could show a blank preview for a newly created frame), and stopped busy or just-woken pages from being reloaded as frozen.',
     ],
   },
   {

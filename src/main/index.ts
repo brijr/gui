@@ -48,6 +48,7 @@ import { OUTSIDE_CLIENTS } from '../shared/outside-setup'
 import { IS_MAC, IS_WINDOWS, REVEAL_IN_FILES } from '../shared/platform'
 import { PreviewGuides } from '../shared/preview-guides'
 import { MAX_PREVIEW_TEXT, PreviewText } from '../shared/preview-text'
+import { type PreviewPan, PreviewView, type PreviewWheel } from '../shared/preview-view'
 import {
   placeKeys,
   SHORTCUTS,
@@ -63,8 +64,10 @@ import {
 } from '../shared/tooltip'
 import {
   type CustomAgentEntry,
+  hasDevServerConfig,
   type ImageAttachment,
   isAgentId,
+  isAttachedProject,
   isChatForm,
   isChatGrab,
   isCustomViewport,
@@ -106,6 +109,7 @@ import {
   deleteBoard,
   forgetCanvas,
   inBoardsDir,
+  isManifestPath,
   listBoards,
   registerThumbProtocol,
 } from './board'
@@ -123,7 +127,7 @@ import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
-import { deviceUnavailable } from './device/registry'
+import { deviceUnavailable, lookForDevices } from './device/registry'
 import { cloneGitHub } from './github'
 import { flushHistorySync } from './history'
 import {
@@ -134,11 +138,13 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
+import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
 import { createProject, createProjectFromFrame, projectName } from './new-project'
 import { nodeRuntime } from './node-runtime'
+import { pathFromArgs } from './open-args'
 import {
   copyOutsideSetup,
   copyOutsideTailscaleCommand,
@@ -153,10 +159,12 @@ import {
 } from './outside-agents'
 import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
+import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
   getPrefs,
   isTrustedRemoteOrigin,
+  keepProjectCanvas,
   prefsEvents,
   setKeepAwakeMode,
   setPrefs,
@@ -164,6 +172,7 @@ import {
 } from './prefs'
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
+import { isInside } from './project-canvases'
 import { loadRecent } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
@@ -198,12 +207,13 @@ import {
   watchSettings,
 } from './settings'
 import { getShellEnv, onShellEnvArrived } from './shell-env'
+import { speechModel } from './speech-model'
+import { saveStartCommand, validateStartCommand } from './start-commands'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { getSymbols } from './symbols'
 import { systemName } from './system-name'
 import type { OpeningOptions, ProjectTab } from './tab'
 import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
-import { hideWindowTooltip } from './tooltip'
 import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
 import {
@@ -328,7 +338,7 @@ const canonical = (path: string) => realpath(path).catch(() => path)
  * opens again in another tab, so a monorepo can run two of its apps side by side.
  */
 async function openProjectIn(target: ProjectWindow | undefined, root: string, into?: ProjectTab) {
-  // Gui needs an account first: the start screen asks for it, and the folder opens after.
+  // The start screen asks for an account first, and the folder opens after.
   if (mustSignIn()) {
     waitingForAccount.push({ target, root })
     const tab = tabToOpenIn(target, into)
@@ -336,13 +346,15 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
     if (win) focusWindow(win.win, { steal: true })
     return
   }
-  if (!(await isDirectory(root))) {
-    dialog.showErrorBox('Project not found', `${root} is not a folder.`)
-    return
-  }
-  // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too).
+  // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too),
+  // and so is the canvas.json itself.
   const canvas = await canvasAt(root)
   if (canvas) return openCanvasAt(target, canvas, into)
+  if (!(await isDirectory(root))) {
+    if (isManifestPath(root)) notACanvas(root)
+    else dialog.showErrorBox('Project not found', `${root} is not a folder.`)
+    return
+  }
   await openProjectInTab(root, () => tabToOpenIn(target, into))
 }
 
@@ -442,10 +454,10 @@ const outsideOpener: OutsideOpener = {
     }),
 }
 
-/** Folders asked for while signed out, in order. */
+/** Folders asked for while the start screen asks for an account, in order. */
 const waitingForAccount: { target: ProjectWindow | undefined; root: string }[] = []
 
-/** Tells Gui's own pages, and opens what waited for an account once there is one. */
+/** Tells Gui's own pages, and opens what waited once Gui has an account or goes without. */
 function onAccountChange() {
   const state = accountState()
   for (const win of BrowserWindow.getAllWindows())
@@ -472,7 +484,7 @@ function tabToOpenIn(target: ProjectWindow | undefined, into?: ProjectTab) {
 function openSafely(target: ProjectWindow | undefined, root: string, into?: ProjectTab) {
   openProjectIn(target, root, into).catch((error: unknown) => {
     dialog.showErrorBox(
-      "Couldn't open project",
+      'Couldn’t open project',
       error instanceof Error ? error.message : String(error),
     )
   })
@@ -545,7 +557,7 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
   const shown = open && allWindows().find((win) => win.tabs.includes(open))
   if (open && shown) {
     shown.showTab(open)
-    focusWindow(shown.win, { steal: true })
+    bringForward(shown)
     return
   }
   if (!(await canvasAt(root))) {
@@ -563,7 +575,7 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
     await tab.openBoard(root)
   } catch (error) {
     dialog.showErrorBox(
-      "Couldn't open the canvas",
+      'Couldn’t open the canvas',
       error instanceof Error ? error.message : String(error),
     )
   } finally {
@@ -572,12 +584,50 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
   }
 }
 
+const notACanvas = (path: string) =>
+  dialog.showErrorBox(
+    'That isn’t a canvas',
+    `Choose a canvas.json made by Gui, or the folder it’s in. There’s no canvas at ${path}.`,
+  )
+
+/**
+ * Open Existing Canvas…, in the project's menu and a canvas's: one that's on disk already, by
+ * its canvas.json or its folder. From a project's menu it stays listed there. As with any
+ * canvas Gui didn't make, the agent starts in it only once the user agrees (`confirmCanvas`).
+ */
+async function openExistingCanvas(target: ProjectWindow) {
+  if (mustSignIn()) return
+  const tab = target.activeTab
+  const project = tab.boardSession ? null : tab.projectRoot
+  const options = {
+    title: 'Open a canvas',
+    buttonLabel: 'Open',
+    defaultPath: tab.projectRoot ?? undefined,
+    filters: [{ name: 'Canvas (canvas.json)', extensions: ['json'] }],
+    // Only the Mac's sheet offers files and folders at once.
+    properties: (IS_MAC ? ['openFile', 'openDirectory'] : ['openFile']) as (
+      | 'openFile'
+      | 'openDirectory'
+    )[],
+  }
+  const { canceled, filePaths } = await dialog.showOpenDialog(target.win, options)
+  const path = filePaths[0]
+  if (canceled || !path) return
+  const root = await canvasAt(path)
+  if (!root) {
+    notACanvas(path)
+    return
+  }
+  if (project && !isInside(project, root)) keepProjectCanvas(project, root)
+  await openCanvasAt(target, root)
+}
+
 /** A canvas in a folder of the user's isn't there any more; it can leave Recent canvases. */
 async function canvasGone(target: ProjectWindow | undefined, id: string, root: string) {
   const options = {
     type: 'warning' as const,
     message: 'This canvas moved or was deleted',
-    detail: `There's no canvas at ${root} now. If you moved it, open it where it is with File › Open.`,
+    detail: `There’s no canvas at ${root} now. If you moved it, open it where it is with File › Open.`,
     buttons: ['Remove from Recents', 'Keep'],
     defaultId: 0,
     cancelId: 1,
@@ -624,7 +674,7 @@ async function newBoard(target: ProjectWindow | undefined) {
     await openCanvasAt(target, root)
   } catch (error) {
     dialog.showErrorBox(
-      "Couldn't make a canvas",
+      'Couldn’t make a canvas',
       error instanceof Error ? error.message : String(error),
     )
   }
@@ -647,7 +697,7 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
     openSafely(win, await createProjectFromFrame(name, folder, html, join(board.root, 'assets')))
   } catch (error) {
     dialog.showErrorBox(
-      "Couldn't make the project",
+      'Couldn’t make the project',
       error instanceof Error ? error.message : String(error),
     )
   }
@@ -657,65 +707,79 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
  * The start screen's menu for a canvas: open it, show it in the Finder, or delete it. One in a
  * folder of the user's is only taken off the list: the folder is theirs (and maybe in git).
  */
-async function showRecentBoardMenu(win: ProjectWindow, id: string) {
+async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: number; y: number }) {
   const root = await canvasRoot(id)
   if (!root) return
-  hideWindowTooltip(win.win)
+  const pos = at ? { x: Math.round(at.x), y: Math.round(at.y) } : {}
   const reveal = { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(root) }
   if (!boardIdOf(root)) {
-    Menu.buildFromTemplate([
+    popupMenu(
+      [
+        { label: 'Open', click: () => void openBoardIn(win, id) },
+        reveal,
+        { type: 'separator' },
+        {
+          label: 'Remove from Recents',
+          click: async () => {
+            await forgetCanvas(id)
+            shareBoards(await listBoards())
+          },
+        },
+      ],
+      { window: win.win, ...pos },
+    )
+    return
+  }
+  popupMenu(
+    [
       { label: 'Open', click: () => void openBoardIn(win, id) },
-      reveal,
+      { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(join(root, 'canvas.json')) },
       { type: 'separator' },
       {
-        label: 'Remove from Recents',
+        label: 'Delete Canvas…',
         click: async () => {
-          await forgetCanvas(id)
+          if (allTabs().some((tab) => tab.projectRoot === root)) {
+            await dialog.showMessageBox(win.win, {
+              message: 'Close the canvas first',
+              detail: 'It’s open in a tab. Close that tab, then delete it.',
+            })
+            return
+          }
+          const boards = await listBoards()
+          const name = boards.find((board) => board.id === id)?.name ?? 'this canvas'
+          const { response } = await dialog.showMessageBox(win.win, {
+            type: 'warning',
+            message: `Delete ${name}?`,
+            detail: 'Its frames and their pages are deleted for good.',
+            buttons: ['Delete', 'Cancel'],
+            defaultId: 1,
+            cancelId: 1,
+          })
+          if (response !== 0) return
+          await deleteBoard(id)
           shareBoards(await listBoards())
         },
       },
-    ]).popup({ window: win.win })
-    return
-  }
-  Menu.buildFromTemplate([
-    { label: 'Open', click: () => void openBoardIn(win, id) },
-    { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(join(root, 'canvas.json')) },
-    { type: 'separator' },
-    {
-      label: 'Delete Canvas…',
-      click: async () => {
-        if (allTabs().some((tab) => tab.projectRoot === root)) {
-          await dialog.showMessageBox(win.win, {
-            message: 'Close the canvas first',
-            detail: 'It’s open in a tab. Close that tab, then delete it.',
-          })
-          return
-        }
-        const boards = await listBoards()
-        const name = boards.find((board) => board.id === id)?.name ?? 'this canvas'
-        const { response } = await dialog.showMessageBox(win.win, {
-          type: 'warning',
-          message: `Delete ${name}?`,
-          detail: 'Its frames and their pages are deleted for good.',
-          buttons: ['Delete', 'Cancel'],
-          defaultId: 1,
-          cancelId: 1,
-        })
-        if (response !== 0) return
-        await deleteBoard(id)
-        shareBoards(await listBoards())
-      },
-    },
-  ]).popup({ window: win.win })
+    ],
+    { window: win.win, ...pos },
+  )
 }
 
 /**
- * For folders handed to Gui from outside (the `gui` command, the Dock, Open Recent): a
- * folder already open shows its tab instead of starting a second dev server.
+ * For folders (and a canvas's canvas.json) handed to Gui from outside (the `gui` command, the
+ * Dock, "Open with", Open Recent), and a
+ * worktree chosen in the toolbar: a folder already open shows its tab instead of starting a
+ * second dev server.
  */
-async function openOrShow(root: string) {
+async function openOrShow(root: string, target = focusedWindow()) {
+  // It opens once Gui has an account or goes without.
+  if (mustSignIn()) return openSafely(windowInFront(target), root)
   const canvas = await canvasAt(root)
-  if (canvas) return openCanvasAt(focusedWindow(), canvas)
+  if (canvas) {
+    const open = allTabs().some((tab) => tab.projectRoot === canvas)
+    return openCanvasAt(open ? target : windowInFront(target), canvas)
+  }
+  if (!(await isDirectory(root))) return openSafely(windowInFront(target), root)
   const member = await findWorkspaceRoot(root)
   const real = member?.root ?? (await canonical(root))
   const tab = allTabs().find((tab) => {
@@ -724,22 +788,71 @@ async function openOrShow(root: string) {
     return !member || appDir === member.appDir
   })
   const win = tab && allWindows().find((win) => win.tabs.includes(tab))
-  if (!tab || !win) return openSafely(focusedWindow(), root)
+  if (!tab || !win) return openSafely(windowInFront(target), root)
   win.showTab(tab)
-  if (win.win.isMinimized()) win.win.restore()
-  focusWindow(win.win, { steal: true })
+  bringForward(win)
 }
 
-function folderFromArgs(argv: readonly string[], cwd: string) {
-  if (!app.isPackaged) return null
-  for (const arg of argv.slice(1).reverse()) {
-    if (arg.startsWith('-')) continue
-    const path = resolve(cwd, arg)
-    try {
-      if (statSync(path).isDirectory()) return path
-    } catch {}
+/**
+ * Where a new tab asked for from outside Gui goes. It comes forward before the tab opens, so
+ * opening a file while Gui is minimized or behind another app shows something happen. A window
+ * still starting shows by itself.
+ */
+function windowInFront(target = focusedWindow()) {
+  const win = target ?? lastFocusedWindow()
+  if (win && (win.win.isVisible() || win.win.isMinimized())) bringForward(win)
+  return win
+}
+
+/** Shows a window the user asked for from outside Gui: out of the Dock or taskbar, and in front. */
+function bringForward({ win }: ProjectWindow) {
+  if (win.isMinimized()) win.restore()
+  focusWindow(win, { steal: true })
+}
+
+/** In development Electron's own arguments name Gui's repo. */
+const openedWith = (argv: readonly string[], cwd: string) =>
+  IS_MAC || !app.isPackaged ? null : pathFromArgs(argv, cwd)
+
+const isDirectorySync = (path: string) => {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
   }
-  return null
+}
+
+/** `gui --url`: the address of a dev server the user runs, for the folder named with it. */
+const connectArgs = (argv: readonly string[], cwd: string) =>
+  parseLaunchArgs(argv, cwd, isDirectorySync)
+
+async function connectFromArgs(
+  target: ProjectWindow | undefined,
+  { folder, attach, error }: ParsedLaunchArgs,
+) {
+  const refuse = (message: string) => {
+    console.error('[gui] can’t connect to the dev server:', message)
+    dialog.showErrorBox('Couldn’t connect to the dev server', message)
+  }
+  if (error) return refuse(error)
+  if (!attach || !folder) return refuse('Pass a project folder with --gui-url.')
+  if (await canvasAt(folder)) return refuse('Canvases don’t have a dev server to connect to.')
+  const member = await findWorkspaceRoot(folder)
+  const root = member?.root ?? (await canonical(folder))
+  let start: Awaited<ReturnType<typeof validateStartCommand>>
+  try {
+    start = await validateStartCommand(root, { mode: 'attach', ...attach })
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error))
+  }
+  if (start.mode !== 'attach') return
+  await saveStartCommand(root, start)
+  const tab = allTabs().find((each) => each.projectRoot === root)
+  const win = tab && allWindows().find((each) => each.tabs.includes(tab))
+  if (!tab || !win) return openSafely(windowInFront(target), root)
+  win.showTab(tab)
+  bringForward(win)
+  tab.attachFromCli(start.url)
 }
 
 /** From the menu bar: the focused window, or the last one, or a new one. */
@@ -763,9 +876,18 @@ function tabFor(event: IpcMainEvent | IpcMainInvokeEvent) {
 const isString = (value: unknown): value is string => typeof value === 'string'
 const isStartCommandInput = (value: unknown): value is StartCommandInput => {
   if (!value || typeof value !== 'object') return false
-  const { command, dir, url } = value as Record<string, unknown>
+  const { mode, command, dir, url, logFile } = value as Record<string, unknown>
   const optional = (field: unknown) => field === undefined || field === null || isString(field)
-  return isString(command) && optional(dir) && optional(url)
+  if (mode === 'attach') {
+    return (
+      isString(url) &&
+      (command === undefined || isString(command)) &&
+      optional(dir) &&
+      optional(logFile)
+    )
+  }
+  if (mode !== undefined && mode !== 'spawn') return false
+  return isString(command) && optional(dir) && optional(url) && optional(logFile)
 }
 const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -793,7 +915,7 @@ const SECTIONS: readonly SettingsSection[] = [
   'storage',
   'account',
 ]
-const STORAGE_KINDS: readonly StorageKind[] = ['chats', 'checkpoints', 'previewData']
+const STORAGE_KINDS: readonly StorageKind[] = ['chats', 'checkpoints', 'previewData', 'speechModel']
 const isRecordOfStrings = (value: unknown): value is Record<string, string> =>
   !!value &&
   typeof value === 'object' &&
@@ -931,6 +1053,11 @@ function registerIpc() {
     )
       throw new Error('Preview is unavailable for recording.')
     const store = tab.recordings
+    // Where the system can't hear speech, Gui's own model has to be here first: a sheet offers it.
+    if (narrate === true && speechModel.supported && !(await speechModel.ready())) {
+      win.setSpeechSheetOpen(true)
+      return null
+    }
     // macOS asks once; after a no, only System Settings can turn it on.
     let notice: string | null = null
     let narrated = narrate === true
@@ -1014,7 +1141,8 @@ function registerIpc() {
       return false
     return capture.store.video(capture.id, chunk)
   })
-  handleLegacy(Invoke.prepareNarration, () => {
+  handleLegacy(Invoke.prepareNarration, (event) => {
+    if (windowFor(event)?.win.webContents !== event.sender) return
     prepareTranscription()
   })
   handleLegacy(
@@ -1095,7 +1223,11 @@ function registerIpc() {
     return win.activeTab.terminalOutput(id)
   })
   handleLegacy(Invoke.getChat, (event) => requireTab(event).getChat())
-  handleLegacy(Invoke.openProject, (event) => pickProject(windowFor(event)))
+  handleLegacy(Invoke.openProject, (event) => {
+    const win = windowFor(event)
+    if (win?.win.webContents !== event.sender) return
+    return pickProject(win)
+  })
   const handleRequest = createRequestRegistrar<IpcMainInvokeEvent>((channel, listener) =>
     ipcMain.handle(channel, listener),
   )
@@ -1109,21 +1241,27 @@ function registerIpc() {
   })
   handleLegacy(Invoke.cloneProject, (event, repo: unknown) =>
     reportError(async () => {
+      const win = windowFor(event)
+      if (win?.win.webContents !== event.sender) throw new Error('Forbidden.')
       if (!isString(repo) || repo.length > 500) throw new Error('Enter a GitHub repository.')
-      await cloneProject(windowFor(event), repo)
+      await cloneProject(win, repo)
     }),
   )
   handleLegacy(Invoke.newProject, (event, name: unknown, template: unknown) =>
     reportError(async () => {
+      const win = windowFor(event)
+      if (win?.win.webContents !== event.sender) throw new Error('Forbidden.')
       if (!isString(name)) throw new Error('Enter a name for the project.')
-      await newProject(windowFor(event), name, isProjectTemplate(template) ? template : 'blank')
+      await newProject(win, name, isProjectTemplate(template) ? template : 'blank')
     }),
   )
   handleLegacy(Invoke.openRecent, async (event, root: unknown) => {
+    const win = windowFor(event)
+    if (win?.win.webContents !== event.sender) return
     if (!isString(root)) return
     // Only paths the user opened before; anything else goes through the folder picker.
     if (!(await loadRecent()).some((project) => project.root === root)) return
-    openSafely(windowFor(event), root)
+    openSafely(win, root)
   })
   handleLegacy(
     Invoke.send,
@@ -1196,6 +1334,10 @@ function registerIpc() {
   handleLegacy(Invoke.restoreTurn, (event, turnId: unknown) => {
     if (!isString(turnId)) throw new IpcRequestError('invalid_request', 'Invalid turn.')
     return requireTab(event).restoreTurn(turnId)
+  })
+  handleLegacy(Invoke.copyReply, (event, turnId: unknown) => {
+    if (!isString(turnId)) throw new IpcRequestError('invalid_request', 'Invalid turn.')
+    requireTab(event).copyReply(turnId)
   })
   handleLegacy(Invoke.redo, (event) => requireTab(event).redo())
   handleLegacy(Invoke.arrangeSelection, (event, order: unknown, dropped: unknown) => {
@@ -1287,19 +1429,31 @@ function registerIpc() {
   ipcMain.on(Send.showChatMenu, (event, at: unknown) => {
     if (isPoint(at)) tabFor(event)?.showChatMenu(at)
   })
-  onWindow(Send.showProjectMenu, (win) =>
-    win.activeTab.showProjectMenu(
-      () => void pickProject(win),
-      () => win.showStartForm('newProject'),
-      () => void newBoard(win),
-      () => win.showStartForm('cloneRepo'),
-      (root) => openSafely(win, root),
-    ),
+  onWindow(
+    Send.showProjectMenu,
+    (win, at) =>
+      void win.activeTab.showProjectMenu(
+        {
+          picker: () => void pickProject(win),
+          newProject: () => win.showStartForm('newProject'),
+          newCanvas: () => void newBoard(win),
+          existingCanvas: () => void openExistingCanvas(win),
+          clone: () => win.showStartForm('cloneRepo'),
+          recent: (root) => openSafely(win, root),
+          canvas: (root) => void openCanvasAt(win, root),
+        },
+        isPoint(at) ? at : undefined,
+      ),
   )
+  // The page says only where the menu goes: main lists the folders, and opens the one chosen.
+  onWindow(Send.showWorktreeMenu, (win, at) => {
+    if (isPoint(at)) void win.activeTab.showWorktreeMenu((root) => void openOrShow(root, win), at)
+  })
   on(Send.setAgent, (tab, agentId) => isAgentId(agentId) && tab.setAgent(agentId))
   registerBoardIpc(onWindow, {
     create: newBoard,
     open: openBoardIn,
+    openExisting: openExistingCanvas,
     recentMenu: showRecentBoardMenu,
     promote: promoteFrame,
     addPreset: addViewportPreset,
@@ -1314,7 +1468,10 @@ function registerIpc() {
   onWindow(Send.moveTab, (win, id, index) => {
     if (isString(id) && isNumber(index)) win.moveTab(id, index)
   })
-  onWindow(Send.showTabMenu, (win, id) => isString(id) && win.showTabMenu(id))
+  onWindow(
+    Send.showTabMenu,
+    (win, id, at) => isString(id) && win.showTabMenu(id, isPoint(at) ? at : undefined),
+  )
   /**
    * The drawer of the window's active tab, from the window's chrome only: the chat panel
    * renders what agents write, and must not type into the user's shell. A terminal id that
@@ -1476,27 +1633,49 @@ function registerIpc() {
     if (!isString(message)) return
     sendCrashReport({ kind: 'window', message, stack: isString(stack) ? stack : undefined })
   })
-  on(Send.navigate, (tab, url) => isString(url) && tab.navigate(url))
-  on(Send.backToApp, (tab) => tab.backToApp())
-  on(Send.back, (tab) => tab.back())
-  on(Send.forward, (tab) => tab.forward())
-  on(Send.reload, (tab) => tab.reload())
+  onWindow(Send.navigate, (win, url) => isString(url) && win.activeTab.navigate(url))
+  onWindow(Send.backToApp, (win) => win.activeTab.backToApp())
+  onWindow(Send.back, (win) => win.activeTab.back())
+  onWindow(Send.forward, (win) => win.activeTab.forward())
+  onWindow(Send.reload, (win) => win.activeTab.reload())
   on(Send.setViewport, (tab, viewport) => {
     // A custom size only when it's the open canvas frame's own or one the user typed (the tab
     // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
   })
-  on(Send.addViewportPreset, (tab, name, width, height) => {
+  onWindow(Send.addViewportPreset, (win, name, width, height) => {
     const preset = viewportPreset(name, width, height)
     if (!preset) return
     addViewportPreset(preset)
-    tab.setViewport(preset.viewport)
+    win.activeTab.setViewport(preset.viewport)
   })
   on(Send.zoomPreview, (tab, step) => {
     if (step === 1 || step === -1 || step === 0) tab.zoom(step)
   })
-  on(Send.setPreviewTarget, (tab, target) => {
-    if (isPreviewTarget(target)) tab.setPreviewTarget(target)
+  const isPreviewPan = (value: unknown): value is PreviewPan => {
+    if (!value || typeof value !== 'object') return false
+    const pan = value as Record<string, unknown>
+    return (
+      (pan.phase === 'start' || pan.phase === 'move' || pan.phase === 'end') &&
+      isNumber(pan.dx) &&
+      isNumber(pan.dy)
+    )
+  }
+  on(Send.fitPreview, (tab) => tab.fitPreview())
+  on(Send.zoomPreviewAt, (tab, at, deltaY, ctrlKey, metaKey) => {
+    if (
+      isPoint(at) &&
+      isNumber(deltaY) &&
+      typeof ctrlKey === 'boolean' &&
+      typeof metaKey === 'boolean'
+    )
+      tab.previewZoomAt(at, deltaY, ctrlKey, metaKey)
+  })
+  on(Send.panPreview, (tab, pan) => {
+    if (isPreviewPan(pan)) tab.previewPan(pan)
+  })
+  onWindow(Send.setPreviewTarget, (win, target) => {
+    if (isPreviewTarget(target)) win.activeTab.setPreviewTarget(target)
   })
   // A phone's screen and its input: the window's chrome only, for the tab it shows.
   onWindow(Send.watchDevice, (win, session) => {
@@ -1522,6 +1701,7 @@ function registerIpc() {
     if (isVoiceCaptureFailure(failure)) win.activeTab.voiceCaptureFailed(failure)
   })
   on(Send.toggleSelect, (tab) => void tab.toggleSelect())
+  on(Send.readyPick, (tab) => tab.readyPick())
   ipcMain.on(Send.stopSelecting, (event) => {
     const tab = tabFor(event)
     if (!tab) return
@@ -1546,6 +1726,12 @@ function registerIpc() {
   }
   onPickUi(Send.setPickNote, (tab, id, note) => {
     if (isString(id) && isString(note)) tab.setPickNote(id, note)
+  })
+  onPickUi(Send.setPickSketch, (tab, id, strokes) => {
+    if (isString(id) && Array.isArray(strokes)) tab.setPickSketch(id, strokes)
+  })
+  onPickUi(Send.setPickDrawing, (tab, drawing) => {
+    if (typeof drawing === 'boolean') tab.setPickDrawing(drawing)
   })
   onPickUi(Send.removePick, (tab, id) => {
     if (isString(id)) tab.removePick(id)
@@ -1588,20 +1774,11 @@ function registerIpc() {
     if (isPoint(at) && isNumber(dx) && isNumber(dy)) tab.pickWheel(at, dx, dy)
   })
   on(Send.endGuide, (tab) => tab.endGuide())
+  // The chat's versions row (the chat page's own tab).
   on(Send.variations, (tab, action) => {
     if (VARIATION_ACTIONS.includes(action as VariationAction))
       tab.variationsAction(action as VariationAction)
   })
-  on(Send.variationsSize, (tab, width, height) => {
-    if (isNumber(width) && isNumber(height)) tab.variationsSize(width, height)
-  })
-  on(Send.grabVariations, (tab) => tab.grabVariations())
-  on(Send.dragVariations, (tab, dx, dy) => {
-    if (isNumber(dx) && isNumber(dy)) tab.dragVariations(dx, dy)
-  })
-  on(Send.endDragVariations, (tab, velocity) =>
-    tab.endDragVariations(isPoint(velocity) ? velocity : { x: 0, y: 0 }),
-  )
   /** From a preview's own preload, in its page's top frame: the tab whose preview it is. */
   const previewTab = (event: IpcMainEvent | IpcMainInvokeEvent) =>
     event.senderFrame === event.sender.mainFrame
@@ -1623,6 +1800,24 @@ function registerIpc() {
   ipcMain.on(PreviewGuides.toggle, (event) => {
     if (previewTab(event)) toggleRulers()
   })
+  // The preview camera's gestures, from the preview's own preload (src/preload/preview.ts).
+  const isPreviewWheel = (value: unknown): value is PreviewWheel => {
+    if (!value || typeof value !== 'object') return false
+    const wheel = value as Record<string, unknown>
+    return (
+      isNumber(wheel.deltaY) &&
+      isNumber(wheel.x) &&
+      isNumber(wheel.y) &&
+      typeof wheel.ctrlKey === 'boolean' &&
+      typeof wheel.metaKey === 'boolean'
+    )
+  }
+  ipcMain.on(PreviewView.wheel, (event, wheel: unknown) => {
+    if (isPreviewWheel(wheel)) previewTab(event)?.previewWheel(wheel)
+  })
+  ipcMain.on(PreviewView.pan, (event, pan: unknown) => {
+    if (isPreviewPan(pan)) previewTab(event)?.previewPan(pan)
+  })
   on(Send.toggleRulers, () => toggleRulers())
   // The preview's find bar, in the window's chrome.
   onWindow(Send.findInPage, (win, text, forward, fresh) => {
@@ -1642,11 +1837,62 @@ function registerIpc() {
   onWindow(Send.setCanvasRect, (win, rect) => isRect(rect) && win.setCanvasRect(rect))
   onWindow(Send.setDrawerHeight, (win, height) => isNumber(height) && win.setDrawerHeight(height))
   onWindow(Send.setFocusMode, (win, on) => typeof on === 'boolean' && win.setFocusMode(on))
+  on(Send.openComparison, (tab, turnId, show) => {
+    if (isString(turnId) && (show === 'before' || show === 'after'))
+      tab.openComparison(turnId, show)
+  })
+  onWindow(Send.closeComparison, (win) => win.closeComparison())
   onWindow(Send.setShortcutsOpen, (win, open) => {
     if (typeof open === 'boolean') win.setShortcutsOpen(open)
   })
   onWindow(Send.setViewportSheetOpen, (win, open) => {
     if (typeof open === 'boolean') win.setViewportSheetOpen(open)
+  })
+  ipcMain.on(Send.speechSheet, (event, action: unknown) => {
+    const win = windowFor(event)
+    // It downloads a lot: from the window's own chrome only, where the sheet is.
+    if (win?.win.webContents !== event.sender) return
+    if (action === 'download') void speechModel.download()
+    else if (action === 'record') win.setSpeechSheetOpen(false, () => win.recordPreview(true))
+    else if (action === 'cancel' || action === 'close') win.setSpeechSheetOpen(false)
+    if (action === 'cancel')
+      speechModel
+        .remove()
+        .catch((error: unknown) => console.error('[gui] speech model not removed', error))
+  })
+  speechModel.on('change', () => {
+    for (const win of allWindows()) win.speechModelChanged()
+  })
+  const windowControlTarget = (event: IpcMainEvent): BrowserWindow | null => {
+    if (fromSettings(event)) return BrowserWindow.fromWebContents(event.sender)
+    const win = windowFor(event)
+    if (win?.win.webContents === event.sender) return win.win
+    const tab = tabFor(event)
+    if (!tab) return null
+    if (tab.popoutWindow && !tab.popoutWindow.isDestroyed()) return tab.popoutWindow
+    if (tab.host.isActive(tab) && tab.state.sidebarWidth > 0 && tab.state.sidebarSide === 'right')
+      return tab.host.win
+    return null
+  }
+  ipcMain.on(Send.windowMinimize, (event) => {
+    const target = windowControlTarget(event)
+    if (target && !target.isDestroyed()) target.minimize()
+  })
+  ipcMain.on(Send.windowToggleMaximize, (event) => {
+    const target = windowControlTarget(event)
+    if (!target || target.isDestroyed()) return
+    if (target.isMaximized()) target.unmaximize()
+    else target.maximize()
+  })
+  ipcMain.on(Send.windowClose, (event) => {
+    const target = windowControlTarget(event)
+    if (target && !target.isDestroyed()) target.close()
+  })
+  onWindow(Send.showAppMenu, (win, at) => {
+    const menu = Menu.getApplicationMenu()
+    if (!menu) return
+    const point = isPoint(at) ? { x: Math.round(at.x), y: Math.round(at.y) } : {}
+    popupBuiltMenu(menu, { window: win.win, ...point })
   })
   on(Send.toggleChat, (tab) => tab.toggleChat())
   on(Send.resizeLogs, (tab, cols, rows) => {
@@ -1706,6 +1952,7 @@ function registerIpc() {
   on(Send.chatBoxHeight, (tab, height) => isNumber(height) && tab.chatBoxHeight(height))
   on(Send.holdChat, (tab, held) => tab.holdChat(held === true))
   on(Send.chatDrafted, (tab, drafted) => tab.chatDrafted(drafted === true))
+  on(Send.draftTyped, (tab) => tab.draftTyped())
   on(Send.keepUnsent, (tab, part, json) => {
     if (isUnsentPart(part) && isString(json)) tab.keepUnsent(part, json)
   })
@@ -1719,7 +1966,7 @@ function registerIpc() {
   // What agrees to run the project's scripts: the window's own card, never the chat or preview.
   onWindow(Send.agreeToStart, (win, id) => isString(id) && win.activeTab.agreeToStart(id))
   onWindow(Send.createEnvFile, (win) => win.activeTab.createEnvFile())
-  on(Send.openEnvFile, (tab) => tab.openEnvFile())
+  onWindow(Send.openEnvFile, (win) => win.activeTab.openEnvFile())
 }
 
 /** Permissions the previewed app may use, and only from a local origin. */
@@ -1793,6 +2040,14 @@ function lockDownSessions() {
       callback({ requestHeaders })
     },
   )
+  // A script a page asked for just as its server went away: the page won't draw without it.
+  session
+    .fromPartition(PREVIEW_PARTITION)
+    .webRequest.onErrorOccurred({ urls: ['<all_urls>'], types: ['script'] }, (details) => {
+      const { webContentsId, url, error } = details
+      if (webContentsId === undefined) return
+      for (const tab of allTabs()) tab.scriptFailed(webContentsId, url, error.replace('net::', ''))
+    })
   lockPreviewPartition(REMOTE_PREVIEW_PARTITION, isApprovedRemoteOriginUrl, true)
   // Only an explicitly started preview recording may request display media from Gui's UI.
   // A narrated one may also open the microphone, once, and never a camera.
@@ -1843,6 +2098,23 @@ function lockDownSessions() {
     }
     capture.armed = false
     callback({ video: capture.source })
+  })
+  session.defaultSession.setDevicePermissionHandler(() => false)
+  session.defaultSession.on('select-hid-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback()
+  })
+  session.defaultSession.on('select-serial-port', (event, _ports, _wc, callback) => {
+    event.preventDefault()
+    callback('')
+  })
+  session.defaultSession.on('select-usb-device', (event, _details, callback) => {
+    event.preventDefault()
+    callback()
+  })
+  // Gui never uses <webview> tags; block attachment globally across all renderers.
+  app.on('web-contents-created', (_event, wc) => {
+    wc.on('will-attach-webview', (event) => event.preventDefault())
   })
 }
 
@@ -1916,6 +2188,8 @@ const HIDE_TERMINAL_ITEM = 'hide-terminal'
 const START_SERVER_ITEM = 'start-dev-server'
 const RESTART_SERVER_ITEM = 'restart-dev-server'
 const STOP_SERVER_ITEM = 'stop-dev-server'
+const ATTACH_SERVER_ITEM = 'attach-dev-server'
+const DETACH_SERVER_ITEM = 'detach-dev-server'
 
 type SyncedItem = Pick<MenuItemConstructorOptions, 'checked' | 'enabled' | 'visible'>
 
@@ -1939,6 +2213,8 @@ function syncedItemStates(): Record<string, SyncedItem> {
     chatWillHide({ chatVisible: tab.state.chatVisible, poppedOut: !!tab.popoutWindow, focusMode })
   const hideTerminal = !!tab && terminalWillHide({ drawerOpen: tab.state.drawer.open, focusMode })
   const localProject = !!tab?.state.project && !tab.state.remote
+  const isAttached =
+    localProject && (tab.state.devServer.attached || isAttachedProject(tab.state.project))
   const serverRunning =
     localProject &&
     (tab.state.devServer.status === 'running' || tab.state.devServer.status === 'starting')
@@ -1947,12 +2223,19 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [HIDE_CHAT_ITEM]: { visible: hideChat },
     [SHOW_TERMINAL_ITEM]: { visible: !hideTerminal },
     [HIDE_TERMINAL_ITEM]: { visible: hideTerminal },
-    [RESTART_SERVER_ITEM]: { visible: serverRunning, enabled: serverRunning },
+    [RESTART_SERVER_ITEM]: { visible: !isAttached && serverRunning, enabled: serverRunning },
     [START_SERVER_ITEM]: {
-      visible: !serverRunning,
-      enabled: localProject && !!tab?.state.project?.devCommand,
+      visible: !isAttached && !serverRunning,
+      enabled:
+        localProject &&
+        (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
-    [STOP_SERVER_ITEM]: { enabled: serverRunning },
+    [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
+    [ATTACH_SERVER_ITEM]: {
+      visible: isAttached && !serverRunning,
+      enabled: localProject && hasDevServerConfig(tab?.state.project),
+    },
+    [DETACH_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
@@ -2064,7 +2347,7 @@ async function reopenClosedTab() {
 
 /**
  * The Agent menu's agents: none checked, since the menu acts on whichever tab is active. One
- * becomes the default, as Settings → Agents' Use does, and the active chat's agent too while
+ * becomes the default, as Settings → Agents' menu does, and the active chat's agent too while
  * nothing has been said in it; a chat that's started keeps its agent (and its turn running).
  */
 function agentItems() {
@@ -2287,6 +2570,18 @@ function buildMenu() {
           ...synced[STOP_SERVER_ITEM],
           click: withWindow((w) => w.stopDevServer()),
         },
+        {
+          id: ATTACH_SERVER_ITEM,
+          label: 'Connect to Dev Server',
+          ...synced[ATTACH_SERVER_ITEM],
+          click: withWindow((w) => w.startDevServer()),
+        },
+        {
+          id: DETACH_SERVER_ITEM,
+          label: 'Disconnect from Dev Server',
+          ...synced[DETACH_SERVER_ITEM],
+          click: withWindow((w) => w.stopDevServer()),
+        },
         { type: 'separator' },
         ...item('nextPane', { click: withWindow((w) => w.focusPane(1)) }),
         ...item('previousPane', { click: withWindow((w) => w.focusPane(-1)) }),
@@ -2428,9 +2723,8 @@ function focusExistingWindow() {
     createWindow()
     return
   }
-  if (win.win.isMinimized()) win.win.restore()
   // The user just launched Gui again, so coming to the front is what they asked for.
-  focusWindow(win.win, { steal: true })
+  bringForward(win)
 }
 
 /**
@@ -2461,6 +2755,7 @@ function shutdown() {
   stopOutsideAgents()
   agentHealth.dispose()
   nodeRuntime.dispose()
+  speechModel.dispose()
   killStoppedAgents()
 }
 
@@ -2490,8 +2785,11 @@ if (!app.requestSingleInstanceLock()) {
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
   app.on('second-instance', (_event, argv, cwd) => {
-    const folder = IS_MAC ? null : folderFromArgs(argv, cwd)
-    if (folder) void app.whenReady().then(() => openOrShow(folder))
+    const connect = connectArgs(argv, cwd)
+    const path = openedWith(argv, cwd)
+    if (connect.error || connect.attach)
+      void app.whenReady().then(() => connectFromArgs(focusedWindow(), connect))
+    else if (path) void app.whenReady().then(() => openOrShow(path))
     else focusExistingWindow()
   })
 
@@ -2522,11 +2820,18 @@ if (!app.requestSingleInstanceLock()) {
     app.on('browser-window-focus', () => void agentHealth.onAppFocus())
     // The login shell answered late (shell-env.ts): agents shown as not installed, git, and
     // projects that couldn't find Node.js or their package manager look again on its PATH.
+    const devicesFound = () => {
+      for (const tab of allTabs()) tab.devicesFound()
+      buildMenu()
+    }
     onShellEnvArrived(() => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
       for (const tab of allTabs()) tab.shellEnvArrived()
+      devicesFound()
     })
+    // The phones there are to preview on: Android's tools may be on the login shell's PATH only.
+    void lookForDevices().then(devicesFound)
     app.on('browser-window-focus', () => void developerTools.recheck())
     // Auto Mode and Move Tab follow the window and project the menu acts on.
     app.on('browser-window-focus', syncMenuItems)
@@ -2553,8 +2858,10 @@ if (!app.requestSingleInstanceLock()) {
     const launchChecks = agentHealth.checkOnLaunch(getPrefs().agentId)
     const initial = !app.isPackaged ? process.env.GUI_OPEN : undefined
     if (initial) openSafely(win, resolve(initial))
-    const folder = IS_MAC ? null : folderFromArgs(process.argv, process.cwd())
-    if (folder) openSafely(win, folder)
+    const connect = connectArgs(process.argv, process.cwd())
+    const path = openedWith(process.argv, process.cwd())
+    if (connect.error || connect.attach) void connectFromArgs(win, connect)
+    else if (path) openSafely(win, path)
     afterFirstWindow(win.win, () => {
       // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
       if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())

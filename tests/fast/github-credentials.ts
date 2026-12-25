@@ -77,7 +77,9 @@ mock.module('../../src/main/clone', () => ({
   parseRepo: (fullName: string) => ({
     name: fullName.split('/')[1],
     url: `https://github.com/${fullName}.git`,
+    fullName,
   }),
+  folderTaken: (name: string) => `There’s already a folder named ${name} there.`,
 }))
 mock.module('../../src/main/developer-tools', () => ({
   developerTools: { requireGit: () => requireGit() },

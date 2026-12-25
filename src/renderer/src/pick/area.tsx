@@ -1,7 +1,7 @@
 import type { ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 import type { Point, Rect } from '../../../shared/types'
 import { cn } from '../lib/cn'
-import { Check } from '../lib/icons'
+import { Check, Pencil } from '../lib/icons'
 import { Counter } from '../lib/ui'
 
 /*
@@ -16,6 +16,8 @@ type Room = { width: number; height: number }
 export const DRAG_THRESHOLD = 4
 /** Smaller than this either way, a drag is taken as a click after all. */
 const MIN_AREA = 8
+/** Smaller than this either way, the badge and pencil would cover too much of an area to draw on it. */
+const MIN_DRAWABLE = 32
 /** The label's height (h-5) */
 const LABEL_HEIGHT = 20
 /** Between the label and the outline, so the label doesn't sit on what's above the element */
@@ -24,6 +26,8 @@ const LABEL_GAP = 4
 const LABEL_ROOM = 180
 
 export const isArea = ({ width, height }: Rect) => width >= MIN_AREA && height >= MIN_AREA
+export const isDrawable = ({ width, height }: Rect) =>
+  width >= MIN_DRAWABLE && height >= MIN_DRAWABLE
 
 /** The area, with its size at `scale`. */
 export function DraggedArea({
@@ -145,14 +149,21 @@ export function PickedOutline({
   rect,
   number,
   note,
+  drawn = false,
   editing = false,
+  drawing = false,
   onEditNote,
+  onDraw,
 }: {
   rect: Rect
   number: number
   note?: string
+  /** The user drew on it (pick/sketch.tsx) */
+  drawn?: boolean
   editing?: boolean
+  drawing?: boolean
   onEditNote?: () => void
+  onDraw?: () => void
 }) {
   // Inside the corner when the element is at the view's edge, where it'd be cut off.
   const corner = rect.x < 10 || rect.y < 10 ? 'top-0.5 left-0.5' : '-top-2.5 -left-2.5'
@@ -171,7 +182,7 @@ export function PickedOutline({
   const stop = (event: ReactPointerEvent) => event.stopPropagation()
   return (
     <Outline rect={rect} kind="picked">
-      <div className={cn('absolute flex items-center gap-1', corner)}>
+      <div className={cn('absolute z-10 flex items-center gap-1', corner)}>
         <button
           type="button"
           data-pick-badge={number}
@@ -190,6 +201,36 @@ export function PickedOutline({
         >
           {number}
         </button>
+        {onDraw && (
+          <button
+            type="button"
+            data-pick-draw={number}
+            aria-pressed={drawing}
+            title={drawing ? 'Stop drawing' : drawn ? 'Edit drawing' : 'Draw on area'}
+            aria-label={
+              drawing
+                ? `Stop drawing on selection ${number}`
+                : drawn
+                  ? `Edit drawing on selection ${number}`
+                  : `Draw on selection ${number}`
+            }
+            onPointerDown={stop}
+            onPointerMove={stop}
+            onPointerUp={stop}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDraw()
+            }}
+            className={cn(
+              'pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-raised ring-2 ring-knob transition-[transform,background-color,border-color] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+              drawing || drawn
+                ? 'bg-accent text-accent-fg'
+                : 'border border-line bg-overlay text-fg hover:border-line-strong hover:bg-raised',
+            )}
+          >
+            <Pencil className="size-3" />
+          </button>
+        )}
         {note && !editing && (
           <button
             type="button"
@@ -223,7 +264,7 @@ export function ResolvedOutline({ id, rect, note }: { id: string; rect: Rect; no
       className="pointer-events-none absolute rounded-sm border-2 border-success bg-success-soft motion-safe:animate-resolved-out motion-reduce:animate-resolved-fade"
       style={place(rect)}
     >
-      <div className={cn('absolute flex items-center gap-1', corner)}>
+      <div className={cn('absolute z-10 flex items-center gap-1', corner)}>
         <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success text-knob shadow-raised ring-2 ring-knob">
           <Check className="size-3" />
         </span>

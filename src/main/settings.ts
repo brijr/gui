@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, type MessageBoxOptions, type WebContents } from 'electron'
 import { Events } from '../shared/ipc'
+import { IS_LINUX } from '../shared/platform'
 import {
   type AgentId,
   CUSTOM_AGENT_PREFIX,
@@ -47,7 +48,12 @@ import { allTabs, focusWindow, shareViewportPresets, showWindow } from './window
 let win: BrowserWindow | null = null
 /** Section to show once the Settings page has loaded and asked for its state. */
 let pendingSection: SettingsSection | null = null
-let storage: StorageUsage = { chats: null, checkpoints: null, previewData: null }
+let storage: StorageUsage = {
+  chats: null,
+  checkpoints: null,
+  previewData: null,
+  speechModel: null,
+}
 /** Bumped per refresh, so a slow one can't overwrite a newer state. */
 let generation = 0
 
@@ -95,6 +101,8 @@ export function openSettings(section?: SettingsSection) {
   win = window
   guardAppContents(window.webContents)
   window.once('ready-to-show', () => showWindow(window))
+  window.on('maximize', () => void refreshSettings())
+  window.on('unmaximize', () => void refreshSettings())
   window.on('closed', () => {
     if (win === window) win = null
   })
@@ -138,6 +146,8 @@ async function buildState(): Promise<SettingsState> {
     recentProjects,
     storage,
     openProjects: openRoots(),
+    windowControls: IS_LINUX,
+    maximized: live(win) ? win.isMaximized() : false,
     home: app.getPath('home'),
     crashReports: prefs.crashReports,
     shareUsage: prefs.shareUsage,
@@ -309,7 +319,7 @@ export async function archiveRecentChat(root: string) {
   const file = await historyFile(root)
   const tab = allTabs().find((each) => each.chatFile === file)
   if (tab) {
-    if (!(await tab.archiveChat())) throw new Error("This chat couldn't be archived.")
+    if (!(await tab.archiveChat())) throw new Error('This chat couldn’t be archived.')
   } else if (!(await archiveStoredChat(root))) {
     throw new Error('This chat is open in another tab.')
   }
@@ -331,7 +341,11 @@ const CLEAR_PROMPTS: Record<StorageKind, { message: string; detail: string }> = 
   previewData: {
     message: 'Clear preview data?',
     detail:
-      "Cookies, local storage, and cache of the apps you've previewed are deleted, which signs you out of them.",
+      'Cookies, local storage, and cache of the apps you’ve previewed are deleted, which signs you out of them.',
+  },
+  speechModel: {
+    message: 'Clear the speech model?',
+    detail: 'Gui asks to download it again the next time you pick Record with Voice.',
   },
 }
 
@@ -339,7 +353,7 @@ const CLEAR_PROMPTS: Record<StorageKind, { message: string; detail: string }> = 
 export async function confirmAndClear(kind: StorageKind) {
   const open = openRoots()
   const prompt = CLEAR_PROMPTS[kind]
-  const keepsOpen = kind !== 'previewData' && open.length > 0
+  const keepsOpen = (kind === 'chats' || kind === 'checkpoints') && open.length > 0
   const keepsPhone = kind === 'previewData' && allTabs().some((tab) => tab.showsPhone)
   const kept = keepsOpen
     ? ' Projects open in a tab keep theirs.'

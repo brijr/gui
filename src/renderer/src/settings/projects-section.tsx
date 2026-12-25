@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { THIS_COMPUTER } from '../../../shared/platform'
-import type { SettingsState, StartCommand } from '../../../shared/types'
+import { isAttachStartCommand, type SettingsState, type StartCommand } from '../../../shared/types'
 import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { InlineError } from '../lib/field'
@@ -25,45 +25,38 @@ export function ProjectsSection({ settings }: { settings: SettingsState }) {
 
   return (
     <>
-      <SettingsGroup heading="Trusted projects">
-        <p className="text-pretty text-small text-muted">
-          In a trusted project, Gui runs the dev server, and agents use the project’s own settings,
-          without asking. Revoking makes Gui ask again next time.
-        </p>
-        {trustedProjects.length > 0 ? (
-          <List>
-            {trustedProjects.map((root) => (
-              <TrustedRow key={root} root={root} home={home} />
-            ))}
-          </List>
-        ) : (
-          <p className="text-pretty text-small text-muted">Projects you let Gui run show here.</p>
-        )}
+      <SettingsGroup
+        heading="Trusted projects"
+        description="Gui runs these projects and lets agents work in them without asking."
+      >
+        <List>
+          {trustedProjects.length > 0 ? (
+            trustedProjects.map((root) => <TrustedRow key={root} root={root} home={home} />)
+          ) : (
+            <ListItem quiet heading="Projects you start in Gui show here." />
+          )}
+        </List>
       </SettingsGroup>
 
-      <SettingsGroup heading="Trusted remote previews">
-        <p className="text-pretty text-small text-muted">
-          Remote dev server origins opened by outside agents over Tailscale or loopback without
-          asking again. Revoking makes Gui ask next time.
-        </p>
-        {trustedRemoteOrigins.length > 0 ? (
+      {/* Addresses of apps running elsewhere that other agents opened here (gui_open_url). */}
+      {trustedRemoteOrigins.length > 0 && (
+        <SettingsGroup
+          heading="Trusted addresses"
+          description="Other agents can open these in Gui without asking."
+        >
           <List>
             {trustedRemoteOrigins.map((origin) => (
               <TrustedRemoteOriginRow key={origin} origin={origin} />
             ))}
           </List>
-        ) : (
-          <p className="text-pretty text-small text-muted">
-            Remote preview origins you approve show here.
-          </p>
-        )}
-      </SettingsGroup>
+        </SettingsGroup>
+      )}
 
       {startCommands.length > 0 && (
-        <SettingsGroup heading="Dev server commands">
-          <p className="text-pretty text-small text-muted">
-            Reset to use the command Gui finds in the project.
-          </p>
+        <SettingsGroup
+          heading="Dev server commands"
+          description="Reset to use the command Gui finds in the project."
+        >
           <List>
             {startCommands.map(({ root, start }) => (
               <StartCommandRow key={root} root={root} start={start} home={home} />
@@ -81,10 +74,24 @@ export function ProjectsSection({ settings }: { settings: SettingsState }) {
   )
 }
 
-/** How many recent projects, and clearing the list, after asking. */
+/**
+ * How many recent projects, and clearing the list. Clear… asks in the row itself: the question
+ * where the count was, Cancel and Clear where its button was, on the same one line.
+ */
 function RecentRow({ count }: { count: number }) {
   const clear = useAction()
   const [confirming, setConfirming] = useState(false)
+  const asking = confirming && count > 0
+  const cancel = useRef<HTMLButtonElement>(null)
+  const opener = useRef<HTMLButtonElement>(null)
+  // Focus follows the question in and back out, for someone on the keyboard.
+  useEffect(() => {
+    if (asking) cancel.current?.focus()
+  }, [asking])
+  const stopAsking = () => {
+    setConfirming(false)
+    requestAnimationFrame(() => opener.current?.focus())
+  }
   const confirmClear = () =>
     void clear.run(async () => {
       await gui.clearRecent()
@@ -92,11 +99,17 @@ function RecentRow({ count }: { count: number }) {
     })
   return (
     <ListItem
-      heading={<span className="tabular-nums">{recentLabel(count)}</span>}
+      heading={
+        asking ? (
+          <span className="text-pretty">Clear the list? The projects stay on {THIS_COMPUTER}.</span>
+        ) : (
+          <span className="tabular-nums">{recentLabel(count)}</span>
+        )
+      }
       trailing={
-        confirming && count > 0 ? (
+        asking ? (
           <>
-            <Button variant="ghost" disabled={clear.pending} onClick={() => setConfirming(false)}>
+            <Button ref={cancel} variant="ghost" disabled={clear.pending} onClick={stopAsking}>
               Cancel
             </Button>
             <Button variant="destructive" loading={clear.pending} onClick={confirmClear}>
@@ -104,17 +117,17 @@ function RecentRow({ count }: { count: number }) {
             </Button>
           </>
         ) : (
-          <Button disabled={count === 0} onClick={() => setConfirming(true)}>
-            Clear recent projects
+          <Button
+            ref={opener}
+            aria-label="Clear recent projects…"
+            disabled={count === 0}
+            onClick={() => setConfirming(true)}
+          >
+            Clear…
           </Button>
         )
       }
     >
-      {confirming && count > 0 && (
-        <p className="text-pretty text-small text-muted">
-          Clear the list of recent projects? The projects stay on {THIS_COMPUTER}.
-        </p>
-      )}
       {clear.error && <InlineError>{clear.error}</InlineError>}
     </ListItem>
   )
@@ -130,9 +143,15 @@ function StartCommandRow({
   home: string
 }) {
   const reset = useAction()
-  const where = [start.dir, start.url].filter(Boolean).join(' · ')
   const name = folderName(root)
-  const commandTitle = where ? `${start.command} (${where})` : start.command
+  const attached = isAttachStartCommand(start)
+  const where = attached
+    ? start.logFile
+      ? `Log: ${start.logFile}`
+      : null
+    : [start.dir, start.url].filter(Boolean).join(' · ')
+  const label = attached ? `Connects to ${start.url}` : start.command
+  const commandTitle = where ? `${label} (${where})` : label
   return (
     <ListItem
       heading={
@@ -142,8 +161,15 @@ function StartCommandRow({
       }
       detail={
         <span className="flex min-w-0 flex-col">
-          <span className="truncate select-text font-mono text-caption" title={commandTitle}>
-            {start.command}
+          <span
+            className={
+              attached
+                ? 'truncate select-text text-caption'
+                : 'truncate select-text font-mono text-caption'
+            }
+            title={commandTitle}
+          >
+            {label}
             {where && <span className="text-subtle"> ({where})</span>}
           </span>
           <PathText path={root} home={home} className="select-text text-caption text-subtle" />
@@ -151,6 +177,8 @@ function StartCommandRow({
       }
       trailing={
         <Button
+          variant="ghost"
+          bleed="end"
           aria-label={`Reset the dev server command for ${root}`}
           disabled={reset.pending}
           onClick={() => void reset.run(() => gui.resetStartCommand(root))}
@@ -178,6 +206,8 @@ function TrustedRow({ root, home }: { root: string; home: string }) {
       detail={<PathText path={root} home={home} className="select-text text-caption text-subtle" />}
       trailing={
         <Button
+          variant="ghost"
+          bleed="end"
           aria-label={`Revoke trust for ${root}`}
           disabled={revoke.pending}
           onClick={() => void revoke.run(() => gui.untrustProject(root))}
@@ -202,6 +232,8 @@ function TrustedRemoteOriginRow({ origin }: { origin: string }) {
       }
       trailing={
         <Button
+          variant="ghost"
+          bleed="end"
           aria-label={`Revoke remote preview trust for ${origin}`}
           disabled={revoke.pending}
           onClick={() => void revoke.run(() => gui.untrustRemoteOrigin(origin))}

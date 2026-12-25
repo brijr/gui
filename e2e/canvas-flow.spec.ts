@@ -328,6 +328,46 @@ test('a frame of no device’s size opens live at exactly its size, and the size
   await at('1200x630', '1200x630')
 })
 
+// Gui hears of a page being written a moment after the write, and loads the open frame again.
+// One the agent opens just after making it can still be on its way in by then, as on a slow
+// machine (here its page takes a second to arrive): it comes in all the same.
+test('a frame the agent opens just after making it comes in, however slowly its page arrives', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  await openCanvas(session)
+  // Every request the preview makes waits a second (on the debugger session Gui's inspector
+  // shares, inspector.ts `ready`).
+  await session.app.evaluate(async ({ session: sessions, webContents }) => {
+    const preview = sessions.fromPartition('persist:gui-preview')
+    const wc = webContents.getAllWebContents().find((w) => w.session === preview)
+    if (!wc) throw new Error('The preview is missing')
+    if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+    await wc.debugger.sendCommand('Network.enable')
+    await wc.debugger.sendCommand('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 1000,
+      downloadThroughput: -1,
+      uploadThroughput: -1,
+    })
+  })
+  await installToolAgent(session)
+  const [, opened, snapshot] = await ask(session, [
+    {
+      name: 'canvas_create_frame',
+      args: { name: 'Late', width: 390, height: 844, html: page('Arrives late') },
+    },
+    { name: 'canvas_open_frame', args: { id: 'late' } },
+    { name: 'preview_snapshot' },
+  ])
+  expect(opened.isError).toBeFalsy()
+  expect(snapshot.isError).toBeFalsy()
+  expect(snapshot.content[0].text).toContain('Arrives late')
+  const state = await session.state()
+  expect(state.board?.open).toBe('late')
+  expect(state.preview.visible).toBe(true)
+})
+
 test('the agent renames frames as it arranges them, and makes, changes and deletes a section with one tool', async ({
   launch,
 }) => {

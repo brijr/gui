@@ -125,3 +125,51 @@ test('allowed is told the port, so one stand-in website reaches only its own por
   expect((await socks(started.port, 'shop.gui-e2e.test', other.port)).code).toBe(0x02)
   expect(other.connections()).toBe(0)
 })
+
+test('closing the client during DNS lookup never opens a leaked upstream socket', async () => {
+  const server = await echo()
+  let finishLookup!: (ips: string[]) => void
+  let onLookupStarted!: () => void
+  const startedLookup = new Promise<void>((resolve) => {
+    onLookupStarted = resolve
+  })
+  const started = await proxy({
+    resolve: () => {
+      onLookupStarted()
+      return new Promise<string[]>((resolve) => {
+        finishLookup = resolve
+      })
+    },
+    allowed: (ip) => ip === '127.0.0.1',
+  })
+
+  const client = connect({ host: '127.0.0.1', port: started.port })
+  await new Promise<void>((resolve) => client.once('connect', resolve))
+  client.write(Buffer.from([0x05, 0x01, 0x00]))
+  await new Promise<void>((resolve) => client.once('data', () => resolve()))
+  const host = 'slow.example'
+  const portBytes = Buffer.alloc(2)
+  portBytes.writeUInt16BE(server.port)
+  client.write(
+    Buffer.concat([
+      Buffer.from([0x05, 0x01, 0x00, 0x03, host.length]),
+      Buffer.from(host, 'latin1'),
+      portBytes,
+    ]),
+  )
+  await startedLookup
+  client.destroy()
+  await new Promise<void>((resolve) => setTimeout(resolve, 15))
+  finishLookup(['127.0.0.1'])
+  await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  expect(server.connections()).toBe(0)
+})
+
+test('refused host set is capped so hostile pages cannot grow memory unboundedly', async () => {
+  const server = await echo()
+  const started = await proxy({ resolve: async () => ['127.0.0.1'] })
+  for (let i = 0; i < 210; i++) {
+    await socks(started.port, `host-${i}.rebind.example`, server.port)
+  }
+  expect(started.refused.size).toBe(200)
+})

@@ -1,5 +1,9 @@
-import { sleep, TAKES_FOCUS, takesFocus, waitFor } from './helpers/env'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { type AgentId, CUSTOM_AGENT_PREFIX } from '../src/shared/types'
+import { electronExecutable, sleep, TAKES_FOCUS, takesFocus, waitFor } from './helpers/env'
 import { gitStatus } from './helpers/fixtures'
+import { useStartingAgent } from './helpers/starting-agent'
 import { expect, test } from './helpers/test'
 
 /** Runs in the chat page: two sends back to back, so the first is still starting. */
@@ -9,11 +13,11 @@ function sendTwice() {
   return Promise.all([first, second])
 }
 
-// No agent login is needed: both cancels land while the agent process is still starting,
-// so no prompt ever reaches an agent and no real usage is spent.
+// No agent login is needed: both cancels land while the agent, a stand-in, is still starting.
 test('busy chat queues sends and a cancelled start leaves no trace', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
+  await useStartingAgent(session)
   // The project is trusted, so no agent trust prompt may appear; one would be declined here.
   await session.declineConsentDialogs()
   const { root } = session.fixture
@@ -78,12 +82,8 @@ test('a full reload of the preview leaves the keyboard in the message box', asyn
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
   // Design mode stays on after the pick, as it does while you write about what you picked.
-  // The pick's comment field has the keyboard; Esc closes it and keeps the pick.
   await session.pickElement('button')
   expect((await session.state()).preview.selecting).toBe(true)
-  const field = (await session.pickPage()).locator('[data-pick-note-input]')
-  await field.press('Escape')
-  await expect(field).toHaveCount(0)
   const keyboard = () =>
     session.app.evaluate(({ BrowserWindow, webContents }) => ({
       window: BrowserWindow.getAllWindows()[0]?.isFocused() ?? false,
@@ -91,8 +91,7 @@ test('a full reload of the preview leaves the keyboard in the message box', asyn
         .getAllWebContents()
         .some((wc) => wc.getURL().endsWith('chat.html') && wc.isFocused()),
     }))
-  // The keyboard only goes anywhere in the key window; a click in the message box, after the
-  // pick's marker, gives it to the chat.
+  // The keyboard only goes anywhere in the key window; the pick gave it to the chat.
   await session.app.evaluate(({ app, BrowserWindow }) => {
     app.focus({ steal: true })
     BrowserWindow.getAllWindows()[0]?.focus()
@@ -106,13 +105,6 @@ test('a full reload of the preview leaves the keyboard in the message box', asyn
   })
   await waitFor(async () => (await keyboard()).chat, 'the chat to have the keyboard')
   const box = session.chat.getByRole('textbox')
-  await box.evaluate(async (element) => {
-    const paragraph = element.querySelector('p:last-of-type') ?? element
-    const end = paragraph.childNodes.length
-    ;(element as HTMLElement).focus()
-    getSelection()?.setBaseAndExtent(paragraph, end, paragraph, end)
-    await new Promise((settled) => requestAnimationFrame(() => setTimeout(settled, 50)))
-  })
   await expect(box).toBeFocused()
   await session.chat.keyboard.type('Make it ')
   expect(await keyboard()).toEqual({ window: true, chat: true })
@@ -124,4 +116,87 @@ test('a full reload of the preview leaves the keyboard in the message box', asyn
   expect(await keyboard()).toEqual({ window: true, chat: true })
   await session.chat.keyboard.type('red')
   await expect(box).toHaveText('1Button Make it red')
+})
+
+test('hovering a finished turn reveals Copy reply in the turn gap without adding height', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: { chatSidebar: true } })
+  const agentId: AgentId = `${CUSTOM_AGENT_PREFIX}CopyCheck`
+  const reply = 'Run `bun run build` and inspect `out/`.\n\nNo source files were changed.'
+  const script = join(session.fixture.base, 'copy-check-agent.cjs')
+  writeFileSync(
+    script,
+    [
+      `const REPLY = ${JSON.stringify(reply)}`,
+      "const write = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n')",
+      'const handle = ({ id, method, params }) => {',
+      '  if (method === undefined || id === undefined) return',
+      "  if (method === 'initialize')",
+      '    return write({ id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: true } }, authMethods: [] } })',
+      "  if (method === 'session/new') return write({ id, result: { sessionId: 's-' + process.pid } })",
+      "  if (method === 'session/prompt') {",
+      "    write({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: REPLY } } } })",
+      "    return write({ id, result: { stopReason: 'end_turn' } })",
+      '  }',
+      "  write({ id, error: { code: -32601, message: 'Method not found' } })",
+      '}',
+      "let buf = ''",
+      "process.stdin.setEncoding('utf8')",
+      "process.stdin.on('data', (c) => {",
+      '  buf += c',
+      "  for (let i = buf.indexOf('\\n'); i !== -1; i = buf.indexOf('\\n')) {",
+      '    const line = buf.slice(0, i).trim()',
+      '    buf = buf.slice(i + 1)',
+      '    if (line) handle(JSON.parse(line))',
+      '  }',
+      '})',
+    ].join('\n'),
+  )
+  writeFileSync(
+    join(session.fixture.userData, 'agents.json'),
+    JSON.stringify({
+      CopyCheck: {
+        command: electronExecutable(),
+        args: [script],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+      },
+    }),
+  )
+  await session.chrome.evaluate(() => window.gui.checkAgents())
+  await waitFor(
+    async () => (await session.state()).agents.some((a) => a.id === agentId),
+    'stand-in agent listed',
+  )
+  await session.chrome.evaluate((id) => window.gui.setAgent(id), agentId)
+  await waitFor(
+    async () => (await session.chatSnapshot()).meta.agentId === agentId,
+    'stand-in agent selected',
+  )
+  await session.waitForPreview()
+
+  await session.chat.evaluate(() => window.gui.send('How do I check the bundle?'))
+  const done = await session.waitForTurn(0)
+  expect(done.turn.status).toBe('done')
+
+  const turnRow = session.chat.locator('[data-turn-row]').first()
+  const copy = turnRow.getByRole('button', { name: 'Copy reply' })
+  const copyBar = copy.locator('..')
+  // Hidden at rest and parked below the turn row's bottom edge (inside TURN_GAP), adding 0px height.
+  const restBox = await turnRow.boundingBox()
+  const copyBox = await copy.boundingBox()
+  if (!restBox || !copyBox) throw new Error('expected turn and copy bounding boxes')
+  expect(copyBox.y).toBeGreaterThanOrEqual(restBox.y + restBox.height)
+  await expect(copyBar).toHaveCSS('opacity', '0')
+
+  await turnRow.hover()
+  await expect(copyBar).toHaveCSS('opacity', '1')
+  const hoverBox = await turnRow.boundingBox()
+  expect(hoverBox?.height).toBe(restBox.height)
+
+  await copy.click()
+  await expect(copy).toHaveText('Copied')
+  await expect(copy).toHaveAttribute('title', 'Copied')
+  const copied = await session.app.evaluate(({ clipboard }) => clipboard.readText())
+  expect(copied).toBe(reply)
 })

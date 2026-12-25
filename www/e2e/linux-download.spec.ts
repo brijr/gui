@@ -1,7 +1,46 @@
 import { expect, type Page, test } from '@playwright/test'
 
-// On Linux, /download is the download page for the browser's processor (worker.js): the install
-// command first, then the AppImage and the .deb, and a link to the other processor's page.
+test('/download lists Mac, Windows, and Linux download options cleanly with zero horizontal overflow', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/download')
+  await expect(page).toHaveTitle('Download — Gui')
+  await expect(page.getByRole('heading', { level: 1, name: 'Download Gui' })).toBeVisible()
+  await expect(page.locator('link[rel=canonical]')).toHaveAttribute(
+    'href',
+    'https://usegui.com/download',
+  )
+
+  await expect(page.getByRole('link', { name: 'Download for Apple silicon' })).toHaveAttribute(
+    'href',
+    '/download/Gui-arm64.dmg',
+  )
+  await expect(page.getByRole('link', { name: 'Download for Intel' })).toHaveAttribute(
+    'href',
+    '/download/Gui-x64.dmg',
+  )
+  await expect(page.getByRole('link', { name: 'Download Gui-setup.exe' })).toHaveAttribute(
+    'href',
+    '/download/Gui-x64-setup.exe',
+  )
+  await expect(page.locator('#mac pre code')).toHaveText('brew install --cask brijr/gui/gui')
+  await expect(page.locator('#linux pre code')).toHaveText(
+    'curl -fsSL https://usegui.com/install.sh | sh',
+  )
+  for (const file of [
+    'Gui-x86_64.AppImage',
+    'Gui-amd64.deb',
+    'Gui-arm64.AppImage',
+    'Gui-arm64.deb',
+  ]) {
+    await expect(page.locator(`a[href="/download/${file}"]`)).toBeVisible()
+  }
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  )
+  expect(overflow).toBe(false)
+})
 
 for (const [path, arch, deb, other] of [
   ['/download/linux', 'x86_64', 'amd64', '/download/linux-arm64'],
@@ -29,19 +68,21 @@ for (const [path, arch, deb, other] of [
       'href',
       other,
     )
+    await expect(page.getByRole('link', { name: 'all download options' })).toHaveAttribute(
+      'href',
+      '/download',
+    )
   })
 }
 
-/**
- * Clicks the home page's download button but keeps the page, so the test sees what the click
- * itself did. The real /download is another page (Linux) or a file (Mac). A route that answers
- * the navigation with 204 does not work: Playwright then waits for a navigation that never ends.
- */
-async function clickDownload(page: Page, name: string) {
+async function clickDownload(page: Page, name: string, href: string) {
   await page.goto('/')
   const download = page.getByRole('link', { name, exact: true })
-  await expect(download).toHaveAttribute('href', '/download')
-  // Runs after the page's own click handler on the button, and only stops the navigation.
+  await expect(download).toHaveAttribute('href', href)
+  await expect(page.getByRole('link', { name: 'All downloads', exact: true })).toHaveAttribute(
+    'href',
+    '/download',
+  )
   await page.evaluate(() =>
     addEventListener('click', (event) => event.preventDefault(), { once: true }),
   )
@@ -53,11 +94,15 @@ test.describe('on Linux', () => {
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/142.0 Safari/537.36',
   })
 
-  test('the home page offers the Linux download, without the Mac steps', async ({ page }) => {
-    // The worker answers /download with the Linux page, which has its own steps.
-    await clickDownload(page, 'Download for Linux')
-    await expect(page.getByRole('dialog')).toHaveCount(0)
+  test('the home page links to /download#linux and /download highlights Linux', async ({
+    page,
+  }) => {
+    await clickDownload(page, 'Download for Linux', '/download#linux')
+    await expect(page.getByRole('link', { name: 'Intel Mac', exact: true })).toBeHidden()
     await expect(page.locator('[data-download-help]')).toBeHidden()
+    await page.goto('/download')
+    await expect(page.locator('#linux')).toHaveAttribute('data-current', 'true')
+    await expect(page.locator('#linux [data-detected]')).toBeVisible()
   })
 })
 
@@ -67,10 +112,23 @@ test.describe('on a Mac', () => {
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/142.0 Safari/537.36',
   })
 
-  test('the home page downloads for Mac and shows the Mac steps', async ({ page }) => {
-    await clickDownload(page, 'Download for Mac')
+  test('the home page downloads Gui.dmg, offers an Intel Mac link, and /download highlights Mac', async ({
+    page,
+  }) => {
+    await clickDownload(page, 'Download for Mac', '/download/Gui-arm64.dmg')
     await expect(page.locator('[data-download-help]')).toBeVisible()
     await expect(page.locator('[data-download-help]')).toContainText('open Gui.dmg')
+    const intel = page.getByRole('link', { name: 'Intel Mac', exact: true })
+    await expect(intel).toBeVisible()
+    await expect(intel).toHaveAttribute('href', '/download/Gui-x64.dmg')
+    await page.evaluate(() =>
+      addEventListener('click', (event) => event.preventDefault(), { once: true }),
+    )
+    await intel.click()
+    await expect(page.locator('[data-download-help]')).toContainText('open Gui-Intel.dmg')
+    await page.goto('/download')
+    await expect(page.locator('#mac')).toHaveAttribute('data-current', 'true')
+    await expect(page.locator('#mac [data-detected]')).toBeVisible()
   })
 })
 
@@ -80,52 +138,15 @@ test.describe('on Windows', () => {
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0 Safari/537.36',
   })
 
-  test('the home page offers the Windows waitlist, not the Mac download', async ({ page }) => {
-    let posted = ''
-    await page.route('**/waitlist', async (route) => {
-      posted = route.request().postData() ?? ''
-      await route.fulfill({ json: { ok: true } })
-    })
-    await clickDownload(page, 'Join the Windows waitlist')
-    await expect(page.locator('[data-download-help]')).toBeHidden()
-    const dialog = page.getByRole('dialog', { name: 'Gui for Windows' })
-    await expect(dialog).toBeVisible()
-    // Windows is the only platform on the waitlist, so there is nothing to choose.
-    await expect(dialog.getByRole('radio')).toHaveCount(0)
-    await dialog.getByRole('textbox', { name: 'Email', exact: true }).fill('qa@example.invalid')
-    await dialog.getByRole('button', { name: 'Sign up', exact: true }).click()
-    await expect(dialog.locator('[data-waitlist-done]')).toBeVisible()
-    expect(posted).toContain('name="platform"\r\n\r\nwindows\r\n')
-  })
-  // The worker sends /download from Windows to /#windows (worker.js).
-  test('/#windows says Gui is not out for Windows and opens the waitlist', async ({ page }) => {
-    await page.goto('/#windows')
-    const dialog = page.getByRole('dialog', { name: 'Gui for Windows' })
-    await expect(dialog).toBeVisible()
-    await dialog.getByRole('button', { name: 'Close' }).click()
-    await expect(dialog).toBeHidden()
-    await expect(page.locator('#windows')).toBeVisible()
-    await expect(page.locator('#windows')).toContainText("Gui isn't out for Windows yet.")
-    await expect(page.locator('#mac-only')).toBeHidden()
-  })
-})
-
-test.describe('on Windows without JavaScript', () => {
-  test.use({
-    javaScriptEnabled: false,
-    userAgent:
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0 Safari/537.36',
-  })
-
-  test('/#windows says Gui is not out for Windows and offers the waitlist', async ({ page }) => {
-    await page.goto('/#windows')
-    const note = page.locator('#windows')
-    await expect(note).toBeVisible()
-    await expect(note).toContainText("Gui isn't out for Windows yet.")
-    await expect(note.getByRole('button', { name: 'Sign up for the waitlist' })).toBeVisible()
-    await expect(page.locator('#mac-only')).toBeHidden()
-    // Chrome opens the dialog from the button by itself (commandfor), without the script.
-    await note.getByRole('button', { name: 'Sign up for the waitlist' }).click()
-    await expect(page.getByRole('dialog', { name: 'Gui for Windows' })).toBeVisible()
+  test('the home page downloads Gui-x64-setup.exe and /download highlights Windows', async ({
+    page,
+  }) => {
+    await clickDownload(page, 'Download for Windows', '/download/Gui-x64-setup.exe')
+    await expect(page.getByRole('link', { name: 'Intel Mac', exact: true })).toBeHidden()
+    await expect(page.locator('[data-download-help]')).toBeVisible()
+    await expect(page.locator('[data-download-help]')).toContainText('open Gui-setup.exe')
+    await page.goto('/download')
+    await expect(page.locator('#windows')).toHaveAttribute('data-current', 'true')
+    await expect(page.locator('#windows [data-detected]')).toBeVisible()
   })
 })

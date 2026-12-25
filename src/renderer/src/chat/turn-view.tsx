@@ -1,6 +1,8 @@
-import { type ReactNode, useEffect, useLayoutEffect, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { offersAuto } from '../../../shared/auto-answer'
+import { fileName, withFileNames } from '../../../shared/file-links'
 import { imageRef, messageRefParts, pickRef } from '../../../shared/image-refs'
+import { replyText } from '../../../shared/reply-text'
 import {
   ariaShortcut,
   type ShortcutId,
@@ -12,7 +14,6 @@ import {
   isRegion,
   type PermissionChoice,
   type Picked,
-  type PreviewFrame,
   type TextEdit,
   type Turn,
   type TurnItem,
@@ -30,6 +31,7 @@ import {
   Circle,
   CircleDot,
   CircleSlash,
+  Copy,
   Crop,
   Eye,
   FilePen,
@@ -52,6 +54,7 @@ import {
   X,
 } from '../lib/icons'
 import { PathText } from '../lib/path-text'
+import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
 import { Card, GroupLabel, Thumbnail } from '../lib/surface'
 import { duration } from '../lib/time'
@@ -60,7 +63,7 @@ import { shortName } from './images'
 import { Markdown } from './markdown'
 import { fileNames, permissionQuestion } from './permission-labels'
 import { pickLabel, pickName } from './picks'
-import { IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
+import { FILE_PIECE, FileIcon, IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
 import { RecordingClip } from './recording-clip'
 import { focusComposer, setFollowUp, useChat, waitingCard } from './store'
 import { isNewRow, markSeen } from './transitions'
@@ -129,6 +132,24 @@ export function TurnView({ turn, showRedo }: { turn: Turn; showRedo: boolean }) 
   return <AgentTurn turn={turn} showRedo={showRedo} />
 }
 
+/** Sends the turn's message again, with what it carried (`ChatMeta.retryTurnId`). */
+function RetryButton({ turnId }: { turnId: string }) {
+  return (
+    <Button
+      size="sm"
+      icon={RotateCw}
+      title="Send this message again"
+      onClick={() => {
+        // The button goes as the message goes out: the keyboard waits in the box.
+        focusComposer()
+        gui.retry(turnId)
+      }}
+    >
+      Retry
+    </Button>
+  )
+}
+
 function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   const running = turn.status === 'running'
   const blocks = toBlocks(turn.items, running)
@@ -143,7 +164,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   const resumable = useChat((s) => s.meta?.resumeTurnId === turn.id) && !turn.reverted
   return (
     <TurnPresentationScope id={turn.id}>
-      <article className="flex flex-col gap-3">
+      <article className="group/turn relative flex flex-col gap-3">
         {/* Who said what, for a screen reader; its heading keys step from message to message. */}
         <Row rowKey={`${turn.id}:user`}>
           <h3 className="sr-only">You</h3>
@@ -174,22 +195,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
                 detail={turn.errorDetail}
                 stateKey="error"
                 announce={end}
-                action={
-                  retryable && (
-                    <Button
-                      size="sm"
-                      icon={RotateCw}
-                      title="Send this message again"
-                      onClick={() => {
-                        // The button goes as the message goes out: the keyboard waits in the box.
-                        focusComposer()
-                        gui.retry(turn.id)
-                      }}
-                    >
-                      Retry
-                    </Button>
-                  )
-                }
+                action={retryable && <RetryButton turnId={turn.id} />}
               >
                 {turn.error}
               </Note>
@@ -221,9 +227,11 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
                   Gui closed before {agent} finished.
                 </Note>
               ) : (
-                <Badge icon={CircleSlash} className="self-start">
-                  Stopped
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <Badge icon={CircleSlash}>Stopped</Badge>
+                  {/* Never sent: the folder wasn't trusted (chat.ts `notTrusted`). */}
+                  {retryable && <RetryButton turnId={turn.id} />}
+                </div>
               )}
             </Row>
           )}
@@ -233,8 +241,57 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
             <Result turn={turn} showRedo={showRedo} />
           </Row>
         )}
+        {!running && replyText(turn.items) && <CopyReply turnId={turn.id} />}
       </article>
     </TurnPresentationScope>
+  )
+}
+
+/**
+ * Copy tucked into the existing gap below a finished turn (`TURN_GAP`), revealed on hover or
+ * focus so it adds no height to the transcript. Main puts the agent's Markdown reply on the
+ * clipboard (`copyReply`), and the button shows Copied inline for a moment.
+ */
+function CopyReply({ turnId }: { turnId: string }) {
+  const [copyCount, setCopyCount] = useState(0)
+  const copied = copyCount > 0
+  useEffect(() => {
+    if (!copyCount) return
+    const timer = setTimeout(() => setCopyCount(0), 1500)
+    return () => clearTimeout(timer)
+  }, [copyCount])
+  return (
+    <div
+      className={cn(
+        // Spans the turn inside the 24px gap below it so gliding down-left from the reply or
+        // Result card stays within `group/turn` without dropping hover.
+        'pointer-events-none absolute inset-x-0 top-full z-sticky flex pt-0.5 opacity-0 transition-opacity group-hover/turn:pointer-events-auto group-hover/turn:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100',
+        copied && 'pointer-events-auto opacity-100',
+      )}
+    >
+      <button
+        type="button"
+        aria-label="Copy reply"
+        title={copied ? 'Copied' : 'Copy reply'}
+        className={cn(
+          'no-drag -ml-0.75 inline-flex h-5 items-center justify-center gap-1 rounded-sm font-medium text-caption transition-[color,background-color,opacity,transform] motion-safe:active:scale-[0.97]',
+          PRESS,
+          copied ? 'bg-fill pr-1.5 pl-1 text-fg' : 'w-5 text-subtle hover:bg-hover hover:text-fg',
+        )}
+        onClick={() => {
+          void gui.copyReply(turnId).then(() => setCopyCount((n) => n + 1))
+        }}
+      >
+        {copied ? (
+          <>
+            <Check className="pointer-events-none size-3 shrink-0" aria-hidden="true" />
+            <span>Copied</span>
+          </>
+        ) : (
+          <Copy className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />
+        )}
+      </button>
+    </div>
   )
 }
 
@@ -278,7 +335,8 @@ type SteerItem = Extract<TurnItem, { kind: 'steer' }>
 
 /**
  * A sent (or queued) message, each label in it shown as what it names: an image as that
- * image, a pick as its marker (its number, as the page showed it, and its name).
+ * image, a pick as its marker (its number, as the page showed it, and its name), a file or
+ * folder as its icon and name.
  */
 export function PromptText({
   text,
@@ -289,13 +347,22 @@ export function PromptText({
   images?: Turn['attachments']
   picks?: Picked[]
 }) {
-  if (!images?.length && !picks?.length) return text
   const nodes: ReactNode[] = []
   let at = 0
   for (const part of messageRefParts(text)) {
     if (typeof part === 'string') {
       nodes.push(part)
       at += part.length
+      continue
+    }
+    if (part.kind === 'file') {
+      nodes.push(
+        <span key={at} title={part.path} data-file-ref="" className={cn(PIECE, FILE_PIECE)}>
+          <FileIcon path={part.path} />
+          <span className="truncate">{shortName(fileName(part.path))}</span>
+        </span>,
+      )
+      at += part.path.length
       continue
     }
     const label = part.kind === 'image' ? imageRef(part.n) : pickRef(part.n)
@@ -395,10 +462,10 @@ function MessageBody({
       {turn.followUp && (
         <p
           className="flex max-w-7/8 min-w-0 items-center gap-1.5 text-caption text-subtle"
-          title={turn.followUp.prompt}
+          title={withFileNames(turn.followUp.prompt)}
         >
           <Reply className="size-3 shrink-0" aria-hidden="true" />
-          <span className="truncate">Following up on “{turn.followUp.prompt}”</span>
+          <span className="truncate">Following up on “{withFileNames(turn.followUp.prompt)}”</span>
         </p>
       )}
       {turn.textEdit && <TextEdited edit={turn.textEdit} />}
@@ -497,7 +564,6 @@ function DirectEdit({
                 {showRedo && (
                   <Button
                     size="sm"
-                    variant="ghost"
                     icon={Redo2}
                     loading={busy === 'redo'}
                     onClick={() => run('redo', () => gui.redo())}
@@ -509,7 +575,6 @@ function DirectEdit({
             ) : (
               <Button
                 size="sm"
-                variant="ghost"
                 icon={Undo2}
                 className="shrink-0"
                 loading={busy === 'undo'}
@@ -527,7 +592,7 @@ function DirectEdit({
           </div>
           {asking && (
             <div className="flex flex-wrap items-center gap-2">
-              <p role="status" className="min-w-0 flex-1 text-small text-pretty text-muted">
+              <p role="status" className="min-w-0 flex-1 text-pretty text-muted">
                 Undo this and {plural(later, 'later message')}? You can redo.
               </p>
               <span className="flex shrink-0 items-center gap-2">
@@ -640,13 +705,13 @@ function Plan({ id, entries }: { id: string; entries: { content: string; status:
   const list = (
     <ul aria-label="Plan" className="flex flex-col gap-1">
       {withKeys(entries).map(({ key, entry }) => (
-        <li key={key} className="flex items-start gap-2 text-small">
+        <li key={key} className="flex items-start gap-2">
           {entry.status === 'completed' ? (
-            <Check className="mt-0.5 size-3 shrink-0 text-success" aria-hidden="true" />
+            <Check className="mt-0.75 size-3 shrink-0 text-success" aria-hidden="true" />
           ) : entry.status === 'in_progress' ? (
-            <CircleDot className="mt-0.5 size-3 shrink-0 text-accent-text" aria-hidden="true" />
+            <CircleDot className="mt-0.75 size-3 shrink-0 text-accent-text" aria-hidden="true" />
           ) : (
-            <Circle className="mt-0.5 size-3 shrink-0 text-subtle" aria-hidden="true" />
+            <Circle className="mt-0.75 size-3 shrink-0 text-subtle" aria-hidden="true" />
           )}
           <span className={cn(entry.status === 'completed' && 'text-muted line-through')}>
             {entry.content}
@@ -721,9 +786,9 @@ function Note({
     <div className="flex flex-col gap-1">
       <p
         role={fresh ? 'alert' : undefined}
-        className={cn('flex gap-1.5 text-small', tone === 'error' ? 'text-danger' : 'text-muted')}
+        className={cn('flex gap-1.5 text-body', tone === 'error' ? 'text-danger' : 'text-muted')}
       >
-        <Icon className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+        <Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
         <span className="min-w-0 select-text break-words">{children}</span>
       </p>
       {action && <div className={cn('flex', NOTE_INSET)}>{action}</div>}
@@ -748,7 +813,7 @@ function Thought({ id, text }: { id: string; text: string }) {
         Thinking
       </Disclosure>
       {open && (
-        <p className={cn(reveal, 'whitespace-pre-wrap break-words pl-4 text-small text-muted')}>
+        <p className={cn(reveal, 'whitespace-pre-wrap break-words pl-4 text-body text-muted')}>
           {text}
         </p>
       )}
@@ -1165,7 +1230,7 @@ function Permission({
           {asker && <GroupLabel className="truncate">{asker}</GroupLabel>}
           <p className="break-words font-semibold">{asked ? withCode(question) : question}</p>
           {asked && item.message && (
-            <p className="break-words text-small text-muted">{withCode(item.message)}</p>
+            <p className="break-words text-muted">{withCode(item.message)}</p>
           )}
         </div>
         {item.sensitive && (
@@ -1179,7 +1244,7 @@ function Permission({
       ) : (
         !asked &&
         subject !== fileNames(locations) && (
-          <pre className="max-h-32 select-text overflow-y-auto scroll-stable whitespace-pre-wrap wrap-anywhere rounded-md bg-fill px-2 py-1.5 font-mono text-small text-fg">
+          <pre className="max-h-32 select-text overflow-y-auto scrollbar-slim whitespace-pre-wrap wrap-anywhere rounded-md bg-fill py-1.5 pl-2 scroll-stable-2 font-mono text-small text-fg">
             {subject}
           </pre>
         )
@@ -1236,7 +1301,7 @@ function Permission({
 /**
  * Under a card, once a turn has asked a few times in Ask: Auto would stop the asking. Gui's
  * own words and button, beside nothing of the agent's, and only the user's click turns Auto
- * on (as the Auto pill does); the card it's on is then answered as Auto would.
+ * on (as the Auto button does); the card it's on is then answered as Auto would.
  */
 function AutoHint() {
   return (
@@ -1284,9 +1349,7 @@ function QuestionChoices({
             <span className="flex flex-col gap-0.5 break-words whitespace-normal">
               <span>{withCode(option.name)}</span>
               {option.description && (
-                <span className="font-normal text-caption text-muted">
-                  {withCode(option.description)}
-                </span>
+                <span className="font-normal text-muted">{withCode(option.description)}</span>
               )}
             </span>
           </Button>
@@ -1317,7 +1380,7 @@ function EditPreview({ diff, named }: { diff: EditDiff[]; named: boolean }) {
   return (
     <section
       aria-label="Changes"
-      className="flex max-h-40 select-text flex-col gap-1.5 overflow-y-auto scroll-stable rounded-md bg-fill px-2 py-1.5 font-mono text-caption"
+      className="flex max-h-40 select-text flex-col gap-1.5 overflow-y-auto scrollbar-slim rounded-md bg-fill py-1.5 pl-2 scroll-stable-2 font-mono text-caption"
     >
       {diff.map((file) => (
         <div key={file.path} className="flex flex-col">
@@ -1487,7 +1550,7 @@ function SubagentTask({ id, text }: { id: string; text: string }) {
         <p
           className={cn(
             reveal,
-            'select-text whitespace-pre-wrap break-words pl-4 text-small text-muted',
+            'select-text whitespace-pre-wrap break-words pl-4 text-body text-muted',
           )}
         >
           {text}
@@ -1530,21 +1593,67 @@ function Working({ since }: { since: number }) {
   )
 }
 
+const DARK = window.matchMedia('(prefers-color-scheme: dark)')
+const onAppearance = (changed: () => void) => {
+  DARK.addEventListener('change', changed)
+  return () => DARK.removeEventListener('change', changed)
+}
+
 /**
- * The picked element before the turn and after hot reload, in frames of the same size.
- * Both images frame the same area, so they line up as they are; when the element changed
- * size, the before image sits where it was inside the after image's larger area (`frame`).
+ * A color's relative luminance (WCAG), from `#rgb`, `#rrggbb` or `rgb(r g b)` (the built
+ * stylesheet shortens `#ffffff` to `#fff`); null for anything else.
+ */
+function luminance(color: string): number | null {
+  const value = color.trim()
+  const short = /^#([\da-f])([\da-f])([\da-f])$/i.exec(value)
+  const long = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(value)
+  const parts = short
+    ? short.slice(1).map((part) => Number.parseInt(part + part, 16))
+    : long
+      ? long.slice(1).map((part) => Number.parseInt(part, 16))
+      : /^rgba?\(/.test(value)
+        ? (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number)
+        : []
+  if (parts.length < 3) return null
+  const [r = 0, g = 0, b = 0] = parts.map((part) => {
+    const channel = part / 255
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/**
+ * Whether the page's color is so near the panel's that an image of it would lose its edges
+ * (a white page in the light panel): under 1.25:1, its frame keeps a hairline.
+ */
+function useBlendsIn(fill: string | null | undefined): boolean {
+  // The panel's color changes with the appearance: look again when it does.
+  useSyncExternalStore(onAppearance, () => DARK.matches)
+  if (!fill) return false
+  const page = luminance(fill)
+  const panel = luminance(getComputedStyle(document.documentElement).getPropertyValue('--raised'))
+  if (page === null || panel === null) return false
+  return (Math.max(page, panel) + 0.05) / (Math.min(page, panel) + 0.05) < 1.25
+}
+
+/**
+ * The picked element before the turn and after hot reload, in frames of the same size, each
+ * named under it. Both images frame the same area, so they line up as they are; when the
+ * element changed size, the before image sits where it was inside the after image's larger
+ * area (`frame`). The frames are the page's own color with no border, so they read as windows
+ * onto it; only a page the panel's own color keeps a hairline. Either opens both over the
+ * window, larger, to flip between (the chrome's ComparisonSheet).
  */
 function Comparison({ turn }: { turn: Turn }) {
-  const [large, setLarge] = useTurnPresentation('comparison:large', false)
   /** The after image's width over its height, when there's no frame to say it. */
   const [loadedRatio, setLoadedRatio] = useTurnPresentation<number | null>('comparison:ratio', null)
+  const blendsIn = useBlendsIn(turn.preview?.fill)
   const preview = turn.preview
   // Without an after image there's nothing to compare yet (or the change wasn't on screen).
   if (!preview?.after) return null
   const shots = [
-    { label: 'Before', src: preview.before },
-    { label: 'After', src: preview.after },
+    { side: 'before', label: 'Before', src: preview.before },
+    { side: 'after', label: 'After', src: preview.after },
   ] as const
   // Frames take the shot's shape, up to a cap, so a tall element isn't shrunk into a strip.
   const shape = preview.frame ?? preview.size
@@ -1553,105 +1662,44 @@ function Comparison({ turn }: { turn: Turn }) {
   // height (or width) instead, from its start, so its first words read.
   const strip = !ratio ? null : ratio > 4 ? 'wide' : ratio < 1 / 4 ? 'tall' : null
   return (
-    <div
-      className={cn('grid gap-2', large ? 'grid-cols-1' : 'grid-cols-2', turn.reverted && UNDONE)}
-    >
+    <div className={cn('grid grid-cols-2 gap-2', turn.reverted && UNDONE)}>
       {shots.map(
         (shot) =>
           shot.src && (
-            <figure key={shot.label} className="flex min-w-0 flex-col gap-1">
-              <GroupLabel as="figcaption">{shot.label}</GroupLabel>
+            <figure key={shot.side} className="flex min-w-0 flex-col gap-1">
               <button
                 type="button"
-                aria-expanded={large}
-                title={large ? 'Show smaller' : 'Show larger'}
-                onClick={() => setLarge(!large)}
+                aria-haspopup="dialog"
+                aria-label={`View ${shot.label} larger`}
+                title="View larger"
+                onClick={() => gui.openComparison(turn.id, shot.side)}
                 // The page's own color (from the image), so a frame reads as a window onto it.
                 style={{
                   backgroundColor: preview.fill ?? undefined,
                   aspectRatio: ratio ?? undefined,
                 }}
-                // A window onto the page, so no hover fill over it: the border strengthens.
+                // A window onto the page, so no hover fill over it: a hairline edge shows.
                 className={cn(
-                  'flex min-h-12 w-full items-center justify-center overflow-hidden rounded-md border border-line bg-canvas transition-[border-color,opacity] hover:border-line-strong',
+                  'flex max-h-64 min-h-16 w-full cursor-zoom-in items-center justify-center overflow-hidden rounded-md border-hairline bg-canvas transition-[border-color,opacity] hover:border-line-strong',
+                  blendsIn ? 'border-line' : 'border-transparent',
                   PRESS,
-                  !ratio && (large ? 'h-48' : 'h-24'),
-                  large ? 'max-h-128' : 'max-h-64',
+                  !ratio && 'h-24',
                 )}
               >
-                <Shot
+                <PreviewShot
                   src={shot.src}
                   label={shot.label}
                   frame={preview.frame ?? null}
-                  before={shot.label === 'Before'}
+                  before={shot.side === 'before'}
                   strip={strip}
-                  onRatio={shot.label === 'After' ? setLoadedRatio : undefined}
+                  onRatio={shot.side === 'after' ? setLoadedRatio : undefined}
                 />
               </button>
+              <figcaption className="text-caption text-subtle">{shot.label}</figcaption>
             </figure>
           ),
       )}
     </div>
-  )
-}
-
-function Shot({
-  src,
-  label,
-  frame,
-  before,
-  strip,
-  onRatio,
-}: {
-  src: string
-  label: string
-  frame: PreviewFrame | null
-  before: boolean
-  /** A long strip, cropped to fill rather than shrunk to fit (see Comparison) */
-  strip: 'wide' | 'tall' | null
-  /** Reports the image's width over its height once it loads */
-  onRatio?: (ratio: number) => void
-}) {
-  if (!frame) {
-    return (
-      <img
-        src={src}
-        alt={label}
-        onLoad={(event) => {
-          const { naturalWidth, naturalHeight } = event.currentTarget
-          if (naturalHeight > 0) onRatio?.(naturalWidth / naturalHeight)
-        }}
-        className={cn(
-          'size-full',
-          strip === 'wide'
-            ? 'object-cover object-left'
-            : strip === 'tall'
-              ? 'object-cover object-top'
-              : 'object-contain',
-        )}
-      />
-    )
-  }
-  const area = before ? frame.before : { x: 0, y: 0, width: frame.width, height: frame.height }
-  return (
-    <svg
-      viewBox={`0 0 ${frame.width} ${frame.height}`}
-      role="img"
-      aria-label={label}
-      className="size-full"
-      preserveAspectRatio={
-        strip === 'wide' ? 'xMinYMid slice' : strip === 'tall' ? 'xMidYMin slice' : undefined
-      }
-    >
-      <image
-        href={src}
-        x={area.x}
-        y={area.y}
-        width={area.width}
-        height={area.height}
-        preserveAspectRatio="none"
-      />
-    </svg>
   )
 }
 
@@ -1705,19 +1753,19 @@ function Result({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   if (changes.length === 0 && !unrecorded) return null
 
   return (
-    <Card tone="inset" as="section" aria-label="Result" className="flex flex-col gap-3">
+    <section aria-label="Result" className="flex flex-col gap-2">
       <Comparison turn={turn} />
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
         {changes.length > 0 ? (
-          <Disclosure open={open} onOpenChange={setOpen} className="tabular-nums">
+          <Disclosure open={open} onOpenChange={setOpen} className="text-subtle tabular-nums">
             {plural(changes.length, 'file')} changed
             <span className="font-mono text-success tabular-nums"> +{additions}</span>
             <span className="font-mono text-danger tabular-nums"> −{deletions}</span>
           </Disclosure>
         ) : (
-          unrecorded && <span className="text-small text-muted">Changes not recorded</span>
+          unrecorded && <span className="text-small text-subtle">Changes not recorded</span>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-2">
+        <span className="ml-auto flex shrink-0 items-center gap-1">
           {!turn.reverted && (
             <Toggle
               size="sm"
@@ -1764,7 +1812,7 @@ function Result({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
       </div>
       {asking && !turn.reverted && (
         <div className="flex flex-wrap items-center gap-2">
-          <p role="status" className="min-w-0 flex-1 text-small text-pretty text-muted">
+          <p role="status" className="min-w-0 flex-1 text-pretty text-muted">
             {later > 0 ? `Undo this and ${plural(later, 'later message')}?` : 'Undo this message?'}{' '}
             You can redo.
           </p>
@@ -1780,6 +1828,6 @@ function Result({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
       )}
       <ChangedFiles changes={changes} open={open} />
       {error && <InlineError>{error}</InlineError>}
-    </Card>
+    </section>
   )
 }
