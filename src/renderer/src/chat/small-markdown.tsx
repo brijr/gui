@@ -2,8 +2,9 @@ import type { Nodes } from 'hast'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cutTexts } from '../lib/long-text'
+import { remarkBoundTables } from './markdown-tables'
 
-const plugins = [remarkGfm]
+const plugins = [remarkGfm, remarkBoundTables]
 
 function cutAll(node: Nodes) {
   if (!('children' in node)) return
