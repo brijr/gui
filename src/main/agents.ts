@@ -37,7 +37,7 @@ export type AgentLaunch =
       /** Another name the CLI may be installed under, tried when `command` isn't found */
       fallback?: CommandFallback
       /**
-       * The oldest version Gui runs, read from `<command> --version` before each start, and
+       * The oldest version Gui runs, checked before each start (agent.ts `requireVersion`), and
        * the command that updates it
        */
       minVersion?: { version: string; update: string }

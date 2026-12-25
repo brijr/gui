@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import {
   lstat,
   mkdir,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -164,12 +165,11 @@ export class Checkpoints {
   snapshot(message: string): Promise<string> {
     return this.enqueue(async () => {
       const repo = await this.ready()
-      const [{ secrets, large, noCommit, linkedDirs }, links] = await Promise.all([
-        this.leftOut(repo),
-        this.links(repo),
-      ])
-      const excluded = [...secrets, ...large, ...noCommit, ...linkedDirs, ...links].map(
-        (path) => `:(exclude,literal)${path}`,
+      // First, because `leftOut` can't list a project with a link behind a symlink.
+      const links = await this.links(repo)
+      const { secrets, large, noCommit, linkedDirs } = await this.leftOut(repo)
+      const excluded = [...secrets, ...large, ...noCommit, ...linkedDirs, ...links.keys()].flatMap(
+        leaveOut,
       )
       await this.git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], {
         literal: false,
@@ -366,7 +366,9 @@ export class Checkpoints {
    * link out can delete a file standing in its place, and checking a file out over a
    * repository deletes the repository. A folder counts when checkpoint `sha` records it as a
    * link, when the last snapshot did (the index, where it stays a link even after its `.git`
-   * is deleted), or when it holds a `.git` now, however it was recorded.
+   * is deleted), or when it holds a `.git` now, however it was recorded. A path that is itself
+   * a folder now, with a repository somewhere in it, counts too: checking a file (or a
+   * symlink) out there deletes the whole folder.
    */
   private async nested(repo: Repo, sha: string, files: string[]): Promise<Map<string, string>> {
     // A path and each folder above it, outermost first: "a", "a/b", "a/b/c.ts".
@@ -398,9 +400,12 @@ export class Checkpoints {
       })
     }
     const found = new Map<string, string>()
-    for (const file of files) {
-      const folder = upTo(file).find((each) => repositories.has(each))
-      if (folder) found.set(file, folder)
+    for (const batch of chunk(files)) {
+      const within = await Promise.all(batch.map((file) => repositoryIn(repo.root, file)))
+      batch.forEach((file, i) => {
+        const folder = upTo(file).find((each) => repositories.has(each)) ?? within[i]
+        if (folder) found.set(file, folder)
+      })
     }
     return found
   }
@@ -465,28 +470,51 @@ export class Checkpoints {
   }
 
   /**
-   * The folders the last snapshot recorded as a link to a repository of their own. `add`
-   * would run `git status` inside each one to see whether it changed, and that repository's
-   * own config can name a program status runs (a filter for its files), so `updateLinks`
-   * records them instead.
+   * The folders the last snapshot recorded as a link to a repository of their own, each with
+   * the commit it recorded. `add` would run `git status` inside each one to see whether it
+   * changed, and that repository's own config can name a program status runs (a filter for its
+   * files), so `updateLinks` records them instead.
+   *
+   * One with a symlink or a file where a folder above it was is dropped from the shadow index
+   * here: `add` records what is there now, which leaves no place for it, and git stops at a
+   * link it would reach through a symlink.
    */
-  private async links(repo: Repo): Promise<string[]> {
-    const entries = splitNul(await this.git(repo, ['ls-files', '-z', '--stage']))
-    return entries
-      .filter((entry) => entry.startsWith(LINK))
-      .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+  private async links(repo: Repo): Promise<Map<string, string>> {
+    const links = new Map<string, string>()
+    const replaced: string[] = []
+    for (const entry of splitNul(await this.git(repo, ['ls-files', '-z', '--stage']))) {
+      if (!entry.startsWith(LINK)) continue
+      const link = entry.slice(entry.indexOf('\t') + 1)
+      const above = await Promise.all(
+        ancestorDirs([link]).map((dir) =>
+          lstat(join(repo.root, dir)).then(
+            (info) => info.isDirectory(),
+            () => true,
+          ),
+        ),
+      )
+      if (above.includes(false)) replaced.push(link)
+      else links.set(link, entry.split(' ')[1])
+    }
+    for (const batch of chunk(replaced)) {
+      await this.git(repo, ['update-index', '--force-remove', '--', ...batch])
+    }
+    return links
   }
 
   /**
    * Records each of `links` as `add -A` would, without running git inside it: a link to the
    * commit its repository has checked out, read from its refs alone. A repository with no
-   * commit yet keeps the link it had. A folder with no repository any more (deleted, or
-   * replaced by files) has nothing in it for git to run, so `add` takes it as usual.
+   * commit yet keeps the link it had, as does one started over in git's other object format
+   * (SHA-1 or SHA-256), whose commits the shadow repo can't name. A folder with no repository
+   * any more (deleted, or replaced by files) has nothing in it for git to run, so `add` takes
+   * it as usual: with `-f`, because the project may ignore it since, and git goes on recording
+   * what it already has.
    */
-  private async updateLinks(repo: Repo, links: string[], linkedDirs: string[] = []) {
+  private async updateLinks(repo: Repo, links: Map<string, string>, linkedDirs: string[] = []) {
     const linkedSet = new Set(linkedDirs)
     const gone: string[] = []
-    for (const link of links) {
+    for (const [link, recorded] of links) {
       if (isUnderAny(link, linkedSet)) continue
       const gitDir = join(repo.root, link, '.git')
       const held = await lstat(gitDir).then(
@@ -504,10 +532,10 @@ export class Checkpoints {
         (out) => out.trim(),
         () => '',
       )
-      if (!SHA_RE.test(head)) continue
+      if (head.length !== recorded.length) continue
       await this.git(repo, ['update-index', '--add', '--cacheinfo', `160000,${head},${link}`])
     }
-    for (const batch of chunk(gone)) await this.git(repo, ['add', '-A', '--', ...batch])
+    for (const batch of chunk(gone)) await this.git(repo, ['add', '-A', '-f', '--', ...batch])
   }
 
   /**
@@ -777,6 +805,23 @@ function isUnderAny(path: string, dirs: ReadonlySet<string>): boolean {
   return false
 }
 
+/**
+ * The pathspecs that keep `add` away from `path` and all in it. A plain `:(exclude)` makes it
+ * fail when the project ignores the folder `path` is in ("The following paths are ignored…")
+ * or a symlink stands in that folder's place, even though it only names what to leave alone.
+ * Git checks both by the text before a pattern's first wildcard, so these start with one: a
+ * set that only the path's own first character is in (`[/v]endor/lib`; no name has a `/`).
+ */
+function leaveOut(path: string): string[] {
+  // Backslashes would be shorter, but git takes them for slashes on Windows.
+  const only = (char: string) => (char === ']' ? '[]]' : `[/${char === '\\' ? '\\\\' : char}]`)
+  const first = String.fromCodePoint(path.codePointAt(0) ?? 0)
+  // Git matches bytes: a character of several is that many sets.
+  const start = only(first).repeat(Buffer.byteLength(first))
+  const pattern = `:(exclude,glob)${start}${path.slice(first.length).replace(/[*?[\\]/g, only)}`
+  return [pattern, `${pattern}/**`]
+}
+
 function ancestorDirs(paths: string[]): string[] {
   const dirs = new Set<string>()
   for (const path of paths) {
@@ -869,6 +914,22 @@ async function clearLinksAlongPath(root: string, file: string): Promise<void> {
     deepestParts = parts.slice(0, i + 1)
   }
   await assertExpectedRealPath(realRoot, deepestExisting, deepestParts, file)
+}
+
+/**
+ * A folder with a repository of its own somewhere in the folder `dir`, or null: also when
+ * `dir` is a file or a link, or isn't there. Links in it aren't followed.
+ */
+async function repositoryIn(root: string, dir: string): Promise<string | null> {
+  if (!(await lstatOrNull(join(root, dir)))?.isDirectory()) return null
+  const entries = await readdir(join(root, dir), { withFileTypes: true })
+  if (entries.some((entry) => entry.name === '.git')) return dir
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const found = await repositoryIn(root, `${dir}/${entry.name}`)
+    if (found) return found
+  }
+  return null
 }
 
 /**

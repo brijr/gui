@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { NativeImage, WebContents } from 'electron'
 import {
   CROP_MARGIN,
   type PageRect,
@@ -127,6 +127,15 @@ export interface ScreenshotOptions {
 export interface FramedScreenshot extends Screenshot {
   area: Rect
 }
+
+/** What was copied from the screen, not encoded yet. */
+type Copied = Omit<FramedScreenshot, 'data' | 'mimeType'> & { image: NativeImage; jpeg: boolean }
+
+const encode = ({ image, jpeg, ...rest }: Copied): FramedScreenshot => ({
+  ...rest,
+  data: (jpeg ? image.toJPEG(80) : image.toPNG()).toString('base64'),
+  mimeType: jpeg ? 'image/jpeg' : 'image/png',
+})
 
 /** The page the tools act on: the user's app, or a website the agent opened (website.ts). */
 export interface PageDeps {
@@ -488,6 +497,23 @@ export class PageTools {
    * emulated width, and without our highlight overlay.
    */
   async screenshot(options: ScreenshotOptions): Promise<FramedScreenshot> {
+    const shot = await this.take(options)
+    const encoded = 'image' in shot ? encode(shot) : shot
+    return options.fullResolution ? encoded : await withinBytes(encoded)
+  }
+
+  /**
+   * `screenshot` for a thumbnail (thumbnail.ts): what's copied from the screen as it is, since
+   * encoding all of it only to shrink it held every window up.
+   */
+  async picture(
+    options: ScreenshotOptions,
+  ): Promise<{ picture: NativeImage | Screenshot; area: Rect }> {
+    const shot = await this.take(options)
+    return { picture: 'image' in shot ? shot.image : await withinBytes(shot), area: shot.area }
+  }
+
+  private async take(options: ScreenshotOptions): Promise<FramedScreenshot | Copied> {
     this.assertLoaded()
     // An edit that just landed can reload the page (Astro, or HMR giving up); mid-reload
     // it's blank, so wait for the new page to load and paint.
@@ -515,7 +541,7 @@ export class PageTools {
       })
     const shot = await (width && this.page.atWidth ? this.page.atWidth(width, shoot) : shoot())
     this.assertLive()
-    return options.fullResolution ? shot : await withinBytes(shot)
+    return shot
   }
 
   /**
@@ -712,7 +738,7 @@ export class PageTools {
     session: InspectorSession,
     options: ScreenshotOptions,
     width: number | null,
-  ): Promise<FramedScreenshot> {
+  ): Promise<FramedScreenshot | Copied> {
     const initial = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
     // None when the preview resized into a viewport that wide (`atWidth`).
     const emulated = width !== null && this.page.shownWidth?.() !== width ? width : null
@@ -785,12 +811,12 @@ export class PageTools {
       const shown = emulated
         ? null
         : await this.captureShown(clip, visible, scale, dpr, {
-            jpeg,
             exact: options.fullResolution === true,
           })
       if (shown)
         return {
           ...shown,
+          jpeg,
           viewportWidth,
           cutAt: clip.height < fullHeight ? Math.round(clip.height) : null,
           fullHeight,
@@ -839,7 +865,7 @@ export class PageTools {
     visible: Clip,
     scale: number,
     dpr: number,
-    { jpeg, exact }: { jpeg: boolean; exact: boolean },
+    { exact }: { exact: boolean },
   ) {
     const { wc, inspector } = this.page
     const viewScale = this.page.viewScale()
@@ -868,8 +894,7 @@ export class PageTools {
         : copy.resize({ ...full, quality: 'best' })
     const { width, height } = image.getSize()
     return {
-      data: (jpeg ? image.toJPEG(80) : image.toPNG()).toString('base64'),
-      mimeType: jpeg ? ('image/jpeg' as const) : ('image/png' as const),
+      image,
       width,
       height,
       area: { x: clip.x, y: clip.y, width: clip.width, height: clip.height },

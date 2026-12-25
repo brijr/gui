@@ -11,7 +11,13 @@ import {
   FAST_MODE,
   type ModelSettings,
 } from '../shared/types'
-import { AgentAuthError, AgentSession, type AuthMethod, installedVersion } from './agent'
+import {
+  AgentAuthError,
+  AgentSession,
+  type AuthMethod,
+  forgetVersions,
+  installedVersion,
+} from './agent'
 import {
   AgentMissingError,
   agentBinary,
@@ -208,6 +214,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   async checkAll() {
     if (this.disposed) return
     forgetBinaries()
+    forgetVersions()
     await this.rescan()
     await Promise.all(
       this.list()
@@ -296,6 +303,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (this.disposed) return
     const pinned = pinnedAgent(id)
     if (pinned) forgetBinaries(pinned)
+    forgetVersions()
     await this.rescan()
     await this.check(id)
   }

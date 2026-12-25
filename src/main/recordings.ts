@@ -30,6 +30,7 @@ import { thumbnail } from './thumbnail'
 import { type Transcript, transcribe } from './transcribe'
 import { durationBytes, type ReservedDuration, reserveDuration } from './webm-duration'
 
+/** The stills of one clip. Its video goes on without more of them (`stillsRoom`). */
 const MAX_BYTES = 128 * 1024 * 1024
 /** A kept clip whose transcript was being made as its project closed */
 const STOPPED = 'Transcription stopped because the project closed.'
@@ -39,6 +40,12 @@ const MAX_NARRATION_TEXT = 4000
 const SLACK_MS = 1000
 const limitMs = (narrated: boolean) =>
   (narrated ? MAX_NARRATED_RECORDING_MS : MAX_RECORDING_MS) + SLACK_MS
+/**
+ * What a clip's stills may take up to `timestampMs`: half of MAX_BYTES from the start, the
+ * rest as it goes on, so a clip whose stills are large still has some to its very end.
+ */
+const stillsRoom = (timestampMs: number, narrated: boolean) =>
+  (MAX_BYTES / 2) * (1 + timestampMs / limitMs(narrated))
 const ID = /^[a-f0-9-]{36}$/
 /** A clip folder this new is left by the sweep: it may be one being made right now. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000
@@ -205,6 +212,10 @@ export class Recordings {
     return true
   }
 
+  /**
+   * Keeps a still for the agent, or passes over one there's no room for: that's no reason to
+   * lose the clip.
+   */
   async frame(id: string, timestampMs: number, jpeg: Uint8Array) {
     const draft = this.draft
     if (!draft || draft.id !== id || draft.writing || this.disposed) return false
@@ -215,17 +226,17 @@ export class Recordings {
       timestampMs <= (draft.timestamps.at(-1) ?? -1)
     )
       throw new Error('Invalid frame timestamp.')
-    if (
-      !(jpeg instanceof Uint8Array) ||
-      jpeg.byteLength > 3 * 1024 * 1024 ||
-      draft.bytes + jpeg.byteLength > MAX_BYTES ||
-      draft.timestamps.length >= MAX_RECORDING_FRAMES
-    )
+    if (!(jpeg instanceof Uint8Array) || jpeg.byteLength > 3 * 1024 * 1024)
       throw new Error('Recording reached its storage limit.')
     // From the header: decoding each frame just for its size took ~8 MB a frame.
     const size = imageSize(jpeg)
     if (!size || size.width > 1920 || size.height > 1920)
       throw new Error('Invalid recording frame.')
+    if (
+      draft.bytes + jpeg.byteLength > stillsRoom(timestampMs, draft.narrated) ||
+      draft.timestamps.length >= MAX_RECORDING_FRAMES
+    )
+      return true
     const { width, height } = size
     if (!draft.timestamps.length) {
       draft.width = width
