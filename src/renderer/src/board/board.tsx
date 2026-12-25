@@ -67,6 +67,15 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   const layer = useRef<HTMLDivElement>(null)
   /** The gesture under way, for listeners that run between renders (pointer-up, the wheel) */
   const gestureRef = useRef<Gesture | null>(null)
+  /** Active middle-button pan: suppresses Linux middle-click paste on the board (which beeps). */
+  const middlePan = useRef(false)
+  const middlePanClear = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (middlePanClear.current !== null) clearTimeout(middlePanClear.current)
+    },
+    [],
+  )
   const {
     camera,
     live,
@@ -173,8 +182,13 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     const onClipboard = (event: ClipboardEvent) => {
       if (event.defaultPrevented || isTyping(document.activeElement)) return
       const ids = clipboardSelection.current
-      if (event.type === 'paste') sendIntent({ type: 'paste' })
-      else if (!ids.length || !(window.getSelection()?.isCollapsed ?? true)) return
+      if (event.type === 'paste') {
+        if (middlePan.current) {
+          event.preventDefault()
+          return
+        }
+        sendIntent({ type: 'paste' })
+      } else if (!ids.length || !(window.getSelection()?.isCollapsed ?? true)) return
       else sendIntent({ type: 'copy', ids, cut: event.type === 'cut' })
       event.preventDefault()
     }
@@ -228,6 +242,14 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     if (ignoredPress(event.button, event.ctrlKey, MAC)) return
     // Another finger or button while one gesture is going doesn't start a second.
     if (gestureRef.current) return
+    if (event.button === 1) {
+      if (middlePanClear.current !== null) {
+        clearTimeout(middlePanClear.current)
+        middlePanClear.current = null
+      }
+      middlePan.current = true
+      event.preventDefault()
+    }
     const target = event.target as HTMLElement
     // A press on empty board, as a press in the page: the floating chat, not in use, gets out of
     // the way. Not on a frame, a name or a handle: selecting a frame is how a message starts.
@@ -271,6 +293,14 @@ export function Board({ board, working = false }: { board: BoardState; working?:
 
   /** The gesture ends: what it did lands. Once, however many events say so. */
   const finish = () => {
+    if (middlePan.current) {
+      if (middlePanClear.current !== null) clearTimeout(middlePanClear.current)
+      // Defer clearing past any mouseup-triggered Linux primary-selection paste in this turn.
+      middlePanClear.current = setTimeout(() => {
+        middlePanClear.current = null
+        middlePan.current = false
+      }, 0)
+    }
     const done = gestureRef.current
     if (!done) return
     setGesture(null)
@@ -373,6 +403,16 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       onFocus={(event) => {
         if (event.target === event.currentTarget)
           setRinged(event.currentTarget.matches(':focus-visible'))
+      }}
+      onMouseDown={(event) => {
+        // Prevent middle-click autoscroll (Windows/Linux) and primary-selection paste (Linux).
+        if (event.button === 1 && !isTyping(event.target)) event.preventDefault()
+      }}
+      onMouseUp={(event) => {
+        if (event.button === 1 && !isTyping(event.target)) event.preventDefault()
+      }}
+      onAuxClick={(event) => {
+        if (event.button === 1 && !isTyping(event.target)) event.preventDefault()
       }}
       onPointerDown={(event) => {
         setRinged(false)
