@@ -145,6 +145,8 @@ describe('Recordings', () => {
       await recordings.discard(id)
       recordings.dispose()
     },
+    // It writes 128 MB.
+    30_000,
   )
 
   test('more stills than a clip may have are passed over, and wrong ones still refused', async () => {
@@ -162,7 +164,8 @@ describe('Recordings', () => {
     await recordings.discard(id)
     expect(await recordings.frame(id, 61_000, FRAME)).toBe(false)
     recordings.dispose()
-  })
+    // It writes 1830 files.
+  }, 30_000)
 })
 
 describe('Recordings.sweep', () => {
