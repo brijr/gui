@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import type { NodeSetup, PackageManager } from '../shared/types'
 import { replaceFile } from './atomic-file'
-import { download, NoConnection } from './download'
+import { askForTheRest, download } from './download'
 import { describeError } from './errors'
 import { defaultPackageManagerForPath, findExecutable } from './executables'
 import { NODE, nodeBinDir, nodeExecutable, nodeRoot } from './node-paths'
@@ -93,21 +93,17 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
     // nodejs.org names Windows `win`, and ships it as a .zip.
     const name = `node-v${NODE.version}-${platform.replace(/^win32-/, 'win-')}`
     const ext = IS_WINDOWS ? 'zip' : 'tar.xz'
-    // The same name every time, so a download that was cut off is gone on with.
-    const part = `.download-${name}.${ext}`
-    const archive = join(root, part)
-    const staging = join(root, `.unpack-${randomBytes(6).toString('hex')}`)
-    let cutOff = false
+    const tag = randomBytes(6).toString('hex')
+    const archive = join(root, `.download-${tag}.${ext}`)
+    const staging = join(root, `.unpack-${tag}`)
     const controller = new AbortController()
     this.download = controller
     this.set({ status: 'installing', progress: { received: 0, total: null }, error: null })
     try {
       await mkdir(root, { recursive: true })
-      // Leftovers from an install interrupted by a quit or crash, and other versions' downloads.
+      // Leftovers from an install interrupted by a quit or crash.
       for (const entry of await readdir(root)) {
-        if (entry.startsWith('.') && entry !== part) {
-          await rm(join(root, entry), { recursive: true, force: true })
-        }
+        if (entry.startsWith('.')) await rm(join(root, entry), { recursive: true, force: true })
       }
       const digest = await download(
         `https://nodejs.org/dist/v${NODE.version}/${name}.${ext}`,
@@ -116,16 +112,11 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
           what: 'Node.js',
           algorithm: 'sha256',
           encoding: 'hex',
+          ask: askForTheRest(),
           onProgress: (progress) => this.progress(progress),
           signal: controller.signal,
-          resume: true,
-          pin: sha256,
         },
-      ).catch((error: unknown) => {
-        // Only Gui quitting aborts it.
-        cutOff = controller.signal.aborted || error instanceof NoConnection
-        throw error
-      })
+      )
       if (digest !== sha256) {
         throw new Error(
           'The Node.js download didn’t match its expected checksum, so Gui didn’t install it.',
@@ -164,7 +155,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       this.set({ status: 'failed', progress: null, error: message })
     } finally {
       this.download = null
-      if (!cutOff) await rm(archive, { force: true })
+      await rm(archive, { force: true })
       await rm(staging, { recursive: true, force: true })
     }
   }

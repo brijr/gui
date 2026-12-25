@@ -15,7 +15,7 @@ import {
 import type { DeviceKind } from '../../shared/device'
 import type { ProjectInfo } from '../../shared/types'
 import { replaceFile } from '../atomic-file'
-import { download, downloadText, type MayFetch, NoConnection, type ServedFile } from '../download'
+import { download, downloadText, type MayFetch, NoConnection } from '../download'
 import { appRoot, readPackageJson } from '../project'
 import { type DeviceDriver, DeviceError, type PhoneApp } from './driver'
 import type { Opening } from './session'
@@ -243,12 +243,6 @@ interface Queue {
   doing: string
 }
 
-/** A folder of a download's own, and what's being downloaded to it */
-interface Part extends ServedFile {
-  folder: string
-  url: string
-}
-
 /** Its folder's time is when it was last used. */
 const used = (path: string) => utimes(path, new Date(), new Date()).catch(logged)
 const logged = (error: unknown) => console.error('[gui] Expo Go’s copies', error)
@@ -262,11 +256,6 @@ export class ExpoGo {
   private readonly inUse = new Map<string, number>()
   /** When a copy to be downloaded turned out no good, by its path */
   private readonly bad = new Map<string, number>()
-  /**
-   * The last download whose connection was lost, for another try to go on with. Not known to the
-   * next run of Gui, which sweeps it: Expo Go has no pin that would tell it was damaged since.
-   */
-  private lost: Part | null = null
 
   constructor(private readonly tools: ExpoGoTools) {}
 
@@ -356,32 +345,12 @@ export class ExpoGo {
     return app
   }
 
-  /** Where to download `url` to: where it was when its connection was lost, or somewhere new. */
-  private async part(url: URL): Promise<Part> {
-    const { lost } = this
-    this.lost = null
-    if (lost?.url === url.href) return lost
-    if (lost) await this.remove(lost.folder)
-    const folder = join(this.tools.folder, `.part-${randomUUID()}`)
-    return { folder, url: url.href, etag: null }
-  }
-
-  /** Keeps `part` for another try, in place of any before it, if its connection was lost. */
-  private async keep(part: Part, error: unknown, signal: AbortSignal): Promise<boolean> {
-    if (!(error instanceof NoConnection) || signal.aborted || !part.etag) return false
-    const before = this.lost
-    this.lost = part
-    if (before) await this.remove(before.folder)
-    return true
-  }
-
   private async fetch(sdk: number, path: string, url: URL, queue: Queue, signal: AbortSignal) {
-    const { run } = this.tools
-    const part = await this.part(url)
-    const archive = join(part.folder, 'archive')
-    const tar = join(part.folder, 'tar')
-    const unpacked = join(part.folder, 'app')
-    let keep = false
+    const { folder, run } = this.tools
+    const part = join(folder, `.part-${randomUUID()}`)
+    const archive = join(part, 'archive')
+    const tar = join(part, 'tar')
+    const unpacked = join(part, 'app')
     this.show(queue, GETTING)
     try {
       await mkdir(unpacked, { recursive: true })
@@ -392,8 +361,6 @@ export class ExpoGo {
         signal,
         maxBytes: MAX_EXPO_GO_ARCHIVE,
         mayFetch: this.tools.mayFetch,
-        resume: true,
-        served: part,
         onProgress: ({ received, total }) => {
           if (total) this.show(queue, `${GETTING} ${Math.floor((received / total) * 100)}%`)
         },
@@ -413,14 +380,11 @@ export class ExpoGo {
       return { ...app, path }
     } catch (error) {
       if (!signal.aborted && !(error instanceof NoConnection)) this.bad.set(path, Date.now())
-      keep = await this.keep(part, error, signal)
       throw error
     } finally {
-      if (!keep) {
-        // Not left behind with a folder that can't be deleted.
-        for (const file of [archive, tar]) await rm(file, { force: true }).catch(logged)
-        await this.remove(part.folder)
-      }
+      // Not left behind with a folder that can't be deleted.
+      for (const file of [archive, tar]) await rm(file, { force: true }).catch(logged)
+      await this.remove(part)
     }
   }
 
@@ -432,12 +396,12 @@ export class ExpoGo {
     queue: Queue,
     signal: AbortSignal,
   ): Promise<PhoneApp> {
-    const part = await this.part(url)
-    const archive = join(part.folder, 'expo-go.apk')
-    let keep = false
+    const { folder } = this.tools
+    const part = join(folder, `.part-${randomUUID()}`)
+    const archive = join(part, 'expo-go.apk')
     this.show(queue, GETTING)
     try {
-      await mkdir(part.folder, { recursive: true })
+      await mkdir(part, { recursive: true })
       await this.tools.download(url.toString(), archive, {
         what: 'Expo Go',
         algorithm: 'sha256',
@@ -445,8 +409,6 @@ export class ExpoGo {
         signal,
         maxBytes: MAX_EXPO_GO_ARCHIVE,
         mayFetch: this.tools.mayFetch,
-        resume: true,
-        served: part,
         onProgress: ({ received, total }) => {
           if (total) this.show(queue, `${GETTING} ${Math.floor((received / total) * 100)}%`)
         },
@@ -459,13 +421,10 @@ export class ExpoGo {
       return { id: EXPO_GO_ANDROID, version, path, refused: androidRefused(sdk) }
     } catch (error) {
       if (!signal.aborted && !(error instanceof NoConnection)) this.bad.set(path, Date.now())
-      keep = await this.keep(part, error, signal)
       throw error
     } finally {
-      if (!keep) {
-        await rm(archive, { force: true }).catch(logged)
-        await this.remove(part.folder)
-      }
+      await rm(archive, { force: true }).catch(logged)
+      await this.remove(part)
     }
   }
 

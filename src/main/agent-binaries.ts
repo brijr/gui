@@ -8,7 +8,7 @@ import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import { type AgentBinarySource, type AgentId, agentName } from '../shared/types'
 import { replaceFile } from './atomic-file'
-import { type DownloadProgress, download, NoConnection } from './download'
+import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { tarPath } from './os'
 import { execFile } from './process'
@@ -285,17 +285,13 @@ export async function installAgentBinary(
   const spec = await pinned(id)
   const root = join(agentsDir(), id)
   await mkdir(root, { recursive: true })
-  // The same name every time, so a download that was cut off is gone on with.
-  const part = `.download-${spec.version}-${process.platform}-${process.arch}.tgz`
-  // Leftovers from an install interrupted by a quit or crash, and other versions' downloads.
+  // Leftovers from an install interrupted by a quit or crash.
   for (const entry of await readdir(root)) {
-    if (entry.startsWith('.') && entry !== part) {
-      await rm(join(root, entry), { recursive: true, force: true })
-    }
+    if (entry.startsWith('.')) await rm(join(root, entry), { recursive: true, force: true })
   }
-  const archive = join(root, part)
-  const staging = join(root, `.unpack-${randomBytes(6).toString('hex')}`)
-  let cutOff = false
+  const tag = randomBytes(6).toString('hex')
+  const archive = join(root, `.download-${tag}.tgz`)
+  const staging = join(root, `.unpack-${tag}`)
   try {
     const name = spec.package.split('/').at(-1) ?? spec.package
     const url = `${registry()}/${spec.package}/-/${name}-${spec.version}.tgz`
@@ -303,14 +299,9 @@ export async function installAgentBinary(
       what: agentName(id),
       algorithm: 'sha512',
       encoding: 'base64',
+      ask: askForTheRest(),
       onProgress,
       signal,
-      resume: true,
-      pin: spec.integrity.replace(/^sha512-/, ''),
-    }).catch((error: unknown) => {
-      // Only Gui quitting aborts it.
-      cutOff = signal.aborted || error instanceof NoConnection
-      throw error
     })
     if (`sha512-${digest}` !== spec.integrity) {
       throw new Error(
@@ -337,7 +328,7 @@ export async function installAgentBinary(
       }
     }
   } finally {
-    if (!cutOff) await rm(archive, { force: true })
+    await rm(archive, { force: true })
     await rm(staging, { recursive: true, force: true })
     forgetBinaries(id)
   }

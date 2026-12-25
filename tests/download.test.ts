@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { download, mayFetchPublicHttps, NoConnection } from '../src/main/download'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { askForTheRest, download, mayFetchPublicHttps, NoConnection } from '../src/main/download'
 
 describe('redirects', () => {
   const may = (url: string, from: string | null = null) =>
@@ -44,49 +44,50 @@ describe('redirects', () => {
   })
 })
 
-describe('a download that goes on from what’s here', () => {
-  const contents = Buffer.alloc(300_000, 'abcdefg')
-  const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-  const pin = sha256(contents)
+describe('a download whose connection breaks', () => {
+  const contents = Buffer.from(Array.from({ length: 300_000 }, (_, i) => (i * i) % 251))
+  const sha256 = createHash('sha256').update(contents).digest('hex')
+  const size = contents.length
 
   type Answer = (request: IncomingMessage, response: ServerResponse) => unknown
-  /** Gives the file, or the range of it that's asked for, as a server should. */
-  const give: Answer = ({ headers }, response) => {
-    const from = Number(headers.range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
-    if (from >= contents.length) {
-      response.writeHead(416, { 'content-range': `bytes */${contents.length}` }).end()
-      return
-    }
-    const rest = contents.subarray(from)
-    const range = `bytes ${from}-${contents.length - 1}/${contents.length}`
-    response.writeHead(from ? 206 : 200, {
-      etag,
-      'content-length': rest.length,
-      ...(from ? { 'content-range': range } : {}),
-    })
-    response.end(rest)
-  }
-  /** Says it has all of it, gives this much, and does no more. */
-  const give100k = (response: ServerResponse) => {
-    response.writeHead(200, { etag, 'content-length': contents.length })
-    response.write(contents.subarray(0, 100_000))
-  }
-  let etag = '"one"'
-  let answer = give
-  /** The range each request asked for */
-  const asked: (string | null)[] = []
-  const server = createServer((request, response) => {
-    asked.push(request.headers.range ?? null)
-    answer(request, response)
+  const from = ({ headers }: IncomingMessage) =>
+    Number(headers.range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+  const head = (at: number) => ({
+    etag: '"one"',
+    'accept-ranges': 'bytes',
+    'content-length': size - at,
+    ...(at ? { 'content-range': `bytes ${at}-${size - 1}/${size}` } : {}),
   })
-  let origin = ''
+  /** Gives the file, or the rest of it, as a server should. */
+  const give: Answer = (request, response) => {
+    const at = from(request)
+    response.writeHead(at ? 206 : 200, head(at)).end(contents.subarray(at))
+  }
+  /** Gives 100,000 bytes, with these headers over a server's own, then breaks or goes quiet. */
+  const giveSome =
+    (then: 'breaks' | 'goes quiet' = 'breaks', headers = {}): Answer =>
+    (request, response) => {
+      const at = from(request)
+      response.writeHead(at ? 206 : 200, { ...head(at), ...headers })
+      response.write(contents.subarray(at, at + 100_000))
+      if (then === 'breaks') setTimeout(() => response.destroy(), 50)
+    }
+
+  /** What each request gets; the last one's goes for those after it */
+  let answers: Answer[] = [give]
+  /** The range each request asked for */
+  const asked: (string | undefined)[] = []
+  const server = createServer((request, response) => {
+    asked.push(request.headers.range)
+    const answer = answers.length > 1 ? answers.shift() : answers[0]
+    answer?.(request, response)
+  })
+  let url = ''
   let dir = ''
-  let file = ''
-  let files = 0
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'gui-download-'))
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/file`
   })
   afterAll(async () => {
     server.closeAllConnections()
@@ -95,169 +96,151 @@ describe('a download that goes on from what’s here', () => {
   })
   beforeEach(() => {
     asked.length = 0
-    etag = '"one"'
-    answer = give
-    file = join(dir, `file-${++files}`)
   })
 
-  type Options = Parameters<typeof download>[2]
-  const get = (options: Partial<Options> = {}) =>
-    download(`${origin}/file`, file, {
+  const ask = askForTheRest({ quietMs: 300, pauseMs: 20 })
+  async function get(signal = new AbortController().signal) {
+    const file = join(dir, 'file')
+    const progress: { received: number; total: number | null }[] = []
+    const digest = await download(url, file, {
       what: 'the file',
       algorithm: 'sha256',
       encoding: 'hex',
-      onProgress: () => undefined,
-      signal: new AbortController().signal,
+      onProgress: (now) => progress.push(now),
+      signal,
+      ask,
       mayFetch: () => true,
-      resume: true,
-      ...options,
     })
-  /** A first try whose connection is lost once some of it is here; how much that is. */
-  async function loseConnection(options: Partial<Options> = {}) {
-    answer = async (_request, response) => {
-      give100k(response)
-      const here = () =>
-        stat(file).then(
-          ({ size }) => size === 100_000,
-          () => false,
-        )
-      while (!(await here())) await new Promise((resolve) => setTimeout(resolve, 5))
-      response.destroy()
-    }
-    const error = await get(options).catch((error: unknown) => error)
-    expect(error).toBeInstanceOf(NoConnection)
-    answer = give
-    asked.length = 0
-    return (await stat(file)).size
+    return { digest, progress, bytes: await readFile(file) }
   }
 
-  test('with nothing here, asks once for all of it', async () => {
-    const got: number[] = []
-    expect(await get({ pin, onProgress: ({ received }) => got.push(received) })).toBe(pin)
-    expect(asked).toEqual([null])
-    expect(got.at(-1)).toBe(contents.length)
-    expect(await readFile(file)).toEqual(contents)
+  test('asks once, for all of it, when nothing goes wrong', async () => {
+    answers = [give]
+    const { digest, bytes } = await get()
+    expect(digest).toBe(sha256)
+    expect(bytes).toEqual(contents)
+    expect(asked).toEqual([undefined])
   })
 
-  test('asks only for the rest once the connection was lost', async () => {
-    const had = await loseConnection()
-    expect(had).toBe(100_000)
-    const got: { received: number; total: number | null }[] = []
-    expect(await get({ pin, onProgress: (progress) => got.push(progress) })).toBe(pin)
-    expect(asked).toEqual([`bytes=${had}-`])
-    expect(got[0]?.received).toBeGreaterThan(had)
-    expect(got.at(-1)).toEqual({ received: contents.length, total: contents.length })
-    expect(await readFile(file)).toEqual(contents)
+  test('asks only for the rest, each time it breaks', async () => {
+    answers = [giveSome(), giveSome(), give]
+    const { digest, bytes, progress } = await get()
+    expect(digest).toBe(sha256)
+    expect(bytes).toEqual(contents)
+    expect(asked).toEqual([undefined, 'bytes=100000-', 'bytes=200000-'])
+    const received = progress.map((now) => now.received)
+    expect(received).toEqual(received.toSorted((a, b) => a - b))
+    expect(progress.every(({ total }) => total === size)).toBe(true)
   })
 
-  test('starts over when what’s here is all of it, or longer', async () => {
-    for (const here of [contents, Buffer.concat([contents, contents])]) {
-      asked.length = 0
-      await writeFile(file, here)
-      expect(await get({ pin })).toBe(pin)
-      expect(asked).toEqual([`bytes=${here.length}-`, null])
-      expect(await readFile(file)).toEqual(contents)
-    }
+  test('asks for the rest on another connection when one goes quiet', async () => {
+    answers = [giveSome('goes quiet'), give]
+    expect((await get()).digest).toBe(sha256)
+    expect(asked).toEqual([undefined, 'bytes=100000-'])
   })
 
-  test('starts over, once, when what’s here was damaged', async () => {
-    await writeFile(file, Buffer.alloc(1000))
-    expect(await get({ pin })).toBe(pin)
-    expect(asked).toEqual(['bytes=1000-', null])
-    expect(await readFile(file)).toEqual(contents)
-
-    // What the server has isn't it either: that's for the caller to refuse.
-    asked.length = 0
-    await writeFile(file, Buffer.alloc(1000))
-    expect(await get({ pin: 'another' })).toBe(pin)
-    expect(asked).toEqual(['bytes=1000-', null])
+  test('asks for the rest where it was redirected to', async () => {
+    const paths: (string | undefined)[] = []
+    const seen =
+      (answer: Answer): Answer =>
+      (request, response) => {
+        paths.push(request.url)
+        answer(request, response)
+      }
+    const redirect: Answer = (_request, response) =>
+      response.writeHead(302, { location: '/moved' }).end()
+    answers = [seen(redirect), seen(giveSome()), seen(give)]
+    expect((await get()).digest).toBe(sha256)
+    expect(paths).toEqual(['/file', '/moved', '/moved'])
   })
 
-  test('takes all of it from a server that knows no ranges', async () => {
-    await writeFile(file, Buffer.alloc(1000))
-    answer = (_request, response) => response.end(contents)
-    expect(await get({ pin })).toBe(pin)
-    expect(asked).toEqual(['bytes=1000-'])
-    expect(await readFile(file)).toEqual(contents)
+  test('keeps asking while there’s no answer', async () => {
+    const hangUp: Answer = (request) => request.socket.destroy()
+    answers = [giveSome(), hangUp, hangUp, hangUp, give]
+    expect((await get()).digest).toBe(sha256)
+    expect(asked).toHaveLength(5)
   })
 
-  test('starts over when it’s given another range than the rest', async () => {
-    await writeFile(file, contents.subarray(0, 1000))
-    answer = (request, response) => {
-      if (!request.headers.range) return give(request, response)
-      response.writeHead(206, { 'content-range': `bytes 5-99/${contents.length}` })
-      response.end(contents.subarray(5, 100))
-    }
-    expect(await get({ pin })).toBe(pin)
-    expect(asked).toEqual(['bytes=1000-', null])
-    expect(await readFile(file)).toEqual(contents)
-  })
-
-  test('with no pin, goes on only with the very file it began', async () => {
-    const served = { etag: null as string | null }
-    let had = await loseConnection({ served })
-    expect(served.etag).toBe('"one"')
-    expect(await get({ served })).toBe(pin)
-    expect(asked).toEqual([`bytes=${had}-`])
-
-    had = await loseConnection({ served })
-    etag = '"two"'
-    expect(await get({ served })).toBe(pin)
-    expect(asked).toEqual([`bytes=${had}-`, null])
-    expect(served.etag).toBe('"two"')
-
-    // A server that doesn't say, or won't promise, which file it is
-    for (const said of ['', 'W/"one"']) {
-      etag = said
-      await loseConnection({ served })
-      expect(served.etag).toBeNull()
-      expect(await get({ served })).toBe(pin)
-      expect(asked).toEqual([null])
-    }
-  })
-
-  test('its digest is of what’s on the disk', async () => {
-    await writeFile(file, contents.subarray(0, 1000))
-    let written = false
-    const digest = await get({
-      onProgress: () => {
-        if (!written) appendFileSync(file, 'from another download')
-        written = true
+  const rest = { ...head(100_000), 'content-length': undefined }
+  const surprises: [string, number, Record<string, string | number | undefined>][] = [
+    ['all of it again', 200, head(0)],
+    ['another part', 206, { ...rest, 'content-range': `bytes 5-${size - 1}/${size}` }],
+    ['less than the rest', 206, { ...rest, 'content-range': `bytes 100000-100009/${size}` }],
+    ['a file of another size', 206, { ...rest, 'content-range': 'bytes 100000-299999/300001' }],
+    ['a part of no said place', 206, { ...rest, 'content-range': undefined }],
+    ['another file', 206, { ...rest, etag: '"two"' }],
+    ['it compressed', 206, { ...rest, 'content-encoding': 'its-own' }],
+    ['a refusal of the range', 416, {}],
+    ['an error', 503, {}],
+    ['a redirect', 302, { location: '/elsewhere' }],
+  ]
+  test.each(surprises)('given %s for the rest, fails as it used to', async (_, status, headers) => {
+    const given = Object.entries(headers).filter(([, value]) => value !== undefined)
+    answers = [
+      giveSome(),
+      (_request, response) => {
+        response.writeHead(status, Object.fromEntries(given) as Record<string, string>)
+        response.end(contents.subarray(status === 200 ? 0 : 100_000))
       },
-    })
-    expect(digest).toBe(sha256(await readFile(file)))
-    expect(digest).not.toBe(pin)
+    ]
+    await expect(get()).rejects.toBeInstanceOf(NoConnection)
+    expect(asked).toEqual([undefined, 'bytes=100000-'])
   })
 
-  test('gives up on a server that never answers, also after a redirect', async () => {
-    const message = 'The download stopped responding. Check your connection and try again.'
-    answer = () => undefined
-    const silent = await get({ stallMs: 50 }).catch((error: unknown) => error)
-    expect(silent).toBeInstanceOf(NoConnection)
-    expect(silent).toHaveProperty('message', message)
-    expect(asked).toHaveLength(1)
-
-    asked.length = 0
-    answer = ({ url }, response) =>
-      url === '/file' && response.writeHead(302, { location: '/elsewhere' }).end()
-    const redirected = await get({ stallMs: 50 }).catch((error: unknown) => error)
-    expect(redirected).toBeInstanceOf(NoConnection)
-    expect(redirected).toHaveProperty('message', message)
-    expect(asked).toHaveLength(2)
+  test.each([
+    ['says nothing of parts', { 'accept-ranges': 'none' }],
+    ['compresses it', { 'content-encoding': 'its-own' }],
+  ])('never asks again a server that %s', async (_, headers) => {
+    answers = [giveSome('breaks', headers), give]
+    await expect(get()).rejects.toBeInstanceOf(NoConnection)
+    expect(asked).toEqual([undefined])
   })
 
-  test('gives up on one that stops partway, and keeps what came', async () => {
-    answer = (_request, response) => give100k(response)
-    const error = await get({ stallMs: 50 }).catch((error: unknown) => error)
-    expect(error).toBeInstanceOf(NoConnection)
-    expect((await stat(file)).size).toBeGreaterThan(0)
+  test('its digest tells when the rest isn’t what was asked for', async () => {
+    const damaged: Answer = (request, response) =>
+      response.writeHead(206, head(from(request))).end(Buffer.alloc(size - from(request)))
+    answers = [giveSome(), damaged]
+    expect((await get()).digest).not.toBe(sha256)
   })
 
-  test('stopped while it waits for an answer, it ends as stopped', async () => {
+  test('stops asking when it’s stopped', async () => {
     const stop = new AbortController()
-    answer = () => stop.abort()
-    const error = await get({ signal: stop.signal }).catch((error: unknown) => error)
-    expect(error).not.toBeInstanceOf(NoConnection)
+    answers = [
+      giveSome(),
+      (request) => {
+        request.socket.destroy()
+        stop.abort()
+      },
+    ]
+    const error = await get(stop.signal).catch((error: unknown) => error)
     expect(error).toHaveProperty('name', 'AbortError')
+    const before = asked.length
+    await sleep(100)
+    expect(asked).toHaveLength(before)
+  })
+
+  test('stops asking when nobody reads it any more', async () => {
+    let refused = () => {}
+    const refusal = new Promise<void>((resolve) => {
+      refused = resolve
+    })
+    answers = [
+      giveSome(),
+      (request) => {
+        request.socket.destroy()
+        refused()
+      },
+    ]
+    const response = await ask(new URL(url), { signal: new AbortController().signal })
+    const reader = response.body?.getReader()
+    const reading = (async () => {
+      while (!(await reader?.read())?.done);
+    })()
+    await refusal
+    await reader?.cancel()
+    await reading
+    const before = asked.length
+    await sleep(100)
+    expect(asked).toHaveLength(before)
   })
 })
