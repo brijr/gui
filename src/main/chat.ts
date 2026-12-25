@@ -82,7 +82,7 @@ import {
   relativizeText,
 } from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
-import type { Checkpoints } from './checkpoints'
+import type { Checkpoints, LeftAlone, RestoreOptions, UndoneTurn } from './checkpoints'
 import { AgentTooOldError, type DetailedError, describeError, TimeoutError } from './errors'
 import {
   archiveChat,
@@ -280,6 +280,8 @@ const UNSENT_AGENT_MS = 2 * 60_000
 const EMPTIED_AGENT_MS = 10_000
 /** Paths listed in the overwrite warning before it summarizes the rest. */
 const OVERWRITE_LIST_MAX = 8
+/** Names the note on what an undo or redo left alone gives before it counts the rest. */
+const LEFT_ALONE_LIST_MAX = 8
 
 /** The errors may be the preview's or the dev server's; the prompt lists them with their source. */
 const FIX_PROMPT = 'The app has errors. Find the cause and fix them.'
@@ -1572,8 +1574,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
       )
       const message = `before restoring message ${record.turn.index + 1}`
       const current = await this.checkpoints.snapshot(message)
-      const { paths, inferred } = await this.changedPaths(undone, current)
-      if (!(await this.confirmOverwrite(baseline, current, before, paths, inferred, 'Undo'))) return
+      const { paths, inferred, turns } = await this.changedPaths(undone, current)
+      const how: RestoreOptions = { since: baseline?.sha, undo: turns }
+      const edited = baseline
+        ? await this.checkpoints.changedAmong(baseline.sha, current, paths)
+        : []
+      // Paths only attributed to a turn by diffing may hold the user's edits too.
+      const touched = [...new Set([...edited, ...inferred])]
+      const certain = baseline?.complete === true && inferred.length === 0
+      if (!(await this.confirmOverwrite('Undo', before, paths, how, touched, certain))) return
       if (!this.live(epoch)) return
       // Record the way back first, so a restore that fails halfway can still be redone. Taken
       // again because files may have been saved while the confirmation was open.
@@ -1603,8 +1612,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
       }
       this.patchMeta({ redoTurnIds: this.redoPoint.turnIds })
       this.schedulePersist()
-      const alone = await this.checkpoints.restore(before, paths)
+      const alone = await this.checkpoints.restore(before, paths, how)
       this.noteLeftAlone(record, 'Undo', alone)
+      // What this undo left as it was isn't Redo's to change either.
+      const point = this.redoPoint
+      const others = alone.filter((each) => each.why !== 'repository')
+      const kept = new Set(others.flatMap((each) => each.files))
+      if (keeps) for (const path of waiting?.paths ?? []) kept.delete(path)
+      if (point && kept.size > 0 && this.live(epoch)) {
+        this.redoPoint = { ...point, paths: point.paths.filter((path) => !kept.has(path)) }
+        this.schedulePersist()
+      }
       // The layout the turns left (their last checkpoint), back to how it was before them.
       await this.restoreLayout(baseline?.sha ?? latest, before)
     } finally {
@@ -1668,18 +1686,31 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const epoch = this.epoch
     this.lock = token
     try {
-      // The undo left these paths as they were before its first turn.
-      const first = this.records.find((r) => point.turnIds.includes(r.turn.id))
+      // The undo left each of these paths as it was before the first of its turns to change it.
+      const undone = this.records.filter((r) => point.turnIds.includes(r.turn.id))
+      const first = undone.at(0)
       const restored = first?.before ?? null
-      await this.requireCheckpoints([point.sha, restored], 'so they can’t be redone')
+      await this.requireCheckpoints(
+        [point.sha, ...undone.map((r) => r.before)],
+        'so they can’t be redone',
+      )
       const paths = this.restorable(point.paths)
+      const how: RestoreOptions = {}
       if (restored) {
         const current = await this.checkpoints.snapshot('before redo')
-        const baseline = { sha: restored, complete: true }
-        if (!(await this.confirmOverwrite(baseline, current, point.sha, paths, [], 'Redo'))) return
+        const { turns } = await this.changedPaths(undone, point.sha)
+        how.since = restored
+        how.redo = turns
+        const edited: string[] = []
+        const rest = new Set(paths)
+        for (const turn of [...turns, { before: restored, paths }]) {
+          const its = turn.paths.filter((path) => rest.delete(path))
+          edited.push(...(await this.checkpoints.changedAmong(turn.before, current, its)))
+        }
+        if (!(await this.confirmOverwrite('Redo', point.sha, paths, how, edited, true))) return
         if (!this.live(epoch)) return
       }
-      const alone = await this.checkpoints.restore(point.sha, paths)
+      const alone = await this.checkpoints.restore(point.sha, paths, how)
       if (restored) await this.restoreLayout(restored, point.sha)
       // A chat opened meanwhile has its own turns to redo.
       if (!this.live(epoch)) return
@@ -3061,24 +3092,27 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * Paths the given turns changed. A turn whose changes weren't recorded (e.g. it was
    * interrupted by a quit) counts everything that changed from its start to the next
    * checkpoint: `inferred`, since that can include the user's own edits. A turn with no
-   * starting checkpoint never ran, or was already marked as impossible to undo.
+   * starting checkpoint never ran, or was already marked as impossible to undo. `turns` has
+   * the same paths, turn by turn.
    */
-  private async changedPaths(turns: TurnRecord[], current: string) {
+  private async changedPaths(records: TurnRecord[], current: string) {
     const paths = new Set<string>()
     const inferred = new Set<string>()
-    for (const r of turns) {
-      if (r.turn.changes) {
-        for (const change of r.turn.changes) paths.add(change.path)
-        continue
-      }
-      if (!r.before) continue
+    const turns: UndoneTurn[] = []
+    for (const r of records) {
+      const recorded = r.turn.changes?.map((change) => change.path)
+      if (!recorded && !r.before) continue
       const next = this.records.find((n) => n.turn.index > r.turn.index && n.before)?.before
-      for (const path of await this.pathsBetween(r.before, next ?? current)) {
+      const changed = this.restorable(
+        recorded ?? (await this.pathsBetween(r.before ?? current, next ?? current)),
+      )
+      for (const path of changed) {
         paths.add(path)
-        inferred.add(path)
+        if (!recorded) inferred.add(path)
       }
+      if (r.before) turns.push({ before: r.before, paths: changed })
     }
-    return { paths: this.restorable([...paths]), inferred: this.restorable([...inferred]) }
+    return { paths: [...paths], inferred: [...inferred], turns }
   }
 
   private async pathsBetween(from: string, to: string) {
@@ -3093,27 +3127,22 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /**
    * Undo and redo rewrite whole files, so they'd silently discard edits made outside
-   * Gui (e.g. in the user's editor) since Gui last recorded those files. Asks first. `to`
-   * is the checkpoint being restored: what restoring it leaves alone isn't overwritten.
+   * Gui (e.g. in the user's editor) since Gui last recorded those files: the ones among
+   * `touched`, for certain or perhaps. Asks first. `to`, `paths` and `how` are what the files
+   * are restored with: what that leaves alone isn't overwritten.
    */
   private async confirmOverwrite(
-    baseline: Baseline | null,
-    current: string,
+    action: 'Undo' | 'Redo',
     to: string,
     paths: string[],
-    inferred: string[],
-    action: 'Undo' | 'Redo',
+    how: RestoreOptions,
+    touched: string[],
+    certain: boolean,
   ) {
-    if (paths.length === 0) return true
-    const edited = baseline ? await this.checkpoints.changedAmong(baseline.sha, current, paths) : []
-    // Paths only attributed to a turn by diffing may hold the user's edits too.
-    const touched = [...new Set([...edited, ...inferred])]
     if (touched.length === 0) return true
-    // A folder with a repository of its own is left as it is, so nothing in it is overwritten.
-    const alone = new Set(await this.checkpoints.leftAlone(to, touched))
+    const alone = new Set(await this.checkpoints.leftAlone(to, paths, how))
     const changed = touched.filter((path) => !alone.has(path))
     if (changed.length === 0) return true
-    const certain = baseline?.complete === true && inferred.length === 0
     const listed = changed.slice(0, OVERWRITE_LIST_MAX).map((path) => `  ${path}`)
     const more = changed.length - listed.length
     if (more > 0) listed.push(`  and ${more} more`)
@@ -3137,14 +3166,25 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Says, on the turn the undo or redo was asked on, which folders it left alone
-   * (`Checkpoints.restore`). Once: undoing again after a redo leaves the same ones.
+   * Says, on the turn the undo or redo was asked on, what it left alone and why
+   * (`Checkpoints.restore`). Once: undoing again after a redo leaves the same.
    */
-  private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', folders: string[]) {
-    if (folders.length === 0) return
-    const text = `${action} left ${folders.join(', ')} alone. Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`
-    if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) return
-    this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
+  private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', alone: LeftAlone[]) {
+    const reasons: Record<LeftAlone['why'], string> = {
+      repository: `Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`,
+      added: 'Files were added or changed there since, and they would be lost.',
+      unrecorded:
+        'Gui has no saved version of what was there: git ignored it, it was too large, or it couldn’t be read.',
+    }
+    for (const why of ['repository', 'added', 'unrecorded'] as const) {
+      const names = alone.filter((each) => each.why === why).map((each) => each.name)
+      if (names.length === 0) continue
+      const more = names.length - LEFT_ALONE_LIST_MAX
+      const listed = names.slice(0, LEFT_ALONE_LIST_MAX).join(', ')
+      const text = `${action} left ${listed}${more > 0 ? ` and ${more} more` : ''} alone. ${reasons[why]}`
+      if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) continue
+      this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
+    }
   }
 
   /** Shows the session's mode as the agent last reported it, however it changed. */

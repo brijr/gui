@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import {
   chmodSync,
   existsSync,
@@ -11,13 +12,15 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { execFileSync } from '../src/main/process'
+import type { Readable } from 'node:stream'
+import { execFileSync, spawnProcess } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
 import { CAN_SYMLINK_FILES, linkDirSync, unlinkDirSync } from './symlinks'
 
@@ -44,6 +47,7 @@ const { developerTools } = await import('../src/main/developer-tools')
 const gitRuns = await developerTools.gitAvailable()
 
 type Checkpoints = InstanceType<typeof Checkpoints>
+type LeftAlone = Awaited<ReturnType<Checkpoints['restore']>>[number]
 
 /** macOS's `/usr/bin/git` only finds the real one, and takes three times as long each call. */
 function realGitDir() {
@@ -77,7 +81,7 @@ afterAll(() => {
   rmSync(base, { recursive: true, force: true })
 })
 
-/** A file's text, or null when it isn't there. */
+/** A file's text, or null when it isn't there (or is a folder). */
 type Text = string | null
 
 function put(root: string, file: string, text: Text) {
@@ -88,7 +92,9 @@ function put(root: string, file: string, text: Text) {
 }
 
 const get = (root: string, file: string): Text =>
-  existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : null
+  existsSync(join(root, file)) && !statSync(join(root, file)).isDirectory()
+    ? readFileSync(join(root, file), 'utf8')
+    : null
 
 const state = (root: string, files: string[]) =>
   Object.fromEntries(files.map((file) => [file, get(root, file)]))
@@ -147,6 +153,54 @@ function fingerprint(dir: string): string {
   return hash.digest('hex')
 }
 
+/** Whether taking a file's permissions away keeps this process from it: not on Windows, nor for root. */
+const CAN_CHMOD = process.platform !== 'win32' && process.getuid?.() !== 0
+/** Whether `lock` below works. */
+const CAN_LOCK = CAN_CHMOD || process.platform === 'win32'
+
+/**
+ * Keeps everyone from reading the file at `path` until the function it returns is called: on
+ * Windows as a database does, by holding it open for itself alone, elsewhere by its permissions.
+ */
+async function lock(path: string): Promise<() => Promise<void>> {
+  if (process.platform !== 'win32') {
+    chmodSync(path, 0)
+    return async () => chmodSync(path, 0o644)
+  }
+  const script =
+    "$f = [IO.File]::Open($env:LOCKED, 'Open', 'ReadWrite', 'None'); 'held'; [void][Console]::In.ReadLine(); $f.Close()"
+  const holder = spawnProcess('powershell.exe', ['-NoProfile', '-Command', script], {
+    env: { ...process.env, LOCKED: path },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  const closed = once(holder, 'close')
+  await Promise.race([once(holder.stdout as Readable, 'data'), closed])
+  return async () => {
+    holder.stdin?.end('\n')
+    await closed
+  }
+}
+
+/** Git's environment with a git that runs `script` and fails on its first `times` calls of `add`. */
+function failingGit(name: string, script: string, times: number): NodeJS.ProcessEnv {
+  const bin = join(base, `git-${name}`)
+  mkdirSync(bin)
+  const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim()
+  const count = `$(ls "${bin}" | grep -c '^add-')`
+  const body = `case " $* " in *" add "*) if [ ${count} -lt ${times} ]; then
+: > "${bin}/add-$$"; ${script}; exit 128; fi;; esac
+exec "${real}" "$@"`
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+  return { ...env, PATH: `${bin}:${env.PATH}` }
+}
+
+/** Long enough for a file's time and a checkpoint's (whole seconds) to be told apart. */
+const aWhile = () => new Promise((resolve) => setTimeout(resolve, 1100))
+
+/** What `texts` has for the files in `files`. */
+const only = (texts: Record<string, string> = {}, files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(texts).filter(([file]) => file in files))
+
 interface Turn {
   before: string
   after: string
@@ -168,21 +222,30 @@ async function turn(
   return { before, after, paths } satisfies Turn
 }
 
+const names = (alone: LeftAlone[]) => [...new Set(alone.map((each) => each.name))].sort()
+
 /**
  * Undo of `turns` (a turn and every later one), as `restoreTurn` does it. `warned` is what
- * the "Overwrite changes made outside Gui?" prompt would list; `alone` is the folders the
- * turn's notice then names ("Undo left my-app alone. …"); `redo` is the way back, and
- * resolves to the folders it left alone in turn.
+ * the "Overwrite changes made outside Gui?" prompt would list; `alone` is what the turn's
+ * notice then names ("Undo left my-app alone. …"), and `why` the reasons it gives; `redo` is
+ * the way back, and resolves to what it left alone in turn.
  */
 async function undo(points: Checkpoints, turns: Turn[]) {
   const current = await points.snapshot('before restoring')
   const paths = [...new Set(turns.flatMap((each) => each.paths))]
-  const last = turns.at(-1)
-  const edited = last ? await points.changedAmong(last.after, current, paths) : []
-  const kept = await points.leftAlone(turns[0].before, edited)
-  const warned = edited.filter((path) => !kept.includes(path))
-  const alone = await points.restore(turns[0].before, paths)
-  return { warned, alone, redo: () => points.restore(current, paths) }
+  const how = { since: turns.at(-1)?.after, undo: turns }
+  const edited = how.since ? await points.changedAmong(how.since, current, paths) : []
+  const same = await points.leftAlone(turns[0].before, paths, how)
+  const warned = edited.filter((path) => !same.includes(path))
+  const alone = await points.restore(turns[0].before, paths, how)
+  const kept = alone.flatMap((each) => (each.why === 'repository' ? [] : each.files))
+  const redo = async () => {
+    await points.snapshot('before redo')
+    const back = { since: turns[0].before, redo: turns }
+    const changed = paths.filter((path) => !kept.includes(path))
+    return names(await points.restore(current, changed, back))
+  }
+  return { warned, alone: names(alone), why: [...new Set(alone.map((each) => each.why))], redo }
 }
 
 describe.skipIf(!gitRuns)('undoing a turn', () => {
@@ -345,6 +408,25 @@ describe.skipIf(!gitRuns)('undoing a turn and the ones after it', () => {
     })
     expect(warned).toEqual([])
     expect(bothRedone).toEqual(afterTurns)
+  })
+
+  // Each file goes back to how it was before the first of the undone turns that changed it, as
+  // it does when they are undone one at a time.
+  test('what the user did between the turns stays, also to files a later turn changed', async () => {
+    const root = project('turns-between', { 'a.ts': 'start\n', 'b.ts': 'start\n' })
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, { 'a.ts': 'first\n' })
+    put(root, 'b.ts', 'mine\n')
+    put(root, 'new.ts', 'mine\n')
+    const second = await turn(points, root, { 'b.ts': 'second\n', 'new.ts': 'second\n' })
+
+    const undone = await undo(points, [first, second])
+    expect(undone.alone).toEqual([])
+    const all = ['a.ts', 'b.ts', 'new.ts']
+    expect(state(root, all)).toEqual({ 'a.ts': 'start\n', 'b.ts': 'mine\n', 'new.ts': 'mine\n' })
+    expect(await undone.redo()).toEqual([])
+    const redone = { 'a.ts': 'first\n', 'b.ts': 'second\n', 'new.ts': 'second\n' }
+    expect(state(root, all)).toEqual(redone)
   })
 })
 
@@ -644,6 +726,699 @@ describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
     await undo(points, [ran])
     expect(get(grown, 'src/app.ts')).toBe('old\n')
     expect(lstatSync(join(grown, 'data/dev.db')).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
+  })
+})
+
+describe.skipIf(!gitRuns)('files Gui can’t read', () => {
+  // Another user's file, or on Windows a database its program holds open. Git stops at the
+  // first one, which used to cost the whole project its undo point, on every turn. They are
+  // left out like a file over the size limit: never recorded, and never touched by Undo or Redo.
+
+  test.skipIf(!CAN_LOCK)(
+    'a new one is left out, and the rest of the project is recorded and undone',
+    async () => {
+      const root = project('unread-new', { 'src/app.ts': 'old\n', 'db/dev.sqlite': 'mine\n' })
+      const unlock = await lock(join(root, 'db/dev.sqlite'))
+      const points = new Checkpoints(root, store, env)
+      try {
+        const ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'src/new.ts': 'agent\n' })
+        expect(recorded(root, ran.after)).toEqual(['src/app.ts', 'src/new.ts'])
+        const undone = await undo(points, [ran])
+        // Not the turn's, so there's nothing to say about it.
+        expect(undone.alone).toEqual([])
+        expect(state(root, ['src/app.ts', 'src/new.ts'])).toEqual({
+          'src/app.ts': 'old\n',
+          'src/new.ts': null,
+        })
+        expect(await undone.redo()).toEqual([])
+        expect(get(root, 'src/app.ts')).toBe('agent\n')
+      } finally {
+        await unlock()
+      }
+      expect(get(root, 'db/dev.sqlite')).toBe('mine\n')
+      // Readable again, it's recorded like any other file.
+      expect(recorded(root, await points.snapshot('later'))).toContain('db/dev.sqlite')
+    },
+  )
+
+  test.skipIf(!CAN_LOCK)('several at once, beside files that may hold secrets', async () => {
+    const files = {
+      'src/app.ts': 'old\n',
+      'a.db': '1',
+      'b [x].db': '2',
+      '.env': 'K=1',
+      'c/d.db': '3',
+    }
+    const root = project('unread-several', files)
+    const points = new Checkpoints(root, store, env)
+    const unlocks = []
+    for (const file of ['a.db', 'b [x].db', 'c/d.db']) unlocks.push(await lock(join(root, file)))
+    try {
+      expect(recorded(root, await points.snapshot('now'))).toEqual(['src/app.ts'])
+    } finally {
+      for (const unlock of unlocks) await unlock()
+    }
+  })
+
+  test.skipIf(!CAN_LOCK).each([
+    ['as the turn left it', 'agent\n'],
+    ['with newer contents', 'mine\n'],
+  ])('one recorded earlier stays as it is (%s), and the chat says so', async (_, now) => {
+    const files = { 'src/app.ts': 'old\n', 'dev.sqlite': 'old\n' }
+    const root = project(`unread-since-${now.trim()}`, files)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'dev.sqlite': 'agent\n' })
+    expect(ran.paths).toEqual(['dev.sqlite', 'src/app.ts'])
+    if (now !== get(root, 'dev.sqlite')) put(root, 'dev.sqlite', now)
+    const unlock = await lock(join(root, 'dev.sqlite'))
+    let undone: Awaited<ReturnType<typeof undo>>
+    try {
+      undone = await undo(points, [ran])
+      expect(undone.warned).toEqual([])
+      expect(undone.alone).toEqual(['dev.sqlite'])
+      expect(undone.why).toEqual(['unrecorded'])
+      expect(get(root, 'src/app.ts')).toBe('old\n')
+    } finally {
+      await unlock()
+    }
+    expect(get(root, 'dev.sqlite')).toBe(now)
+    // Undo didn't change it, so Redo doesn't either.
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, ['src/app.ts', 'dev.sqlite'])).toEqual({
+      'src/app.ts': 'agent\n',
+      'dev.sqlite': now,
+    })
+  })
+
+  // Recorded for the first time after the turn, so it looks like a file the turn made.
+  test.skipIf(!CAN_LOCK)(
+    'one that can be read again after the turn is not deleted by Undo',
+    async () => {
+      const root = project('unread-before', { 'src/app.ts': 'old\n', 'db/dev.sqlite': 'mine\n' })
+      const points = new Checkpoints(root, store, env)
+      const unlock = await lock(join(root, 'db/dev.sqlite'))
+      const before = await points.snapshot('before turn').finally(unlock)
+      put(root, 'src/app.ts', 'agent\n')
+      put(root, 'db/new.ts', 'agent\n')
+      const after = await points.snapshot('after turn')
+      const ran = { before, after, paths: ['db/dev.sqlite', 'db/new.ts', 'src/app.ts'] }
+      expect((await points.diff(before, after)).map((change) => change.path)).toEqual(ran.paths)
+
+      const undone = await undo(points, [ran])
+      expect(undone.alone).toEqual(['db/dev.sqlite'])
+      expect(state(root, ran.paths)).toEqual({
+        'db/dev.sqlite': 'mine\n',
+        'db/new.ts': null,
+        'src/app.ts': 'old\n',
+      })
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, ran.paths)).toEqual({
+        'db/dev.sqlite': 'mine\n',
+        'db/new.ts': 'agent\n',
+        'src/app.ts': 'agent\n',
+      })
+    },
+  )
+
+  // The same for a large file that the turn, or its own program, made small enough to record.
+  test('nor is a file that was too large before the turn', async () => {
+    const root = project('large-before', { 'src/app.ts': 'old\n', 'big.db': '' })
+    truncateSync(join(root, 'big.db'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'big.db': 'compacted\n' })
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['big.db'])
+    expect(state(root, ['src/app.ts', 'big.db'])).toEqual({
+      'src/app.ts': 'old\n',
+      'big.db': 'compacted\n',
+    })
+  })
+
+  test('nor is a large file recorded where a folder with its own repository was', async () => {
+    const root = project('large-for-repository', { 'src/app.ts': 'old\n', 'lib/x.ts': 'old\n' })
+    ownRepo(join(root, 'lib'))
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'src/app.ts', 'agent\n')
+      rmSync(join(root, 'lib'), { recursive: true })
+      put(root, 'lib', '')
+      truncateSync(join(root, 'lib'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    })
+    expect(ran.paths).toEqual(['src/app.ts'])
+    await undo(points, [ran])
+    expect(lstatSync(join(root, 'lib')).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
+  })
+
+  test('and one the turn changed that outgrew the limit since is not overwritten', async () => {
+    const root = project('large-since', { 'src/app.ts': 'old\n', 'big.db': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'big.db': 'agent\n' })
+    truncateSync(join(root, 'big.db'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['big.db'])
+    expect(get(root, 'src/app.ts')).toBe('old\n')
+    expect(lstatSync(join(root, 'big.db')).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
+  })
+
+  // By the time git gets to a file, it may be locked, let go, or gone.
+  test.skipIf(process.platform === 'win32')(
+    'a file that goes, or is let go, while git runs doesn’t cost the undo point',
+    async () => {
+      const root = project('unread-race', { 'src/app.ts': 'old\n', 'gone.tmp': 'x\n' })
+      const points = new Checkpoints(root, store, failingGit('race', 'rm -f gone.tmp', 1))
+      expect(recorded(root, await points.snapshot('now'))).toEqual(['src/app.ts'])
+    },
+  )
+
+  test.skipIf(!CAN_LOCK)('git’s own failures are still reported', async () => {
+    const root = project('unread-broken', { 'src/app.ts': 'old\n', 'dev.sqlite': 'mine\n' })
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('first')
+    const indexLock = join(store, shadowRepoName(root), 'index.lock')
+    writeFileSync(indexLock, '')
+    put(root, 'src/app.ts', 'new\n')
+    await expect(points.snapshot('second')).rejects.toThrow(/index\.lock/)
+    const unlock = await lock(join(root, 'dev.sqlite'))
+    try {
+      await expect(points.snapshot('third')).rejects.toThrow(/index\.lock/)
+    } finally {
+      await unlock()
+    }
+    rmSync(indexLock)
+    expect(recorded(root, await points.snapshot('fourth'))).toEqual(['dev.sqlite', 'src/app.ts'])
+  })
+
+  test.skipIf(process.platform === 'win32')('a full disk is reported as one', async () => {
+    const root = project('unread-full', { 'src/app.ts': 'old\n' })
+    const full = 'echo "fatal: write error: No space left on device" >&2'
+    const points = new Checkpoints(root, store, failingGit('full', full, 99))
+    await expect(points.snapshot('now')).rejects.toThrow(/No space left on device/)
+  })
+
+  // Permissions, which Windows doesn't have in this form (and which don't stop root).
+  describe.skipIf(!CAN_CHMOD)('by its permissions', () => {
+    for (const mode of [0o000, 0o111, 0o444]) {
+      test(`a folder (${mode.toString(8).padStart(3, '0')}), new or recorded`, async () => {
+        const files = { 'src/app.ts': 'old\n', 'pg/16/base': 'mine\n', 'pg/sub/x': 'mine\n' }
+        const root = project(`unread-folder-${mode}`, { ...files, 'was/in.ts': 'mine\n' })
+        const points = new Checkpoints(root, store, env)
+        renameSync(join(root, 'pg'), join(base, `pg-${mode}`))
+        await points.snapshot('without it')
+        renameSync(join(base, `pg-${mode}`), join(root, 'pg'))
+        const folders = ['pg', 'was'].map((dir) => join(root, dir))
+        for (const dir of folders) chmodSync(dir, mode)
+        let before = ''
+        try {
+          before = await points.snapshot('before turn')
+          expect(recorded(root, before)).toEqual(['src/app.ts', 'was/in.ts'])
+        } finally {
+          for (const dir of folders) chmodSync(dir, 0o755)
+        }
+        // Open again by the end of the turn: still not the turn's, and Undo keeps all of it.
+        put(root, 'src/app.ts', 'agent\n')
+        const after = await points.snapshot('after turn')
+        const paths = (await points.diff(before, after)).map((change) => change.path)
+        expect(paths).toEqual(['pg/16/base', 'pg/sub/x', 'src/app.ts'])
+        const undone = await undo(points, [{ before, after, paths }])
+        // Listing pg works with 444, but getting at anything in it doesn't.
+        expect(undone.alone).toEqual(mode === 0o444 ? ['pg/16', 'pg/sub'] : ['pg'])
+        expect(state(root, Object.keys(files))).toEqual(files)
+      })
+    }
+
+    test('an ignore file: what it would leave out isn’t recorded, and work goes on', async () => {
+      const start = { '.gitignore': 'data/\n', 'data/mine.txt': 'mine\n', 'src/app.ts': 'old\n' }
+      const root = project('unread-rules', { ...start, 'pkg/.gitignore': 'tmp\n', 'pkg/tmp': 'x' })
+      const points = new Checkpoints(root, store, env)
+      await points.snapshot('first')
+      const rules = ['.gitignore', 'pkg/.gitignore'].map((file) => join(root, file))
+      for (const file of rules) chmodSync(file, 0)
+      let ran: Turn
+      try {
+        ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'src/new.ts': 'agent\n' })
+        expect(recorded(root, ran.after)).toEqual(['.gitignore', 'pkg/.gitignore', 'src/app.ts'])
+        expect(ran.paths).toEqual(['src/app.ts'])
+        chmodSync(rules[0], 0o644)
+        // The one in a folder of its own costs new files in that folder only.
+        put(root, 'src/newer.ts', 'agent\n')
+        expect(recorded(root, await points.snapshot('later'))).toEqual([
+          ...['.gitignore', 'pkg/.gitignore', 'src/app.ts', 'src/new.ts', 'src/newer.ts'],
+        ])
+      } finally {
+        for (const file of rules) chmodSync(file, 0o644)
+      }
+      await undo(points, [ran])
+      expect(state(root, Object.keys(start))).toEqual(start)
+    })
+
+    test('a pipe where a recorded file was', async () => {
+      const root = project('unread-pipe', { 'src/app.ts': 'old\n', queue: 'x\n' })
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, () => {
+        put(root, 'src/app.ts', 'agent\n')
+        rmSync(join(root, 'queue'))
+        execFileSync('mkfifo', [join(root, 'queue')])
+      })
+      expect(ran.paths).toEqual(['src/app.ts'])
+      await undo(points, [ran])
+      expect(get(root, 'src/app.ts')).toBe('old\n')
+      expect(lstatSync(join(root, 'queue')).isFIFO()).toBe(true)
+    })
+
+    test('a repository of its own: its link stays', async () => {
+      const root = project('unread-repository', { 'src/app.ts': 'old\n', 'lib/x.ts': 'mine\n' })
+      ownRepo(join(root, 'lib'))
+      const points = new Checkpoints(root, store, env)
+      const first = await points.snapshot('first')
+      chmodSync(join(root, 'lib'), 0)
+      try {
+        put(root, 'src/app.ts', 'new\n')
+        const second = await points.snapshot('second')
+        expect(recorded(root, second)).toEqual(['lib', 'src/app.ts'])
+        expect((await points.diff(first, second)).map((each) => each.path)).toEqual(['src/app.ts'])
+      } finally {
+        chmodSync(join(root, 'lib'), 0o755)
+      }
+    })
+  })
+})
+
+describe.skipIf(!gitRuns)('a file and a folder in each other’s place', () => {
+  // A turn turns conf into conf/index.ts (or back). Undoing it takes the whole folder away, so
+  // it's only done when all that's in the folder is the turn's own work, as the turn left it.
+
+  test('Undo puts the file back when nothing was added, and Redo the folder', async () => {
+    const root = project('swap-clean', { conf: 'old\n', 'src/app.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const files = ['conf', 'conf/index.ts', 'conf/more/a.ts', 'src/app.ts']
+    const ran = await turn(points, root, () => {
+      rmSync(join(root, 'conf'))
+      for (const file of files.slice(1)) put(root, file, 'agent\n')
+    })
+    mkdirSync(join(root, 'conf/empty'))
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([])
+    expect(state(root, ['conf', 'src/app.ts'])).toEqual({ conf: 'old\n', 'src/app.ts': 'old\n' })
+    expect(await undone.redo()).toEqual([])
+    for (const file of files.slice(1)) expect(get(root, file)).toBe('agent\n')
+  })
+
+  interface Row {
+    name: string
+    why: string
+    /** What the user does in conf/ after the turn */
+    user: (root: string) => void
+  }
+  const rows: Row[] = [
+    { name: 'added', why: 'a file', user: (root) => put(root, 'conf/mine.ts', 'mine\n') },
+    { name: 'deep', why: 'a file further in', user: (root) => put(root, 'conf/a/b.ts', 'mine\n') },
+    {
+      name: 'secret',
+      why: 'a file with secrets, which no version holds',
+      user: (root) => put(root, 'conf/.env', 'KEY=1\n'),
+    },
+    {
+      name: 'ignored',
+      why: 'a file the project ignores',
+      user: (root) => put(root, 'conf/x.tmp', 'mine\n'),
+    },
+    { name: 'edited', why: 'an edit', user: (root) => put(root, 'conf/index.ts', 'mine\n') },
+    {
+      name: 'link',
+      why: 'a folder link',
+      user: (root) => linkDirSync(join(root, 'src'), join(root, 'conf/link')),
+    },
+  ]
+  test.each(rows)('Undo leaves the folder alone when it has $why of the user’s', async (row) => {
+    const start = { conf: 'old\n', 'src/app.ts': 'old\n', '.gitignore': '*.tmp\n' }
+    const root = project(`swap-${row.name}`, start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      rmSync(join(root, 'conf'))
+      put(root, 'conf/index.ts', 'agent\n')
+      put(root, 'conf/other.ts', 'agent\n')
+      put(root, 'src/app.ts', 'agent\n')
+    })
+    row.user(root)
+    const left = fingerprint(join(root, 'conf'))
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['conf'])
+    expect(undone.why).toEqual(['added'])
+    expect(undone.warned).toEqual([])
+    expect(fingerprint(join(root, 'conf'))).toBe(left)
+    expect(get(root, 'src/app.ts')).toBe('old\n')
+    await undone.redo()
+    expect(fingerprint(join(root, 'conf'))).toBe(left)
+    expect(get(root, 'src/app.ts')).toBe('agent\n')
+  })
+
+  test('Redo leaves a folder alone that the user added a file to', async () => {
+    const root = project('swap-redo', { 'conf/index.ts': 'old\n', 'src/app.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      rmSync(join(root, 'conf'), { recursive: true })
+      put(root, 'conf', 'agent\n')
+      put(root, 'src/app.ts', 'agent\n')
+    })
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([])
+    expect(get(root, 'conf/index.ts')).toBe('old\n')
+    put(root, 'conf/mine.ts', 'mine\n')
+    expect(await undone.redo()).toEqual(['conf'])
+    expect(state(root, ['conf/index.ts', 'conf/mine.ts', 'src/app.ts'])).toEqual({
+      'conf/index.ts': 'old\n',
+      'conf/mine.ts': 'mine\n',
+      'src/app.ts': 'agent\n',
+    })
+  })
+
+  test('a file of the user’s where a folder of the turn’s was deleted stays', async () => {
+    const root = project('swap-file', { 'conf/index.ts': 'old\n', 'src/app.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      rmSync(join(root, 'conf'), { recursive: true })
+      put(root, 'src/app.ts', 'agent\n')
+    })
+    put(root, 'conf', 'mine\n')
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['conf'])
+    expect(state(root, ['conf', 'src/app.ts'])).toEqual({ conf: 'mine\n', 'src/app.ts': 'old\n' })
+  })
+
+  test('a file of the turn’s that the user made a folder of doesn’t stop Undo', async () => {
+    const root = project('swap-user', { 'src/app.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { conf: 'agent\n', 'src/app.ts': 'agent\n' })
+    rmSync(join(root, 'conf'))
+    put(root, 'conf/mine.ts', 'mine\n')
+    expect((await undo(points, [ran])).alone).toEqual([])
+    expect(state(root, ['conf/mine.ts', 'src/app.ts'])).toEqual({
+      'conf/mine.ts': 'mine\n',
+      'src/app.ts': 'old\n',
+    })
+  })
+
+  // Each goes back to how it was before the first turn that changed it, and there isn't room
+  // for both: the user's own is the later one.
+  test('of a file and a folder the user put there between two turns, Undo restores the folder', async () => {
+    const root = project('swap-between', { conf: 'old\n', 'src/app.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const one = await turn(points, root, { conf: null, 'src/app.ts': 'agent\n' })
+    put(root, 'conf/mine.ts', 'mine\n')
+    const two = await turn(points, root, () => rmSync(join(root, 'conf'), { recursive: true }))
+    const undone = await undo(points, [one, two])
+    expect(undone.alone).toEqual(['conf'])
+    expect(undone.why).toEqual(['added'])
+    expect(state(root, ['conf/mine.ts', 'src/app.ts'])).toEqual({
+      'conf/mine.ts': 'mine\n',
+      'src/app.ts': 'old\n',
+    })
+    expect(await undone.redo()).toEqual([])
+    expect(existsSync(join(root, 'conf'))).toBe(false)
+    expect(get(root, 'src/app.ts')).toBe('agent\n')
+  })
+})
+
+describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
+  // Right after such a turn, every file in the folder is recorded for the first time, as if the
+  // turn had made it. Undo used to delete them all.
+  const mine = { 'data/mine.txt': 'mine\n', 'data/sub/deep.bin': 'mine\n' }
+
+  interface Row {
+    name: string
+    why: string
+    start: Record<string, string>
+    turn: Record<string, Text> | ((root: string) => void)
+    /** What Undo says it left alone */
+    alone: string[]
+    /** Files of the turn's own, which go */
+    gone?: string[]
+    /** Files in the way of nothing, which Undo leaves with the turn's edits in them */
+    kept?: Record<string, string>
+  }
+  const rows: Row[] = [
+    {
+      name: 'line',
+      why: 'its line is taken out of .gitignore',
+      start: { '.gitignore': 'data/\n*.log\n', ...mine },
+      turn: { '.gitignore': '*.log\n' },
+      alone: ['data'],
+    },
+    {
+      name: 'gone',
+      why: '.gitignore is deleted',
+      start: { '.gitignore': '/data\n', ...mine },
+      turn: { '.gitignore': null },
+      alone: ['data'],
+    },
+    {
+      name: 'renamed',
+      why: '.gitignore is renamed',
+      start: { '.gitignore': 'data\n', ...mine },
+      turn: (root) => renameSync(join(root, '.gitignore'), join(root, 'gitignore.txt')),
+      alone: ['data'],
+      gone: ['gitignore.txt'],
+    },
+    {
+      name: 'folder',
+      why: '.gitignore becomes a folder',
+      start: { '.gitignore': 'data/\n', ...mine },
+      turn: (root) => {
+        rmSync(join(root, '.gitignore'))
+        put(root, '.gitignore/readme', 'agent\n')
+      },
+      alone: ['data'],
+      gone: ['.gitignore/readme'],
+    },
+    {
+      name: 'nested',
+      why: 'the rule is in a folder further down',
+      start: { 'pkg/a/.gitignore': 'cache\n', 'pkg/a/cache/x': 'mine\n', 'pkg/b/y.ts': 'old\n' },
+      turn: { 'pkg/a/.gitignore': '', 'pkg/b/new.ts': 'agent\n' },
+      alone: ['pkg/a/cache'],
+      gone: ['pkg/b/new.ts'],
+    },
+    {
+      name: 'negated',
+      why: 'a rule brings back some of what another leaves out',
+      start: { '.gitignore': '*.txt\n!keep.txt\n', 'a.txt': 'mine\n', 'keep.txt': 'old\n' },
+      turn: { '.gitignore': '*.txt\n!keep.txt\n!a.txt\n!notes/new.txt\n', 'keep.txt': 'agent\n' },
+      alone: ['a.txt'],
+    },
+    {
+      name: 'file',
+      why: 'only one file of a folder was ignored',
+      start: { '.gitignore': 'src/local.ts\n', 'src/local.ts': 'mine\n', 'src/app.ts': 'old\n' },
+      turn: { '.gitignore': '', 'src/new.ts': 'agent\n' },
+      alone: ['src/local.ts'],
+      gone: ['src/new.ts'],
+    },
+    {
+      name: 'builtin',
+      why: 'Gui itself leaves the folder out, and .gitignore brings it back',
+      start: { 'dist/site.html': 'mine\n', 'src/app.ts': 'old\n' },
+      turn: { '.gitignore': '!dist/\n' },
+      alone: ['dist'],
+      gone: ['.gitignore'],
+    },
+    {
+      name: 'edited',
+      why: 'and then edits and adds files in it',
+      start: { '.gitignore': 'data/\n', ...mine },
+      turn: { '.gitignore': '', 'data/mine.txt': 'agent\n', 'data/new.txt': 'agent\n' },
+      alone: ['data'],
+      kept: { 'data/mine.txt': 'agent\n', 'data/new.txt': 'agent\n' },
+    },
+    {
+      name: 'names',
+      why: 'names with a colon, brackets, spaces and accents',
+      start: { '.gitignore': 'od[d] é/\n:x\n', 'odd é/[a] b.txt': 'mine\n', ':x': 'mine\n' },
+      turn: { '.gitignore': '' },
+      alone: [':x', 'odd é'],
+    },
+  ]
+  // Windows takes no colon in a file name.
+  const possible = rows.filter((row) => process.platform !== 'win32' || row.name !== 'names')
+
+  test.each(possible)('Undo keeps the files: $why', async (row) => {
+    const start: Record<string, string> = { ...row.start, 'app.ts': 'old\n' }
+    const root = project(`unignore-${row.name}`, start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'app.ts', 'agent\n')
+      if (typeof row.turn === 'function') row.turn(root)
+      else for (const [file, text] of Object.entries(row.turn)) put(root, file, text)
+    })
+    const all = [...new Set([...Object.keys(start), ...ran.paths])]
+    const before = state(root, all)
+
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(row.alone)
+    expect(undone.why).toEqual(['unrecorded'])
+    expect(undone.warned).toEqual([])
+    expect(state(root, Object.keys(start))).toEqual({ ...start, ...only(row.kept, start) })
+    expect(state(root, Object.keys(row.kept ?? {}))).toEqual(row.kept ?? {})
+    for (const file of row.gone ?? []) expect(get(root, file)).toBeNull()
+    // Ignored again, so no longer recorded.
+    const now = await points.snapshot('after undo')
+    const ignored = all.filter((file) =>
+      row.alone.some((name) => `${file}/`.startsWith(`${name}/`)),
+    )
+    expect(ignored.length).toBeGreaterThan(0)
+    expect(recorded(root, now).filter((file) => ignored.includes(file))).toEqual([])
+
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, all)).toEqual(before)
+    // And once more, now that it's been undone and redone.
+    expect((await undo(points, [ran])).alone).toEqual(row.alone)
+    expect(state(root, Object.keys(start))).toEqual({ ...start, ...only(row.kept, start) })
+  })
+
+  test('what the user writes there after the undo, Redo leaves', async () => {
+    const root = project('unignore-after', { '.gitignore': 'data/\n', ...mine })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { '.gitignore': '' })
+    const undone = await undo(points, [ran])
+    put(root, 'data/mine.txt', 'newer\n')
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, ['.gitignore', ...Object.keys(mine)])).toEqual({
+      ...mine,
+      '.gitignore': '',
+      'data/mine.txt': 'newer\n',
+    })
+  })
+
+  describe('and a later turn works on them', () => {
+    const files = ['.gitignore', 'data/gone.txt', 'data/mine.txt', 'data/new.txt', 'data/same.txt']
+    const start = {
+      '.gitignore': 'data/\n',
+      'data/gone.txt': 'mine\n',
+      'data/mine.txt': 'mine\n',
+      'data/same.txt': 'mine\n',
+    }
+    const run = async (name: string) => {
+      const root = project(name, start)
+      const points = new Checkpoints(root, store, env)
+      const first = await turn(points, root, { '.gitignore': '' })
+      const second = await turn(points, root, {
+        'data/gone.txt': null,
+        'data/mine.txt': 'agent\n',
+        'data/new.txt': 'agent\n',
+      })
+      return { root, points, first, second }
+    }
+    const undoneBoth = { ...start, 'data/new.txt': null }
+    const redone = {
+      '.gitignore': '',
+      'data/gone.txt': null,
+      'data/mine.txt': 'agent\n',
+      'data/new.txt': 'agent\n',
+      'data/same.txt': 'mine\n',
+    }
+
+    test('undoing both puts back what the later turn changed, and keeps the rest', async () => {
+      const { root, points, first, second } = await run('unignore-both')
+      const undone = await undo(points, [first, second])
+      expect(undone.alone).toEqual(['data'])
+      expect(state(root, files)).toEqual(undoneBoth)
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, files)).toEqual(redone)
+    })
+
+    test('Redo names a file that Undo put back and the user then changed', async () => {
+      const { root, points, first, second } = await run('unignore-both-edited')
+      const undone = await undo(points, [first, second])
+      put(root, 'data/mine.txt', 'newer\n')
+      expect(await undone.redo()).toEqual(['data/mine.txt'])
+      expect(state(root, files)).toEqual({ ...redone, 'data/mine.txt': 'newer\n' })
+    })
+
+    test('the same, one at a time', async () => {
+      const { root, points, first, second } = await run('unignore-each')
+      const later = await undo(points, [second])
+      expect(later.alone).toEqual([])
+      expect(state(root, files)).toEqual({ ...undoneBoth, '.gitignore': '' })
+      const earlier = await undo(points, [first])
+      expect(earlier.alone).toEqual(['data'])
+      expect(state(root, files)).toEqual(undoneBoth)
+      expect(await earlier.redo()).toEqual([])
+      expect(await later.redo()).toEqual([])
+      expect(state(root, files)).toEqual(redone)
+    })
+  })
+
+  // An ignore file that leaves itself out too (Python's .venv has one) isn't recorded, so the
+  // version before the turn doesn't know that there was anything. The files' own times do.
+  test('also when the ignore file ignored itself', async () => {
+    const venv = {
+      '.venv/bin/run': 'mine\n',
+      '.venv/lib/a.py': 'mine\n',
+      '.venv/lib/b.py': 'mine\n',
+    }
+    const root = project('unignore-self', { 'app.ts': 'old\n', '.venv/.gitignore': '*\n', ...venv })
+    await aWhile()
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, {
+      'app.ts': 'agent\n',
+      'src/new.ts': 'agent\n',
+      '.venv/.gitignore': null,
+      '.venv/lib/b.py': 'agent\n',
+    })
+    expect(ran.paths).toContain('.venv/lib/b.py')
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['.venv'])
+    expect(state(root, ['app.ts', 'src/new.ts', ...Object.keys(venv)])).toEqual({
+      'app.ts': 'old\n',
+      'src/new.ts': null,
+      ...venv,
+      '.venv/lib/b.py': 'agent\n',
+    })
+    expect(await undone.redo()).toEqual([])
+    expect(get(root, 'app.ts')).toBe('agent\n')
+  })
+
+  test('and when the turn moves the ignored folder to where git sees it', async () => {
+    const root = project('unignore-moved', {
+      '.gitignore': 'drafts/\n',
+      'drafts/a.png': 'mine\n',
+      'lib/x.ts': 'old\n',
+    })
+    await aWhile()
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      mkdirSync(join(root, 'public'))
+      renameSync(join(root, 'drafts'), join(root, 'public/images'))
+      // A folder git does record, moved in the same way, goes back.
+      renameSync(join(root, 'lib'), join(root, 'public/lib'))
+      put(root, 'public/index.html', 'agent\n')
+    })
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['public/images'])
+    const files = ['lib/x.ts', 'public/images/a.png', 'public/index.html', 'public/lib/x.ts']
+    expect(state(root, files)).toEqual({
+      'lib/x.ts': 'old\n',
+      'public/images/a.png': 'mine\n',
+      'public/index.html': null,
+      'public/lib/x.ts': null,
+    })
+  })
+
+  // Gui's versions don't go by the project's own `.git/info/exclude`: what it names is
+  // recorded before the turn as after it, so Undo knows those files.
+  test('a rule in .git/info/exclude: the files go back to how they were', async () => {
+    const root = project('unignore-exclude', { 'app.ts': 'old\n' })
+    ownRepo(root)
+    mkdirSync(join(root, '.git/info'), { recursive: true })
+    writeFileSync(join(root, '.git/info/exclude'), 'data/\n')
+    for (const [file, text] of Object.entries(mine)) put(root, file, text)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      writeFileSync(join(root, '.git/info/exclude'), '')
+      put(root, 'data/mine.txt', 'agent\n')
+      put(root, 'app.ts', 'agent\n')
+    })
+    expect((await undo(points, [ran])).alone).toEqual([])
+    expect(state(root, ['app.ts', ...Object.keys(mine)])).toEqual({ 'app.ts': 'old\n', ...mine })
   })
 })
 
