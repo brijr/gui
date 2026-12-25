@@ -356,3 +356,72 @@ test('switching tabs stops capture and attaches the clip to its original project
     session.chrome.getByRole('button', { name: 'Record preview', exact: true }),
   ).toBeEnabled()
 })
+
+test('a finished recording is let go at once, and ends once, however it ends', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await animate(session)
+  await session.chrome.evaluate(() => {
+    const captured: MediaStreamTrack[] = []
+    const devices = navigator.mediaDevices
+    const capture = devices.getDisplayMedia.bind(devices)
+    devices.getDisplayMedia = async (options) => {
+      const stream = await capture(options)
+      captured.push(...stream.getTracks())
+      return stream
+    }
+    Object.assign(window, { captured })
+  })
+  await session.chat.evaluate(() => {
+    const clips: string[] = []
+    window.gui.onRecordingAttach((clip) => clips.push(clip.id))
+    Object.assign(window, { clips })
+  })
+  /** Of the captures so far: how many, still running, and still holding their recording. */
+  const captures = () =>
+    session.chrome.evaluate(() => {
+      const { captured } = window as unknown as { captured: MediaStreamTrack[] }
+      return {
+        made: captured.length,
+        running: captured.filter((track) => track.readyState === 'live').length,
+        holding: captured.filter((track) => track.onended !== null).length,
+      }
+    })
+  const clips = () =>
+    session.chat.evaluate(() => (window as unknown as { clips: string[] }).clips.length)
+  const idle = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+  const stop = session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true })
+
+  await chooseFromButtonMenu(session.app, idle, 'Record')
+  await expect(stop).toBeVisible()
+  await sleep(600)
+  expect(await captures()).toEqual({ made: 1, running: 1, holding: 1 })
+  await stop.click()
+  await expect(idle).toBeEnabled()
+  expect(await captures()).toEqual({ made: 1, running: 0, holding: 0 })
+  await expect.poll(clips).toBe(1)
+
+  // The capture ends by itself, as when what it films goes away.
+  await chooseFromButtonMenu(session.app, idle, 'Record')
+  await expect(stop).toBeVisible()
+  await sleep(600)
+  await session.chrome.evaluate(() => {
+    const { captured } = window as unknown as { captured: MediaStreamTrack[] }
+    captured.at(-1)?.dispatchEvent(new Event('ended'))
+  })
+  await expect(idle).toBeEnabled()
+  expect(await captures()).toEqual({ made: 2, running: 0, holding: 0 })
+  await expect.poll(clips).toBe(2)
+
+  // One that can't start leaves no capture running.
+  await session.chrome.evaluate(() => {
+    MediaRecorder.isTypeSupported = () => false
+  })
+  await chooseFromButtonMenu(session.app, idle, 'Record')
+  await expect(session.chrome.getByText('Video recording is unavailable.')).toBeVisible()
+  await expect(idle).toBeEnabled()
+  expect(await captures()).toEqual({ made: 3, running: 0, holding: 0 })
+  expect(await clips()).toBe(2)
+})
