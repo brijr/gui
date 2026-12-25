@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -913,6 +914,199 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     git(lib, 'hash-object', 'x.ts')
     expect(readFileSync(marker, 'utf8')).toContain('fsmonitor.sh')
     expect(readFileSync(marker, 'utf8')).toContain('clean.sh')
+  })
+})
+
+// Git writes every new file's contents as a file of its own; for a project's first snapshot Gui
+// has it write one pack instead, which is several times faster. What's recorded, and what an
+// undo puts back, has to be the same either way.
+describe.skipIf(!gitRuns)('the first snapshot of a project with many files', () => {
+  const many = (count: number, dir = 'src') =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`${dir}/f${i}.ts`, `export const n = ${i}\n`]),
+    )
+  const objects = (root: string) => {
+    const dir = join(store, shadowRepoName(root), 'objects')
+    const inPack = readdirSync(join(dir, 'pack'))
+    return {
+      packs: inPack.filter((name) => name.endsWith('.pack')).length,
+      partial: inPack.filter((name) => name.startsWith('tmp_')).length,
+      loose: readdirSync(dir)
+        .filter((name) => name.length === 2)
+        .flatMap((name) => readdirSync(join(dir, name))).length,
+    }
+  }
+  /** Contents and mode of everything in the project but its `.git`. */
+  const files = (root: string) => {
+    const found: Record<string, string> = {}
+    const walk = (dir: string) => {
+      for (const name of readdirSync(join(root, dir)).sort()) {
+        const path = join(dir, name)
+        const info = lstatSync(join(root, path))
+        if (info.isDirectory()) walk(path)
+        else if (info.isSymbolicLink()) found[path] = `link ${readlinkSync(join(root, path))}`
+        else found[path] = `${info.mode & 0o111} ${readFileSync(join(root, path), 'base64')}`
+      }
+    }
+    walk('')
+    return found
+  }
+
+  test('records and restores what git’s usual way does, for every kind of file', async () => {
+    const root = project('many-kinds', many(210))
+    const bytes = Buffer.from(Array.from({ length: 70_000 }, (_, i) => (i * 7919) % 251))
+    const odd: Record<string, string | Buffer> = {
+      '.gitattributes': [
+        '*.crlf text eol=crlf',
+        '*.auto text=auto',
+        '*.raw -text',
+        '*.id ident',
+        '*.utf16 text working-tree-encoding=UTF-16',
+        '*.up filter=up',
+        '*.lfs filter=lfs diff=lfs merge=lfs -text',
+        '',
+      ].join('\n'),
+      'plain-crlf.txt': 'one\r\ntwo\r\n',
+      'mixed.txt': 'one\r\ntwo\nthree\r',
+      'a.crlf': 'one\r\ntwo\r\n',
+      'a.auto': 'one\r\ntwo\r\n',
+      'a.raw': 'one\r\ntwo\r\n',
+      'a.id': '$Id: 1234567890123456789012345678901234567890 $\n',
+      'a.utf16': Buffer.from('\ufeffhéllo\n', 'utf16le'),
+      'a.up': 'shout\n',
+      'a.lfs': 'no such filter is set up\n',
+      'sub/.gitattributes': '* text\n',
+      'sub/b.txt': 'one\r\ntwo\r\n',
+      empty: '',
+      byte: 'x',
+      'same-1': 'the same contents\n',
+      'same-2': 'the same contents\n',
+      'binary.bin': bytes,
+      'big.bin': Buffer.alloc(3_000_000, bytes),
+      'héllo wörld 日本語.txt': 'unicode\n',
+      'run.sh': '#!/bin/sh\n',
+    }
+    if (process.platform !== 'win32') odd['new\nline "quoted"\t.txt'] = 'odd name\n'
+    for (const [name, contents] of Object.entries(odd)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true })
+      writeFileSync(join(root, name), contents)
+    }
+    chmodSync(join(root, 'run.sh'), 0o755)
+    if (CAN_SYMLINK_FILES) {
+      symlinkSync('plain-crlf.txt', join(root, 'link'))
+      symlinkSync('nowhere', join(root, 'broken-link'))
+    }
+    const config = join(base, 'many-kinds.config')
+    writeFileSync(config, '[filter "up"]\n\tclean = tr a-z A-Z\n\tsmudge = tr A-Z a-z\n')
+    const withFilter = { ...env, GIT_CONFIG_GLOBAL: config }
+
+    const points = new Checkpoints(root, store, withFilter)
+    const sha = await points.snapshot('first')
+    expect(objects(root).packs).toBe(1)
+    expect(objects(root).loose).toBeLessThan(30)
+
+    // The same files added by git's usual way, to a repository of its own.
+    const usual = join(base, 'many-kinds-usual.git')
+    const usually = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [`--git-dir=${usual}`, `--work-tree=${root}`, '-c', 'core.autocrlf=false', ...args],
+        { cwd: root, env: withFilter, encoding: 'utf8' },
+      ).trim()
+    usually('init', '--quiet')
+    usually('add', '-A')
+    const tree = usually('write-tree')
+    expect((await points.trees([sha])).get(sha)).toBe(tree)
+
+    const all = Object.keys(files(root))
+    const spoil = () => {
+      for (const name of all) {
+        rmSync(join(root, name))
+        if (!name.endsWith('.gitattributes')) writeFileSync(join(root, name), 'spoiled\n')
+      }
+    }
+    spoil()
+    usually('checkout', tree, '--', '.')
+    const restoredUsually = files(root)
+    spoil()
+    await points.restore(sha, all)
+    expect(files(root)).toEqual(restoredUsually)
+    expect(files(root)['binary.bin']).toBe(`0 ${bytes.toString('base64')}`)
+  })
+
+  test('later turns add no packs, however many files they write, and compare as text', async () => {
+    const root = project('many-turns', many(210))
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('first')
+    expect(objects(root).packs).toBe(1)
+    for (const dir of ['a', 'b']) {
+      const before = await points.snapshot('before')
+      for (const [file, text] of Object.entries(many(210, dir))) put(root, file, text)
+      put(root, 'src/f1.ts', `${dir}\nand more\n`)
+      const changes = await points.diff(before, await points.snapshot('after'))
+      expect(changes).toHaveLength(211)
+      expect(changes.find((each) => each.path === 'src/f1.ts')?.additions).toBeGreaterThan(0)
+    }
+    expect(objects(root).packs).toBe(1)
+    const saved = readFileSync(join(store, shadowRepoName(root), 'config'), 'utf8')
+    expect(saved.toLowerCase()).not.toContain('bigfilethreshold')
+  })
+
+  test('a project with few files gets no pack', async () => {
+    const root = project('few', many(50))
+    await new Checkpoints(root, store, env).snapshot('first')
+    expect(objects(root).packs).toBe(0)
+  })
+
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'one that fails says why as ever, leaves no half-written pack, and the next one works',
+    async () => {
+      const root = project('many-unreadable', many(210))
+      put(root, 'zz.txt', 'locked\n')
+      chmodSync(join(root, 'zz.txt'), 0)
+      const points = new Checkpoints(root, store, env)
+      for (let i = 0; i < 2; i++) {
+        await expect(points.snapshot('first')).rejects.toThrow(/^git add failed: .*zz\.txt/)
+        expect(objects(root)).toMatchObject({ packs: 0, partial: 0 })
+      }
+      chmodSync(join(root, 'zz.txt'), 0o644)
+      const sha = await points.snapshot('again')
+      expect(recorded(root, sha)).toHaveLength(211)
+      expect(await points.read(sha, 'src/f7.ts')).toBe('export const n = 7\n')
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    'when git is killed writing the pack, the usual way takes over',
+    async () => {
+      const root = project('many-cut-off', many(210))
+      const shadow = join(store, shadowRepoName(root))
+      const real = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim()
+      put(
+        base,
+        'cut-off/git',
+        `#!/bin/sh\ncase "$*" in *bigFileThreshold*)
+          touch '${shadow}/index.lock' '${shadow}/objects/pack/tmp_pack_half'; kill -9 $$;; esac
+        exec '${real}' "$@"\n`,
+      )
+      chmodSync(join(base, 'cut-off/git'), 0o755)
+      const path = `${join(base, 'cut-off')}:${env.PATH}`
+      const sha = await new Checkpoints(root, store, { ...env, PATH: path }).snapshot('first')
+      expect(recorded(root, sha)).toHaveLength(210)
+      expect(objects(root)).toMatchObject({ packs: 0, partial: 0 })
+    },
+  )
+
+  test('one cut off halfway does not stop the next', async () => {
+    const root = project('many-killed', many(210))
+    await new Checkpoints(root, store, env).init()
+    const shadow = join(store, shadowRepoName(root))
+    writeFileSync(join(shadow, 'objects/pack/tmp_pack_half'), 'PACK')
+    writeFileSync(join(shadow, 'index.lock'), '')
+    const points = new Checkpoints(root, store, env)
+    const sha = await points.snapshot('first')
+    expect(recorded(root, sha)).toHaveLength(210)
+    expect(objects(root).packs).toBe(0)
   })
 })
 

@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import {
   lstat,
   mkdir,
+  readdir,
   readFile,
   realpath,
   rm,
@@ -85,6 +86,18 @@ const SHA_RE = /^[0-9a-f]{4,64}$/i
  * add its whole size to the store each time. Undo leaves them as they are.
  */
 const MAX_FILE_BYTES = MAX_CHECKPOINT_FILE_BYTES
+/**
+ * For a project's first snapshot: git writes each new file's contents as a file of its own
+ * unless it's over the "big file" size, when they all go into one pack, several times faster.
+ * Files git converts as it adds them (line endings, filters) are written as always. Given to
+ * that one `add` and never saved: git compares files over the size as if they were binary.
+ */
+const ONE_PACK = ['-c', 'core.bigFileThreshold=1', '-c', 'pack.compression=1']
+/**
+ * New files it's worth it for: with fewer, a pack saves nothing, and with far more, git's
+ * search of the pack it is writing (one by one through all it holds) costs more than it saves.
+ */
+const ONE_PACK_FILES = { min: 200, max: 200_000 }
 /** How git lists a folder with a repository of its own: a link to its commit, not its files. */
 const LINK = '160000 '
 /** Each checkpoint is a commit of its own under this prefix, so one nothing needs can go. */
@@ -164,17 +177,26 @@ export class Checkpoints {
   snapshot(message: string): Promise<string> {
     return this.enqueue(async () => {
       const repo = await this.ready()
-      const [{ secrets, large, noCommit, linkedDirs }, links] = await Promise.all([
+      const [{ secrets, large, noCommit, linkedDirs, count }, links] = await Promise.all([
         this.leftOut(repo),
         this.links(repo),
       ])
       const excluded = [...secrets, ...large, ...noCommit, ...linkedDirs, ...links].map(
         (path) => `:(exclude,literal)${path}`,
       )
-      await this.git(repo, ['add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], {
-        literal: false,
-        input: ['.', ...excluded].join('\0'),
-      })
+      const add = (config: string[] = []) =>
+        this.git(repo, [...config, 'add', '-A', '--pathspec-from-file=-', '--pathspec-file-nul'], {
+          literal: false,
+          input: ['.', ...excluded].join('\0'),
+        })
+      const many = count >= ONE_PACK_FILES.min && count <= ONE_PACK_FILES.max
+      if (many && (await this.isUnused(repo))) {
+        // When that fails (a file changed as it was read, a full disk), the usual way decides.
+        await add(ONE_PACK).catch(async () => {
+          await this.clearPartialPack(repo)
+          await add()
+        })
+      } else await add()
       await this.updateLinks(repo, links, linkedDirs)
       // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
       // directory junction: drop them from the shadow index without touching the working tree.
@@ -406,14 +428,45 @@ export class Checkpoints {
   }
 
   /**
+   * Whether the shadow repo holds no contents at all yet, not even from a snapshot that failed.
+   * So a project gets at most one pack from `ONE_PACK`, however many files its turns write.
+   */
+  private async isUnused(repo: Repo): Promise<boolean> {
+    const objects = join(repo.gitDir, 'objects')
+    try {
+      const [kinds, packs] = await Promise.all([readdir(objects), readdir(join(objects, 'pack'))])
+      return packs.length === 0 && kinds.every((name) => name === 'info' || name === 'pack')
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Git leaves the pack it was writing behind when it fails, which can be the project's size,
+   * and its lock on the index when it was killed.
+   */
+  private async clearPartialPack(repo: Repo) {
+    await rm(join(repo.gitDir, 'index.lock'), { force: true }).catch(() => {})
+    const dir = join(repo.gitDir, 'objects', 'pack')
+    for (const name of await readdir(dir).catch(() => [])) {
+      if (name.startsWith('tmp_')) await rm(join(dir, name), { force: true }).catch(() => {})
+    }
+  }
+
+  /**
    * What snapshots leave out of what git would add: files that may hold secrets (named
    * anywhere in the project, tracked or not), new or changed files over the size limit,
    * folders holding a repository of their own that has no commit yet, and (on Windows)
-   * directory junctions/symlinks that Git for Windows would otherwise walk into.
+   * directory junctions/symlinks that Git for Windows would otherwise walk into. `count` is
+   * how many new or changed files were looked at.
    */
-  private async leftOut(
-    repo: Repo,
-  ): Promise<{ secrets: string[]; large: string[]; noCommit: string[]; linkedDirs: string[] }> {
+  private async leftOut(repo: Repo): Promise<{
+    secrets: string[]
+    large: string[]
+    noCommit: string[]
+    linkedDirs: string[]
+    count: number
+  }> {
     const listed = (args: string[]) =>
       this.git(repo, ['ls-files', '-z', '--exclude-standard', ...args]).then(splitNul)
     const [all, changed] = await Promise.all([
@@ -461,7 +514,7 @@ export class Checkpoints {
       )
       if (!addable) noCommit.push(dir)
     }
-    return { secrets, large, noCommit, linkedDirs }
+    return { secrets, large, noCommit, linkedDirs, count: candidates.length }
   }
 
   /**
