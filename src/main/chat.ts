@@ -2672,13 +2672,16 @@ export class ChatController extends EventEmitter<ChatEvents> {
           (i) => i.kind === 'tool' && i.id === update.toolCallId && ownedBy(i, owner),
         )
         if (item?.kind !== 'tool') return false
+        // Most updates of a running command only carry what it printed (Codex sends each piece),
+        // which the chat doesn't show or keep.
+        const before = JSON.stringify(item)
         if (update.title && item.toolKind !== 'preview') item.title = this.toolTitle(update.title)
         if (update.kind && item.toolKind !== 'preview') item.toolKind = update.kind
         if (update.status) item.status = update.status as ToolStatus
         // For how long a run of steps took.
         if (isFinished(item.status)) item.endedAt ??= Date.now()
         if (update.locations) Object.assign(item, this.toolLocations(update.locations))
-        return true
+        return JSON.stringify(item) !== before
       }
       // Subagents' sessions don't send these (SubagentRouter drops them).
       case 'plan': {

@@ -1010,7 +1010,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       this.clearUndo()
     }
     if (rewritten && this.port && !this.disposed) void this.captures.refresh(id)
-    else this.queueCapture(id)
+    else await this.captures.written(id)
     this.emit('frameChanged', id)
   }
 
@@ -1120,7 +1120,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   private async serve() {
     const server = createServer((req, res) => {
-      void this.respond(req.url ?? '/', req.method ?? 'GET', req.headers.host)
+      const dest = req.headers['sec-fetch-dest']
+      void this.respond(req.url ?? '/', req.method ?? 'GET', req.headers.host, String(dest ?? ''))
         .then(({ status, type, body }) => {
           res.writeHead(status, {
             'Content-Type': type,
@@ -1142,7 +1143,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     this.port = (server.address() as AddressInfo).port
   }
 
-  private async respond(url: string, method: string, host: string | undefined) {
+  private async respond(url: string, method: string, host: string | undefined, dest: string) {
     const notFound = { status: 404, type: 'text/plain; charset=utf-8', body: 'Not found' }
     if (method !== 'GET' && method !== 'HEAD') return { ...notFound, status: 405 }
     // Only on the canvas's own host: never as 127.0.0.1, which the user's apps' cookies are for.
@@ -1165,6 +1166,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     const file = resolve(this.root, rest)
     if (!file.startsWith(this.root + sep) || file === join(this.root, BOARD_MANIFEST))
       return notFound
+    // Asked for, there or not: a thumbnail is made again when a file its page asked for changes.
+    this.captures.served(rest, dest)
     const real = await realpath(file).catch(() => null)
     const root = await realpath(this.root).catch(() => this.root)
     if (!real?.startsWith(root + sep) || real === join(root, BOARD_MANIFEST)) return notFound
@@ -1177,6 +1180,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       realRel.split(sep).some((part) => part.startsWith('.'))
     )
       return notFound
+    this.captures.served(realRel, dest)
     const info = await stat(real).catch(() => null)
     if (!info?.isFile()) return notFound
     const type = CONTENT_TYPES[extname(real).toLowerCase()] ?? 'application/octet-stream'

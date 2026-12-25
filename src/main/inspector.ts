@@ -178,13 +178,31 @@ const MAX_FILE_STACK = 5
  * The only part of extraction that runs as page JavaScript: React's fiber data is
  * reachable nowhere else. Everything it returns is untrusted and validated in main.
  * Plain JS string so bundling can't inject helpers that don't exist in the page.
+ * `wait`: give React time to reach the element when the page is still hydrating.
  */
-const REACT_INFO = `async function () {
+export const REACT_INFO = `async function (wait) {
   const el = this
-  const fiberKey = () => Object.keys(el).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+  const keyOf = (node) => Object.keys(node).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
+  const fiberKey = () => keyOf(el)
+  // Whether the element is in HTML React was handed (dangerouslySetInnerHTML) or that a script
+  // drew, so no fiber will come. React gives an element its fiber after everything inside it,
+  // and a boundary still to hydrate is a child, so an element with a fiber and no child holds
+  // nothing of React's. Another root in between may still be hydrating, or be started soon
+  // after the page loads, with nothing to show for it until then.
+  const foreign = () => {
+    const page = performance.getEntriesByType('navigation')[0]
+    if (!page || !page.loadEventEnd || performance.now() - page.loadEventEnd < 3000) return false
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (node._reactRootContainer || Object.keys(node).some((k) => k.startsWith('__reactContainer'))) return false
+      const fiber = node[keyOf(node)]
+      // Either of the two copies React keeps may be the stale one.
+      if (fiber) return !fiber.child && !(fiber.alternate && fiber.alternate.child)
+    }
+    return false
+  }
   // Server-rendered React pages are clickable before hydration attaches fibers.
   const ssr = self.__next_f || self.__NEXT_DATA__ || self.__reactRouterContext || self.__remixContext
-  for (let i = 0; ssr && !fiberKey() && i < 30; i++) await new Promise((r) => setTimeout(r, 100))
+  for (let i = 0; wait && ssr && !fiberKey() && !foreign() && i < 30; i++) await new Promise((r) => setTimeout(r, 100))
 
   const path = []
   for (let node = el; node && node.nodeType === 1 && path.length < 6; node = node.parentElement) {
@@ -718,11 +736,17 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     backendNodeId: number,
     projectRoot: string | null,
     devOrigin: string | null,
-    options: { screenshot?: boolean; remote?: boolean; allowedOrigin?: string } = {},
+    options: {
+      screenshot?: boolean
+      remote?: boolean
+      allowedOrigin?: string
+      /** false: read what React has now, for an element already waited for */
+      waitForReact?: boolean
+    } = {},
   ): Promise<ElementContext> {
     await this.ready()
     // Page JavaScript that may wait for hydration; it holds no node ids, so it runs unlocked.
-    const pendingReact = this.reactInfo(backendNodeId)
+    const pendingReact = this.reactInfo(backendNodeId, options.waitForReact !== false)
     const { described, outer, rect, viewport, styles, lineage, shot } = await this.exclusive(
       async () => {
         const [described, outer, rect, viewport, { styles, lineage }] = await Promise.all([
@@ -1194,7 +1218,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   /** Untrusted page data: bounded in time and validated field by field. */
-  private async reactInfo(backendNodeId: number): Promise<ReactInfo | null> {
+  private async reactInfo(backendNodeId: number, wait: boolean): Promise<ReactInfo | null> {
     let objectId: string | undefined
     try {
       const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
@@ -1203,7 +1227,13 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       objectId = object.objectId
       const call = this.cmd<{ result: { value: unknown }; exceptionDetails?: unknown }>(
         'Runtime.callFunctionOn',
-        { objectId, functionDeclaration: REACT_INFO, returnByValue: true, awaitPromise: true },
+        {
+          objectId,
+          functionDeclaration: REACT_INFO,
+          arguments: [{ value: wait }],
+          returnByValue: true,
+          awaitPromise: true,
+        },
       )
       const timeout = new Promise<null>((resolve) => setTimeout(resolve, REACT_TIMEOUT_MS, null))
       const response = await Promise.race([call, timeout])
