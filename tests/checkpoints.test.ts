@@ -984,36 +984,32 @@ describe.skipIf(!gitRuns)('files Gui can’t read', () => {
         const paths = (await points.diff(before, after)).map((change) => change.path)
         expect(paths).toEqual(['pg/16/base', 'pg/sub/x', 'src/app.ts'])
         const undone = await undo(points, [{ before, after, paths }])
-        // Listing pg works with 444, but getting at anything in it doesn't.
-        expect(undone.alone).toEqual(mode === 0o444 ? ['pg/16', 'pg/sub'] : ['pg'])
+        expect(undone.alone).toEqual(['pg'])
         expect(state(root, Object.keys(files))).toEqual(files)
       })
     }
 
-    test('an ignore file: what it would leave out isn’t recorded, and work goes on', async () => {
-      const start = { '.gitignore': 'data/\n', 'data/mine.txt': 'mine\n', 'src/app.ts': 'old\n' }
-      const root = project('unread-rules', { ...start, 'pkg/.gitignore': 'tmp\n', 'pkg/tmp': 'x' })
-      const points = new Checkpoints(root, store, env)
-      await points.snapshot('first')
-      const rules = ['.gitignore', 'pkg/.gitignore'].map((file) => join(root, file))
-      for (const file of rules) chmodSync(file, 0)
-      let ran: Turn
-      try {
-        ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'src/new.ts': 'agent\n' })
-        expect(recorded(root, ran.after)).toEqual(['.gitignore', 'pkg/.gitignore', 'src/app.ts'])
-        expect(ran.paths).toEqual(['src/app.ts'])
-        chmodSync(rules[0], 0o644)
-        // The one in a folder of its own costs new files in that folder only.
-        put(root, 'src/newer.ts', 'agent\n')
-        expect(recorded(root, await points.snapshot('later'))).toEqual([
-          ...['.gitignore', 'pkg/.gitignore', 'src/app.ts', 'src/new.ts', 'src/newer.ts'],
-        ])
-      } finally {
-        for (const file of rules) chmodSync(file, 0o644)
-      }
-      await undo(points, [ran])
-      expect(state(root, Object.keys(start))).toEqual(start)
-    })
+    // Without its rules, git would record what the project ignores.
+    for (const file of ['.gitignore', 'pkg/.gitignore', 'pkg/own/.gitignore']) {
+      test(`${file}: no version at all, rather than one with ignored files`, async () => {
+        const start = { '.gitignore': 'data/\n', 'data/a': 'mine\n', 'src/app.ts': 'old\n' }
+        // The last is ignored itself: git only warns about it.
+        const pkg = { 'pkg/.gitignore': 'tmp\nown/.gitignore\n', 'pkg/tmp': 'mine\n' }
+        const own = { 'pkg/own/.gitignore': 'x\n', 'pkg/own/x': 'mine\n' }
+        const root = project(`unread-rules-${file.length}`, { ...start, ...pkg, ...own })
+        const points = new Checkpoints(root, store, env)
+        const kept = recorded(root, await points.snapshot('first'))
+        expect(kept).toEqual(['.gitignore', 'pkg/.gitignore', 'src/app.ts'])
+        put(root, 'src/app.ts', 'new\n')
+        chmodSync(join(root, file), 0)
+        try {
+          await expect(points.snapshot('second')).rejects.toThrow(/^git add failed: /)
+        } finally {
+          chmodSync(join(root, file), 0o644)
+        }
+        expect(recorded(root, await points.snapshot('third'))).toEqual(kept)
+      })
+    }
 
     test('a pipe where a recorded file was', async () => {
       const root = project('unread-pipe', { 'src/app.ts': 'old\n', queue: 'x\n' })

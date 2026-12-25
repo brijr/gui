@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import { type Dirent, realpathSync, type Stats } from 'node:fs'
+import { constants, type Dirent, realpathSync, type Stats } from 'node:fs'
 import {
+  access,
   lstat,
   mkdir,
   mkdtemp,
@@ -123,8 +124,6 @@ const turnSlots = new Map<string, Promise<void>>()
 interface LeftOut {
   /** Files and folders whose contents at that moment aren't known */
   paths: string[]
-  /** Folders whose ignore rules couldn't be read, so files new in them weren't recorded */
-  unlisted: string[]
 }
 
 /** A turn an undo takes back: the checkpoint from before it, and the files it changed. */
@@ -264,19 +263,13 @@ export class Checkpoints {
     const began = Date.now()
     // First, because `leftOut` can't list a project with a link behind a symlink.
     const links = await this.links(repo)
-    const { secrets, large, noCommit, linkedDirs, closed, unlisted } = await this.leftOut(repo)
+    const { secrets, large, noCommit, linkedDirs, closed } = await this.leftOut(repo)
     const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
-    const known = [...out, ...links.keys()]
-    const unreadable = [...closed]
-    if (!unlisted.includes('.')) {
-      unreadable.push(...(await this.add(repo, ['-A'], ['.'], [...known, ...unlisted])))
-    }
-    // Without its ignore rules, a file that's new in such a folder may be one the project
-    // ignores: only what is recorded already goes on.
-    if (unlisted.length > 0) {
-      unreadable.push(...(await this.add(repo, ['-u'], unlisted, [...known, ...unreadable])))
-    }
-    unreadable.push(...(await this.updateLinks(repo, links, linkedDirs, out)))
+    const unreadable = [
+      ...closed,
+      ...(await this.add(repo, ['-A'], ['.'], [...out, ...links.keys()])),
+      ...(await this.updateLinks(repo, links, linkedDirs, out)),
+    ]
     // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
     // directory junction: drop them from the shadow index without touching the working tree.
     for (const batch of chunk([...secrets, ...linkedDirs])) {
@@ -292,12 +285,8 @@ export class Checkpoints {
       ])
     }
     const tree = (await this.git(repo, ['write-tree'])).trim()
-    const left: LeftOut = {
-      paths: [...new Set([...large, ...noCommit, ...unreadable])],
-      unlisted,
-    }
-    const note =
-      left.paths.length + left.unlisted.length > 0 ? `\n\n${LEFT_OUT}${JSON.stringify(left)}\n` : ''
+    const left: LeftOut = { paths: [...new Set([...large, ...noCommit, ...unreadable])] }
+    const note = left.paths.length > 0 ? `\n\n${LEFT_OUT}${JSON.stringify(left)}\n` : ''
     const commit = ['commit-tree', tree, '-F', '-']
     const sha = (await this.git(repo, commit, { input: `${message}${note}` })).trim()
     assertSha(sha)
@@ -658,13 +647,10 @@ export class Checkpoints {
     { undoing, rules }: { undoing: boolean; rules: boolean },
   ): Promise<Map<string, string>> {
     const unknown = new Map<string, string>()
-    const [paths, unlisted] = [new Set(left.paths), new Set(left.unlisted)]
+    const paths = new Set(left.paths)
     for (const file of files) {
       const name = within(file, paths)
       if (name) unknown.set(file, name)
-      else if (!entries.has(file) && (unlisted.has('.') || within(file, unlisted))) {
-        unknown.set(file, file)
-      }
     }
     const absent = files.filter((file) => !entries.has(file) && !unknown.has(file))
     if (!undoing || absent.length === 0) return unknown
@@ -749,9 +735,7 @@ export class Checkpoints {
       }
       const at = Number(/^committer .* (\d+) [+-]\d+$/m.exec(commit)?.[1] ?? 0) * 1000
       const note = commit.split('\n').findLast((line) => line.startsWith(LEFT_OUT))
-      const left: LeftOut = note
-        ? JSON.parse(utf8(note.slice(LEFT_OUT.length)))
-        : { paths: [], unlisted: [] }
+      const left: LeftOut = note ? JSON.parse(utf8(note.slice(LEFT_OUT.length))) : { paths: [] }
       found.set(sha, { at, left, entries })
     }
     return found
@@ -870,7 +854,8 @@ export class Checkpoints {
    * failed, because looking takes a check of every changed file, and because no check made
    * beforehand would hold: a file can be locked, or gone, by the time git gets to it. When no
    * file explains it, `add` runs again (it may have been let go by now), and then git's own
-   * failure (a full disk, a broken store) is what's reported.
+   * failure (a full disk, a broken store) is what's reported. An ignore file it can't read is
+   * reported too, not left out: without its rules, `add` would record what the project ignores.
    */
   private async add(
     repo: Repo,
@@ -889,6 +874,7 @@ export class Checkpoints {
         return unreadable
       } catch (error) {
         const found = await this.unreadable(repo, how, paths, [...excluded, ...unreadable])
+        if (found.some((path) => posix.basename(path) === '.gitignore')) throw error
         if (found.length === 0 && retries++ === ADD_RETRIES) throw error
         unreadable.push(...found)
       }
@@ -954,9 +940,9 @@ export class Checkpoints {
    * What snapshots leave out of what git would add: files that may hold secrets (named
    * anywhere in the project, tracked or not), new or changed files over the size limit,
    * folders holding a repository of their own that has no commit yet, and (on Windows)
-   * directory junctions/symlinks that Git for Windows would otherwise walk into. Then what git
-   * skips by itself, with a warning: folders it can't list (`closed`, with the ignore files it
-   * can't read) and those whose ignore rules it therefore doesn't know (`unlisted`).
+   * directory junctions/symlinks that Git for Windows would otherwise walk into. Then folders it
+   * can't look into (`closed`), which git skips by itself, with a warning. It only warns of an
+   * ignore file it can't read, too, and goes on without its rules: this fails instead.
    */
   private async leftOut(repo: Repo): Promise<{
     secrets: string[]
@@ -964,7 +950,6 @@ export class Checkpoints {
     noCommit: string[]
     linkedDirs: string[]
     closed: string[]
-    unlisted: string[]
   }> {
     const warnings: string[] = []
     const listed = (args: string[]) =>
@@ -1015,18 +1000,13 @@ export class Checkpoints {
       if (!addable) noCommit.push(dir)
     }
     const closed: string[] = []
-    const unlisted: string[] = []
     if (warnings.length > 0) {
-      closed.push(...(await closedFolders(repo.root)))
-      const rules = all.filter((path) => posix.basename(path) === '.gitignore')
-      await inBatches(rules, async (path) => {
-        const access = await accessTo(join(repo.root, path))
-        if (access !== 'closed') return
-        closed.push(path)
-        unlisted.push(posix.dirname(path))
-      })
+      const found = await closedIn(repo.root)
+      const rules = warnings.some((text) => text.includes('.gitignore')) && found.rules.at(0)
+      if (rules) throw new Error(`git add failed: ${rules} can’t be read`)
+      closed.push(...found.folders)
     }
-    return { secrets, large, noCommit, linkedDirs, closed, unlisted }
+    return { secrets, large, noCommit, linkedDirs, closed }
   }
 
   /**
@@ -1443,18 +1423,31 @@ async function accessTo(path: string): Promise<'file' | 'other' | 'closed' | 'go
   }
 }
 
-/** The folders under `dir` that can't be listed, outermost first. Links aren't followed. */
-async function closedFolders(root: string, dir = ''): Promise<string[]> {
+/**
+ * The `folders` under `dir` that can't be looked into, outermost first, and the ignore files
+ * elsewhere that can't be read (`rules`). Links aren't followed.
+ */
+async function closedIn(
+  root: string,
+  dir = '',
+  found = { folders: [] as string[], rules: [] as string[] },
+) {
   let entries: Dirent[]
   try {
     entries = await readdir(join(root, dir), { withFileTypes: true })
+    // Some can be listed and not entered.
+    await access(join(root, dir), constants.X_OK)
   } catch (error) {
-    return dir === '' || hasCode(error, GONE) ? [] : [dir]
+    if (dir !== '' && !hasCode(error, GONE)) found.folders.push(dir)
+    return found
   }
-  const found: string[] = []
   for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name === '.git' || entry.name === 'node_modules') continue
-    found.push(...(await closedFolders(root, dir ? `${dir}/${entry.name}` : entry.name)))
+    const path = dir ? `${dir}/${entry.name}` : entry.name
+    if (entry.name === '.gitignore') {
+      if ((await accessTo(join(root, path))) === 'closed') found.rules.push(path)
+    } else if (entry.isDirectory() && entry.name !== '.git' && entry.name !== 'node_modules') {
+      await closedIn(root, path, found)
+    }
   }
   return found
 }
