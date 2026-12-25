@@ -10,13 +10,20 @@ interface RepositoryPage {
 }
 
 const CONCURRENCY = 4
+const PAGE = 100
 const HINT_TTL_MS = 10 * 60_000
 const MAX_ACCOUNTS = 32
 const MAX_HINTS = 5000
 
+/** Where a listing had a repository: its installation, and the page of that installation. */
+interface Place {
+  installation: number
+  page: number
+}
+
 /** Discovery hints narrow a fresh access check; they never authorize a mutation. */
 export class GitHubRepositories {
-  private hints = new Map<string, { until: number; repositories: Map<number, number> }>()
+  private hints = new Map<string, { until: number; repositories: Map<number, Place | undefined> }>()
 
   constructor(
     private readonly read: ReadGitHub,
@@ -25,6 +32,7 @@ export class GitHubRepositories {
 
   async list(token: string, account: string): Promise<ConnectedRepository[]> {
     const output: ConnectedRepository[] = []
+    const places = new Map<number, Place>()
     for (let page = 1; ; page++) {
       const { installations } = await this.read<{ installations: { id: number }[] }>(
         token,
@@ -50,22 +58,36 @@ export class GitHubRepositories {
       )
       // Wait for in-flight requests before rejecting, so failures cannot leave discovery running.
       if (failure !== undefined) throw failure
-      for (const batch of batches) output.push(...batch)
+      for (const batch of batches) {
+        output.push(...batch)
+        // Every page but an installation's last is full, so the position tells the page.
+        for (const [index, { id, installationId: installation }] of batch.entries())
+          places.set(id, { installation, page: Math.floor(index / PAGE) + 1 })
+      }
       if (installations.length < 100) break
     }
     const repositories = [...new Map(output.map((repo) => [repo.id, repo])).values()].sort((a, b) =>
       a.fullName.localeCompare(b.fullName),
     )
-    this.remember(account, repositories)
+    this.remember(account, repositories, places)
     return repositories
   }
 
   async find(token: string, account: string, id: number): Promise<ConnectedRepository | null> {
     const hints = this.hints.get(account)
-    const installation = hints && hints.until > Date.now() ? hints.repositories.get(id) : undefined
-    if (installation !== undefined) {
+    const place = hints && hints.until > Date.now() ? hints.repositories.get(id) : undefined
+    if (place) {
       // This endpoint filters by the current user's AND app's access on every request.
-      const fresh = (await this.inInstallation(token, installation, id)).find(
+      if (place.page > 1) {
+        // Look where it was. If it isn't there, that cost one request and decides nothing.
+        const found = await this.page(token, place.installation, place.page).catch((error) => {
+          if (this.missing(error)) return []
+          throw error
+        })
+        const fresh = found.find((repo) => repo.id === id)
+        if (fresh) return fresh
+      }
+      const fresh = (await this.inInstallation(token, place.installation, id)).find(
         (repo) => repo.id === id,
       )
       if (fresh) return fresh
@@ -75,41 +97,50 @@ export class GitHubRepositories {
     return (await this.list(token, account)).find((repo) => repo.id === id) ?? null
   }
 
+  private async page(token: string, installation: number, page: number) {
+    const { repositories } = await this.read<RepositoryPage>(
+      token,
+      `/user/installations/${installation}/repositories?per_page=${PAGE}&page=${page}`,
+    )
+    return repositories.map(
+      (repo): ConnectedRepository => ({
+        id: repo.id,
+        fullName: repo.full_name,
+        private: repo.private,
+        installationId: installation,
+      }),
+    )
+  }
+
   private async inInstallation(token: string, installation: number, target?: number) {
     const output: ConnectedRepository[] = []
     for (let page = 1; ; page++) {
-      let result: RepositoryPage
+      let found: ConnectedRepository[]
       try {
-        result = await this.read<RepositoryPage>(
-          token,
-          `/user/installations/${installation}/repositories?per_page=100&page=${page}`,
-        )
+        found = await this.page(token, installation, page)
       } catch (error) {
         if (this.missing(error)) return []
         throw error
       }
-      output.push(
-        ...result.repositories.map((repo) => ({
-          id: repo.id,
-          fullName: repo.full_name,
-          private: repo.private,
-          installationId: installation,
-        })),
-      )
+      output.push(...found)
       if (target !== undefined && output.some((repo) => repo.id === target)) break
-      if (result.repositories.length < 100) break
+      if (found.length < PAGE) break
     }
     return output
   }
 
-  private remember(account: string, repositories: ConnectedRepository[]) {
+  private remember(
+    account: string,
+    repositories: ConnectedRepository[],
+    places: Map<number, Place>,
+  ) {
     const now = Date.now()
     for (const [key, entry] of this.hints) if (entry.until <= now) this.hints.delete(key)
     this.hints.delete(account)
     this.hints.set(account, {
       until: now + HINT_TTL_MS,
       repositories: new Map(
-        repositories.slice(0, MAX_HINTS).map((repo) => [repo.id, repo.installationId]),
+        repositories.slice(0, MAX_HINTS).map((repo) => [repo.id, places.get(repo.id)]),
       ),
     })
     while (this.hints.size > MAX_ACCOUNTS) {
