@@ -80,7 +80,7 @@ const STRIPPED_ENV = [
 const MAX_BUFFER = 64 * 1024 * 1024
 const PATH_CHUNK = 200
 /** Folders with a repository of their own whose commits are read at the same time. */
-const LINKS_AT_ONCE = 8
+const LINKS_AT_ONCE = 4
 /** How many of them are recorded at once: Windows allows a command 32,767 characters. */
 const LINK_CHUNK = 50
 const SHA_RE = /^[0-9a-f]{4,64}$/i
