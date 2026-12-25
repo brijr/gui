@@ -83,3 +83,12 @@ export function serverStatus(state: WindowState): { status: Status; label: strin
       return { status: 'idle', label: 'Not running' }
   }
 }
+
+/**
+ * The active tab's agent is mid-turn: working, or waiting on a permission card (which only a
+ * running turn shows, and which the tab's status puts first).
+ */
+export function turnRunning(state: WindowState) {
+  const status = state.tabs.find((tab) => tab.id === state.activeTab)?.status
+  return status === 'working' || status === 'attention'
+}

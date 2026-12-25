@@ -195,6 +195,7 @@ import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './projec
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
 import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
+import { fetchUpstream, type PullOutcome, pullFastForward, upstreamStatus } from './pull'
 import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
 import { RecordingTrace } from './recording-trace'
@@ -375,6 +376,8 @@ const CHROME_ESC_FREE = `(() => {
 })()`
 /** What the setup card shows to agree to, before main gives it an id */
 type ShownConsent = Omit<SetupConsent, 'id'>
+/** How often a project's remote is asked for new commits, at most. */
+const FETCH_EVERY_MS = 5 * 60_000
 /** The worktree menu opens within this, saying so when the list isn't there (a dead network disk) */
 const WORKTREES_WAIT_MS = 6000
 /** Why the agent working in a folder needs the user's agreement, for what's in it. */
@@ -826,6 +829,8 @@ export class ProjectTab implements ChatPanelOwner {
   private canvasInRepo = false
   /** The latest `refreshBranch`: an earlier one that ends after it is out of date */
   private branchReads = 0
+  /** When the project's remote was last asked for new commits, and which project's */
+  private fetched: { root: string; at: number } | null = null
   /** The worktree menu is on its way: a second click waits for that one */
   private listingWorktrees = false
   /** The project's menu is on its way, once its canvases are found. */
@@ -5705,22 +5710,98 @@ export class ProjectTab implements ChatPanelOwner {
     return false
   }
 
-  /** The toolbar's branch, from the HEAD file: on open, focus and a turn's end. */
+  /**
+   * The toolbar's branch, from the HEAD file: on open, focus and a turn's end. How far behind it
+   * is follows once git has counted (`countBehind`).
+   */
   async refreshBranch() {
     const root = this.state.project?.root
     if (!root || this.resources.board || this.state.remote) return
     const read = ++this.branchReads
     const branch = await this.readBranch(root)
     if (this.disposed || this.state.project?.root !== root || read !== this.branchReads) return
-    if (isDeepStrictEqual(this.state.branch, branch)) return
-    this.patch({ branch })
+    if (!isDeepStrictEqual(this.state.branch, branch)) this.patch({ branch })
+    if (branch?.branch) await this.countBehind(root)
+  }
+
+  /**
+   * Counts the commits the branch is behind by, asking its remote first when that was a while
+   * ago. Only in a project the user trusts, and only for a branch with an upstream.
+   */
+  private async countBehind(root: string) {
+    if (!(await isTrusted(root)) || !(await developerTools.gitAvailable())) return
+    const env = await getShellEnv()
+    const show = async () => {
+      const counted = this.state.branch?.branch
+      const status = await upstreamStatus(root, env)
+      const { branch, project } = this.state
+      // Another project or branch now, which counts for itself.
+      if (this.disposed || project?.root !== root || !branch || branch.branch !== counted)
+        return null
+      const behind = status?.behind ?? 0
+      if (branch.behind !== behind) this.patch({ branch: { ...branch, behind } })
+      return status
+    }
+    if (!(await show())) return
+    const { fetched } = this
+    if (fetched?.root === root && Date.now() - fetched.at < FETCH_EVERY_MS) return
+    this.fetched = { root, at: Date.now() }
+    // Offline, or no saved credentials: the count stays as it was last known.
+    if ((await fetchUpstream(root, env)).ok) await show()
+  }
+
+  /** The toolbar's "3 behind": the branch moves forward to its upstream, or the user hears why not. */
+  async pullBranch() {
+    const root = this.state.project?.root
+    const { branch } = this.state
+    if (!root || !branch?.behind || branch.pulling || this.agentWorking) return
+    const { resources } = this
+    const generation = resources.generation
+    this.patch({ branch: { ...branch, pulling: true } })
+    let outcome: PullOutcome
+    try {
+      // Trust can be taken back in Settings while the project is open.
+      if (!(await isTrusted(root))) throw new Error('This project isn’t trusted.')
+      await developerTools.requireGit()
+      outcome = await pullFastForward(root, await getShellEnv(), () =>
+        this.agentWorking ? 'Your agent started working. Pull again when it’s done.' : null,
+      )
+      this.fetched = { root, at: Date.now() }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      outcome = { ok: false, message: 'Couldn’t pull', detail }
+    }
+    // Another project showed meanwhile.
+    if (this.disposed || !resources.stillCurrent(generation)) return
+    if (this.state.branch) this.patch({ branch: { ...this.state.branch, pulling: false } })
+    await this.refreshBranch()
+    if (outcome.ok || this.disposed || !this.host.isActive(this)) return
+    void dialog.showMessageBox(this.host.win, {
+      type: 'warning',
+      message: outcome.message,
+      detail: outcome.detail,
+    })
+  }
+
+  /** Files may be changing under an agent's hands: Gui's own, or one outside it. */
+  private get agentWorking() {
+    return this.resources.chat?.turnRunning === true || this.presence.outsideActive
   }
 
   private async readBranch(root: string): Promise<BranchStatus | null> {
     const status = await branchStatus(root)
     if (!status) return null
     // Git lists the worktrees, and it only runs for a project the user trusts.
-    return { ...status, worktrees: (await isTrusted(root)) && (await hasOtherWorktree(root)) }
+    const worktrees = (await isTrusted(root)) && (await hasOtherWorktree(root))
+    // The same branch is as far behind as it was, until it's counted again.
+    const known = this.state.branch
+    const same = known !== null && known.branch === status.branch
+    return {
+      ...status,
+      worktrees,
+      behind: same ? known.behind : 0,
+      pulling: known?.pulling ?? false,
+    }
   }
 
   // Project setup (WindowState.setup)

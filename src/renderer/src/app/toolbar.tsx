@@ -73,7 +73,7 @@ import {
 import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { RecordButton } from './record-button'
-import { appUp, serverStatus } from './server-status'
+import { appUp, serverStatus, turnRunning } from './server-status'
 import { ToolToggle } from './tool-toggle'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
 
@@ -130,9 +130,10 @@ const BOARD_GAP_MIN = 8
  * The order the project toolbar makes room in (toolbar-fit.ts): first the names of the tools
  * that are on (Rulers', then Voice's, then Design mode's: each stays on, as its icon), then
  * the viewport, Rulers and Screenshot go into the "…" menu, then the update button drops its
- * words, then the project button drops the branch, then the project's name, then Voice, then
- * Design mode. Back, Forward and Reload are the address field's own; Record and the chat
- * button always stay. Shortcuts are in the tooltips, never shown as keys here.
+ * words, then "3 behind" goes into the menu, then the project button drops the branch, then the
+ * project's name, then Voice, then Design mode. Back, Forward and Reload are the address
+ * field's own; Record and the chat button always stay. Shortcuts are in the tooltips, never
+ * shown as keys here.
  */
 const PROJECT_STEPS: FitStep[] = [
   { tool: 'rulers', to: 'compact' },
@@ -142,6 +143,7 @@ const PROJECT_STEPS: FitStep[] = [
   { tool: 'rulers', to: 'hidden' },
   { tool: 'screenshot', to: 'hidden' },
   { tool: 'update', to: 'compact' },
+  { tool: 'behind', to: 'hidden' },
   { tool: 'branch', to: 'compact' },
   { tool: 'project', to: 'compact' },
   { tool: 'voice', to: 'hidden' },
@@ -205,7 +207,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     min: ADDRESS_MIN,
     padding,
     sliding,
-    content: toggled(preview),
+    content: `${toggled(preview)}:${state.branch?.behind ?? 0}`,
   })
   const uncapturable = captureBlocked(preview, false, appUp(state), state.remote !== null)
   const capturable = uncapturable === null
@@ -260,6 +262,15 @@ export function Toolbar({ state }: { state: WindowState }) {
   if (voiced && !shown('voice')) tools.push(voiceItem(preview, unheard))
   if (tools.length) section(...tools)
 
+  const behind = state.branch?.behind ?? 0
+  const agentWorking = turnRunning(state)
+  if (behind > 0 && !shown('behind'))
+    section({
+      id: 'pull',
+      label: `Pull ${commits(behind)}`,
+      enabled: !agentWorking && !state.branch?.pulling,
+    })
+
   const agentEdge = preview.agent !== null && !preview.frame && preview.target === 'web'
   const showControls = !tabbed && state.windowControls
   const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
@@ -283,6 +294,9 @@ export function Toolbar({ state }: { state: WindowState }) {
         named={!tabbed && fit('project') !== 'compact'}
         branched={fit('branch') !== 'compact'}
       />
+      {project && state.branch && behind > 0 && shown('behind') && (
+        <PullButton behind={behind} pulling={state.branch.pulling} agentWorking={agentWorking} />
+      )}
 
       {project ? (
         <>
@@ -348,6 +362,7 @@ export function Toolbar({ state }: { state: WindowState }) {
                 else if (id === 'voice') gui.toggleVoice()
                 else if (id === 'rulers') gui.toggleRulers()
                 else if (id === 'screenshot') void screenshotUnder(button)
+                else if (id === 'pull') gui.pullBranch()
                 else chooseViewport(id)
               }}
             />
@@ -1174,6 +1189,36 @@ function WorktreeButton({ branch }: { branch: string | null }) {
         gui.showWorktreeMenu({ x: box.left, y: box.bottom + MENU_GAP })
       }}
     />
+  )
+}
+
+const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`
+
+/**
+ * How far the branch is behind its upstream, only while it is: a click pulls. It waits while
+ * the agent works, so files don't change in the middle of a turn.
+ */
+function PullButton({
+  behind,
+  pulling,
+  agentWorking,
+}: {
+  behind: number
+  pulling: boolean
+  agentWorking: boolean
+}) {
+  const pull = `Pull ${commits(behind)}`
+  return (
+    <Button
+      variant="ghost"
+      loading={pulling}
+      disabled={agentWorking}
+      title={agentWorking ? `${pull} once the agent is done` : pull}
+      className={cn(HIT_AREA, 'shrink-0 tabular-nums')}
+      onClick={() => gui.pullBranch()}
+    >
+      {behind} behind
+    </Button>
   )
 }
 

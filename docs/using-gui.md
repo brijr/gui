@@ -158,7 +158,7 @@ Each finished turn folds the agent's steps into a single summary line (`6 steps 
 - **Undo to here** on an older message reverts that change and every change after it (Gui asks first).
 - ⌘Z undoes the latest change while the chat is showing, and **Redo** brings it back until you send a new message.
 
-Undo relies on local copies inside Gui's app data folder. Gui never commits, pushes, or touches your project's `.git` directory.
+Undo relies on local copies inside Gui's app data folder. Undo never commits, pushes, or touches your project's `.git` directory.
 
 ### Queuing and steering messages
 
@@ -242,7 +242,9 @@ Press ⌘J to open the bottom drawer with dev server logs and built-in terminals
 - Closing a terminal with **×** ends the shell and its child processes. Terminals keep running in background tabs.
 - Drag the top edge of the drawer to resize it, or double-click to reset its height.
 
-The toolbar displays your project's current git branch (read-only). Use your agent or the terminal for git commands. If the repository has more than one worktree, click the branch name to open another one in its own tab, or go to its tab if it's already open.
+The toolbar displays your project's current git branch. Use your agent or the terminal for git commands other than a simple pull. If the repository has more than one worktree, click the branch name to open another one in its own tab, or go to its tab if it's already open.
+
+When the branch is behind its remote, **3 behind** shows next to it. Click it to pull. Gui only moves the branch forward: it never commits, merges diverged work, stashes or pushes, and if the branch has diverged or your own changes are in the way, it leaves your files alone and says why. The button waits while your agent is working. To know how far behind you are, Gui runs `git fetch` in projects you trust, at most every five minutes, when you open the project, come back to the window, or your agent finishes.
 
 ## Canvases
 

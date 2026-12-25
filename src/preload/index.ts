@@ -72,6 +72,7 @@ const api: GuiApi = {
   showChatMenu: send(Send.showChatMenu),
   showProjectMenu: send(Send.showProjectMenu),
   showWorktreeMenu: send(Send.showWorktreeMenu),
+  pullBranch: send(Send.pullBranch),
   newBoard: send(Send.newBoard),
   openBoard: send(Send.openBoard),
   showRecentBoardMenu: send(Send.showRecentBoardMenu),

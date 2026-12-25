@@ -1449,6 +1449,7 @@ function registerIpc() {
   onWindow(Send.showWorktreeMenu, (win, at) => {
     if (isPoint(at)) void win.activeTab.showWorktreeMenu((root) => void openOrShow(root, win), at)
   })
+  on(Send.pullBranch, (tab) => void tab.pullBranch())
   on(Send.setAgent, (tab, agentId) => isAgentId(agentId) && tab.setAgent(agentId))
   registerBoardIpc(onWindow, {
     create: newBoard,

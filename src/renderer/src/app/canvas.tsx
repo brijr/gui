@@ -75,7 +75,7 @@ import { FixStartupButton } from './fix-startup'
 import { cloneError, GitHubRepositories, matchRepository, useGitHub } from './github-repositories'
 import { useMorphDrawsFrame } from './layout-morph'
 import { Rulers } from './rulers'
-import { appUp, crashed, stoppedOutside } from './server-status'
+import { appUp, crashed, stoppedOutside, turnRunning } from './server-status'
 import { useStillsShown } from './sheet-stills'
 import { SignIn } from './sign-in'
 import { DetailPair, StartRow, StartRows } from './start-row'
@@ -187,15 +187,6 @@ export function Canvas({ state }: { state: WindowState }) {
       <Rulers />
     </main>
   )
-}
-
-/**
- * The active tab's agent is mid-turn: working, or waiting on a permission card (which only a
- * running turn shows, and which the tab's status puts first).
- */
-function turnRunning(state: WindowState) {
-  const status = state.tabs.find((tab) => tab.id === state.activeTab)?.status
-  return status === 'working' || status === 'attention'
 }
 
 /**

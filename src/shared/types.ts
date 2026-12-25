@@ -350,12 +350,16 @@ export interface RecentProject {
   chat?: { prompt: string; at: number } | null
 }
 
-/** The branch a project is on, read from Git's HEAD file. */
+/** The branch a project is on, read from Git's HEAD file, and how far behind its upstream it is. */
 export interface BranchStatus {
   /** Null when no branch is checked out */
   branch: string | null
   /** The project is trusted and its repository has another worktree: its name opens the menu */
   worktrees: boolean
+  /** Commits its upstream has that it doesn't, as last fetched; 0 with none, or no upstream */
+  behind: number
+  /** The user clicked to pull them, and git is at it */
+  pulling: boolean
 }
 
 /** An archived chat, as a project's list of them shows it */
