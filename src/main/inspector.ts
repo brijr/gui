@@ -639,6 +639,9 @@ export interface InspectorSession {
 /** How long the CSS domain stays on after the last read of an element's styles. */
 const CSS_IDLE_MS = 3000
 
+/** How long a highlight stays up: meanwhile Chromium redraws the whole page with every frame. */
+export const HIGHLIGHT_MS = 4000
+
 /** Finding, highlighting and reading elements over the Chrome DevTools Protocol. */
 export class Inspector extends EventEmitter<InspectorEvents> {
   /** How far the page has come: all there but for parts that may never load, say */
@@ -650,6 +653,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   private highlighted: number | null = null
   /** Bumped by every highlight change; a queued highlight that's been superseded is dropped. */
   private highlightToken = 0
+  /** `highlightToken` once that highlight is up; behind it, one is on its way or there's none. */
+  private drawnToken = -1
+  /** Takes the highlight down after HIGHLIGHT_MS (`restHighlight`) */
+  private highlightRest: NodeJS.Timeout | null = null
+  private highlightHeld = false
   private readonly session: InspectorSession = {
     querySelector: (selector) => this.findNode(selector),
     withoutHighlight: (fn) => this.withoutHighlight(fn),
@@ -681,24 +689,23 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   /**
    * Locked so it can't land in the middle of an agent screenshot. `isCurrent` is checked
    * once the lock is held, for callers whose reason to highlight can lapse meanwhile.
+   * It goes by itself after HIGHLIGHT_MS, unless held (`holdHighlight`).
    */
   async highlight(backendNodeId: number, isCurrent: () => boolean = () => true) {
-    const token = ++this.highlightToken
-    await this.exclusive(async () => {
+    await this.replaceHighlight(async (token) => {
       if (isCurrent()) await this.showHighlight(backendNodeId, token)
     })
   }
 
   /**
    * Highlights part of the page (page coordinates, CSS pixels) where it is now, for a picked
-   * area. It stays put in the viewport until something else is highlighted.
+   * area. It stays put in the viewport until it goes, as `highlight`'s does.
    */
   async highlightArea(area: Rect) {
-    const token = ++this.highlightToken
-    await this.exclusive(async () => {
+    await this.replaceHighlight(async (token) => {
       await this.ready()
-      if (token !== this.highlightToken) return
       const scroll = await this.scroll()
+      if (token !== this.highlightToken) return
       const { r, g, b } = accent()
       await this.cmd('Overlay.highlightRect', {
         x: Math.round(area.x - scroll.x),
@@ -714,9 +721,47 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   async clearHighlight() {
-    this.highlightToken++
+    this.dropHighlight()
     this.highlighted = null
     await this.hideOverlay()
+  }
+
+  /** Held, a highlight stays up (the pointer is on its pick); let go, it has HIGHLIGHT_MS. */
+  holdHighlight(held: boolean) {
+    if (held === this.highlightHeld) return
+    this.highlightHeld = held
+    this.restHighlight()
+  }
+
+  /** Runs `draw` once the lock is held, unless another highlight, or none, is wanted by then. */
+  private async replaceHighlight(draw: (token: number) => Promise<void>) {
+    const token = this.dropHighlight()
+    await this.exclusive(async () => {
+      if (token !== this.highlightToken) return
+      try {
+        await draw(token)
+      } finally {
+        // Also when it couldn't be drawn: the one before is still up then.
+        if (token === this.highlightToken) {
+          this.drawnToken = token
+          this.restHighlight()
+        }
+      }
+    })
+  }
+
+  /** Supersedes the current highlight, drawn or on its way, and its timer. */
+  private dropHighlight() {
+    if (this.highlightRest) clearTimeout(this.highlightRest)
+    this.highlightRest = null
+    return ++this.highlightToken
+  }
+
+  private restHighlight() {
+    if (this.highlightRest) clearTimeout(this.highlightRest)
+    this.highlightRest = null
+    if (this.highlightHeld || this.drawnToken !== this.highlightToken) return
+    this.highlightRest = setTimeout(() => void this.clearHighlight(), HIGHLIGHT_MS)
   }
 
   /**
@@ -1113,6 +1158,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   dispose() {
     this.removeAllListeners()
+    this.dropHighlight()
     if (this.cssIdle) clearTimeout(this.cssIdle)
     this.cssIdle = null
     this.arrival.dispose()
@@ -1159,8 +1205,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   private async hideOverlay() {
-    if (!this.dbg.isAttached()) return
-    await this.cmd('Overlay.hideHighlight').catch(() => undefined)
+    try {
+      if (this.dbg.isAttached()) await this.cmd('Overlay.hideHighlight')
+    } catch {
+      // The page is gone, and the highlight with it.
+    }
   }
 
   private async withoutHighlight<T>(fn: () => Promise<T>): Promise<T> {
