@@ -170,6 +170,20 @@ function menuChecked({ Menu }: ElectronModule) {
   return Menu.getApplicationMenu()?.getMenuItemById('rulers')?.checked ?? null
 }
 
+/** Runs in main: the axis of each guide drawn as selected (its line has an outline). */
+async function selectedGuides({ BrowserWindow, WebContentsView }: ElectronModule) {
+  const found: RulerGuide['axis'][] = []
+  for (const view of BrowserWindow.getAllWindows()[0]?.contentView.children ?? []) {
+    if (!(view instanceof WebContentsView) || !view.getVisible()) continue
+    if (view.webContents.getURL() !== 'about:blank') continue
+    const drawn = await view.webContents.executeJavaScript(
+      "/px/.test(document.body.querySelector('div')?.style.boxShadow ?? '')",
+    )
+    if (drawn) found.push(view.getBounds().height === 7 ? 'y' : 'x')
+  }
+  return found
+}
+
 /** Where an element's edge is on the page, in its CSS pixels (scrolled or not). */
 async function pageEdge(session: GuiSession, selector: string, edge: 'top' | 'left') {
   const preview = await session.previewPage()
@@ -258,7 +272,9 @@ test('guides come out of the rulers, keep to the page, move, snap and go back', 
   const left = await session.chrome.locator('[data-ruler="left"]').boundingBox()
   if (!left) throw new Error('No left ruler')
   const button = await session.viewBox('button.counter')
-  const onButton = { x: mobile.x + button.x, y: mobile.y + button.y + button.height / 2 }
+  // Just inside it, where the guide snaps to its edge: at some scales the edge itself is a
+  // fraction of a pixel in, and the pointer, on whole ones, would be beside the button.
+  const onButton = { x: mobile.x + button.x + 2, y: mobile.y + button.y + button.height / 2 }
   await send('chrome', drag({ x: left.x + 10, y: left.y + 300 }, onButton))
   const buttonLeft = Math.round(await pageEdge(session, 'button.counter', 'left'))
   await guidesSaved(
@@ -377,7 +393,10 @@ test('a guide is selected with a click, and deleted with a key or from its menu'
     { type: 'keyDown', keyCode },
     { type: 'keyUp', keyCode },
   ]
-  /** A click on the guide, the pointer then off it: what its ruler still shows is the selection. */
+  // The line's own look, not the ruler's label, which a guide under the pointer has too.
+  const selected = (axes: RulerGuide['axis'][]) =>
+    expect.poll(() => session.app.evaluate(selectedGuides)).toEqual(axes)
+  /** A click on the guide, the pointer then off it. */
   const click = async (axis: RulerGuide['axis']) => {
     const at = axis === 'x' ? { x: LINE, y: 200 } : { x: 200, y: LINE }
     await send(axis, [
@@ -406,22 +425,23 @@ test('a guide is selected with a click, and deleted with a key or from its menu'
 
   // A click selects a guide and moves nothing; Esc lets go of it, and Delete then does nothing.
   await click('y')
+  await selected(['y'])
   await expect(position).toHaveText(`y ${y.at}`)
   await session.shot('rulers-guide-selected')
   await send('y', press('Escape'))
-  await expect(position).toHaveCount(0)
+  await selected([])
   await send('y', press('Delete'))
   expect(await strips()).toHaveLength(2)
 
   // One selected lets go of the other; Delete deletes only the selected one.
   await click('y')
-  await expect(position).toHaveText(`y ${y.at}`)
+  await selected(['y'])
   await click('x')
+  await selected(['x'])
   await expect(position).toHaveText(`x ${x.at}`)
   await send('x', press('Delete'))
   await guidesSaved(session, [y], 'the selected guide to be deleted')
   await waitFor(async () => (await strips()).length === 1, 'its line to go')
-  await expect(position).toHaveCount(0)
 
   // A right-click offers to delete the other.
   const at = { x: 200, y: LINE }
