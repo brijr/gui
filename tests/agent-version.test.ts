@@ -20,13 +20,15 @@ test("Antigravity CLI's own output (a bare version), at, above and below the flo
   expect(meetsVersion('1.4.12', '1.5.0')).toBe(false)
 })
 
-test("OpenCode's own output (v1 bare, v2 `opencode v…`), at, above and below the v2 floor", () => {
+test("OpenCode's own output (v1 bare, v2 `opencode v…`), at, above and below the floor", () => {
+  expect(meetsVersion('1.0.0', '1.0.0')).toBe(true)
+  expect(meetsVersion('1.19.6\n', '1.0.0')).toBe(true)
+  expect(meetsVersion('opencode v2.6.4\n', '1.0.0')).toBe(true)
+  expect(meetsVersion('opencode v3.0.0', '1.0.0')).toBe(true)
+  expect(meetsVersion('0.15.0', '1.0.0')).toBe(false)
+  // v2's way, compared by its number too.
   expect(meetsVersion('opencode v2.2.6', '2.2.6')).toBe(true)
-  expect(meetsVersion('opencode v2.6.4\n', '2.2.6')).toBe(true)
-  expect(meetsVersion('opencode v3.0.0', '2.2.6')).toBe(true)
   expect(meetsVersion('opencode v2.2.5', '2.2.6')).toBe(false)
-  // v1 prints a bare version, not `opencode v…`.
-  expect(meetsVersion('1.19.6', '2.2.6')).toBe(false)
 })
 
 test('output without a version never meets it', () => {

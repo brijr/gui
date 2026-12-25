@@ -24,7 +24,7 @@ export class AgentError extends DetailedError {
   }
 }
 
-/** The user's own CLI is older than Gui runs: which version it is, and what updates it from there. */
+/** The user's own CLI is older than Gui runs: which version it is, and what updates it. */
 export class AgentTooOldError extends AgentError {
   constructor(
     message: string,

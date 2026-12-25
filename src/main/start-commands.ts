@@ -2,14 +2,15 @@ import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { app } from 'electron'
 import { THIS_COMPUTER } from '../shared/platform'
-import {
-  isAttachStartCommand,
-  type PackageManager,
-  type StartCommand,
-  type StartCommandInput,
-} from '../shared/types'
+import { isAttachStartCommand, type StartCommand, type StartCommandInput } from '../shared/types'
 import { isLoopback } from './loopback'
-import { type DetectedProject, detectProject, realRelative, startsExpo } from './project'
+import {
+  type DetectedProject,
+  detectProject,
+  type PackageManagerFallback,
+  realRelative,
+  startsExpo,
+} from './project'
 import { canonical, rootStore } from './root-store'
 import { mayHoldSecrets } from './secret-files'
 import { mainWorktreeRoot } from './worktree'
@@ -276,7 +277,7 @@ export async function validateStartCommand(
 export async function resolveProject(
   root: string,
   preferredApp: string | null,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
   const [detected, custom] = await Promise.all([
     detectProject(root, preferredApp, fallback),

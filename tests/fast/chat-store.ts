@@ -493,6 +493,136 @@ say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thu
 assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
 assert.equal(notice(), `Up to ${MAX_IMAGES} images per message.`)
 disconnectReload()
+
+// Text streaming into a chat nobody can see goes in together; everything else at once, in order.
+requests.length = 0
+const disconnectUnseen = connectChat()
+publisher.clear()
+const reply = makeRunning('unseen', 0, 'Write')
+reply.items.push({ id: 'words', kind: 'text', text: '' })
+const other = makeRunning('unseen-2', 1, 'Write more')
+other.items.push({ id: 'thinking', kind: 'thought', text: '' })
+const publishBoth = () => {
+  publisher.clear()
+  publisher.update(reply)
+  publisher.update(other)
+  return { meta, turns: structuredClone([reply, other]), revisions: publisher.revisions() }
+}
+requests.shift()?.resolve({ ...publishBoth(), seen: false })
+await new Promise((resolve) => setTimeout(resolve, 10))
+emit('onChatSeen', false)
+let writes = 0
+const stopCounting = useChat.subscribe((state, previous) => {
+  if (state.turns !== previous.turns) writes++
+})
+/** What the page's chat is `writes` after; `shown` false while its text still waits. */
+const expectWrites = (count: number, shown = true) => {
+  assert.equal(writes, count)
+  const { turnsById } = useChat.getState()
+  const same = [reply, other].every(
+    (next) => JSON.stringify(turnsById[next.id]) === JSON.stringify(next),
+  )
+  assert.equal(same, shown)
+  writes = 0
+}
+let word = 0
+const stream = (next: Turn, count: number) => {
+  for (let i = 0; i < count; i++) {
+    const [item] = next.items
+    assert.ok(item?.kind === 'text' || item?.kind === 'thought')
+    item.text += `${word++} `
+    emit('onChatTurn', structuredClone(publisher.update(next)))
+  }
+}
+stream(reply, 5)
+stream(other, 5)
+expectWrites(0, false)
+// In sight again: all there before the page is drawn, and each update as it comes from then on.
+let turnsAsSeen: string | undefined
+const stopWatching = useChat.subscribe((state, previous) => {
+  if (state.seen && !previous.seen) turnsAsSeen = JSON.stringify(state.turns)
+})
+emit('onChatSeen', true)
+stopWatching()
+assert.equal(turnsAsSeen, JSON.stringify([reply, other]))
+expectWrites(10)
+stream(reply, 3)
+expectWrites(3)
+// Nothing was left to go in twice.
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(0)
+// With nobody looking, it still goes in every second, or sooner when much has come.
+emit('onChatSeen', false)
+stream(reply, 4)
+expectWrites(0, false)
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(4)
+stream(reply, 59)
+expectWrites(0, false)
+stream(reply, 1)
+expectWrites(60)
+// A step, the reply's end and news of the chat each come after the text before them.
+stream(reply, 2)
+reply.items.push({
+  id: 'step',
+  kind: 'tool',
+  title: 'Read app.ts',
+  toolKind: 'read',
+  status: 'completed',
+  locations: [],
+  startedAt: 1,
+  endedAt: 2,
+} as never)
+emit('onChatTurn', structuredClone(publisher.update(reply)))
+expectWrites(3)
+stream(reply, 2)
+emit('onChatMeta', { ...meta, error: 'News' })
+expectWrites(2)
+stream(other, 2)
+Object.assign(other, { status: 'done', endedAt: 2 })
+emit('onChatTurn', structuredClone(publisher.update(other)))
+expectWrites(3)
+// An update that got lost among them: one snapshot is asked for, and later text waits for it.
+stream(reply, 1)
+publisher.update(Object.assign(reply, { items: [{ ...reply.items[0], text: 'lost' }] }))
+stream(reply, 2)
+assert.equal(requests.length, 0)
+emit('onChatSeen', true)
+assert.equal(requests.length, 1)
+const lost = { meta, turns: structuredClone([reply, other]), revisions: publisher.revisions() }
+emit('onChatSeen', false)
+stream(reply, 2)
+requests.shift()?.resolve(lost)
+await new Promise((resolve) => setTimeout(resolve, 10))
+// The one before the gap, the snapshot, and the two since.
+expectWrites(4)
+// One that fails is reported, and those after it still go in.
+const reported: unknown[] = []
+Object.assign(globalThis, { reportError: (error: unknown) => reported.push(error) })
+stream(reply, 1)
+const failing = useChat.subscribe(() => {
+  failing()
+  throw new Error('Could not draw')
+})
+stream(reply, 2)
+emit('onChatSeen', true)
+assert.equal(reported.length, 1)
+expectWrites(3)
+// Another chat, or the page let go: what waited for the old one is gone with it.
+emit('onChatSeen', false)
+stream(reply, 3)
+emit('onChatReset', { meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 1050))
+assert.deepEqual(useChat.getState().turns, [])
+assert.equal(requests.length, 0)
+emit('onChatReset', publishBoth())
+writes = 0
+stream(reply, 3)
+disconnectUnseen()
+await new Promise((resolve) => setTimeout(resolve, 1050))
+expectWrites(0, false)
+assert.equal(requests.length, 0)
+stopCounting()
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, and stopped-reply prompt restoration.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, stopped-reply prompt restoration, and text streamed out of sight.',
 )

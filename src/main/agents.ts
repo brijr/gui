@@ -11,7 +11,7 @@ import {
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
 } from '../shared/types'
-import { AgentMissingError, meetsVersion } from './agent-binaries'
+import { AgentMissingError } from './agent-binaries'
 import { writeFileAtomic } from './atomic-file'
 import { openPath } from './desktop-open'
 import { type CommandFallback, findAgentCommand } from './executables'
@@ -38,9 +38,9 @@ export type AgentLaunch =
       fallback?: CommandFallback
       /**
        * The oldest version Gui runs, read from `<command> --version` before each start, and
-       * the command that updates an older one, given its version
+       * the command that updates it
        */
-      minVersion?: { version: string; update: (version: string) => string }
+      minVersion?: { version: string; update: string }
     }
 
 /** A project's Ask or Auto (see ChatMeta.autoApprove), as a session applies it. */
@@ -206,18 +206,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
   opencode: {
     launch: {
       ...cli('opencode', 'acp'),
-      // OpenCode v1 and v2 are different products; Gui's ACP use and skills discovery are
-      // checked against v2.2.6. A v1 `opencode` on PATH reads as too old by policy, with how
-      // to update it: from 1.19.0, v1 goes to v2 only with `--major`. Before that and in v2 the
-      // flag doesn't exist, and with it nothing is updated. An older v1 may stop at 1.19 first
-      // (installed with npm); Gui then offers the next command.
-      minVersion: {
-        version: '2.2.6',
-        update: (version) =>
-          meetsVersion(version, '1.19.0') && !meetsVersion(version, '2.0.0')
-            ? 'opencode upgrade --major'
-            : 'opencode upgrade',
-      },
+      // 0.15.0 and older have no `acp` command: they take the word as a folder to open, and quit.
+      minVersion: { version: '1.0.0', update: 'opencode upgrade' },
     },
     signIn: 'Sign in from Settings → Agents, or run `opencode auth login` in a terminal.',
     inAppSignIn: false,
@@ -249,7 +239,7 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     launch: {
       ...cli('agy', 'acp', '--process-per-session'),
       // `agy acp` arrived in 1.5.0. agy updates itself as it runs; `agy update` does it now.
-      minVersion: { version: '1.5.0', update: () => 'agy update' },
+      minVersion: { version: '1.5.0', update: 'agy update' },
     },
     signIn: 'Sign in from Settings → Agents, or run `agy acp --login` in a terminal.',
     inAppSignIn: false,
@@ -274,7 +264,7 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     launch: {
       ...cli('muse', 'acp', '--trust-workspace'),
       // Older Muse has no `acp` command, and would take the word as a prompt.
-      minVersion: { version: '1.4.23', update: () => 'MUSE_SYNC_UPDATE=1 muse --version' },
+      minVersion: { version: '1.4.23', update: 'MUSE_SYNC_UPDATE=1 muse --version' },
     },
     signIn: 'Sign in from Settings → Agents, or run `muse login` in a terminal.',
     inAppSignIn: false,

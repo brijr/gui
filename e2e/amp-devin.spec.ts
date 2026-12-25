@@ -212,7 +212,7 @@ test('opencode: one that’s too old is updated from the chat and Settings, and 
 }`
   writeFileSync(cli, `#!${process.execPath}\n${printVersion}\n${DEVIN_SCRIPT}`)
   chmodSync(cli, 0o755)
-  writeFileSync(version, '1.18.35')
+  writeFileSync(version, '0.14.7')
   try {
     const session = await launch({
       fixture: 'vite',
@@ -263,7 +263,7 @@ test('opencode: one that’s too old is updated from the chat and Settings, and 
     await chrome.evaluate((root) => window.gui.openRecent(root), session.fixture.root)
 
     // In the chat before anything is sent, and a message sent now waits for it.
-    await expect(chat.getByText('You have 1.18.35.')).toBeVisible()
+    await expect(chat.getByText('You have 0.14.7.')).toBeVisible()
     await expect(chat.getByText('opencode upgrade', { exact: true })).toBeVisible()
     await shots(chat, 'chat-too-old')
     expect(await chat.evaluate(() => window.gui.send('Hello from Gui'))).toBe(true)
@@ -288,12 +288,12 @@ test('opencode: one that’s too old is updated from the chat and Settings, and 
     await shots(chat, 'chat-updating')
     await shots(settings, 'settings-updating')
 
-    // Partway there: the next command, from Settings this time.
-    await comeBack('1.19.6')
-    await expect(settings.getByText('You have 1.19.6.')).toBeVisible()
+    // Updated, and too old still: once more, from Settings this time.
+    await comeBack('0.15.0')
+    await expect(settings.getByText('You have 0.15.0.')).toBeVisible()
     await settings.getByRole('button', { name: 'Update OpenCode' }).click()
     await waitFor(async () => (await ran()).length === 2, 'the second update')
-    expect((await ran())[1]).toContain("-lic 'opencode upgrade --major; echo")
+    expect((await ran())[1]).toContain("-lic 'opencode upgrade; echo")
 
     await comeBack('opencode v2.6.7')
     const { turn } = await session.waitForTurn(0)

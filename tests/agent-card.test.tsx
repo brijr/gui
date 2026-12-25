@@ -72,13 +72,13 @@ const old: Partial<AgentHealth> = {
   command: 'opencode',
   installUrl: 'https://opencode.ai/terminal',
   status: 'too-old',
-  message: 'Gui needs OpenCode 2.2.6 or newer. You have 1.19.6.',
+  message: 'Gui needs OpenCode 1.0.0 or newer. You have 0.14.7.',
   install: null,
-  update: { version: '1.19.6', command: 'opencode upgrade --major', inTerminal: true },
+  update: { version: '0.14.7', command: 'opencode upgrade', inTerminal: true },
 }
 const opencode = (overrides: Partial<AgentHealth> = {}) => claude({ ...old, ...overrides })
 const onWindows = opencode({
-  update: { version: '1.19.6', command: 'opencode upgrade --major', inTerminal: false },
+  update: { version: '0.14.7', command: 'opencode upgrade', inTerminal: false },
 })
 const updating = opencode({
   status: 'updating',
@@ -89,8 +89,8 @@ const row = (health: AgentHealth) =>
 
 test('too old: both versions, the command to read, and one button that updates it', () => {
   const html = render(opencode())
-  expect(html).toContain('Gui needs OpenCode 2.2.6 or newer. You have 1.19.6.')
-  expect(html).toContain('>opencode upgrade --major</code>')
+  expect(html).toContain('Gui needs OpenCode 1.0.0 or newer. You have 0.14.7.')
+  expect(html).toContain('>opencode upgrade</code>')
   expect(html).toContain('Update OpenCode<')
   expect(html).toContain('Check again')
   expect(html).not.toContain('Try again')
@@ -107,7 +107,7 @@ test('while it updates, it says to come back, with a way to look again', () => {
 test('on Windows, where Gui can’t open a terminal, the button copies the command', () => {
   for (const html of [render(onWindows), row(onWindows)]) {
     expect(html).toContain('Copy command')
-    expect(html).toContain('>opencode upgrade --major</code>')
+    expect(html).toContain('>opencode upgrade</code>')
     expect(html).not.toContain('Update OpenCode')
   }
 })
@@ -116,8 +116,8 @@ test('Settings and the start screen say it needs an update, not that it’s unav
   const start = renderToStaticMarkup(<AgentList agents={[opencode()]} agentId="opencode" />)
   for (const html of [row(opencode()), start]) {
     expect(html).toContain('Update needed')
-    expect(html).toContain('You have 1.19.6.')
-    expect(html).toContain('>opencode upgrade --major</code>')
+    expect(html).toContain('You have 0.14.7.')
+    expect(html).toContain('>opencode upgrade</code>')
     expect(html).toContain('Update OpenCode<')
     expect(html).not.toContain('Unavailable')
     expect(html).not.toContain('Try again')
