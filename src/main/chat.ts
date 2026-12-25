@@ -3166,8 +3166,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const reasons: Record<LeftAlone['why'], string> = {
       repository: `Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`,
       added: 'Files were added or changed there since, and they would be lost.',
+      // Many reasons come to this, from an ignored file to one saved a moment ago.
       unrecorded:
-        'Gui has no saved version of what was there: git ignored it, it was too large, or it couldn’t be read.',
+        'Gui may not have a saved copy of what was there, or another program has it open.',
     }
     for (const why of ['repository', 'added', 'unrecorded'] as const) {
       const names = alone.filter((each) => each.why === why).map((each) => each.name)
