@@ -15,11 +15,13 @@ import {
   statSync,
   symlinkSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { execFileSync, spawnProcess } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
 import { CAN_SYMLINK_FILES, linkDirSync, unlinkDirSync } from './symlinks'
@@ -911,6 +913,56 @@ exec "${real.trim()}" "$@"\n`,
     },
     20_000,
   )
+
+  test.skipIf(process.platform === 'win32')(
+    'a pack whose git was killed before it let go of it can be cleaned up',
+    async () => {
+      const root = project('many-killed', many(lines))
+      const packs = join(store, shadowRepoName(root), 'objects/pack')
+      const bin = join(base, 'git-killed')
+      mkdirSync(bin)
+      const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' })
+      // At `checkpoint` git finishes the pack, and it lets go of it only when it ends.
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh
+case " $* " in *" fast-import "*) ;; *) exec "${real.trim()}" "$@";; esac
+{ cat; printf 'checkpoint\n\nblob\ndata 1\nx\n'
+  for i in $(seq 200); do ls "${packs}"/*.keep >"${bin}/kept" 2>/dev/null && break; sleep 0.05; done
+  kill -9 "$(cat "${bin}/pid")"
+} | sh -c 'echo $$ >"$0"; exec "$@"' "${bin}/pid" "${real.trim()}" "$@"\n`,
+        { mode: 0o755 },
+      )
+      const points = new Checkpoints(root, store, { ...env, PATH: `${bin}:${env.PATH}` })
+      const sha = await points.snapshot('first')
+      expect(get(bin, 'kept')).toContain('.keep')
+      expect(readdirSync(packs).filter((name) => /\.keep$|^tmp_pack_/.test(name))).toEqual([])
+      // What it had finished is still of use.
+      expect((await points.trees([sha])).get(sha)).toBe(plainTree(root))
+      expect(stored(root)).toMatchObject({ packs: 1, packed: MANY })
+    },
+  )
+
+  test('the weekly prune lets go of such packs, and of no others', async () => {
+    const root = project('many-kept', { 'a.ts': 'old\n' })
+    await new Checkpoints(root, store, env).snapshot('first')
+    const packs = join(store, shadowRepoName(root), 'objects/pack')
+    const mark = (name: string, by: string, daysOld: number) => {
+      const at = new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000)
+      writeFileSync(join(packs, `pack-${name}.keep`), by)
+      utimesSync(join(packs, `pack-${name}.keep`), at, at)
+    }
+    mark('left', 'fast-import', 2)
+    mark('now', 'fast-import', 0)
+    mark('other', 'mine', 2)
+    const points = new Checkpoints(root, store, env, { referenced: async () => new Set() })
+    await points.init()
+    const pruned = join(store, `${shadowRepoName(root)}.pruned`)
+    for (let i = 0; i < 400 && !existsSync(pruned); i++) await sleep(25)
+    expect(existsSync(pruned)).toBe(true)
+    const kept = readdirSync(packs).filter((name) => name.endsWith('.keep'))
+    expect(kept.sort()).toEqual(['pack-now.keep', 'pack-other.keep'])
+  })
 })
 
 // Starting a process takes Windows 25 to 50 ms, and a snapshot runs before every message.

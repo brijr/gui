@@ -904,6 +904,7 @@ export class Checkpoints {
    */
   private async pack(repo: Repo, files: string[]): Promise<void> {
     if (files.length < PACK_FROM_FILES) return
+    const began = Date.now()
     try {
       // `-a` lists only the attributes a file has.
       const args = ['check-attr', '-z', '-a', '--stdin']
@@ -936,6 +937,23 @@ export class Checkpoints {
           if (name.startsWith(start)) await rm(join(dir, name), { force: true }).catch(() => {})
         }
       }
+      await this.releasePacks(repo, (marked) => marked >= began)
+    }
+  }
+
+  /**
+   * Lets `gc` have the packs of a `fast-import` (`pack`) that was killed before it did so itself:
+   * until it ends, each has a `.keep` that says "fast-import", and `gc` never touches those. Only
+   * that mark goes, never a pack, and only when `isOver` says so of the time it was made.
+   */
+  private async releasePacks(repo: Repo, isOver: (marked: number) => boolean): Promise<void> {
+    const packs = join(repo.gitDir, 'objects', 'pack')
+    for (const name of await readdir(packs).catch(() => [])) {
+      if (!name.endsWith('.keep')) continue
+      const mark = join(packs, name)
+      const [info, by] = await Promise.all([stat(mark), readFile(mark, 'utf8')]).catch(() => [])
+      if (!info || by !== 'fast-import' || !isOver(info.mtimeMs)) continue
+      await rm(mark, { force: true }).catch(() => {})
     }
   }
 
@@ -1222,6 +1240,8 @@ export class Checkpoints {
     if (!keep) return
     const pruned = await this.enqueue(async () => {
       const repo = await this.ready()
+      // From when Gui was killed too, say. A pack being written now has a newer mark.
+      await this.releasePacks(repo, (marked) => Date.now() - marked > PRUNE_GRACE_S * 1000)
       const refs = await this.git(
         repo,
         ['for-each-ref', '--format=%(objectname) %(committerdate:unix) %(refname)', KEEP_REF],
