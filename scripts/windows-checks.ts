@@ -367,6 +367,25 @@ async function main() {
     },
   )
 
+  await check('an install that worked is over at once, with all it printed', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    const print = (code: number) =>
+      `node -e "for (let i = 0; i < 2000; i++) console.log('line ' + i); console.log('the end ' + Date.now()); process.exit(${code})"`
+    const server = new DevServer(data)
+    try {
+      const worked = await server.runTask(print(0), data)
+      const ms = Date.now() - Number(/the end (\d+)/.exec(server.logs())?.[1])
+      assert(worked === 0, `ended with ${worked}`)
+      // node-pty tells it a second later; not a number means the last line is missing.
+      assert(ms < 900, `over ${ms} ms after its last line`)
+      const failed = await server.runTask(print(3), data)
+      assert(failed === 3, `a failed one ended with ${failed}`)
+      return `over after ${ms} ms`
+    } finally {
+      await server.dispose()
+    }
+  })
+
   await check('port lookups are quick', async () => {
     const ports = await import('../src/main/ports')
     const times: number[] = []

@@ -22,8 +22,10 @@ let driven = false
 class FakePty {
   private exits: ((exit: { exitCode: number }) => void)[] = []
   private data: ((chunk: string) => void)[] = []
-  readonly _agent: { _exitCode?: number } = {}
-  constructor(readonly pid: number) {}
+  constructor(
+    readonly pid: number,
+    readonly commandLine: string,
+  ) {}
   onExit(handler: (exit: { exitCode: number }) => void) {
     this.exits.push(handler)
   }
@@ -32,11 +34,6 @@ class FakePty {
   }
   print(chunk: string) {
     for (const handler of this.data) handler(chunk)
-  }
-  /** Its program ended, which node-pty knows and doesn't say yet. */
-  leave(exitCode: number) {
-    this._agent._exitCode = exitCode
-    alive.delete(this.pid)
   }
   /** node-pty's own word that it ended. */
   tell(exitCode: number) {
@@ -59,7 +56,7 @@ mock.module('../src/main/process', () => ({
   ...real.processes,
   spawnPty: (...args: Parameters<typeof processes.spawnPty>) => {
     if (!driven) return real.processes.spawnPty(...args)
-    const pty = new FakePty(1_000_000 + ptys.length * 10)
+    const pty = new FakePty(1_000_000 + ptys.length * 10, String(args[1]))
     ptys.push(pty)
     alive.add(pty.pid).add(pty.pid + 1)
     return pty
@@ -315,66 +312,66 @@ async function installing() {
   return { server, result: () => result }
 }
 
-test('an install that worked is over once its output is quiet', async () => {
+/** What the end of the command line sets, as Windows sends it. */
+const WORKED = '\u001b]0;gui-command-worked\u0007'
+
+test('an install that worked is over as soon as it says so', async () => {
   const { server, result } = await installing()
+  expect(pty(0).commandLine).toBe('/d /s /c "npm install && title gui-command-worked"')
+  expect(server.logs()).toContain('$ npm install\u001b')
+  pty(0).print('added 1 package\r\n')
   await wait(5000)
   expect(result()).toBeUndefined()
 
-  pty(0).leave(0)
-  pty(0).print('added 1 package\r\n')
-  await wait(1000)
+  pty(0).print(`found 0 vulnerabilities\r\n${WORKED}`)
+  await settled()
   expect(result()).toBe(0)
   const log = server.logs()
-  expect(log.indexOf('exited with code 0')).toBeGreaterThan(log.indexOf('added 1 package'))
+  expect(log.indexOf('exited with code 0')).toBeGreaterThan(log.indexOf('found 0 vuln'))
 
+  await server.start('npm run dev')
+  const { state } = server
   pty(0).tell(0)
   await settled()
-  expect(server.logs()).toBe(log)
+  expect(server.state).toEqual(state)
+  expect(count(server.logs(), 'exited with code')).toBe(1)
 })
 
-test('output that keeps coming after an install ended is waited for', async () => {
-  const { result } = await installing()
-  pty(0).leave(0)
-  for (let i = 0; i < 20; i++) {
-    pty(0).print(`line ${i}\r\n`)
-    await wait(160)
-    expect(result()).toBeUndefined()
-  }
-  await wait(1000)
-  expect(result()).toBe(0)
-})
+for (const [how, chunks] of [
+  ['in pieces', ['\u001b]0;gui-comm', 'and-wor', 'ked', '\u0007']],
+  ['ended the other way', ['\u001b]0;gui-command-worked\u001b', '\\']],
+  ['from Gui run as administrator', ['\u001b]0;Administrator: gui-command-worked\u0007']],
+] as const) {
+  test(`an install says so ${how}`, async () => {
+    const { result } = await installing()
+    for (const chunk of chunks) {
+      expect(result()).toBeUndefined()
+      pty(0).print(chunk)
+      await settled()
+    }
+    expect(result()).toBe(0)
+  })
+}
 
-test('Gui being held up does not count as quiet', async () => {
+test('the command line itself, printed or as a title, does not end an install', async () => {
   const { result } = await installing()
-  pty(0).leave(0)
-  // Ten seconds pass, but only one look comes of it, and then what was waiting is read.
-  await wait(20)
-  jest.setSystemTime(Date.now() + 10_000)
-  await wait(40)
+  pty(0).print(`${pty(0).commandLine}\r\n\u001b]0;cmd ${pty(0).commandLine}\u0007`)
+  await settled()
   expect(result()).toBeUndefined()
+})
+
+test('an install that never says so ends with node-pty', async () => {
+  const { result } = await installing()
   pty(0).print('added 1 package\r\n')
-  await wait(160)
-  expect(result()).toBeUndefined()
-})
-
-test('output later still is kept in the log, and is not the new server’s', async () => {
-  const { server, result } = await installing()
-  pty(0).leave(0)
-  await wait(1000)
+  pty(0).tell(0)
+  await settled()
   expect(result()).toBe(0)
-  await server.start('npm run dev')
-  const { lastLine } = server.state
-  pty(0).print('found 0 vulnerabilities\r\n')
-  await wait(200)
-  expect(count(server.logs(), 'found 0 vulnerabilities')).toBe(1)
-  expect(server.state).toMatchObject({ status: 'starting', lastLine })
 })
 
 test('a failed install waits for node-pty, so its error is never cut off', async () => {
   const { server, result } = await installing()
-  pty(0).leave(1)
+  alive.clear()
   await wait(900)
-  expect(result()).toBeUndefined()
   pty(0).print('npm error 404 Not Found\r\n')
   await wait(900)
   expect(result()).toBeUndefined()
@@ -384,11 +381,30 @@ test('a failed install waits for node-pty, so its error is never cut off', async
   expect(server.state.errorLine).toContain('404 Not Found')
 })
 
+test('an install that worked while it was being stopped was stopped', async () => {
+  const { server, result } = await installing()
+  taskkill = () => null
+  void server.stop()
+  pty(0).print(WORKED)
+  await settled()
+  expect(result()).toBeUndefined()
+  pty(0).tell(0)
+  await settled()
+  expect(result()).toBeNull()
+})
+
+test('a server gets its command as it is, and no title ends it', async () => {
+  const { server } = await running()
+  expect(pty(0).commandLine).toBe('/d /s /c "npm run dev"')
+  pty(0).print(WORKED)
+  await wait(200)
+  expect(server.state.status).toBe('starting')
+})
+
 test('a crash is still told with its code, by node-pty', async () => {
   const { server } = await running()
   alive.clear()
-  pty(0).leave(7)
-  await wait(900)
+  await wait(500)
   expect(server.state.status).toBe('starting')
   pty(0).tell(7)
   expect(server.state).toMatchObject({ status: 'exited', exitCode: 7 })
@@ -411,6 +427,18 @@ test('on a Mac and Linux the exit is what ends a stop', async () => {
   expect(over).toBe(true)
   expect(changes).toEqual(['idle'])
   expect(killed).toEqual([])
+})
+
+test('on a Mac and Linux an install runs as it is, and its exit ends it', async () => {
+  setWindows(false)
+  const { result } = await installing()
+  expect(pty(0).commandLine).not.toContain('title')
+  pty(0).print(WORKED)
+  await settled()
+  expect(result()).toBeUndefined()
+  pty(0).tell(0)
+  await settled()
+  expect(result()).toBe(0)
 })
 
 test('what taskkill ended, in any language', () => {
