@@ -15,6 +15,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
@@ -115,6 +116,8 @@ const KEEP_REF = 'refs/gui/checkpoints/'
 const PRUNE_EVERY_MS = 7 * 24 * 60 * 60 * 1000
 /** A checkpoint this new is kept even unreferenced: its chat may not have been saved yet. */
 const PRUNE_GRACE_S = 24 * 60 * 60
+/** How long a git that slept with the computer gets to finish with its lock (`clearLocks`). */
+const LOCK_WAIT_MS = 1000
 
 /** Name of a project's shadow repo inside the checkpoint store, from its real path. */
 export function shadowRepoName(realRoot: string) {
@@ -988,6 +991,44 @@ export class Checkpoints {
   }
 
   /**
+   * Removes the locks that a `gc` killed in the middle (a crash, a power cut) left in the store.
+   * Git never does, and every later prune would fail on them: most before it drops anything, so
+   * that the store only grows.
+   *
+   * None that a git may still hold: two writing the same refs could lose some. Those here are a
+   * day old, and git holds one for a moment. It may have slept with the computer meanwhile, so
+   * they get a moment more to go. `gc` can outlive Gui, and take longer: as long as there is a
+   * process with the number it noted, all of them stay. Windows also refuses to delete an open file.
+   */
+  private async clearLocks(repo: Repo): Promise<void> {
+    const old = async () => {
+      const refs = await readdir(join(repo.gitDir, 'refs'), { recursive: true }).catch(() => [])
+      const locks = [
+        'gc.pid.lock',
+        'packed-refs.lock',
+        // Not a lock by name, but git stops at one all the same.
+        'packed-refs.new',
+        join('objects', 'info', 'commit-graph.lock'),
+        ...refs.filter((name) => name.endsWith('.lock')).map((name) => join('refs', name)),
+      ].map((name) => join(repo.gitDir, name))
+      const infos = await Promise.all(locks.map((lock) => stat(lock).catch(() => null)))
+      const before = Date.now() - PRUNE_GRACE_S * 1000
+      return locks.filter((_, i) => (infos[i]?.mtimeMs ?? before) < before)
+    }
+    if ((await old()).length === 0) return
+    await sleep(LOCK_WAIT_MS)
+    for (const name of ['gc.pid', 'gc.pid.lock']) {
+      const noted = await readFile(join(repo.gitDir, name), 'utf8').catch((error: unknown) =>
+        hasCode(error, ['ENOENT']) ? '' : null,
+      )
+      // A power cut can leave one empty.
+      const pid = noted === null ? null : Number.parseInt(noted, 10)
+      if (pid === null || (pid > 0 && !isOver(pid))) return
+    }
+    for (const lock of await old()) await rm(lock, { force: true }).catch(() => {})
+  }
+
+  /**
    * Records `paths` as `git add` does with the options `how`, all but `excluded`, and returns
    * what it left out on top because it can't be read.
    *
@@ -1287,6 +1328,7 @@ export class Checkpoints {
       const repo = await this.ready()
       // From when Gui was killed too, say. A pack being written now has a newer mark.
       await this.releasePacks(repo, (marked) => Date.now() - marked > PRUNE_GRACE_S * 1000)
+      await this.clearLocks(repo)
       const refs = await this.git(
         repo,
         ['for-each-ref', '--format=%(objectname) %(committerdate:unix) %(refname)', KEEP_REF],
@@ -1877,6 +1919,16 @@ async function holdsOnly(
     else if (!ok(path) && !ok(path.normalize())) return false
   }
   return true
+}
+
+/** Whether no process has the number `pid`; false when that can't be told. */
+function isOver(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return hasCode(error, ['ESRCH'])
+  }
 }
 
 /** Whether another program holds `path` so that it can't be replaced (Windows). */
