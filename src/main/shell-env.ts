@@ -8,10 +8,12 @@ import { DEFAULT_SHELL } from './os'
 import { execFile, scrubInheritedEnv } from './process'
 
 const MARKER = '__GUI_ENV__'
+/** Printed after the env, and a NUL, which a shell that echoes its commands doesn't print. */
+const END = '__GUI_ENV_END__'
 /** Most login shells answer in well under a second; this long and Gui goes on without. */
-const FIRST_READ_MS = 8000
-/** The read again, in the background, for a shell that's slow (first run of nvm, oh-my-zsh). */
-const RETRY_READ_MS = 60_000
+const WAIT_MS = 8000
+/** What a slow shell gets in all (first run of nvm, oh-my-zsh), in the background after that. */
+const READ_MS = 60_000
 const FALLBACK_PATHS = [
   '/opt/homebrew/bin',
   // Not on a Mac: there `/home` is an automount point, and looking for a file in it takes 10 ms+.
@@ -41,15 +43,16 @@ const USER_BIN_DIRS = [
 /** Envs whose PATH the login shell gave, rather than the fallback (`loginShellPath`). */
 const fromLoginShell = new WeakSet<NodeJS.ProcessEnv>()
 
-/** Runs the login shell and resolves with its output, or null if it failed or took too long. */
+/** Runs the login shell and resolves with its output, or null if it failed or hit the limit. */
 export type ShellRead = (timeoutMs: number) => Promise<string | null>
 
 /**
  * The user's login-shell environment, read once. When the shell doesn't answer in time, a
- * fallback (Gui's own environment and the usual tool folders) stands in while it's read
- * again in the background with a longer limit; when that answers, the same env object
- * becomes the real one, so everything started from then on gets it, and `onArrived`
- * listeners run. What's already running keeps what it started with.
+ * fallback (Gui's own environment and the usual tool folders) stands in while the shell goes
+ * on in the background: ended there, it could leave a first run's setup half done. One that
+ * failed is read again. When the answer comes, the same env object becomes the real one, so
+ * everything started from then on gets it, and `onArrived` listeners run. What's already
+ * running keeps what it started with.
  */
 export function shellEnvLoader(read: ShellRead, home = homedir()) {
   let cached: Promise<NodeJS.ProcessEnv> | null = null
@@ -59,26 +62,33 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
 
   async function load() {
     if (IS_WINDOWS) return buildEnv(null, home)
-    const output = await read(FIRST_READ_MS)
-    if (output !== null) {
+    const reading = read(READ_MS)
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(resolve, WAIT_MS, undefined)
+    })
+    const output = await Promise.race([reading, late])
+    clearTimeout(timer)
+    if (typeof output === 'string') {
       const env = buildEnv(output, home)
       fromLoginShell.add(env)
       return env
     }
     console.warn(
-      `[gui] the login shell didn't answer within ${FIRST_READ_MS / 1000}s; using a fallback PATH until it does`,
+      output === null
+        ? '[gui] the login shell failed; using a fallback PATH while it is read again'
+        : `[gui] the login shell didn't answer within ${WAIT_MS / 1000}s; using a fallback PATH until it does`,
     )
     const env = buildEnv(null, home)
-    void retry(env)
+    void replace(env, output === null ? read(READ_MS) : reading)
     return env
   }
 
-  async function retry(env: NodeJS.ProcessEnv) {
-    const output = await read(RETRY_READ_MS)
+  /** Makes `env`, a fallback, the real one once `reading` has it. */
+  async function replace(env: NodeJS.ProcessEnv, reading: Promise<string | null>) {
+    const output = await reading
     if (output === null) {
-      console.warn(
-        `[gui] the login shell didn't answer within ${RETRY_READ_MS / 1000}s either; keeping the fallback PATH`,
-      )
+      console.warn("[gui] the login shell didn't answer; keeping the fallback PATH")
       return
     }
     const next = buildEnv(output, home)
@@ -129,20 +139,30 @@ function testEnv(): Record<string, string> {
 }
 
 /** `$SHELL -ilc`: an interactive login shell, as Terminal opens, printing its env. */
-function readLoginShell(timeoutMs: number): Promise<string | null> {
+export function readLoginShell(timeoutMs: number): Promise<string | null> {
   const shell = process.env.SHELL || DEFAULT_SHELL
   const base = scrubInheritedEnv(process.env)
   return new Promise((resolve) => {
-    execFile(
+    let output = ''
+    const child = execFile(
       shell,
-      ['-ilc', `printf '${MARKER}'; /usr/bin/env -0`],
+      ['-ilc', `printf '${MARKER}'; /usr/bin/env -0; printf '\\0${END}'`],
       {
         timeout: timeoutMs,
+        // An interactive shell ignores SIGTERM.
+        killSignal: 'SIGKILL',
         maxBuffer: 8 * 1024 * 1024,
         env: { ...base, ...testEnv(), DISABLE_AUTO_UPDATE: 'true' },
       },
-      (error, stdout) => resolve(error ? null : stdout),
+      () => resolve(null),
     )
+    // Not when its output closes: something a profile leaves running can hold that open.
+    child.stdout?.on('data', (chunk: string) => {
+      const from = output.length - END.length
+      output += chunk
+      const end = output.indexOf(`\0${END}`, from)
+      if (end >= 0) resolve(output.slice(0, end))
+    })
   })
 }
 

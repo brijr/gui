@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { IS_LINUX, IS_WINDOWS } from '../src/shared/platform'
@@ -8,7 +8,7 @@ import { IS_LINUX, IS_WINDOWS } from '../src/shared/platform'
 const userData = join(tmpdir(), 'gui-shell-env-no-user-data')
 const app = { isPackaged: false, getPath: () => userData }
 mock.module('electron', () => ({ app }))
-const { loginShellPath, shellEnvLoader } = await import('../src/main/shell-env')
+const { loginShellPath, readLoginShell, shellEnvLoader } = await import('../src/main/shell-env')
 
 /** What `$SHELL -ilc` prints: profile noise, the marker, then the env, NUL-separated. */
 const shellOutput = (env: Record<string, string>) =>
@@ -24,7 +24,7 @@ function fakeShell() {
   return { read, calls }
 }
 
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+const tick = () => new Promise((resolve) => setImmediate(resolve))
 
 let home: string
 let savedGuiPath: string | undefined
@@ -36,6 +36,7 @@ beforeEach(async () => {
   spyOn(console, 'warn').mockImplementation(() => {})
 })
 afterEach(async () => {
+  jest.useRealTimers()
   mock.restore()
   if (savedGuiPath !== undefined) process.env.GUI_PATH = savedGuiPath
   await rm(home, { recursive: true, force: true })
@@ -106,19 +107,28 @@ describe.skipIf(process.platform === 'win32')("the login shell's environment", (
     // What a project's command gets back once its own login shell's profile has run.
     expect(loginShellPath(env)).toBe(env.PATH ?? null)
     await tick()
-    expect(shell.calls.map((c) => c.timeoutMs)).toEqual([8000])
+    expect(shell.calls.map((c) => c.timeoutMs)).toEqual([60_000])
   })
 
   test('a slow shell: the fallback now, the real env for what starts after it answers', async () => {
     await mkdir(join(home, '.bun/bin'), { recursive: true })
     await mkdir(join(home, '.local/bin'), { recursive: true })
+    jest.useFakeTimers()
     const shell = fakeShell()
     const loader = shellEnvLoader(shell.read, home)
     let arrived = 0
     loader.onArrived(() => arrived++)
+    let ready = false
     const pending = loader.get()
-    shell.calls[0].answer(null)
+    void pending.then(() => {
+      ready = true
+    })
+    jest.advanceTimersByTime(7999)
+    await Promise.resolve()
+    expect(ready).toBe(false)
+    jest.advanceTimersByTime(1)
     const env = await pending
+    jest.useRealTimers()
     const fallback = env.PATH?.split(':') ?? []
     // Tools installed for this user, when they exist, and the usual folders.
     expect(fallback).toContain(join(home, '.bun/bin'))
@@ -129,11 +139,11 @@ describe.skipIf(process.platform === 'win32')("the login shell's environment", (
     // A guess: a command's own profile knows better, so its PATH isn't put back over it.
     expect(loginShellPath(env)).toBeNull()
 
-    // Read again in the background, with a longer limit; meanwhile a runtime is added.
-    expect(shell.calls.map((c) => c.timeoutMs)).toEqual([8000, 60_000])
+    // The same shell goes on in the background; meanwhile a runtime is added.
+    expect(shell.calls).toHaveLength(1)
     await loader.addToPath('/gui/node/bin')
     expect(arrived).toBe(0)
-    shell.calls[1].answer(shellOutput({ PATH: '/Users/me/.nvm/bin:/usr/bin', NVM_DIR: '/n' }))
+    shell.calls[0].answer(shellOutput({ PATH: '/Users/me/.nvm/bin:/usr/bin', NVM_DIR: '/n' }))
     await tick()
 
     // The same object, now the real env: later spawns (and holders of it) get it.
@@ -150,20 +160,34 @@ describe.skipIf(process.platform === 'win32')("the login shell's environment", (
   })
 
   test('a shell that never answers keeps the fallback and tells no one', async () => {
+    jest.useFakeTimers()
     const shell = fakeShell()
     const loader = shellEnvLoader(shell.read, home)
     let arrived = 0
     loader.onArrived(() => arrived++)
     const pending = loader.get()
-    shell.calls[0].answer(null)
+    jest.advanceTimersByTime(8000)
     const env = await pending
+    jest.useRealTimers()
     const before = env.PATH
-    shell.calls[1].answer(null)
+    shell.calls[0].answer(null)
     await tick()
     expect(env.PATH).toBe(before)
     expect(arrived).toBe(0)
-    expect(shell.calls).toHaveLength(2)
+    expect(shell.calls).toHaveLength(1)
     expect(console.warn).toHaveBeenCalledTimes(2)
+  })
+
+  test('a shell that failed is read once more', async () => {
+    const shell = fakeShell()
+    const loader = shellEnvLoader(shell.read, home)
+    const pending = loader.get()
+    shell.calls[0].answer(null)
+    const env = await pending
+    expect(shell.calls).toHaveLength(2)
+    shell.calls[1].answer(shellOutput({ PATH: '/from/profile' }))
+    await tick()
+    expect(env.PATH?.split(':')[0]).toBe('/from/profile')
   })
 
   test('a listener that throws does not stop the others', async () => {
@@ -183,5 +207,60 @@ describe.skipIf(process.platform === 'win32')("the login shell's environment", (
     shell.calls[1].answer(shellOutput({ PATH: '/usr/bin' }))
     await tick()
     expect(reached).toBe(true)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('running the login shell', () => {
+  const savedShell = process.env.SHELL
+  const pids: number[] = []
+  afterEach(() => {
+    if (savedShell === undefined) delete process.env.SHELL
+    else process.env.SHELL = savedShell
+    for (const pid of pids.splice(0)) if (alive(pid)) process.kill(pid, 'SIGKILL')
+  })
+  const alive = (pid: number) => {
+    try {
+      return process.kill(pid, 0)
+    } catch {
+      return false
+    }
+  }
+  /** Makes $SHELL one whose `profile` runs before the command it's given (`-ilc`). */
+  async function useShell(profile: string) {
+    process.env.SHELL = join(home, 'shell')
+    await writeFile(
+      process.env.SHELL,
+      `#!/bin/sh\ncd '${home}'\nPROFILE=read\nexport PROFILE\n${profile}\neval "$2"\n`,
+      { mode: 0o755 },
+    )
+  }
+  const pidIn = async (file: string) => {
+    const pid = Number(await readFile(join(home, file), 'utf8'))
+    pids.push(pid)
+    return pid
+  }
+
+  test('ends one that ignores being asked to stop', async () => {
+    await useShell("trap '' TERM\necho $$ > shell-pid\nwhile :; do sleep 0.05; done")
+    expect(await readLoginShell(1000)).toBeNull()
+    expect(alive(await pidIn('shell-pid'))).toBe(false)
+  })
+
+  test('has its answer while something the profile started holds the output open', async () => {
+    await useShell('sleep 60 &\necho $! > left-pid')
+    const env = await shellEnvLoader(readLoginShell, home).get()
+    expect(env.PROFILE).toBe('read')
+    expect(loginShellPath(env)).not.toBeNull()
+    expect(alive(await pidIn('left-pid'))).toBe(true)
+  })
+
+  test('a shell that prints the command it runs is still read to the end', async () => {
+    await useShell('printf "%s" "$2"')
+    expect((await shellEnvLoader(readLoginShell, home).get()).PROFILE).toBe('read')
+  })
+
+  test('a profile that ends the shell gave no environment, whatever it exits with', async () => {
+    await useShell('echo Bye\nexit 0')
+    expect(await readLoginShell(10_000)).toBeNull()
   })
 })
