@@ -178,6 +178,7 @@ export async function readParents(): Promise<Map<number, number> | null> {
 
 let table: Map<number, number> | null = null
 let listening = new Set<number>()
+let reading: Promise<void> | null = null
 
 /**
  * The process table, read again only when one of `pids` (listening processes) wasn't
@@ -185,9 +186,21 @@ let listening = new Set<number>()
  * listening (its process exited) before Windows gave the pid out again.
  */
 async function parentsFor(pids: number[]) {
+  // Two servers starting look at once: the second waits for the table the first is reading,
+  // rather than take the old one, whose numbers may be other processes' now.
+  while (reading) await reading.catch(() => {})
   const stale = table === null || pids.some((pid) => !listening.has(pid))
   listening = new Set(pids)
-  if (stale) table = (await readParents()) ?? table
+  if (stale) {
+    reading = readParents()
+      .then((parents) => {
+        table = parents ?? table
+      })
+      .finally(() => {
+        reading = null
+      })
+    await reading
+  }
   return table
 }
 

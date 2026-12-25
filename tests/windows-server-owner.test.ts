@@ -297,6 +297,33 @@ test("not a process that was given the number of one of this server's", async ()
   expect(await server.print('Starting on http://localhost:3000/')).toBeNull()
 })
 
+test("not another tab's, when both look at once and Windows gave old numbers out again", async () => {
+  // The last table read: 301 was a server of the shell 300.
+  parents = new Map([
+    [4, 0],
+    [300, process.pid],
+    [301, 300],
+  ])
+  listen(301, 3000)
+  await windows.windowsListenersOf(300)
+  listening = listening.filter((l) => l.pid !== 301)
+  await windows.windowsListenersOf(4)
+  // Both ended. 300 is another tab's shell now, and 301 the server of the shell 100.
+  parents = new Map([
+    [4, 0],
+    [100, process.pid],
+    [300, process.pid],
+    [301, 100],
+  ])
+  listen(301, 3000)
+  const [own, other] = await Promise.all([
+    windows.windowsListenersOf(100),
+    windows.windowsListenersOf(300),
+  ])
+  expect(own?.map((l) => l.pid)).toEqual([301])
+  expect(other).toEqual([])
+})
+
 test("not the run before's, still going away", async () => {
   parents.set(90, process.pid)
   parents.set(91, 90)
