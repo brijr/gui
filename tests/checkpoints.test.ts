@@ -1484,6 +1484,23 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
       expect(state(root, files)).toEqual({ ...redone, 'data/mine.txt': 'newer\n' })
     })
 
+    test('Redo doesn’t ask about a file as Undo put it back', async () => {
+      const root = project('unignore-both-own', { ...start, '.gitignore': '.gitignore\ndata/\n' })
+      const points = new Checkpoints(root, store, env)
+      const first = await turn(points, root, { '.gitignore': null })
+      const second = await turn(points, root, { 'data/mine.txt': 'agent\n' })
+      // No version has the ignore file, so it stays deleted, and git still sees the folder.
+      const undone = await undo(points, [first, second])
+      expect(state(root, files)).toEqual({ ...start, '.gitignore': null, 'data/new.txt': null })
+      const current = await points.snapshot('before redo')
+      const how = { since: first.before, redo: [first, second] }
+      const changes = await points.changes(second.after, ['data/mine.txt'], how)
+      expect(changes).toEqual({ all: ['data/mine.txt'], edited: [] })
+      expect(recorded(root, current)).toContain('data/mine.txt')
+      expect(await undone.redo()).toEqual([])
+      expect(get(root, 'data/mine.txt')).toBe('agent\n')
+    })
+
     test('the same, one at a time', async () => {
       const { root, points, first, second } = await run('unignore-each')
       const later = await undo(points, [second])

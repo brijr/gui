@@ -517,12 +517,8 @@ export class Checkpoints {
       for (const file of its) sources.get(file)?.push(before)
       asked.push([before, its], [after, []])
     }
-    // What has each file as an undo left it.
-    const leftBy = new Map<string, string>()
     for (const { before, paths: changed } of redo) {
-      const its = changed.map((path) => toRepoPath(repo.root, path))
-      for (const file of its) if (!leftBy.has(file)) leftBy.set(file, before)
-      asked.push([before, its])
+      asked.push([before, changed.map((path) => toRepoPath(repo.root, path))])
     }
     for (const from of sources.values()) if (from.length === 0) from.push(sha)
 
@@ -549,9 +545,32 @@ export class Checkpoints {
           leave(path, path, 'unrecorded')
       }
     }
+    const leftOut = new Map(
+      [...recorded].map(([from, { left: out }]) => [
+        from,
+        { paths: new Set(out.paths), ignored: new Set(out.ignored) },
+      ]),
+    )
+    const saysHow = (from: string, file: string) => {
+      const out = leftOut.get(from)
+      if (!out || within(file, out.paths)) return false
+      return at(from, file) !== undefined || !ignoredBy(file, out.ignored)
+    }
+    // What has each file as an undo left it. A turn's start that can't say how the file was didn't
+    // decide that: the next turn's may have.
+    const leftBy = new Map<string, string[]>()
+    for (const { before, paths: changed } of redo) {
+      for (const path of changed) {
+        const file = toRepoPath(repo.root, path)
+        const from = leftBy.get(file)
+        if (!from) leftBy.set(file, [before])
+        else if (!from.some((each) => saysHow(each, file))) from.push(before)
+      }
+    }
     for (const file of files) {
-      const from = leftBy.get(file) ?? since
-      if (from && !sameEntry(at(from, file), at(last.sha, file))) plan.edited.add(file)
+      const from = leftBy.get(file) ?? (since ? [since] : [])
+      const asLeft = from.some((each) => sameEntry(at(each, file), at(last.sha, file)))
+      if (from.length > 0 && !asLeft) plan.edited.add(file)
     }
 
     const disk = new Map<string, OnDisk>()
