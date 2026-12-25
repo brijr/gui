@@ -60,6 +60,7 @@ For plain HTML folders (`index.html` at the root with no `package.json` dev scri
 
 While design mode is active, a transparent overlay view draws outlines, labels, and dragged areas without injecting anything into your page's DOM.
 
+- The overlay is a process of its own, so it's made on first use: a pick, an agent's step, or the pointer coming to Design mode's button (`Picker.load`). An empty view holds its place in the window until then. Once it's needed it lies over the page before its own page has loaded, so an early click never reaches your app, and Esc in that moment is main's. Its page loading never takes the keyboard (`focusOnNavigation: false`): only turning Design mode on does.
 - Pointer positions go to main, which resolves the element via Chrome DevTools Protocol (`DOM.getNodeForLocation`) and measures it (`DOM.getBoxModel`).
 - Main selects the topmost painted element, even with `pointer-events: none` (such as a disabled button or icon), unless that layer paints nothing (such as an empty full-viewport toast overlay or faded backdrop). In that case it looks underneath for the topmost drawn element (`paintsNothing` and `topmostDrawn` in `inspector.ts`).
 - Wheel events forward to the page as precise scroll deltas.
@@ -246,3 +247,5 @@ Official releases ask for a Gui account before a project opens, until the user s
 - **Undo** restores files changed by that turn (and any later turns for **Undo to here**), leaving files you edited manually untouched.
 - **Redo** reverses an undo until the next message or direct text edit clears it. `⌘Z` and `⇧⌘Z` operate on the latest turn while chat is visible.
 - Nested git repositories inside a project are recorded only as commit links, left untouched on undo and redo, and noted on the message.
+- Files Gui can't read (no permission, or held open by another program) and files over the size limit are left out of a snapshot; the rest of the project is still recorded. With an ignore file it can't read there is no snapshot, since it could hold what the project ignores.
+- Undo and redo never overwrite or delete what no snapshot holds: a file that was left out, one that git ignored before the turn, or a folder standing in a file's place once something was added to it. It stays as it is, and the message says so.

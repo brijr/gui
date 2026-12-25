@@ -1275,6 +1275,7 @@ function SelectButton({
       room={room}
       unavailable={unavailable}
       onToggle={() => gui.toggleSelect()}
+      onNear={() => gui.readyPick()}
       {...motion}
     />
   )
@@ -1324,6 +1325,7 @@ function VoiceButton({
       room={room}
       unavailable={unavailable}
       onToggle={() => gui.toggleVoice()}
+      onNear={() => gui.readyPick()}
       {...motion}
     />
   )

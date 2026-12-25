@@ -88,6 +88,7 @@ export function ToolToggle({
   room,
   unavailable,
   onToggle,
+  onNear,
   instant,
   scene,
 }: {
@@ -110,6 +111,8 @@ export function ToolToggle({
    */
   unavailable: string | null
   onToggle: () => void
+  /** The pointer came to it: a click may follow */
+  onNear?: () => void
   /** The toolbar's last change of fit was for its own size: the name follows it at once */
   instant: boolean
   /** What the toolbar shows (the tab, the frame): another shows at once */
@@ -178,6 +181,7 @@ export function ToolToggle({
         'h-7 shrink-0 justify-start px-[7px]',
         iconLook(on, accent ? 'accent' : 'neutral'),
       )}
+      onPointerEnter={blocked ? undefined : onNear}
       onClick={(event: MouseEvent) => {
         if (blocked) {
           event.preventDefault()
