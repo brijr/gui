@@ -1800,8 +1800,8 @@ function Result({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
               aria-expanded={later > 0 ? asking : undefined}
               title={
                 later > 0
-                  ? 'Restore files to how they were before this message, undoing later messages too'
-                  : 'Restore files to how they were before this message'
+                  ? 'Undo what this message and later ones changed'
+                  : 'Undo what this message changed'
               }
               onClick={() => (later > 0 ? setConfirming(!asking) : undo())}
             >

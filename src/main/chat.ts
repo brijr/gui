@@ -1542,8 +1542,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   }
 
   /**
-   * Undoes this turn and every later one by restoring the files those turns changed
-   * to how they were before this turn began. Files only the user touched are left alone.
+   * Undoes this turn and every later one by restoring each file those turns changed to how it
+   * was before the first of them that changed it. Files only the user touched are left alone.
    */
   /** Puts what the agent wrote in a turn on the clipboard; nothing when it wrote nothing. */
   copyReply(turnId: string) {
