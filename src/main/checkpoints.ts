@@ -98,7 +98,7 @@ const MAX_FILE_BYTES = MAX_CHECKPOINT_FILE_BYTES
 const PACK_FROM_FILES = 100
 /** Bigger files aren't: reading them twice would take longer than making a file for each. */
 const PACK_FILE_BYTES = 32 * 1024
-/** How often `add` is run again when nothing explains why it failed. */
+/** How often `add` is run again when nothing explains why it failed, and `addObjects` whatever it was. */
 const ADD_RETRIES = 2
 /**
  * Starts the line of a checkpoint's message that names what the project had but the checkpoint
@@ -308,18 +308,39 @@ export class Checkpoints {
         ...batch,
       ])
     }
-    const tree = (await this.git(repo, ['write-tree'])).trim()
+    const tree = (await this.addObjects(repo, ['write-tree'])).trim()
     const left: LeftOut = {
       paths: [...new Set([...large, ...noCommit, ...unreadable])],
       ignored: shorten(ignored),
     }
     const note = `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
-    const commit = ['commit-tree', tree, '-F', '-']
-    const sha = (await this.git(repo, commit, { input: `${message}${note}` })).trim()
+    const commit: ['commit-tree', ...string[]] = ['commit-tree', tree, '-F', '-']
+    const sha = (await this.addObjects(repo, commit, { input: `${message}${note}` })).trim()
     assertSha(sha)
     await this.git(repo, ['update-ref', `${KEEP_REF}${sha}`, sha], { workTree: false })
     this.last = { sha, began }
     return this.last
+  }
+
+  /**
+   * Runs `write-tree` or `commit-tree`, and again when it fails. A `gc` beside it (`pruneIfDue`)
+   * removes folders of the store it has emptied, also just as git goes to write into one, which
+   * would cost the project its undo point. What git says then depends on the system and its
+   * language, so any failure counts; one that lasts is still reported. Running these again does
+   * no harm: they only add objects, which are nothing's until `update-ref` names the commit.
+   */
+  private async addObjects(
+    repo: Repo,
+    args: ['write-tree' | 'commit-tree', ...string[]],
+    options?: GitOptions,
+  ): Promise<string> {
+    for (let retries = 0; ; retries++) {
+      try {
+        return await this.git(repo, args, options)
+      } catch (error) {
+        if (retries === ADD_RETRIES) throw error
+      }
+    }
   }
 
   /**

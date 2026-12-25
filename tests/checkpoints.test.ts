@@ -2900,6 +2900,30 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
       expect(get(bin, 'log')?.split('\n')[0]).toBe('held')
     })
 
+    // As when the weekly `gc` beside it removes the folder git is about to write to.
+    test('a snapshot whose tree or commit can’t be stored at first is still taken', async () => {
+      const root = project('stored', { 'a.ts': 'old\n' })
+      const { points, bin } = scripted(
+        'stored',
+        root,
+        `for each in write-tree commit-tree; do case " $* " in *" $each "*)
+          echo "$each" >> "$here/log"
+          if [ "$(grep -c "$each" "$here/log")" -lt 3 ] || [ -e "$here/full" ]; then
+            echo 'error: unable to create temporary file: Invalid argument' >&2; exit 128
+          fi;; esac; done`,
+      )
+      const sha = await points.snapshot('the message')
+      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      const dir = `--git-dir=${join(store, shadowRepoName(root))}`
+      expect(git(root, dir, 'log', '-1', '--format=%s', sha)).toBe('the message')
+      expect(git(root, dir, 'for-each-ref', '--format=%(objectname)')).toBe(sha)
+      // One that lasts is reported, not tried forever.
+      writeFileSync(join(bin, 'full'), '')
+      writeFileSync(join(bin, 'log'), '')
+      await expect(points.snapshot('later')).rejects.toThrow('git write-tree failed: error: unable')
+      expect(get(bin, 'log')?.trim().split('\n')).toHaveLength(3)
+    })
+
     test('that Gui itself ended may still be at work: its lock stays', async () => {
       const root = project('ended', { 'a.ts': 'old\n' })
       const { points, lock, bin } = scripted(
