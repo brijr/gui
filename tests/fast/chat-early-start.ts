@@ -43,12 +43,16 @@ const PLAIN = 'custom:Plain' as AgentId
 const START_TIMEOUT_MS = 60_000
 const UNSENT_AGENT_MS = 2 * 60_000
 const EMPTIED_AGENT_MS = 10_000
-/** The long waits still running, so a test can count them and let one pass. */
+/**
+ * The chat's long waits still running, so a test can count them and let one pass. Others can be
+ * as long: stopping a process on Windows gives taskkill ten seconds.
+ */
 const waits = new Map<unknown, { run: () => void; ms: number }>()
 const { setTimeout: realSetTimeout, clearTimeout: realClearTimeout } = globalThis
 globalThis.setTimeout = ((run: () => void, ms = 0, ...rest: []) => {
   const timer = realSetTimeout(run, ms, ...rest)
-  if ([START_TIMEOUT_MS, UNSENT_AGENT_MS, EMPTIED_AGENT_MS].includes(ms))
+  const long = [START_TIMEOUT_MS, UNSENT_AGENT_MS, EMPTIED_AGENT_MS].includes(ms)
+  if (long && /[\\/]main[\\/]chat\.ts/.test(new Error().stack?.split('\n')[2] ?? ''))
     waits.set(timer, { run, ms })
   return timer
 }) as typeof setTimeout
