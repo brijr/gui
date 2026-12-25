@@ -773,6 +773,28 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
   })
 })
 
+describe.skipIf(!gitRuns || process.platform === 'win32')(
+  'a turn that only makes a file executable',
+  () => {
+    // On a drive with a clock that is ahead, every file looks as new as this one.
+    test.each([false, true])(
+      'is undone, also when the file looks newer than the snapshot: %p',
+      async (newer) => {
+        const root = project(`executable-${newer}`, { 'run.sh': 'x\n' })
+        const points = new Checkpoints(root, store, env)
+        const ran = await turn(points, root, () => chmodSync(join(root, 'run.sh'), 0o755))
+        expect(ran.paths).toEqual(['run.sh'])
+        await aWhile(50)
+        await points.snapshot('before restoring')
+        if (newer) chmodSync(join(root, 'run.sh'), 0o755)
+        const how = { since: ran.after, undo: [ran] }
+        expect(await points.restore(ran.before, ran.paths, how)).toEqual([])
+        expect(statSync(join(root, 'run.sh')).mode & 0o111).toBe(0)
+      },
+    )
+  },
+)
+
 describe.skipIf(!gitRuns)('undoing many turns in a folder of very many files', () => {
   test('reads the versions a few at a time', async () => {
     const root = project('big-folder', { 'icons/app.svg': 'old\n' })

@@ -587,8 +587,10 @@ export class Checkpoints {
       const now = disk.get(file)
       if (now?.kind === 'closed') return leave(file, file, 'unrecorded')
       if (now?.kind === 'file') {
+        // Windows has no permission to run a file: git goes by what it recorded.
+        const mode = now.info.mode & 0o100 ? '100755' : '100644'
         const right = doubtful.has(file)
-          ? entry && isAt(source, file)
+          ? isAt(source, file) && (IS_WINDOWS || mode === entry?.mode)
           : sameEntry(at(last.sha, file), entry)
         if (right) return
         const held = [...recorded.keys()].some((from) => isAt(from, file))
