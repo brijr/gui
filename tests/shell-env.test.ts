@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
+import { IS_LINUX, IS_WINDOWS } from '../src/shared/platform'
 
 // Gui's own Node.js lives under userData; here, nowhere it's installed.
 const userData = join(tmpdir(), 'gui-shell-env-no-user-data')
@@ -48,6 +49,14 @@ describe('PATH filtering', () => {
     const loader = shellEnvLoader(async () => shellOutput({}), home)
     const env = await loader.get()
     expect(env.PATH?.split(delimiter)).toEqual([bin])
+  })
+
+  // On a Mac each lookup in there waits for the automounter, and freezes the windows meanwhile.
+  test("adds Linux Homebrew's folder only on Linux", async () => {
+    const env = await shellEnvLoader(async () => shellOutput({ PATH: '/usr/bin' }), home).get()
+    const path = env.PATH?.split(delimiter) ?? []
+    expect(path.some((dir) => dir.startsWith('/home/'))).toBe(IS_LINUX)
+    expect(path.includes('/opt/homebrew/bin')).toBe(!IS_WINDOWS)
   })
 })
 
