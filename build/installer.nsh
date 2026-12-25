@@ -77,12 +77,12 @@ Var pid
       !insertmacro keepOldVersion
     ${endIf}
 
-    # Two versions side by side need more than electron-builder's steps do: a longer path, a folder
-    # beside Gui's, and more room. Nothing has changed yet, so an update that lacks one of them goes
-    # on with those steps.
+    # Two versions side by side need a longer path than electron-builder's steps do, and a folder
+    # beside Gui's. Nothing has changed yet, so an update that lacks one of them goes on with those
+    # steps.
     StrLen $1 "${NEW_VERSION}"
     ${if} $1 > ${NEW_VERSION_MAX_LENGTH}
-      Goto notSwapped
+      Goto otherSteps
     ${endIf}
 
     CreateDirectory "${NEW_VERSION}"
@@ -90,7 +90,7 @@ Var pid
       # Whoever may not make that folder couldn't make Gui's again either, once electron-builder's
       # steps have removed it. Windows keeps a folder that is a program's current one.
       SetOutPath $INSTDIR
-      Goto notSwapped
+      Goto otherSteps
     ${endIf}
 
     # As electron-builder has it, so that the installer holds these files once, not twice
@@ -102,8 +102,7 @@ Var pid
     IntOp $2 ${APP_64_UNPACKED_SIZE} + 32768
     !insertmacro freeSpace "$INSTDIR"
     ${if} $0 L< $2
-      Delete "$PLUGINSDIR\app-64.${COMPRESSION_METHOD}"
-      Goto notSwapped
+      !insertmacro keepOldVersion
     ${endIf}
     SetOutPath "${NEW_VERSION}"
     Nsis7z::Extract "$PLUGINSDIR\app-64.${COMPRESSION_METHOD}"
@@ -141,7 +140,22 @@ Var pid
     # Another program uses the folder. electron-builder's steps can often do without the renames,
     # and ask for help when they can't.
     RMDir /r "${NEW_VERSION}"
-    notSwapped:
+
+    # Those steps remove the old version first, so without enough room they would leave no Gui. They
+    # need it for the archive, the unpacked files and the copy of them that becomes Gui, or, with
+    # Gui on another disk, for the old version, which they move here. That is less than three times
+    # the unpacked files.
+    otherSteps:
+    IntOp $2 ${APP_64_UNPACKED_SIZE} * 3
+    !insertmacro freeSpace "$PLUGINSDIR"
+    ${if} $0 L< $2
+      !insertmacro keepOldVersion
+    ${endIf}
+    IntOp $2 ${APP_64_UNPACKED_SIZE} + 32768
+    !insertmacro freeSpace "$INSTDIR"
+    ${if} $0 L< $2
+      !insertmacro keepOldVersion
+    ${endIf}
   ${endIf}
 !macroend
 
