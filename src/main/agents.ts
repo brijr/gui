@@ -68,6 +68,11 @@ export interface AgentDefinition extends AgentInfo {
    * its own settings decide what it asks; the Ask or Auto control says so instead.
    */
   ownPermissions?: true
+  /**
+   * A session no message goes to leaves nothing in the agent's own history, so it can start
+   * while the first one is typed. Only where the agent's adapter says so.
+   */
+  startsEarly?: true
   /** How to sign in, shown when the agent reports the user isn't signed in */
   signIn: string | null
   /** Gui can run this agent's ACP sign-in flow itself (it opens the browser) */
@@ -150,6 +155,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     // Manual asks before every change. Auto lets Claude decide; models without it get
     // Accept edits, which the adapter also falls back to by itself.
     permissions: { mode: { ask: ['default'], auto: ['auto', 'acceptEdits'] } },
+    // "Claude Code writes the conversation at the first prompt" (claude-agent-acp).
+    startsEarly: true,
   },
   codex: {
     // Its CLI path (CODEX_PATH) comes from agent-binaries.ts, like Claude Code's.
@@ -159,6 +166,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     // Read-only asks before editing files or using the network; Auto review asks only
     // about actions it flags as unsafe.
     permissions: { mode: { ask: ['read-only'], auto: ['agent'] } },
+    // "Codex writes a thread's rollout file on its first user message" (codex-acp).
+    startsEarly: true,
   },
   grok: {
     launch: cli('grok', 'agent', 'stdio'),
@@ -286,6 +295,10 @@ const BUILT_IN: readonly AgentDefinition[] = AGENTS.map((agent) => ({
 /** The agent's own settings decide what it asks (AgentDefinition.ownPermissions). */
 export const declaresOwnPermissions = (id: AgentId) =>
   BUILT_IN.some((agent) => agent.id === id && agent.ownPermissions === true)
+
+/** The agent may start while its first message is typed (AgentDefinition.startsEarly). */
+export const startsEarly = (id: AgentId) =>
+  BUILT_IN.some((agent) => agent.id === id && agent.startsEarly === true)
 
 /**
  * Whether the agent is offered preview_open_website. Opening a website asks first

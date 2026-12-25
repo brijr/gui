@@ -238,7 +238,7 @@ export const Send = {
   chatBoxHeight: 'chat:box-height',
   holdChat: 'chat:hold',
   chatDrafted: 'chat:drafted',
-  draftBegan: 'chat:draft-began',
+  draftTyped: 'chat:draft-typed',
   keepUnsent: 'chat:keep-unsent',
   removeQueued: 'chat:queue-remove',
   editQueued: 'chat:queue-edit',
@@ -845,8 +845,8 @@ export interface GuiApi {
   holdChat(held: boolean): void
   /** The message box has something to send (text or attachments): the panel stays open. */
   chatDrafted(drafted: boolean): void
-  /** The user typed the first words of a message: its agent can start. Once per draft. */
-  draftBegan(): void
+  /** The user is typing a message: its agent can start. At most once a second. */
+  draftTyped(): void
   /**
    * A part of the message being written, as JSON. Main only holds it, in memory, to give back
    * to a chat page that loads again after it crashed or froze (`ChatSnapshot.unsent`).

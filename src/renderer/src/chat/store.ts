@@ -5,7 +5,6 @@ import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-trans
 import { fileLink, folderPath } from '../../../shared/file-links'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
 import {
-  type AgentId,
   type ChatFloat,
   type ChatMeta,
   type ChatSnapshot,
@@ -288,25 +287,20 @@ export function applyDraft(tr: Transaction) {
   useChat.setState(({ draft }) => ({ draft: draft.apply(tr) }))
 }
 
-/** The agent this draft asked main to start, so it asks once. */
-let startedEarly: AgentId | null = null
+const TYPED_EVERY_MS = 1000
+let typedAt = Number.NEGATIVE_INFINITY
 
 /**
- * A change made in the message box itself. Its first words start the agent, so Send doesn't
- * wait for that; a message put there any other way (brought back, an example) doesn't.
+ * A change made in the message box itself. Main hears of it, so the agent starts with the first
+ * words (`draftTyped`); a message put there any other way (brought back, an example) isn't typed.
  */
 export function typeDraft(tr: Transaction) {
   applyDraft(tr)
   if (!tr.docChanged) return
-  const { draft, meta } = useChat.getState()
-  if (!hasWords(draft.doc)) startedEarly = null
-  else if (
-    meta?.status === 'idle' &&
-    meta.agent?.status === 'ready' &&
-    startedEarly !== meta.agentId
-  ) {
-    startedEarly = meta.agentId
-    gui.draftBegan()
+  if (!hasWords(useChat.getState().draft.doc)) typedAt = Number.NEGATIVE_INFINITY
+  else if (performance.now() - typedAt >= TYPED_EVERY_MS) {
+    typedAt = performance.now()
+    gui.draftTyped()
   }
 }
 
@@ -326,7 +320,6 @@ export function replaceDraftText(text: string, caret: number) {
 
 /** An empty draft, with nothing to undo: ⌘Z goes back to undoing the agent's changes. */
 function clearDraft() {
-  startedEarly = null
   useChat.setState({ draft: newDraft() })
 }
 
@@ -931,7 +924,6 @@ function applyTurn(turn: Turn) {
 }
 
 function onReset(snapshot: ChatSnapshot) {
-  startedEarly = null
   // The snapshot has them, or they're another chat's.
   dropUnseen()
   cancelRecoveryRetry()

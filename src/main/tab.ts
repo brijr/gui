@@ -6870,11 +6870,17 @@ export class ProjectTab implements ChatPanelOwner {
 
   chatDrafted(drafted: boolean) {
     this.panel.setDrafted(drafted)
+    if (!drafted) this.resources.chat?.draftEmptied()
   }
 
-  /** The user began writing a message: see ChatController.draftBegan. */
-  draftBegan() {
-    if (this.host.isActive(this)) this.resources.chat?.draftBegan()
+  /**
+   * The user is typing a message: its agent can start (ChatController.draftTyped), except while
+   * the app is being set up or started, which needs the computer more.
+   */
+  draftTyped() {
+    const { status, slow } = this.state.devServer
+    if (!this.host.isActive(this) || this.settingUp || (status === 'starting' && !slow)) return
+    this.resources.chat?.draftTyped()
   }
 
   keepUnsent(part: UnsentPart, json: string) {

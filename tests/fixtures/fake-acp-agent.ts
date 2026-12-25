@@ -9,6 +9,8 @@ import { setTimeout as sleep } from 'node:timers/promises'
 export interface FakePlan {
   /** How long it takes to answer `initialize` */
   startMs?: number
+  /** Never answers `initialize` */
+  hang?: boolean
   /** Exits instead of answering `session/new` */
   crash?: boolean
   /** Has forgotten every earlier session */
@@ -26,6 +28,7 @@ if (import.meta.main) {
     if (!line) continue
     const { id, method, params } = JSON.parse(line)
     if (method === 'initialize') {
+      if (plan.hang) continue
       await sleep(plan.startMs ?? 0)
       write({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
     } else if (method === 'session/new') {
