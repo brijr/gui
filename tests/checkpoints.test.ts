@@ -873,6 +873,53 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(empty.map((dir) => fingerprint(join(dir, '.git')))).toEqual(own)
   })
 
+  // Each one's commit is read by itself, but the shadow index is written once for all of them:
+  // rewriting it for each made a snapshot slower with every nested repository.
+  test('many are recorded together, each as it now is', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j']
+    if (process.platform !== 'win32') names.push('new\nline', 'tab\t"quoted", é')
+    const root = project('nested-many', { 'src/app.ts': 'old\n' })
+    const dir = (name: string) => join(root, 'pkgs', name)
+    for (const name of names) {
+      put(dir(name), 'x.ts', `${name}\n`)
+      ownRepo(dir(name))
+    }
+    const trace = join(base, 'nested-many.trace')
+    const points = new Checkpoints(root, store, { ...env, GIT_TRACE2_EVENT: trace })
+    await points.snapshot('first')
+
+    const last = names[names.length - 1]
+    for (const name of ['b', last]) {
+      put(dir(name), 'x.ts', 'more\n')
+      commit(dir(name))
+    }
+    const head = (name: string) => git(dir(name), 'rev-parse', 'HEAD')
+    const expected = new Map(names.map((name) => [`pkgs/${name}`, head(name)]))
+    // One gone; one without its .git and one started over keep the link they had.
+    rmSync(dir('c'), { recursive: true })
+    expected.delete('pkgs/c')
+    for (const name of ['d', 'e']) rmSync(join(dir(name), '.git'), { recursive: true })
+    git(dir('e'), 'init', '--quiet')
+
+    rmSync(trace)
+    const sha = await points.snapshot('second')
+    const started = readFileSync(trace, 'utf8')
+      .split('\n')
+      .filter((line) => line.includes('"event":"start"'))
+      .map((line): string[] => JSON.parse(line).argv)
+    const ran = (command: string) => started.filter((argv) => argv.includes(command)).length
+    expect(ran('update-index')).toBe(1)
+    expect(ran('rev-parse')).toBe(names.length - 2)
+
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    const listed = git(root, shadow, 'ls-tree', '-r', '-z', sha, 'pkgs/').split('\0')
+    const found = listed.filter(Boolean).map((entry): [string, string] => {
+      const [about, path] = entry.split(/\t(.*)/s)
+      return [path, about.replace('160000 commit ', '')]
+    })
+    expect(new Map(found)).toEqual(expected)
+  })
+
   // A repository's own config can name programs git runs on its files: a file monitor
   // (core.fsmonitor) and filters (filter.<name>.clean, picked by its .gitattributes). A
   // checkpoint runs none of a nested repository's, and still records its new commit.

@@ -80,6 +80,8 @@ const STRIPPED_ENV = [
 
 const MAX_BUFFER = 64 * 1024 * 1024
 const PATH_CHUNK = 200
+/** Folders with a repository of their own whose commits are read at the same time. */
+const LINKS_AT_ONCE = 8
 const SHA_RE = /^[0-9a-f]{4,64}$/i
 /**
  * Bigger new or changed files aren't kept: a video or database rewritten every turn would
@@ -538,29 +540,40 @@ export class Checkpoints {
    */
   private async updateLinks(repo: Repo, links: string[], linkedDirs: string[] = []) {
     const linkedSet = new Set(linkedDirs)
+    const kept = links.filter((link) => !isUnderAny(link, linkedSet))
     const gone: string[] = []
-    for (const link of links) {
-      if (isUnderAny(link, linkedSet)) continue
-      const gitDir = join(repo.root, link, '.git')
-      const held = await lstat(gitDir).then(
-        () => true,
-        () => false,
-      )
-      if (!held) {
-        gone.push(link)
-        continue
-      }
-      const head = await this.git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
-        workTree: false,
-        gitDir,
-      }).then(
-        (out) => out.trim(),
-        () => '',
-      )
-      if (!SHA_RE.test(head)) continue
-      await this.git(repo, ['update-index', '--add', '--cacheinfo', `160000,${head},${link}`])
+    const heads: string[] = []
+    for (const batch of chunk(kept, LINKS_AT_ONCE)) {
+      const found = await Promise.all(batch.map((link) => this.linkedCommit(repo, link)))
+      batch.forEach((link, i) => {
+        const head = found[i]
+        if (head === null) gone.push(link)
+        else if (SHA_RE.test(head)) heads.push('--cacheinfo', `160000,${head},${link}`)
+      })
+    }
+    // Not `--index-info`: that lets a link take the place of a file, where this fails. Fewer at
+    // a time than paths alone: Windows allows a command 32,767 characters.
+    for (const batch of chunk(heads, 100)) {
+      await this.git(repo, ['update-index', '--add', ...batch])
     }
     for (const batch of chunk(gone)) await this.git(repo, ['add', '-A', '--', ...batch])
+  }
+
+  /** The commit `link`'s repository has checked out: '' before its first, null with none there. */
+  private async linkedCommit(repo: Repo, link: string): Promise<string | null> {
+    const gitDir = join(repo.root, link, '.git')
+    const held = await lstat(gitDir).then(
+      () => true,
+      () => false,
+    )
+    if (!held) return null
+    return this.git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+      workTree: false,
+      gitDir,
+    }).then(
+      (out) => out.trim(),
+      () => '',
+    )
   }
 
   /**
@@ -1026,9 +1039,9 @@ function hasCode(error: unknown, codes: string[]): boolean {
   return typeof error.code === 'string' && codes.includes(error.code)
 }
 
-function chunk<T>(items: T[]): T[][] {
+function chunk<T>(items: T[], size = PATH_CHUNK): T[][] {
   const out: T[][] = []
-  for (let i = 0; i < items.length; i += PATH_CHUNK) out.push(items.slice(i, i + PATH_CHUNK))
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))
   return out
 }
 
