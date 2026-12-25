@@ -374,7 +374,7 @@ export class Guides {
 
   /** A key pressed while a guide's strip has the keyboard. */
   private onStripKey(id: string, event: Event, input: Input) {
-    if (input.type !== 'keyDown' || input.isAutoRepeat || this.drag) return
+    if (input.type !== 'keyDown' || input.isAutoRepeat || this.drag?.moved) return
     if (input.meta || input.control || input.alt) return
     // The rulers' own key, as in the page.
     if (input.key === 'R' && input.shift) {
@@ -386,7 +386,10 @@ export class Guides {
     if (input.key === 'Delete' || input.key === 'Backspace') {
       event.preventDefault()
       // Scrolled out of sight, it isn't deleted unseen.
-      if (this.strips.get(id)?.getVisible()) this.deleteGuide(id)
+      if (!this.strips.get(id)?.getVisible()) return
+      // Pressed right after the click, the key can come before the pointer's release does.
+      this.drag = null
+      this.deleteGuide(id)
     } else if (input.key === 'Escape') {
       event.preventDefault()
       this.select(null)
