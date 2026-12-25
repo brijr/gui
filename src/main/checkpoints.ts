@@ -1202,15 +1202,26 @@ export class Checkpoints {
       }
       // Checkpoints from before each had a ref of its own sat on one branch, which kept every
       // one of them: give those still needed a ref, then let the branch go.
-      for (const sha of keep) {
-        if (kept.has(sha) || !SHA_RE.test(sha)) continue
-        const exists = await this.git(repo, ['cat-file', '-e', `${sha}^{commit}`], {
+      const asked = [...keep].filter((sha) => !kept.has(sha) && SHA_RE.test(sha))
+      if (asked.length > 0) {
+        // One git for all of them: chats can name thousands that are gone. Each answer says
+        // which checkpoint it's about, and any but the two expected ends this prune before
+        // it drops anything, as git failing does; it's tried again when the project next opens.
+        const out = await this.git(repo, ['cat-file', '--batch-check=%(objecttype) %(rest)'], {
           workTree: false,
-        }).then(
-          () => true,
-          () => false,
-        )
-        if (exists) updates.push(`create ${KEEP_REF}${sha} ${sha}`)
+          input: asked.map((sha) => `${sha}^{commit} ${sha}\n`).join(''),
+        })
+        const answers = out.split('\n')
+        if (answers.pop() !== '' || answers.length !== asked.length) {
+          throw new Error(`git cat-file gave ${answers.length} answers for ${asked.length}`)
+        }
+        asked.forEach((sha, index) => {
+          const answer = answers[index]
+          if (answer === `commit ${sha}`) updates.push(`create ${KEEP_REF}${sha} ${sha}`)
+          else if (answer !== `${sha}^{commit} missing` && answer !== `${sha}^{commit} ambiguous`) {
+            throw new Error(`git cat-file answered ${answer} for ${sha}`)
+          }
+        })
       }
       const branches = await this.git(
         repo,
