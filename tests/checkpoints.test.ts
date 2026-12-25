@@ -69,7 +69,8 @@ beforeAll(() => {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
   }
-})
+  // The first `xcrun` on a Mac that has just started has taken over the usual 5 s on GitHub's.
+}, 30_000)
 
 afterAll(() => {
   mock.module('../src/main/shell-env', () => actualShellEnv)

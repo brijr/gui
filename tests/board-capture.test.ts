@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { NativeImage } from 'electron'
@@ -11,6 +11,7 @@ import {
 } from '../src/main/board-capture'
 import { BoardCaptureQueue, CAPTURE_PRIORITY } from '../src/main/board-capture-queue'
 import { type BoardFrameLayout, FRAME_MAX } from '../src/shared/board'
+import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
 const roots: string[] = []
 const owners: BoardCaptures[] = []
@@ -196,7 +197,7 @@ test('the shared capture budget is bounded and waiting visible work can be promo
   expect(await cancelled.done).toBeNull()
 })
 
-test('shared CSS edits invalidate all thumbnails and cache metadata remains fresh across reopen', async () => {
+test('shared CSS edits invalidate the thumbnails of all pages that use it and cache metadata remains fresh across reopen', async () => {
   const f = await fixture()
   const css = join(f.root, 'assets', 'style.css')
   await writeFile(css, 'body { color: red }')
@@ -204,11 +205,14 @@ test('shared CSS edits invalidate all thumbnails and cache metadata remains fres
   const renderer = () => ({
     render: async (frame: BoardFrameLayout) => {
       rendered.push(frame.id)
+      owner.served('assets/style.css', 'style')
       return image(await readFile(css, 'utf8').catch(() => 'removed'))
     },
     dispose: () => undefined,
   })
+  let owner: BoardCaptures
   const first = f.create(renderer())
+  owner = first
   await first.open()
   await until(() => f.changed.length === 2)
   await writeFile(css, 'body { color: blue }')
@@ -219,6 +223,7 @@ test('shared CSS edits invalidate all thumbnails and cache metadata remains fres
   await first.dispose()
   rendered.length = 0
   const reused = f.create(renderer())
+  owner = reused
   await reused.open()
   expect(reused.status('a').captured).toBe(true)
   await new Promise((done) => setTimeout(done, 10))
@@ -226,9 +231,226 @@ test('shared CSS edits invalidate all thumbnails and cache metadata remains fres
   await reused.dispose()
   await rm(css)
   const reopened = f.create(renderer())
+  owner = reopened
   await reopened.open()
   await until(() => rendered.length === 2 && f.changed.length === 6)
   expect(await readFile(reopened.path('a'), 'utf8')).toBe('removed')
+})
+
+/** A board whose pages ask for the files `asks` lists by frame; `idle` waits out its captures. */
+async function using(asks: Record<string, [path: string, dest?: string][]>) {
+  const f = await fixture(Object.keys(asks))
+  const rendered: string[] = []
+  const hooks: { during?: (id: string) => Promise<unknown>; fail?: string } = {}
+  let owner!: BoardCaptures
+  let running = 0
+  const open = async () => {
+    await owner?.dispose()
+    owner = f.create({
+      render: async (frame) => {
+        running++
+        rendered.push(frame.id)
+        await hooks.during?.(frame.id)
+        for (const [path, dest = 'image'] of asks[frame.id]) owner.served(path, dest)
+        running--
+        return hooks.fail === frame.id ? null : image(frame.id)
+      },
+      dispose: () => undefined,
+    })
+    await owner.open()
+  }
+  /** What was captured again since last asked, once nothing more is. */
+  const captured = async () => {
+    for (let still = 0; still < 10; still++) {
+      await new Promise((done) => setTimeout(done, 2))
+      const { jobs } = owner as unknown as { jobs: Set<unknown> }
+      if (running || jobs.size) still = 0
+    }
+    return rendered.splice(0).sort()
+  }
+  const change = async () => {
+    const changed = await owner.invalidateAssets()
+    return changed ? captured() : null
+  }
+  const put = (path: string, text = path) => writeFile(join(f.root, path), text)
+  return { ...f, hooks, open, captured, change, put, owner: () => owner }
+}
+
+test('a changed file has only the pages that asked for it captured again, there or not', async () => {
+  const b = await using({
+    hero: [['assets/hero.svg']],
+    later: [['assets/Later%.PNG']],
+    windows: [['assets\\icons\\a.svg']],
+    none: [],
+  })
+  await b.put('assets/hero.svg')
+  await b.open()
+  expect(await b.captured()).toEqual(['hero', 'later', 'none', 'windows'])
+
+  await b.put('assets/attached.jpg')
+  expect(await b.change()).toEqual([])
+  await b.put('assets/hero.svg', 'changed')
+  expect(await b.change()).toEqual(['hero'])
+  // Missing when it was asked for, and named in another case than the page has it.
+  await b.put('assets/later%.png')
+  expect(await b.change()).toEqual(['later'])
+  await mkdir(join(b.root, 'assets/icons'))
+  await b.put('assets/icons/a.svg')
+  expect(await b.change()).toEqual(['windows'])
+  await rename(join(b.root, 'assets/icons'), join(b.root, 'assets/old'))
+  expect(await b.change()).toEqual(['windows'])
+  await rm(join(b.root, 'assets/hero.svg'))
+  expect(await b.change()).toEqual(['hero'])
+
+  // Hidden files are never served, so they change nothing.
+  await b.put('.DS_Store')
+  await mkdir(join(b.root, '.cache'))
+  await b.put('.cache/hero.svg')
+  expect(await b.change()).toBeNull()
+
+  // The same once the canvas is opened again.
+  await b.owner().dispose()
+  await b.put('assets/late.jpg')
+  await b.put('assets/hero.svg', 'back')
+  await b.open()
+  expect(await b.captured()).toEqual(['hero'])
+  await b.open()
+  expect(await b.captured()).toEqual([])
+})
+
+test.skipIf(!CAN_SYMLINK_FILES)('files reached through links count as used', async () => {
+  const b = await using({
+    // As the server tells of them: the path asked for, then the file it came from.
+    file: [['assets/link.svg'], ['shared/v1/real.svg']],
+    folder: [['assets/current/hero.svg'], ['shared/v1/hero.svg']],
+    broken: [['assets/current/deep/missing.svg']],
+    none: [],
+  })
+  await mkdir(join(b.root, 'shared/v1/deep'), { recursive: true })
+  await mkdir(join(b.root, 'shared/v2'))
+  await b.put('shared/v1/real.svg')
+  await b.put('shared/v1/hero.svg')
+  await symlink(join(b.root, 'shared/v1/real.svg'), join(b.root, 'assets/link.svg'))
+  await linkDir(join(b.root, 'shared/v1'), join(b.root, 'assets/current'))
+  await b.open()
+  await b.captured()
+  await b.put('shared/v1/real.svg', 'changed')
+  expect(await b.change()).toEqual(['file'])
+  await b.put('shared/v1/hero.svg', 'changed')
+  expect(await b.change()).toEqual(['folder'])
+  await b.put('shared/v1/deep/missing.svg')
+  expect(await b.change()).toEqual(['broken'])
+  await rm(join(b.root, 'assets/current'), { recursive: true })
+  await linkDir(join(b.root, 'shared/v2'), join(b.root, 'assets/current'))
+  expect(await b.change()).toEqual(['broken', 'folder'])
+})
+
+test('a page that may have used anything is captured again whatever changed', async () => {
+  const many = Array.from({ length: 600 }, (_, i): [string] => [`assets/${i}.png`])
+  const b = await using({
+    many,
+    none: [['frames/none.html', 'document']],
+    embeds: [['frames/none.html', 'iframe']],
+  })
+  await b.open()
+  await b.captured()
+  await b.put('assets/attached.jpg')
+  expect(await b.change()).toEqual(['embeds', 'many'])
+  await b.owner().dispose()
+  // An entry from before the lists: once more, and then it has one.
+  const cachePath = join(b.thumbs, 'cache.json')
+  const cache = JSON.parse(await readFile(cachePath, 'utf8'))
+  expect(cache.many.uses).toBeUndefined()
+  delete cache.none.uses
+  cache.none.assets = 'the whole folder as it was'
+  await writeFile(cachePath, JSON.stringify(cache))
+  await b.open()
+  expect(await b.captured()).toEqual(['none'])
+  await b.put('assets/another.jpg')
+  expect(await b.change()).toEqual(['embeds', 'many'])
+})
+
+test('what a page may have stored for later still counts when it is not asked for again', async () => {
+  const asks: Record<string, [string, string?][]> = {
+    a: [['assets/once.svg'], ['assets/data.json', 'empty']],
+    b: [],
+  }
+  const b = await using(asks)
+  await b.open()
+  await b.captured()
+  // Captured again, neither page asks: `a` had the image, a script had the data.
+  asks.a = []
+  await Promise.all([b.owner().thumbnail('a'), b.owner().thumbnail('b')])
+  await b.captured()
+  await b.put('assets/once.svg')
+  expect(await b.change()).toEqual(['a'])
+  await b.put('assets/data.json')
+  expect(await b.change()).toEqual(['a', 'b'])
+  // A service worker can answer every later page itself.
+  b.owner().served('frames/worker.js', 'serviceworker')
+  await Promise.all([b.owner().thumbnail('a'), b.owner().thumbnail('b')])
+  await b.captured()
+  await b.put('assets/attached.jpg')
+  expect(await b.change()).toEqual(['a', 'b'])
+})
+
+test('a file that changes during a capture starts it again, asked for yet or not', async () => {
+  const b = await using({ a: [['assets/hero.svg']], b: [] })
+  await b.open()
+  await b.captured()
+  b.hooks.during = async (id) => {
+    if (id !== 'a') return
+    b.hooks.during = undefined
+    await b.put('assets/hero.svg', 'changed')
+    await b.owner().invalidateAssets()
+  }
+  void b.owner().thumbnail('a')
+  expect(await b.captured()).toEqual(['a', 'a'])
+  await b.open()
+  expect(await b.captured()).toEqual([])
+})
+
+test('a frame whose capture failed is tried again when any file changes', async () => {
+  const b = await using({ a: [], b: [] })
+  await b.open()
+  await b.captured()
+  b.hooks.fail = 'a'
+  await b.owner().thumbnail('a')
+  await b.captured()
+  await b.put('assets/one.jpg')
+  expect(await b.change()).toEqual(['a'])
+  b.hooks.fail = undefined
+  await b.put('assets/two.jpg')
+  expect(await b.change()).toEqual(['a'])
+  await b.put('assets/three.jpg')
+  expect(await b.change()).toEqual([])
+})
+
+test('a page Gui wrote is captured once, and again only if that failed or was of another', async () => {
+  const b = await using({ a: [] })
+  await b.open()
+  await b.captured()
+  // The watcher tells of it while it waits, while it's captured, and after.
+  let told = b.owner().thumbnail('a')
+  await b.owner().written('a')
+  await told
+  await b.owner().written('a')
+  expect(await b.captured()).toEqual(['a'])
+  b.hooks.during = () => b.owner().written('a')
+  await b.owner().thumbnail('a')
+  expect(await b.captured()).toEqual(['a'])
+  // The one it was told of failed: once more, not for ever.
+  b.hooks.fail = 'a'
+  told = b.owner().thumbnail('a')
+  await told
+  b.hooks.during = undefined
+  expect(await b.captured()).toEqual(['a', 'a'])
+  b.hooks.fail = undefined
+  await b.owner().written('a')
+  expect(await b.captured()).toEqual(['a'])
+  await b.put('frames/a.html', '<h1>Another page</h1>')
+  await b.owner().written('a')
+  expect(await b.captured()).toEqual(['a'])
 })
 
 test('removing a frame during capture cannot publish or persist its obsolete thumbnail', async () => {
@@ -262,6 +484,7 @@ test('asset signatures include nested shared files and deletions but exclude boa
   await writeFile(join(f.root, 'frames', 'a.html'), '<h1>Changed</h1>')
   await mkdir(join(f.root, '.git'))
   await writeFile(join(f.root, '.git', 'HEAD'), 'bookkeeping')
+  await writeFile(join(f.root, '.DS_Store'), 'Finder')
   expect(await boardAssetSignature(f.root)).toBe(before)
   await mkdir(join(f.root, 'assets', 'nested'))
   const shared = join(f.root, 'assets', 'nested', 'script.js')

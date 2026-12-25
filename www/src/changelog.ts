@@ -18,6 +18,10 @@ export const releases: Release[] = [
       'Record with Voice now works on Windows: talk and point while you record, and your agent gets your words with where you were pointing. The first time, Gui asks whether to download a speech model (672 MB, once). It understands English and 24 other European languages, your voice stays on your computer, and Settings → Storage deletes the model.',
       'When OpenCode, Antigravity CLI or Muse Code is too old for Gui, one button updates it in your terminal, and messages you send meanwhile go out once it’s ready. On Windows, the button copies the command.',
       'OpenCode 1 works in Gui again, from version 1.0.0.',
+      'On Mac and Linux, a project with a lockfile opens right away instead of waiting for your login shell, which can take seconds with nvm or oh-my-zsh. With dev servers that print their address only after they build, the preview opens up to two seconds sooner. Long saved chats load sooner, too.',
+      'Pick Markdown text, highlighted code or a chart on a server-rendered React page, such as a Next.js one, without the three-second wait. Only a page that has just loaded can still make you wait.',
+      'Recording a page that adds a long list no longer freezes it. With 5,000 rows added at once, that was 1.8 seconds.',
+      'Gui keeps your computer less busy. An open terminal rests when nothing in it changes, a chat you can’t see takes about a fifth of the processor time it did while your agent writes, and a file added to a canvas’s folder redraws only the frames that use it, instead of all of them.',
     ],
   },
   {

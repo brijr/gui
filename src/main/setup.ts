@@ -11,6 +11,7 @@ import {
   expandPatterns,
   LOCKFILES,
   type PackageJson,
+  type PackageManagerFallback,
   readPackageJson,
   realRelative,
   workspacePatterns,
@@ -58,7 +59,7 @@ export function packageManagerOf(command: string): PackageManager | null {
 export async function detectSetup(
   project: ProjectInfo,
   apps: WorkspaceApp[] | null,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<ProjectSetup | null> {
   const [installs, env] = await Promise.all([
     apps ? [] : installsNeeded(project, fallback),
@@ -126,7 +127,7 @@ const fileStampCache = new Map<
  */
 export async function installTargets(
   project: ProjectInfo,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<InstallTarget[]> {
   const { root, appDir } = project
   const rootPkg = await readPackageJson(root)
@@ -161,7 +162,7 @@ export async function installTargets(
  */
 export async function installsNeeded(
   project: ProjectInfo,
-  fallback: PackageManager = 'npm',
+  fallback: PackageManagerFallback = 'npm',
 ): Promise<InstallTarget[]> {
   const [targets, recorded] = await Promise.all([
     installTargets(project, fallback),
