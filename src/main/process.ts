@@ -9,6 +9,7 @@ import {
   type SpawnOptions,
 } from 'node:child_process'
 import { createRequire } from 'node:module'
+import type { Worker } from 'node:worker_threads'
 import type { UtilityProcess } from 'electron'
 import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty'
 import { IS_WINDOWS } from '../shared/platform'
@@ -212,15 +213,40 @@ export interface SpawnPtyOptions extends IPtyForkOptions {
   browser?: 'none' | false
 }
 
+/**
+ * Runs `start` and keeps the worker threads it makes, and no others: Node tells of each new one
+ * in a tick queued as it's made, which comes between the two queued here.
+ */
+function withWorkers<T>(start: () => T): { made: T; workers: Worker[] } {
+  const workers: Worker[] = []
+  const keep = (worker: Worker) => {
+    workers.push(worker)
+  }
+  process.nextTick(() => process.on('worker', keep))
+  try {
+    return { made: start(), workers }
+  } finally {
+    process.nextTick(() => process.off('worker', keep))
+  }
+}
+
 /** Starts `file` on a fresh PTY (terminals, dev servers) with the same env scrub as spawn. */
 export function spawnPty(file: string, args: string[] | string, options: SpawnPtyOptions): IPty {
   const { extra = {}, browser, env, ...rest } = options
-  const pty = nodeSpawnPty(file, args, {
-    ...rest,
-    env: childEnv(env ?? process.env, extra, { browser }),
-  })
+  const start = () =>
+    nodeSpawnPty(file, args, {
+      ...rest,
+      env: childEnv(env ?? process.env, extra, { browser }),
+    })
+  const { made: pty, workers } = IS_WINDOWS ? withWorkers(start) : { made: start(), workers: [] }
   running.add(pty)
-  pty.onExit(() => running.delete(pty))
+  pty.onExit(() => {
+    running.delete(pty)
+    // Windows: node-pty reads a PTY in a thread of its own, which it leaves running, 10 MB and
+    // more, until Gui quits (microsoft/node-pty#1025). By now nothing reads what it reads. Not
+    // with `kill`: seconds later that ends whatever has the exited shell's pid by then.
+    for (const worker of workers) void worker.terminate()
+  })
   return pty
 }
 
