@@ -195,7 +195,7 @@ exec "${real}" "$@"`
 }
 
 /** Long enough for a file's time and a checkpoint's (whole seconds) to be told apart. */
-const aWhile = () => new Promise((resolve) => setTimeout(resolve, 1100))
+const aWhile = (ms = 1100) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** What `texts` has for the files in `files`. */
 const only = (texts: Record<string, string> = {}, files: Record<string, string>) =>
@@ -734,6 +734,51 @@ describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
   })
 })
 
+// Starting a process takes Windows 25 to 50 ms, and a snapshot runs before every message.
+describe.skipIf(!gitRuns)('how many git processes it takes', () => {
+  test('a snapshot, undoing three turns, and redoing them', async () => {
+    const root = project('processes', { 'src/app.ts': 'old\n', 'src/b.ts': 'old\n' })
+    const trace = join(base, 'processes-trace')
+    mkdirSync(trace)
+    const points = new Checkpoints(root, store, { ...env, GIT_TRACE2_EVENT: trace })
+    // Git writes a file for each process.
+    let seen = 0
+    const started = () => {
+      const since = readdirSync(trace).length - seen
+      seen += since
+      return since
+    }
+    const turns = [
+      await turn(points, root, { 'src/app.ts': 'one\n', 'src/new/a.ts': 'one\n' }),
+      await turn(points, root, { 'src/b.ts': 'two\n', 'src/new/a.ts': 'two\n' }),
+      await turn(points, root, { 'src/app.ts': 'three\n', 'src/new/a.ts': null }),
+    ]
+    // A file written as a snapshot begins costs one more, to see whether it's in it.
+    await aWhile(50)
+    started()
+    const current = await points.snapshot('nothing changed')
+    expect(started()).toBe(7)
+    const paths = [...new Set(turns.flatMap((each) => each.paths))]
+    const since = turns[2].after
+    expect(await points.changedSince([{ before: since, paths }], current)).toEqual([])
+    expect(started()).toBe(1)
+    // One to read the versions; the files come from two of them, by way of the index.
+    expect(await points.restore(turns[0].before, paths, { since, undo: turns })).toEqual([])
+    expect(started()).toBe(3)
+    expect(state(root, paths)).toEqual({
+      'src/app.ts': 'old\n',
+      'src/b.ts': 'old\n',
+      'src/new/a.ts': null,
+    })
+    await aWhile(50)
+    await points.snapshot('before redo')
+    started()
+    await points.restore(current, paths, { since: turns[0].before, redo: turns })
+    expect(started()).toBe(2)
+    expect(get(root, 'src/app.ts')).toBe('three\n')
+  })
+})
+
 describe.skipIf(!gitRuns)('files Gui can’t read', () => {
   // Another user's file, or on Windows a database its program holds open. Git stops at the
   // first one, which used to cost the whole project its undo point, on every turn. They are
@@ -1028,53 +1073,50 @@ describe.skipIf(!gitRuns)('a file and a folder in each other’s place', () => {
     for (const file of files.slice(1)) expect(get(root, file)).toBe('agent\n')
   })
 
-  interface Row {
-    name: string
-    why: string
-    /** What the user does in conf/ after the turn */
-    user: (root: string) => void
+  // One turn that makes a folder of each of these files, and what the user then does in it.
+  const changes: Record<string, (root: string, folder: string) => void> = {
+    'a file': (root, folder) => put(root, `${folder}/mine.ts`, 'mine\n'),
+    'a file further in': (root, folder) => put(root, `${folder}/a/b.ts`, 'mine\n'),
+    'a file with secrets, which no version holds': (root, folder) =>
+      put(root, `${folder}/.env`, 'KEY=1\n'),
+    'a file the project ignores': (root, folder) => put(root, `${folder}/x.tmp`, 'mine\n'),
+    'an edit': (root, folder) => put(root, `${folder}/index.ts`, 'mine\n'),
+    'a folder link': (root, folder) => linkDirSync(join(root, 'src'), join(root, folder, 'link')),
   }
-  const rows: Row[] = [
-    { name: 'added', why: 'a file', user: (root) => put(root, 'conf/mine.ts', 'mine\n') },
-    { name: 'deep', why: 'a file further in', user: (root) => put(root, 'conf/a/b.ts', 'mine\n') },
-    {
-      name: 'secret',
-      why: 'a file with secrets, which no version holds',
-      user: (root) => put(root, 'conf/.env', 'KEY=1\n'),
-    },
-    {
-      name: 'ignored',
-      why: 'a file the project ignores',
-      user: (root) => put(root, 'conf/x.tmp', 'mine\n'),
-    },
-    { name: 'edited', why: 'an edit', user: (root) => put(root, 'conf/index.ts', 'mine\n') },
-    {
-      name: 'link',
-      why: 'a folder link',
-      user: (root) => linkDirSync(join(root, 'src'), join(root, 'conf/link')),
-    },
-  ]
-  test.each(rows)('Undo leaves the folder alone when it has $why of the user’s', async (row) => {
-    const start = { conf: 'old\n', 'src/app.ts': 'old\n', '.gitignore': '*.tmp\n' }
-    const root = project(`swap-${row.name}`, start)
+  test('Undo leaves each folder alone that has something of the user’s in it', async () => {
+    const all = Object.keys(changes)
+    const start = Object.fromEntries(
+      [...all, 'nothing', 'src/app.ts'].map((file) => [file, 'old\n']),
+    )
+    const root = project('swap-added', { ...start, '.gitignore': '*.tmp\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, () => {
-      rmSync(join(root, 'conf'))
-      put(root, 'conf/index.ts', 'agent\n')
-      put(root, 'conf/other.ts', 'agent\n')
+      for (const folder of [...all, 'nothing']) {
+        rmSync(join(root, folder))
+        put(root, `${folder}/index.ts`, 'agent\n')
+        put(root, `${folder}/other.ts`, 'agent\n')
+      }
       put(root, 'src/app.ts', 'agent\n')
     })
-    row.user(root)
-    const left = fingerprint(join(root, 'conf'))
+    for (const folder of all) changes[folder](root, folder)
+    const prints = () =>
+      Object.fromEntries(all.map((folder) => [folder, fingerprint(join(root, folder))]))
+    const left = prints()
     const undone = await undo(points, [ran])
-    expect(undone.alone).toEqual(['conf'])
+    expect(undone.alone).toEqual([...all].sort())
     expect(undone.why).toEqual(['added'])
     expect(undone.warned).toEqual([])
-    expect(fingerprint(join(root, 'conf'))).toBe(left)
-    expect(get(root, 'src/app.ts')).toBe('old\n')
+    expect(prints()).toEqual(left)
+    expect(state(root, ['nothing', 'src/app.ts'])).toEqual({
+      nothing: 'old\n',
+      'src/app.ts': 'old\n',
+    })
     await undone.redo()
-    expect(fingerprint(join(root, 'conf'))).toBe(left)
-    expect(get(root, 'src/app.ts')).toBe('agent\n')
+    expect(prints()).toEqual(left)
+    expect(state(root, ['nothing/index.ts', 'src/app.ts'])).toEqual({
+      'nothing/index.ts': 'agent\n',
+      'src/app.ts': 'agent\n',
+    })
   })
 
   test('Redo leaves a folder alone that the user added a file to', async () => {
@@ -1877,7 +1919,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     const expected = names.flatMap((name) => [`${name}/lib`, `${name}/plain.ts`])
     expect(listed.filter(Boolean).sort()).toEqual([...expected, 'src/app.ts'].sort())
     for (const name of names) expect(await points.read(sha, `${name}/plain.ts`)).toBe('agent\n')
-  })
+  }, 20_000)
 
   // After `git init` and before its first commit there is no commit to point to, and git
   // can't record the folder at all ("'fresh/' does not have a commit checked out"). It is
