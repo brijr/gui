@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import {
   chmodSync,
@@ -1165,6 +1165,170 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     git(lib, 'hash-object', 'x.ts')
     expect(readFileSync(marker, 'utf8')).toContain('fsmonitor.sh')
     expect(readFileSync(marker, 'utf8')).toContain('clean.sh')
+  })
+})
+
+describe.skipIf(!gitRuns)('dropping the versions no chat needs', () => {
+  const PREFIX = 'refs/gui/checkpoints/'
+  const absent = (count: number, length = 40) =>
+    Array.from({ length: count }, (_, n) => `e${n.toString(16).padStart(length - 1, '0')}`)
+
+  /** A project's store, with ways to put versions in it from before the grace period. */
+  async function aged(name: string, gitEnv = env) {
+    const root = project(name, { 'a.ts': 'a\n' })
+    await new Checkpoints(root, store, gitEnv).init()
+    const dir = join(store, shadowRepoName(root))
+    const run = (...args: string[]) => git(root, `--git-dir=${dir}`, ...args)
+    const blob = run('hash-object', '-w', 'a.ts')
+    run('update-index', '--add', '--cacheinfo', `100644,${blob},a.ts`)
+    const tree = run('write-tree')
+    const who = ['-c', 'user.name=gui', '-c', 'user.email=gui@localhost']
+    const old = { ...env, GIT_COMMITTER_DATE: '1700000000 +0000' }
+    /** An old version; by itself nothing keeps it. */
+    const version = (message: string, ...parents: string[]) => {
+      const after = parents.flatMap((parent) => ['-p', parent])
+      const args = [`--git-dir=${dir}`, ...who, 'commit-tree', tree, ...after, '-m', message]
+      return execFileSync('git', args, { cwd: root, env: old, encoding: 'utf8' }).trim()
+    }
+    const refs = () =>
+      run('for-each-ref', '--format=%(refname) %(objectname)').split('\n').filter(Boolean).sort()
+    const marker = join(store, `${shadowRepoName(root)}.pruned`)
+    return { root, run, blob, tree, version, refs, marker }
+  }
+
+  /** Opens the project, as a week later, and waits for its prune: what it logged if it failed. */
+  async function prune(root: string, keep: string[], gitEnv = env): Promise<string | null> {
+    const marker = join(store, `${shadowRepoName(root)}.pruned`)
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      rmSync(marker, { force: true })
+      const referenced = async () => new Set(keep)
+      await new Checkpoints(root, store, gitEnv, { referenced }).init()
+      while (!existsSync(marker) && logged.mock.calls.length === 0) {
+        await new Promise((done) => setTimeout(done, 5))
+      }
+      return logged.mock.calls.length > 0 ? String(logged.mock.calls[0][1]) : null
+    } finally {
+      logged.mockRestore()
+    }
+  }
+
+  test('asks git once, however many versions the chats name', async () => {
+    const { root, version, refs } = await aged('prune-once')
+    const needed = Array.from({ length: 5 }, (_, n) => version(`needed ${n}`))
+    const trace = join(base, 'prune-once-trace')
+    mkdirSync(trace)
+    // Git writes a file for each process.
+    const asked = async (keep: string[]) => {
+      for (const file of readdirSync(trace)) rmSync(join(trace, file))
+      expect(await prune(root, keep, { ...env, GIT_TRACE2_EVENT: trace })).toBeNull()
+      return readdirSync(trace).filter((file) =>
+        /"argv":\[[^\]]*"cat-file"/.test(readFileSync(join(trace, file), 'utf8')),
+      ).length
+    }
+    expect(await asked([...absent(300), ...needed])).toBe(1)
+    expect(refs()).toEqual(needed.map((sha) => `${PREFIX}${sha} ${sha}`).sort())
+    // Those have a ref of their own now, so there's nothing to ask.
+    expect(await asked(needed)).toBe(0)
+    expect(refs()).toHaveLength(5)
+  })
+
+  test('versions that sat on one branch get a ref each before it goes', async () => {
+    const { root, run, version, refs } = await aged('prune-branch')
+    const first = version('first')
+    const second = version('second', first)
+    const third = version('third', second)
+    run('update-ref', 'refs/heads/gui', third)
+    const dropped = version('dropped')
+    run('update-ref', `${PREFIX}${dropped}`, dropped)
+    const [gone, alsoGone, last] = absent(3)
+    expect(await prune(root, [gone, third, alsoGone, first, last])).toBeNull()
+    expect(refs()).toEqual([first, third].map((sha) => `${PREFIX}${sha} ${sha}`).sort())
+  })
+
+  for (const [format, length] of [
+    ['sha1', 40],
+    ['sha256', 64],
+  ] as const) {
+    test(`keeps a name only when git finds a version by it (${format})`, async () => {
+      const gitEnv = { ...env, GIT_DEFAULT_HASH: format }
+      const { root, run, blob, tree, version, refs } = await aged(`prune-${format}`, gitEnv)
+      const [full, upper, short, tagged] = ['full', 'upper', 'short', 'tagged'].map((name) =>
+        version(name),
+      )
+      expect(full).toHaveLength(length)
+      const object = `object ${tagged}\ntype commit\ntag v1\ntagger me <me@example.com> 1 +0000\n\nv1\n`
+      put(root, 'tag', object)
+      const tag = run('hash-object', '-w', '-t', 'tag', 'tag')
+      // Two versions with the same first four characters.
+      const text = (n: number) =>
+        `tree ${tree}\nauthor a <a> ${n} +0000\ncommitter a <a> 1 +0000\n\nn\n`
+      const seen = new Map<string, number>()
+      let ambiguous = ''
+      for (let n = 0; !ambiguous; n++) {
+        const hash = createHash(format).update(`commit ${text(n).length}\0${text(n)}`)
+        const start = hash.digest('hex').slice(0, 4)
+        const twin = seen.get(start)
+        seen.set(start, n)
+        if (twin === undefined) continue
+        for (const each of [twin, n]) {
+          put(root, 'n', text(each))
+          expect(run('hash-object', '-w', '-t', 'commit', 'n')).toStartWith(start)
+        }
+        ambiguous = start
+      }
+      const found = { [full]: full, [upper.toUpperCase()]: upper, [short.slice(0, 12)]: short }
+      const names = [
+        ...[...absent(1, length), tree, full, blob, ambiguous, upper.toUpperCase()],
+        ...['../../heads/x', `${full}\ndelete refs/heads/x`, '', 'abc'],
+        ...[tag, ...absent(1, length === 40 ? 64 : 40), short.slice(0, 12)],
+      ]
+      expect(await prune(root, names)).toBeNull()
+      const kept = Object.entries({ ...found, [tag]: tag })
+      expect(refs()).toEqual(kept.map(([name, sha]) => `${PREFIX}${name} ${sha}`).sort())
+    })
+  }
+
+  // The stand-in for git is a shell script.
+  describe.skipIf(process.platform === 'win32')('when git answers wrongly', () => {
+    // biome-ignore format: one case a line reads as a table
+    const cases: [string, string][] = [
+      ['fails', 'exit 1'],
+      ['fails after answering', '"$real" "$@"; exit 1'],
+      ['says nothing', 'cat > /dev/null'],
+      ['leaves out an answer', '"$real" "$@" | sed 1d'],
+      ['adds an answer', 'echo "commit 0000"; "$real" "$@"'],
+      ['answers in another order', '"$real" "$@" | sort -r'],
+      ['answers one late', '"$real" "$@" | { read -r first; cat; echo "$first"; }'],
+      ['is cut off in the last answer', 'out=$("$real" "$@"); printf %s "$out"'],
+      ['answers something else', '"$real" "$@" | sed "s/^commit/tree/"'],
+    ]
+    for (const [what, script] of cases) {
+      test(`${what}: nothing is dropped, and the next opening tries again`, async () => {
+        const id = `prune-${what.replaceAll(' ', '-')}`
+        const { root, run, version, refs, marker } = await aged(id)
+        const needed = version('needed')
+        const newer = version('newer', needed)
+        run('update-ref', 'refs/heads/gui', newer)
+        const unneeded = version('unneeded')
+        run('update-ref', `${PREFIX}${unneeded}`, unneeded)
+        const before = refs()
+
+        const bin = join(base, `git-${id}`)
+        mkdirSync(bin)
+        const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' })
+        const body = `real="${real.trim()}"\ncase " $* " in *" cat-file "*) ${script};;\n*) exec "$real" "$@";; esac`
+        writeFileSync(join(bin, 'git'), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+        const keep = [needed, ...absent(1)]
+        const failed = await prune(root, keep, { ...env, PATH: `${bin}:${env.PATH}` })
+        expect(failed).toContain('cat-file')
+        expect(refs()).toEqual(before)
+        expect(existsSync(marker)).toBe(false)
+
+        expect(await prune(root, keep)).toBeNull()
+        expect(refs()).toEqual([`${PREFIX}${needed} ${needed}`])
+      })
+    }
   })
 })
 
