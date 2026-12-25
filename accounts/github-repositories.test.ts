@@ -130,28 +130,38 @@ function gitHub(installations: Record<number, number[]>) {
   const state = {
     installations,
     calls: [] as string[],
+    peak: 0,
+    active: 0,
+    count: (n: number): number | undefined => n,
     /** Runs just before a page is read; what it throws is GitHub's answer. */
     before: (_installation: number, _page: number): void => {},
     name: (id: number) => `owner/repo-${String(id).padStart(6, '0')}`,
   }
   const discovery = new GitHubRepositories(
     async <T>(_token: string, path: string): Promise<T> => {
-      const url = new URL(path, 'https://api.github.com')
-      const page = Number(url.searchParams.get('page'))
-      const id = Number(url.pathname.split('/')[3])
-      state.calls.push(id ? `${id}:${page}` : `installations:${page}`)
-      if (!id)
-        return {
-          installations: Object.keys(state.installations).map((key) => ({ id: +key })),
-        } as T
-      state.before(id, page)
-      const all = state.installations[id]
-      if (!all) throw gone
-      return {
-        repositories: all
+      state.peak = Math.max(state.peak, ++state.active)
+      try {
+        const url = new URL(path, 'https://api.github.com')
+        const page = Number(url.searchParams.get('page'))
+        const id = Number(url.pathname.split('/')[3])
+        state.calls.push(id ? `${id}:${page}` : `installations:${page}`)
+        if (!id)
+          return {
+            installations: Object.keys(state.installations).map((key) => ({ id: +key })),
+          } as T
+        // Later pages answer first, so the result can't lean on the order answers arrive in.
+        await new Promise((resolve) => setTimeout(resolve, 3 * (5 - (page % 5))))
+        state.before(id, page)
+        const all = state.installations[id]
+        if (!all) throw gone
+        const repositories = all
           .slice((page - 1) * 100, page * 100)
-          .map((repo) => ({ id: repo, full_name: state.name(repo), private: true })),
-      } as T
+          .map((repo) => ({ id: repo, full_name: state.name(repo), private: true }))
+        const total_count = state.count(all.length)
+        return { total_count, repositories } as T
+      } finally {
+        state.active--
+      }
     },
     (error) => error === gone,
   )
@@ -159,6 +169,125 @@ function gitHub(installations: Record<number, number[]>) {
 }
 const gone = new Error('Not found')
 const ids = (n: number, from = 1) => Array.from({ length: n }, (_, i) => from + i)
+const found = (repositories: { id: number }[]) => repositories.map(({ id }) => id)
+
+test('a large installation is read three pages at a time, once each, in the same order', async () => {
+  const hub = gitHub({ 11: ids(1050).reverse() })
+  expect(found(await hub.discovery.list('token', 'account'))).toEqual(ids(1050))
+  expect(hub.calls.toSorted()).toEqual(
+    ['installations:1', ...ids(11).map((page) => `11:${page}`)].toSorted(),
+  )
+  expect(hub.peak).toBe(3)
+})
+
+test('several large installations never add up to more than four requests at once', async () => {
+  for (const installations of [2, 3, 4, 7]) {
+    const hub = gitHub(
+      Object.fromEntries(ids(installations).map((id) => [id, ids(450 + id * 100, id * 10_000)])),
+    )
+    await hub.discovery.list('token', 'account')
+    expect(hub.peak).toBeLessThanOrEqual(4)
+    expect(new Set(hub.calls).size).toBe(hub.calls.length)
+  }
+})
+
+test('up to 100 repositories, the requests and their order are the ones made without a count', async () => {
+  for (const size of [0, 30, 99, 100]) {
+    const pages = size < 100 ? ['11:1'] : ['11:1', '11:2']
+    for (const count of [(n: number) => n, () => undefined]) {
+      const hub = gitHub({ 11: ids(size) })
+      hub.count = count
+      expect(await hub.discovery.list('token', 'account')).toHaveLength(size)
+      expect(hub.calls).toEqual(['installations:1', ...pages])
+      expect(hub.peak).toBe(1)
+      hub.calls.length = 0
+      if (size) await hub.discovery.find('token', 'account', 1)
+      expect(hub.calls).toEqual(size ? ['11:1'] : [])
+    }
+  }
+})
+
+test('no account makes more requests than walking its pages one by one', async () => {
+  for (const size of [101, 200, 300, 399, 1000]) {
+    const hub = gitHub({ 11: ids(size) })
+    expect(await hub.discovery.list('token', 'account')).toHaveLength(size)
+    expect(hub.calls).toHaveLength(1 + Math.floor(size / 100) + 1)
+  }
+})
+
+test('a count that is missing, too low, or too high changes no result', async () => {
+  for (const count of [undefined, 0, 120, 5000]) {
+    const hub = gitHub({ 11: ids(350), 22: ids(350, 1001), 33: ids(350, 2001) })
+    hub.count = () => count
+    expect(found(await hub.discovery.list('token', 'account'))).toEqual([
+      ...ids(350),
+      ...ids(350, 1001),
+      ...ids(350, 2001),
+    ])
+    // Too high: two requests for nothing at most, for the whole listing.
+    expect(hub.calls.length).toBeLessThanOrEqual(1 + 3 * 4 + 2)
+  }
+  // It may count what this user can't see: one page that isn't full is still one request.
+  const hub = gitHub({ 11: ids(30) })
+  hub.count = () => 5000
+  expect(await hub.discovery.list('token', 'account')).toHaveLength(30)
+  expect(hub.calls).toEqual(['installations:1', '11:1'])
+})
+
+test('a list that changes while it is read loses nothing, for two more requests at most', async () => {
+  // One added at the front between reading page 3 and page 2: repository 200 is on neither.
+  for (const removed of [0, 1]) {
+    const hub = gitHub({ 11: ids(650) })
+    let changed = false
+    hub.before = (_id, page) => {
+      if (page !== 2 || changed) return
+      changed = true
+      // With one removed from the end as well, the count alone doesn't show it.
+      hub.installations[11] = [9999, ...ids(650 - removed)]
+    }
+    const result = found(await hub.discovery.list('token', 'account'))
+    // The new one is on a page already read, as it would be when reading in turn.
+    expect(result).toEqual(ids(650 - removed))
+    expect(hub.calls.length).toBeLessThanOrEqual(1 + 7 + 2)
+    // From there on, one page at a time.
+    expect(hub.calls.slice(-4)).toEqual(['11:4', '11:5', '11:6', '11:7'])
+  }
+})
+
+test('an error on a later page fails the listing, and no more pages are asked for', async () => {
+  const limited = new Error('Rate limited')
+  const hub = gitHub({ 11: ids(5000) })
+  hub.before = (_id, page) => {
+    if (page === 6) throw limited
+  }
+  await expect(hub.discovery.list('token', 'account')).rejects.toBe(limited)
+  expect(hub.active).toBe(0)
+  // Pages 5, 6 and 7 were asked for together; nothing is asked for after the refusal.
+  expect(hub.calls.toSorted()).toEqual(
+    ['installations:1', ...ids(7).map((page) => `11:${page}`)].toSorted(),
+  )
+  // Nothing half-read is kept: the next look starts from the installations.
+  hub.before = () => {}
+  hub.calls.length = 0
+  expect(await hub.discovery.find('token', 'account', 1)).toMatchObject({ id: 1 })
+  expect(hub.calls[0]).toBe('installations:1')
+})
+
+test('the earliest page that fails decides, as when pages were read in turn', async () => {
+  const limited = new Error('Rate limited')
+  const hub = gitHub({ 11: ids(600), 22: ids(3, 5001) })
+  const fail = (missing: number, refused: number) => {
+    hub.before = (id, page) => {
+      if (id === 11 && page === missing) throw gone
+      if (id === 11 && page === refused) throw limited
+    }
+  }
+  // An installation removed part way through has nothing; the others stay.
+  fail(3, 4)
+  expect(found(await hub.discovery.list('token', 'account'))).toEqual([5001, 5002, 5003])
+  fail(4, 3)
+  await expect(hub.discovery.list('token', 'account')).rejects.toBe(limited)
+})
 
 test('choosing a listed repository reads the one page it was on, every time', async () => {
   const hub = gitHub({ 11: ids(1000), 22: ids(250, 5001) })
@@ -223,8 +352,6 @@ test('a listed repository that moved is found where it is now', async () => {
 test('a repository that moved within its owner costs one request more than reading in turn', async () => {
   const hub = gitHub({ 11: ids(1000) })
   await hub.discovery.list('token', 'account')
-  // Listing still reads every page in turn.
-  expect(hub.calls).toEqual(['installations:1', ...ids(11).map((page) => `11:${page}`)])
   hub.calls.length = 0
   hub.installations[11] = ids(850, 151)
   expect(await hub.discovery.find('token', 'account', 1000)).toMatchObject({ id: 1000 })
@@ -248,6 +375,7 @@ test('no remembered place, right, old, or made up, changes who gets a repository
     const all = sees[token][id]
     if (!all) throw gone
     return {
+      total_count: all.length,
       repositories: all
         .slice(from, from + 100)
         .map((repo) => ({ id: repo, full_name: `owner/${repo}`, private: true })),
