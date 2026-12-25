@@ -566,7 +566,8 @@ export function SegmentedControl<T extends string>({
 
 /**
  * Something is in progress. sm (12px) inline next to text and inside buttons; md (16px)
- * for a centered loading state. Takes the current text color.
+ * for a centered loading state. Takes the current text color. It turns in 24 steps a second,
+ * nearly smooth at this size: the window is drawn again for each, all the time an agent works.
  */
 export function Spinner({ size = 'sm', className }: { size?: 'sm' | 'md'; className?: string }) {
   return (
@@ -575,7 +576,7 @@ export function Spinner({ size = 'sm', className }: { size?: 'sm' | 'md'; classN
       fill="none"
       aria-hidden="true"
       className={cn(
-        'pointer-events-none shrink-0 animate-spin select-none',
+        'pointer-events-none shrink-0 animate-spin select-none [animation-timing-function:steps(24)]',
         size === 'sm' ? 'size-3' : 'size-4',
         className,
       )}
