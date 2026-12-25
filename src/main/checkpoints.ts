@@ -130,9 +130,10 @@ interface LeftOut {
   ignored?: string[]
 }
 
-/** A turn an undo takes back: the checkpoint from before it, and the files it changed. */
+/** A turn an undo takes back: the checkpoints from before and after it, and what differs. */
 export interface UndoneTurn {
   before: string
+  after: string
   paths: string[]
 }
 
@@ -495,7 +496,7 @@ export class Checkpoints {
       edited: new Set(),
     }
     const files = [...new Set(paths.map((path) => toRepoPath(repo.root, path)))]
-    if (files.length === 0) return plan
+    if (files.length === 0 && undo.length === 0) return plan
     const { write, remove, left } = plan
     const leave = (file: string, name: string, why: LeftAlone['why']) => {
       write.delete(file)
@@ -511,10 +512,10 @@ export class Checkpoints {
       [last.sha, files],
     ]
     if (since) asked.push([since, files])
-    for (const { before, paths: changed } of undo) {
+    for (const { before, after, paths: changed } of undo) {
       const its = changed.map((path) => toRepoPath(repo.root, path))
       for (const file of its) sources.get(file)?.push(before)
-      asked.push([before, its])
+      asked.push([before, its], [after, []])
     }
     // What has each file as an undo left it.
     const leftBy = new Map<string, string>()
@@ -531,6 +532,23 @@ export class Checkpoints {
       [sha, last.sha, sources.get(file)?.[0] ?? sha].some((from) => at(from, path)?.mode === LINK),
     )
     for (const [file, folder] of nested) leave(file, folder, 'repository')
+    const missed = new Set(recorded.get(last.sha)?.left.paths)
+    // What the end of a turn had to leave out isn't among what the turn changed, though it may
+    // have: say so, unless it's as it was.
+    for (const { before, after } of undo) {
+      const had = new Set(recorded.get(before)?.left.paths)
+      const untold = (recorded.get(after)?.left.paths ?? []).filter(
+        (path) => !had.has(path) && !sources.has(path),
+      )
+      if (untold.length === 0) continue
+      const [then, now] = await Promise.all(
+        [before, last.sha].map((from) => this.listed(repo, from, untold)),
+      )
+      for (const [path, entry] of then) {
+        if (!sameEntry(now.get(path), entry) || within(path, missed))
+          leave(path, path, 'unrecorded')
+      }
+    }
     for (const file of files) {
       const from = leftBy.get(file) ?? since
       if (from && !sameEntry(at(from, file), at(last.sha, file))) plan.edited.add(file)
@@ -569,7 +587,6 @@ export class Checkpoints {
     // Files that may not be as the last snapshot has them: ask what's in them.
     const doubtful = new Set<string>()
     const small: string[] = []
-    const missed = new Set(recorded.get(last.sha)?.left.paths)
     for (const file of wanted.keys()) {
       const now = disk.get(file)
       if (now?.kind !== 'file') continue
@@ -736,7 +753,8 @@ export class Checkpoints {
       const above = ancestorDirs([...all]).map((folder) => `${folder}/`)
       // Git reads the names a line at a time.
       const odd = above.filter((folder) => folder.includes('\n'))
-      return { sha, all, odd, folders: ['', ...above.filter((folder) => !odd.includes(folder))] }
+      const folders = all.size > 0 ? ['', ...above.filter((folder) => !odd.includes(folder))] : []
+      return { sha, all, odd, folders }
     })
     const found = new Map<string, Recorded>()
     let objects: (string | null)[] = []
@@ -768,8 +786,7 @@ export class Checkpoints {
       const lost = folders.some((folder, i) => trees[i] === null && listed.has(folder))
       if (!commit || lost) throw damaged(sha)
       if (odd.length > 0) {
-        for (const line of splitNul(await this.git(repo, ['ls-tree', '-z', sha, '--', ...odd]))) {
-          const [path, entry] = parseEntry(line)
+        for (const [path, entry] of await this.listed(repo, sha, odd)) {
           if (entry.mode !== '040000' && all.has(path)) entries.set(path, entry)
         }
       }
@@ -777,6 +794,16 @@ export class Checkpoints {
       const note = commit.split('\n').findLast((line) => line.startsWith(LEFT_OUT))
       const left: LeftOut = note ? JSON.parse(utf8(note.slice(LEFT_OUT.length))) : { paths: [] }
       found.set(sha, { at, left, entries })
+    }
+    return found
+  }
+
+  /** What checkpoint `sha` has at `paths`: what's in it for a folder with a "/" at the end. */
+  private async listed(repo: Repo, sha: string, paths: string[]): Promise<Map<string, Entry>> {
+    const found = new Map<string, Entry>()
+    for (const batch of chunk(paths)) {
+      const out = await this.git(repo, ['ls-tree', '-z', sha, '--', ...batch])
+      for (const [path, entry] of splitNul(out).map(parseEntry)) found.set(path, entry)
     }
     return found
   }

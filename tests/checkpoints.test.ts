@@ -882,6 +882,39 @@ describe.skipIf(!gitRuns)('files Gui can’t read', () => {
     },
   )
 
+  test.skipIf(!CAN_LOCK)(
+    'one that can’t be read when the turn ends: Undo says it left it',
+    async () => {
+      const start = { 'a.ts': 'old\n', 'dev.db': 'old\n', 'same.db': 'old\n', video: 'old\n' }
+      const root = project('unread-at-end', start)
+      const points = new Checkpoints(root, store, env)
+      const unlock: (() => Promise<void>)[] = []
+      const before = await points.snapshot('before turn')
+      for (const file of ['a.ts', 'dev.db', 'video']) put(root, file, 'agent\n')
+      truncateSync(join(root, 'video'), MAX_CHECKPOINT_FILE_BYTES + 1)
+      let after = ''
+      try {
+        for (const file of ['dev.db', 'same.db']) unlock.push(await lock(join(root, file)))
+        after = await points.snapshot('after turn')
+      } finally {
+        for (const each of unlock) await each()
+      }
+      const paths = (await points.diff(before, after)).map((change) => change.path)
+      expect(paths).toEqual(['a.ts'])
+      // Also when it's the only thing the turn did. `same.db` is as it was, so there's nothing to say.
+      for (const asked of [[], paths]) {
+        const undone = await undo(points, [{ before, after, paths: asked }])
+        expect(undone.alone).toEqual(['dev.db', 'video'])
+        expect(undone.why).toEqual(['unrecorded'])
+      }
+      expect(state(root, ['a.ts', 'dev.db', 'same.db'])).toEqual({
+        'a.ts': 'old\n',
+        'dev.db': 'agent\n',
+        'same.db': 'old\n',
+      })
+    },
+  )
+
   test.skipIf(!CAN_LOCK)('several at once, beside files that may hold secrets', async () => {
     const files = {
       'src/app.ts': 'old\n',

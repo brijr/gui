@@ -1569,7 +1569,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // Everything the paths below may diff against; checked before anything changes.
       const later = this.records.filter((r) => r.turn.index >= record.turn.index)
       await this.requireCheckpoints(
-        [before, baseline?.sha ?? null, ...later.map((r) => r.before)],
+        [before, ...undone.map((r) => r.after), ...later.map((r) => r.before)],
         'so it can’t be undone',
       )
       const message = `before restoring message ${record.turn.index + 1}`
@@ -3101,7 +3101,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
         paths.add(path)
         if (!recorded) inferred.add(path)
       }
-      if (r.before) turns.push({ before: r.before, paths: changed })
+      if (!r.before) continue
+      turns.push({ before: r.before, after: r.after ?? next ?? current, paths: changed })
     }
     return { paths: [...paths], inferred: [...inferred], turns }
   }
