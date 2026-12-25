@@ -4,7 +4,6 @@ import {
   access,
   lstat,
   mkdir,
-  mkdtemp,
   open,
   readdir,
   readFile,
@@ -15,9 +14,8 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
-import { MAX_CHECKPOINT_FILE_BYTES } from '../shared/bounded'
+import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
@@ -94,9 +92,11 @@ const MAX_FILE_BYTES = MAX_CHECKPOINT_FILE_BYTES
 const ADD_RETRIES = 2
 /**
  * Starts the line of a checkpoint's message that names what the project had but the checkpoint
- * doesn't hold (`LeftOut`). Only there when something was left out.
+ * doesn't hold (`LeftOut`).
  */
 const LEFT_OUT = 'gui-left-out: '
+/** More ignored files of a kind than this go by it in a list that is too long (`shorten`). */
+const MANY_IGNORED = 20
 /** How git lists a folder with a repository of its own: a link to its commit, not its files. */
 const LINK = '160000'
 /** Each checkpoint is a commit of its own under this prefix, so one nothing needs can go. */
@@ -120,10 +120,12 @@ const queues = new Map<string, Promise<unknown>>()
 /** Per project, the turn that holds it and those waiting; see `turnSlot`. */
 const turnSlots = new Map<string, Promise<void>>()
 
-/** What a snapshot had to leave out, though git would record it. Files named like secrets aren't in it. */
+/** What was there when a snapshot was taken and isn't in it. Files named like secrets aren't said. */
 interface LeftOut {
-  /** Files and folders whose contents at that moment aren't known */
+  /** Files and folders git would have recorded: too large, or it couldn't read them */
   paths: string[]
+  /** Those git ignored, by name or by kind (`shorten`). An older Gui's snapshots don't say. */
+  ignored?: string[]
 }
 
 /** A turn an undo takes back: the checkpoint from before it, and the files it changed. */
@@ -196,8 +198,8 @@ interface Plan {
 }
 
 interface GitOptions {
-  /** Run against the project's files (the default), the shadow repo alone, or other files */
-  workTree?: boolean | string
+  /** Run against the project's files (the default), or the shadow repo alone */
+  workTree?: boolean
   /** Paths are taken as written (the default); off for Gui's own pathspec magic */
   literal?: boolean
   /** Written to git's stdin */
@@ -262,13 +264,14 @@ export class Checkpoints {
     const repo = await this.ready()
     const began = Date.now()
     // First, because `leftOut` can't list a project with a link behind a symlink.
-    const links = await this.links(repo)
-    const { secrets, large, noCommit, linkedDirs, closed } = await this.leftOut(repo)
+    const index = await this.index(repo)
+    const leftOut = await this.leftOut(repo, index)
+    const { secrets, large, noCommit, linkedDirs, closed, ignored } = leftOut
     const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
     const unreadable = [
       ...closed,
-      ...(await this.add(repo, ['-A'], ['.'], [...out, ...links.keys()])),
-      ...(await this.updateLinks(repo, links, linkedDirs, out)),
+      ...(await this.add(repo, ['-A'], ['.'], [...out, ...index.links.keys()])),
+      ...(await this.updateLinks(repo, index.links, linkedDirs, out)),
     ]
     // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
     // directory junction: drop them from the shadow index without touching the working tree.
@@ -285,8 +288,11 @@ export class Checkpoints {
       ])
     }
     const tree = (await this.git(repo, ['write-tree'])).trim()
-    const left: LeftOut = { paths: [...new Set([...large, ...noCommit, ...unreadable])] }
-    const note = left.paths.length > 0 ? `\n\n${LEFT_OUT}${JSON.stringify(left)}\n` : ''
+    const left: LeftOut = {
+      paths: [...new Set([...large, ...noCommit, ...unreadable])],
+      ignored: shorten(ignored),
+    }
+    const note = `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
     const commit = ['commit-tree', tree, '-F', '-']
     const sha = (await this.git(repo, commit, { input: `${message}${note}` })).trim()
     assertSha(sha)
@@ -498,15 +504,10 @@ export class Checkpoints {
       [last.sha, files],
     ]
     if (since) asked.push([since, files])
-    // Before turns that changed the project's ignore rules.
-    const rules = new Set<string>()
     for (const { before, paths: changed } of undo) {
       const its = changed.map((path) => toRepoPath(repo.root, path))
       for (const file of its) sources.get(file)?.push(before)
       asked.push([before, its])
-      if (!its.some((file) => posix.basename(file).toLowerCase() === '.gitignore')) continue
-      rules.add(before)
-      asked.push([before, ignoreFiles(its)])
     }
     // What has each file as an undo left it.
     const leftBy = new Map<string, string>()
@@ -541,9 +542,9 @@ export class Checkpoints {
     for (const from of new Set([...sources.values()].flat())) {
       const its = [...disk.keys()].filter((file) => sources.get(file)?.includes(from))
       const about = recorded.get(from)
-      const how = { undoing: undo.length > 0, rules: rules.has(from) }
       const blobNow = (file: string) => at(last.sha, file)?.blob ?? ''
-      if (about) unknown.set(from, await this.unknownAt(repo, from, about, its, disk, blobNow, how))
+      if (!about) continue
+      unknown.set(from, await this.unknownAt(repo, from, about, its, disk, blobNow, undo))
     }
 
     const wanted = new Map<string, { source: string; entry: Entry | undefined }>()
@@ -631,11 +632,12 @@ export class Checkpoints {
    * Undoing a turn that made git stop ignoring a folder would otherwise delete all of it, since
    * the checkpoint before the turn knows nothing of the folder.
    *
-   * The snapshot itself says what it left out (`LeftOut`). For an undo, that leaves the files
-   * the project ignored then: the ones the checkpoint's own ignore files match, and, for rules
-   * kept elsewhere (an ignore file that ignores itself, or the user's own), the ones that
-   * haven't changed since before it was taken. Whether a turn made a file in an ignored folder
-   * or found it there can't be told, so those count too.
+   * The snapshot itself says what it left out (`LeftOut`). For an undo, that goes for a file
+   * git ignored then, too. Whether a turn made a file in an ignored folder or found it there
+   * can't be told, so those count too, and so does one the turn seems to have moved out of
+   * where it was ignored: it hasn't changed since before the checkpoint. An older Gui's
+   * snapshot doesn't say what was ignored. Its turn can have made git see any file it added if
+   * it changed an ignore file.
    */
   private async unknownAt(
     repo: Repo,
@@ -644,7 +646,7 @@ export class Checkpoints {
     files: string[],
     disk: Map<string, OnDisk>,
     blobNow: (file: string) => string,
-    { undoing, rules }: { undoing: boolean; rules: boolean },
+    undo: UndoneTurn[],
   ): Promise<Map<string, string>> {
     const unknown = new Map<string, string>()
     const paths = new Set(left.paths)
@@ -653,11 +655,16 @@ export class Checkpoints {
       if (name) unknown.set(file, name)
     }
     const absent = files.filter((file) => !entries.has(file) && !unknown.has(file))
-    if (!undoing || absent.length === 0) return unknown
-    if (rules) {
-      const ignored = await this.ignoredAt(repo, entries, absent)
-      for (const [file, name] of ignored) unknown.set(file, name)
+    if (undo.length === 0 || absent.length === 0) return unknown
+    const isRules = (path: string) => posix.basename(path).toLowerCase() === '.gitignore'
+    const changedRules = undo.some((turn) => turn.before === sha && turn.paths.some(isRules))
+    const ignored = new Set(left.ignored ?? (changedRules ? [ANY] : []))
+    for (const file of absent) {
+      const name = ignoredBy(file, ignored)
+      if (name) unknown.set(file, name)
     }
+    const moved = [...ignored].map((path) => lstat(join(repo.root, path)).catch(() => null))
+    if (left.ignored && !(await Promise.all(moved)).includes(null)) return unknown
 
     const older = absent.filter((file) => {
       const there = disk.get(file)
@@ -758,59 +765,6 @@ export class Checkpoints {
       }
     }
     return found
-  }
-
-  /**
-   * Which of `files` a checkpoint's own ignore files (`entries` has them) match, each with the
-   * outermost folder that is (or itself). Git answers from ignore files on disk, so they are
-   * put in an empty folder for it; Gui's own list and the user's apply as they do to a snapshot.
-   */
-  private async ignoredAt(
-    repo: Repo,
-    entries: Map<string, Entry>,
-    files: string[],
-  ): Promise<Map<string, string>> {
-    const folders = ancestorDirs(files)
-    const rules = new Map(
-      ignoreFiles(files).flatMap((file) => {
-        const entry = entries.get(file)
-        return entry?.mode.startsWith('100') ? [[file, entry.blob]] : []
-      }),
-    )
-    const texts = await this.objects(repo, [...rules.values()])
-    const root = await mkdtemp(join(await realpath(tmpdir()), 'gui-ignored-'))
-    try {
-      for (const folder of folders) {
-        // One of the files may be in a folder that was the ignore file then.
-        if (!within(folder, rules)) await mkdir(join(root, folder), { recursive: true })
-      }
-      for (const file of rules.keys()) {
-        await writeFile(join(root, file), texts.shift() ?? '', 'latin1')
-      }
-      const args = ['check-ignore', '--no-index', '--verbose', '-z', '--stdin']
-      // It takes no literal pathspecs; after "./", a name's own ":" isn't pathspec magic.
-      const input = [...folders, ...files].map((path) => `./${path}`).join('\0')
-      const options = { workTree: root, literal: false, input }
-      const out = await this.git(repo, args, options).catch((error: Error) => {
-        // How it says that none is.
-        if (errorCode(error.cause) === '1') return ''
-        throw error
-      })
-      // Four fields for each path a rule matches: the file and line it's on, the rule, the path.
-      const fields = out.split('\0')
-      const ignored = new Set<string>()
-      for (let i = 0; i + 3 < fields.length; i += 4) {
-        if (!fields[i + 2].startsWith('!')) ignored.add(fields[i + 3].slice(2))
-      }
-      return new Map(
-        files.flatMap((file) => {
-          const name = within(file, ignored)
-          return name ? [[file, name]] : []
-        }),
-      )
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
   }
 
   /**
@@ -944,20 +898,38 @@ export class Checkpoints {
    * can't look into (`closed`), which git skips by itself, with a warning. It only warns of an
    * ignore file it can't read, too, and goes on without its rules: this fails instead.
    */
-  private async leftOut(repo: Repo): Promise<{
+  private async leftOut(
+    repo: Repo,
+    { files, links }: { files: string[]; links: Map<string, string> },
+  ): Promise<{
     secrets: string[]
     large: string[]
     noCommit: string[]
     linkedDirs: string[]
     closed: string[]
+    ignored: string[]
   }> {
     const warnings: string[] = []
-    const listed = (args: string[]) =>
-      this.git(repo, ['ls-files', '-z', '--exclude-standard', ...args], { warnings }).then(splitNul)
-    const [all, changed] = await Promise.all([
-      listed(['--cached', '--others']),
-      listed(['--others', '--modified']),
-    ])
+    // `matching`: a folder stands for all in it only when a rule ignores the folder itself.
+    const status = ['status', '--porcelain', '-z', '--untracked-files=all', '--ignored=matching']
+    // Without looking into nested repositories; see `index`.
+    status.push('--ignore-submodules=all', '--no-renames')
+    const all = [...files]
+    // `status` says nothing of these, even when a file has taken a repository's place.
+    const changed = [...links.keys()]
+    const ignored: string[] = []
+    // Two letters for each: how the index differs from git's last commit (nothing here), and
+    // the disk from the index.
+    for (const line of splitNul(await this.git(repo, status, { warnings }))) {
+      const path = line.slice(3)
+      if (line.startsWith('!!')) {
+        // A name that says secret is one no snapshot ever has.
+        if (!mayHoldSecrets(path)) ignored.push(path.replace(/\/$/, ''))
+        continue
+      }
+      if (line.startsWith('??')) all.push(path)
+      if (line[1] !== ' ') changed.push(path)
+    }
     // On POSIX, git records directory symlinks as 120000 link entries and never walks into
     // them. On Windows, Git for Windows can traverse NTFS junctions as regular directories,
     // which would both record external files and cause `restore` to remove a pre-existing
@@ -968,7 +940,7 @@ export class Checkpoints {
       ...new Set(all.filter((path) => mayHoldSecrets(path) && !isUnderAny(path, linkedSet))),
     ]
     const large: string[] = []
-    const candidates = [...new Set(changed)].filter(
+    const candidates = changed.filter(
       (path) => !mayHoldSecrets(path) && !isUnderAny(path, linkedSet),
     )
     for (let i = 0; i < candidates.length; i += 64) {
@@ -1006,25 +978,29 @@ export class Checkpoints {
       if (rules) throw new Error(`git add failed: ${rules} can’t be read`)
       closed.push(...found.folders)
     }
-    return { secrets, large, noCommit, linkedDirs, closed }
+    return { secrets, large, noCommit, linkedDirs, closed, ignored }
   }
 
   /**
-   * The folders the last snapshot recorded as a link to a repository of their own, each with
-   * the commit it recorded. `add` would run `git status` inside each one to see whether it
-   * changed, and that repository's own config can name a program status runs (a filter for its
-   * files), so `updateLinks` records them instead.
+   * What the last snapshot recorded: its `files`, and `links`, those of them that are a folder
+   * with a repository of its own, each with the commit it recorded. `add` would run `git
+   * status` inside each link to see whether it changed, and that repository's own config can
+   * name a program status runs (a filter for its files), so `updateLinks` records them instead.
    *
    * One with a symlink or a file where a folder above it was is dropped from the shadow index
    * here: `add` records what is there now, which leaves no place for it, and git stops at a
    * link it would reach through a symlink.
    */
-  private async links(repo: Repo): Promise<Map<string, string>> {
+  private async index(repo: Repo): Promise<{ files: string[]; links: Map<string, string> }> {
+    const files: string[] = []
     const links = new Map<string, string>()
     const replaced: string[] = []
     for (const entry of splitNul(await this.git(repo, ['ls-files', '-z', '--stage']))) {
-      if (!entry.startsWith(`${LINK} `)) continue
       const link = entry.slice(entry.indexOf('\t') + 1)
+      if (!entry.startsWith(`${LINK} `)) {
+        files.push(link)
+        continue
+      }
       const above = await Promise.all(
         ancestorDirs([link]).map((dir) =>
           lstat(join(repo.root, dir)).then(
@@ -1033,13 +1009,17 @@ export class Checkpoints {
           ),
         ),
       )
-      if (above.includes(false)) replaced.push(link)
-      else links.set(link, entry.split(' ')[1])
+      if (above.includes(false)) {
+        replaced.push(link)
+        continue
+      }
+      files.push(link)
+      links.set(link, entry.split(' ')[1])
     }
     for (const batch of chunk(replaced)) {
       await this.git(repo, ['update-index', '--force-remove', '--', ...batch])
     }
-    return links
+    return { files, links }
   }
 
   /**
@@ -1223,7 +1203,7 @@ export class Checkpoints {
     }: GitOptions = {},
   ): Promise<string> {
     const argv = [`--git-dir=${gitDir}`]
-    if (workTree) argv.push(`--work-tree=${workTree === true ? repo.root : workTree}`)
+    if (workTree) argv.push(`--work-tree=${repo.root}`)
     if (literal) argv.push('--literal-pathspecs')
     argv.push(
       '-c',
@@ -1351,11 +1331,47 @@ function within(path: string, names: { size: number; has(name: string): boolean 
 /** `path` and the folders above it, outermost first: "a", "a/b", "a/b/c.ts". */
 const upTo = (path: string) => [...ancestorDirs([path]).reverse(), path]
 
-/** Where the ignore files that go for `files` are, if there are any. */
-const ignoreFiles = (files: string[]) => [
-  '.gitignore',
-  ...ancestorDirs(files).map((folder) => `${folder}/.gitignore`),
-]
+/** The name in `LeftOut.ignored` that goes for every file. */
+const ANY = '**'
+
+/** What stands for `path` and others like it in its folder: "src/*.js", or the folder. */
+function kindInFolder(path: string): string {
+  const [folder, kind] = [posix.dirname(path), posix.basename(path).replace(/^.[^.]*/, '*')]
+  if (kind !== '*') return posix.join(folder, kind)
+  return folder === '.' ? ANY : folder
+}
+
+/** What stands for `path` and others like it anywhere: any "*.js", or any "dist". */
+const kindAnywhere = (path: string) => `**/${posix.basename(path).replace(/^.[^.]*(?=\.)/, '*')}`
+
+/**
+ * `names`, or a shorter list that goes for more: past the limit, one name stands for many of a
+ * kind, such as compiled files that each sit beside their source. The last resort is `ANY`.
+ */
+function shorten(names: string[]): string[] {
+  let short = names
+  const fits = () => short.join().length <= MAX_CHECKPOINT_IGNORED_CHARS
+  for (const kindOf of [kindInFolder, kindAnywhere]) {
+    if (fits()) break
+    const kinds = new Map<string, string[]>()
+    for (const name of short) {
+      const kind = kindOf(name)
+      const same = kinds.get(kind)
+      if (same) same.push(name)
+      else kinds.set(kind, [name])
+    }
+    short = [...kinds].flatMap(([kind, all]) => (all.length > MANY_IGNORED ? [kind] : all))
+  }
+  return fits() ? short : [ANY]
+}
+
+/** The outermost of `path` and the folders it's in that `ignored` (`LeftOut`) goes for, or null. */
+function ignoredBy(path: string, ignored: Set<string>): string | null {
+  if (ignored.has(ANY)) return path
+  const named = (each: string) =>
+    [each, kindInFolder(each), kindAnywhere(each)].some((name) => ignored.has(name))
+  return upTo(path).find(named) ?? null
+}
 
 const sameEntry = (a: Entry | null | undefined, b: Entry | null | undefined) =>
   a?.mode === b?.mode && a?.blob === b?.blob

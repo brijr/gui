@@ -5,6 +5,8 @@
 export const MAX_HISTORY_VERSIONS = 100
 /** New or changed files bigger than this aren't kept in a checkpoint. */
 export const MAX_CHECKPOINT_FILE_BYTES = 10 * 1024 * 1024
+/** Names of ignored files a checkpoint lists (each one does) before it goes by their kinds. */
+export const MAX_CHECKPOINT_IGNORED_CHARS = 32 * 1024
 /**
  * Pages of deleted canvas frames kept for ⌘Z, across its undo steps. Past it the oldest steps
  * go; the newest is always kept.
