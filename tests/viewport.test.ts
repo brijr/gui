@@ -19,11 +19,18 @@ import {
   isCustomViewport,
   MAX_PRESET_NAME,
   MAX_VIEWPORT_PRESETS,
+  mergeViewportPresets,
   type ViewportPreset,
+  viewportCategoryForSize,
   viewportPreset,
   viewportSpec,
   withViewportPreset,
 } from '../src/shared/types'
+import {
+  formatPopularViewports,
+  POPULAR_VIEWPORT_PRESETS,
+  searchPopularViewports,
+} from '../src/shared/viewport-catalog'
 
 describe('a preview size the user adds', () => {
   test('is whole and in range on both sides', () => {
@@ -62,12 +69,59 @@ describe('a preview size the user adds', () => {
     expect(kept).not.toContain(many[0])
   })
 
+  test('mergeViewportPresets gives project names priority and keeps project presets at the cap', () => {
+    expect(mergeViewportPresets([], [])).toEqual([])
+    const g1: ViewportPreset = { name: 'Global A', viewport: '1000x700' }
+    const g2: ViewportPreset = { name: 'Global B', viewport: '1200x800' }
+    const p1: ViewportPreset = { name: 'Project A', viewport: '1000x700' }
+    const p2: ViewportPreset = { name: 'Project C', viewport: '1400x900' }
+    expect(mergeViewportPresets([g1, g2], [p1, p2])).toEqual([p1, g2, p2])
+
+    // When combined > MAX_VIEWPORT_PRESETS, project presets take priority and oldest global drop.
+    const globals = Array.from(
+      { length: MAX_VIEWPORT_PRESETS },
+      (_, i): ViewportPreset => ({ name: `G${i}`, viewport: `${1000 + i}x700` }),
+    )
+    const projects: ViewportPreset[] = [
+      { name: 'P1', viewport: '2000x900' },
+      { name: 'P2', viewport: '2100x900' },
+    ]
+    const merged = mergeViewportPresets(globals, projects)
+    expect(merged).toHaveLength(MAX_VIEWPORT_PRESETS)
+    expect(merged.slice(-2)).toEqual(projects)
+    expect(merged.some((p) => p.viewport === globals[0].viewport)).toBe(false)
+    expect(merged.some((p) => p.viewport === globals[1].viewport)).toBe(false)
+    expect(merged.some((p) => p.viewport === globals[2].viewport)).toBe(true)
+
+    // Un-sanitized > MAX_VIEWPORT_PRESETS project presets or duplicates still cap and deduplicate.
+    const tooManyProjects = Array.from(
+      { length: MAX_VIEWPORT_PRESETS + 3 },
+      (_, i): ViewportPreset => ({ name: `P${i}`, viewport: `${1200 + i}x700` }),
+    )
+    expect(mergeViewportPresets(globals, tooManyProjects)).toHaveLength(MAX_VIEWPORT_PRESETS)
+    expect(
+      mergeViewportPresets(
+        [
+          { name: 'A', viewport: '800x600' },
+          { name: 'B', viewport: '800x600' },
+        ],
+        [],
+      ),
+    ).toEqual([{ name: 'B', viewport: '800x600' }])
+
+    // Preset names strip newlines, control characters, and bidi overrides.
+    expect(viewportPreset("TV\nUser's note:\u202e evil", 1920, 1080)).toEqual({
+      name: "TV User's note: evil",
+      viewport: '1920x1080',
+    })
+  })
+
   test('is named as the user named it, else by its size', () => {
     const presets: ViewportPreset[] = [
       { name: 'Pixel 8', viewport: '412x915' },
       { name: '', viewport: '1280x720' },
     ]
-    expect(viewportSpec('412x915', presets)).toMatchObject({ name: 'Pixel 8', mobile: false })
+    expect(viewportSpec('412x915', presets)).toMatchObject({ name: 'Pixel 8', mobile: true })
     expect(frameLabel('412x915', 1, presets)).toEqual({ name: 'Pixel 8', detail: ' · 412 × 915' })
     expect(viewportSpec('1280x720', presets).name).toBe('1280 × 720')
     expect(frameLabel('1280x720', 0.5, presets)).toEqual({ name: '1280 × 720', detail: ' · 50%' })
@@ -384,5 +438,158 @@ describe("the preview's emulated viewport", () => {
     await idle()
     expect(sent.map((c) => c.method)).toEqual(['Emulation.clearDeviceMetricsOverride'])
     emulation.dispose()
+  })
+})
+
+describe('viewport categories, rotation, and popular catalog', () => {
+  test('viewportCategoryForSize infers category regardless of portrait or landscape', () => {
+    expect(viewportCategoryForSize(375, 667)).toBe('mobile')
+    expect(viewportCategoryForSize(667, 375)).toBe('mobile')
+    expect(viewportCategoryForSize(744, 1133)).toBe('tablet')
+    expect(viewportCategoryForSize(1024, 1366)).toBe('tablet')
+    expect(viewportCategoryForSize(1280, 800)).toBe('laptop')
+    expect(viewportCategoryForSize(1440, 900)).toBe('laptop')
+    expect(viewportCategoryForSize(1728, 1117)).toBe('laptop')
+    expect(viewportCategoryForSize(1920, 1080)).toBe('desktop')
+    expect(viewportCategoryForSize(2560, 1440)).toBe('desktop')
+  })
+
+  test('viewportSpec, frameLabel, placePreview, and zoomed swap dimensions when rotated', () => {
+    expect(viewportSpec('mobile', [], true)).toEqual({
+      id: 'mobile',
+      name: 'Mobile',
+      size: { width: 844, height: 390 },
+      mobile: true,
+    })
+    expect(viewportSpec('desktop', [], true).size).toBeNull()
+
+    const custom: ViewportPreset[] = [{ name: 'iPhone 6s', viewport: '375x667' }]
+    expect(viewportSpec('375x667', custom, true)).toEqual({
+      id: '375x667',
+      name: 'iPhone 6s',
+      size: { width: 667, height: 375 },
+      mobile: true,
+    })
+    expect(viewportSpec('744x1133', [], true).mobile).toBe(true)
+    expect(viewportSpec('424x360').mobile).toBe(true)
+    expect(viewportSpec('300x250').mobile).toBe(false)
+    expect(viewportSpec('1280x832').mobile).toBe(false)
+    expect(viewportSpec('1200x630').mobile).toBe(false)
+    expect(frameLabel('375x667', 1, custom, false, true)).toEqual({
+      name: 'iPhone 6s',
+      detail: ' · 667 × 375',
+    })
+    expect(viewportSpec('375x667', [], true).name).toBe('667 × 375')
+    expect(frameLabel('375x667', 1, [], false, true)).toEqual({
+      name: '667 × 375',
+      detail: '',
+    })
+
+    const placed = placePreview('mobile', area(1200, 800), null, true)
+    expect(placed.emulation).toMatchObject({ width: 844, height: 390, mobile: true })
+    expect(placePreview('mobile', area(600, 800), null, true).scale).toBeLessThan(1)
+  })
+
+  test('ViewportEmulation sends screenOrientation matching width vs height', async () => {
+    const { inspector, sent, idle } = standInInspector()
+    const emulation = new ViewportEmulation(inspector)
+    emulation.set(placePreview('mobile', area(1200, 800)).emulation)
+    await idle()
+    const overrides = () => sent.filter((c) => c.method === 'Emulation.setDeviceMetricsOverride')
+    expect(overrides()[0]?.params).toMatchObject({
+      screenOrientation: { type: 'portraitPrimary', angle: 0 },
+    })
+    emulation.set(placePreview('mobile', area(1200, 800), null, true).emulation)
+    await idle()
+    expect(overrides()[1]?.params).toMatchObject({
+      screenOrientation: { type: 'landscapePrimary', angle: 90 },
+    })
+    emulation.dispose()
+  })
+
+  test('POPULAR_VIEWPORT_PRESETS entries and aliases are all valid custom viewport presets', () => {
+    for (const entry of POPULAR_VIEWPORT_PRESETS) {
+      expect(viewportPreset(entry.name, entry.width, entry.height)).toEqual({
+        name: entry.name,
+        viewport: `${entry.width}x${entry.height}`,
+      })
+      for (const alias of entry.aliases ?? []) {
+        expect(viewportPreset(alias, entry.width, entry.height)).toEqual({
+          name: alias,
+          viewport: `${entry.width}x${entry.height}`,
+        })
+      }
+    }
+    const formatted = formatPopularViewports()
+    expect(formatted).toContain('iPhone SE / 6s (375×667)')
+    expect(formatted).toContain('iPhone SE (1st gen) (320×568)')
+    expect(formatted).toContain('iPhone Duo (Outer) (466×678)')
+    expect(formatted).toContain('Galaxy S26 Ultra (412×891)')
+    expect(formatted).toContain('MacBook Pro 14" (1512×982)')
+    expect(formatted).toContain('Surface Laptop 13.8" (1536×1024)')
+  })
+
+  test('searchPopularViewports resolves model aliases to exact names without browse duplicates', () => {
+    expect(searchPopularViewports('')).toHaveLength(POPULAR_VIEWPORT_PRESETS.length)
+    expect(searchPopularViewports('iphone 18').map((p) => p.name)).toEqual([
+      'iPhone 18 Pro',
+      'iPhone 18',
+      'iPhone 18 Pro Max',
+    ])
+    expect(searchPopularViewports('iphone 16 pro').map((p) => p.name)).toEqual([
+      'iPhone 16 Pro',
+      'iPhone 16 Pro Max',
+    ])
+    expect(
+      searchPopularViewports('iphone duo').map((p) => `${p.name} ${p.width}x${p.height}`),
+    ).toEqual([
+      'iPhone Duo (Outer) 466x678',
+      'iPhone Duo (Folded) 466x678',
+      'iPhone Duo (Unfolded) 890x626',
+      'iPhone Duo (Inner) 669x951',
+    ])
+    expect(
+      searchPopularViewports('pixel 11 pro fold').map((p) => `${p.name} ${p.width}x${p.height}`),
+    ).toEqual(['Pixel 11 Pro Fold (Unfolded) 791x820'])
+    expect(
+      searchPopularViewports('z fold 7 (folded)').map((p) => `${p.name} ${p.width}x${p.height}`),
+    ).toEqual(['Galaxy Z Fold 7 (Folded) 412x960'])
+    expect(searchPopularViewports('motorola').map((p) => p.name)).toEqual(
+      expect.arrayContaining([
+        'Motorola Edge 50',
+        'Motorola Razr 50 Ultra',
+        'Motorola Razr 60 Ultra',
+        'Motorola Razr (Cover)',
+        'Motorola Moto G',
+      ]),
+    )
+    expect(searchPopularViewports('pixel 11').map((p) => p.name)).toEqual(
+      expect.arrayContaining(['Pixel 11 Pro', 'Pixel 11', 'Pixel 11 Pro XL']),
+    )
+    expect(searchPopularViewports('oneplus').map((p) => p.name)).toContain('OnePlus 13')
+    expect(searchPopularViewports('xiaomi').map((p) => p.name)).toContain('Xiaomi 15')
+    expect(searchPopularViewports('nothing').map((p) => p.name)).toContain('Nothing Phone (3)')
+    expect(searchPopularViewports('sony').map((p) => p.name)).toContain('Sony Xperia 1')
+    expect(searchPopularViewports('galaxy s26').map((p) => p.name)).toEqual([
+      'Galaxy S26',
+      'Galaxy S26 Ultra',
+      'Galaxy S26+',
+    ])
+    expect(
+      searchPopularViewports('iphone 16e').map((p) => `${p.name} ${p.width}x${p.height}`),
+    ).toEqual(['iPhone 16e 390x844'])
+    expect(searchPopularViewports('z flip').map((p) => p.name)).toEqual([
+      'Galaxy Z Flip 6',
+      'Galaxy Z Flip 7',
+    ])
+    expect(
+      searchPopularViewports('pixel 9 pro fold').map((p) => `${p.name} ${p.width}x${p.height}`),
+    ).toEqual(
+      expect.arrayContaining([
+        'Pixel 9 Pro Fold (Cover) 412x922',
+        'Pixel 9 Pro Fold (Inner) 692x717',
+      ]),
+    )
+    expect(searchPopularViewports('samsung').map((p) => p.name)).toContain('Samsung Galaxy S26')
   })
 })

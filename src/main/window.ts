@@ -13,13 +13,14 @@ import {
 } from '../shared/layout'
 import { IS_LINUX, IS_MAC } from '../shared/platform'
 import { type Place, placeIndex } from '../shared/shortcuts'
-import type {
-  ComparisonView,
-  RecentBoard,
-  RecentProject,
-  Rect,
-  TabInfo,
-  WindowState,
+import {
+  type ComparisonView,
+  mergeViewportPresets,
+  type RecentBoard,
+  type RecentProject,
+  type Rect,
+  type TabInfo,
+  type WindowState,
 } from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
 import { windowChrome } from './os'
@@ -265,6 +266,8 @@ export class ProjectWindow implements TabHost {
 
   /** The active tab's state, with the tab strip. */
   getState(): WindowState {
+    const prefs = getPrefs()
+    const presetRoot = this.active.projectPresetRoot
     return {
       ...this.active.getState(),
       tabs: this.tabInfos(),
@@ -276,8 +279,11 @@ export class ProjectWindow implements TabHost {
       trafficLights: IS_MAC && !this.win.isFullScreen(),
       windowControls: IS_LINUX && !this.win.isFullScreen(),
       maximized: this.win.isMaximized(),
-      drawerHeight: getPrefs().drawerHeight,
-      viewportPresets: getPrefs().viewportPresets,
+      drawerHeight: prefs.drawerHeight,
+      viewportPresets: mergeViewportPresets(
+        prefs.viewportPresets,
+        presetRoot ? (prefs.projectViewportPresets[presetRoot] ?? []) : [],
+      ),
       viewportSheetOpen: this.sheet === 'viewport' && !this.picturing,
       speechSheet: this.sheet === 'speech' && !this.picturing ? speechModel.state : null,
     }
@@ -702,6 +708,10 @@ export class ProjectWindow implements TabHost {
 
   shareBoards(boards: RecentBoard[]) {
     shareBoards(boards)
+  }
+
+  shareViewportPresets() {
+    shareViewportPresets()
   }
 
   // Plumbing

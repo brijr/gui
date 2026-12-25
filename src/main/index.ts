@@ -1623,8 +1623,10 @@ function registerIpc() {
   onSettings(Send.setNotifyWhenWaiting, (on) => typeof on === 'boolean' && setNotifyWhenWaiting(on))
   onSettings(Send.setNotifyWhenDone, (on) => typeof on === 'boolean' && setNotifyWhenDone(on))
   onSettings(Send.setSoundEffects, (on) => typeof on === 'boolean' && setSoundEffects(on))
-  onSettings(Send.deleteViewportPreset, (viewport) => {
-    if (isCustomViewport(viewport)) deleteViewportPreset(viewport)
+  onSettings(Send.deleteViewportPreset, (viewport, projectRoot) => {
+    if (!isCustomViewport(viewport)) return
+    if (projectRoot !== undefined && projectRoot !== null && !isString(projectRoot)) return
+    deleteViewportPreset(viewport, projectRoot ?? null)
   })
   onSettings(Send.openCustomAgentsFile, () => void openCustomAgents())
   ipcMain.on(Send.reportError, (event, error: unknown) => {
@@ -1643,11 +1645,22 @@ function registerIpc() {
     // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
   })
-  onWindow(Send.addViewportPreset, (win, name, width, height) => {
+  on(Send.rotateViewport, (tab) => tab.rotateViewport())
+  onWindow(Send.addViewportPreset, (win, name, width, height, scope, select) => {
+    if (scope !== undefined && scope !== 'global' && scope !== 'project') return
+    if (select !== undefined && typeof select !== 'boolean') return
     const preset = viewportPreset(name, width, height)
     if (!preset) return
-    addViewportPreset(preset)
-    win.activeTab.setViewport(preset.viewport)
+    const projectRoot = scope === 'project' ? win.activeTab.projectPresetRoot : null
+    if (scope === 'project' && !projectRoot) return
+    addViewportPreset(preset, projectRoot)
+    if (select !== false) win.activeTab.setViewport(preset.viewport)
+  })
+  onWindow(Send.removeViewportPreset, (win, viewport) => {
+    if (!isCustomViewport(viewport)) return
+    const projectRoot = win.activeTab.projectPresetRoot
+    if (projectRoot && deleteViewportPreset(viewport, projectRoot)) return
+    deleteViewportPreset(viewport, null)
   })
   on(Send.zoomPreview, (tab, step) => {
     if (step === 1 || step === -1 || step === 0) tab.zoom(step)
@@ -2594,6 +2607,7 @@ function buildMenu() {
         ...VIEWPORTS.flatMap(({ id }) =>
           item(VIEWPORT_SHORTCUTS[id], { click: withWindow((w) => w.setViewport(id)) }),
         ),
+        ...item('rotateViewport', { click: withWindow((w) => w.rotateViewport()) }),
         ...DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)).map((kind) => ({
           label: DEVICE_NAMES[kind],
           click: withWindow((w) => w.setPreviewTarget(kind)),

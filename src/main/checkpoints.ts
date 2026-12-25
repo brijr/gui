@@ -13,6 +13,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { BOARD_MANIFEST } from '../shared/board'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
@@ -54,6 +55,8 @@ const EXCLUDES = [
   '.parcel-cache/',
   '*.log',
   '.DS_Store',
+  // Atomic manifest writes create temporary siblings beside canvas.json.
+  `${BOARD_MANIFEST}.*.tmp`,
   // Never copy secrets into the shadow repo, even if the project doesn't ignore them. A
   // project's own .gitignore outranks this file (`!.env` would bring it back), so snapshots
   // also leave out whatever `mayHoldSecrets` matches; these only save looking.

@@ -2,7 +2,13 @@ import { z } from 'zod'
 import { MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
 import { shotPoint } from '../shared/coords'
 import { DEVICE_NAMES } from '../shared/device'
-import { viewportSpec } from '../shared/types'
+import {
+  CUSTOM_VIEWPORT_SIDE,
+  MAX_PRESET_NAME,
+  type ViewportPresetScope,
+  viewportSpec,
+} from '../shared/types'
+import { formatPopularViewports } from '../shared/viewport-catalog'
 import { viewportForWidth } from './agent-viewport'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
 import { PREVIEW_KEYS } from './preview-interactions'
@@ -40,6 +46,7 @@ export const PREVIEW_TOOL_TITLES = {
   preview_back: 'Go back in the preview',
   preview_reload: 'Reload the preview',
   preview_device: 'Switch the preview device',
+  preview_add_viewport: 'Add a preview viewport',
   dev_server_logs: 'Check the dev server',
   dev_server_restart: 'Restart the dev server',
   set_start_command: 'Change how Gui starts the app',
@@ -61,6 +68,7 @@ const PROJECT_ONLY: ReadonlySet<PreviewTool> = new Set<PreviewTool>([
   'preview_open_website',
   'preview_back',
   'preview_device',
+  'preview_add_viewport',
   'dev_server_logs',
   'dev_server_restart',
   'set_start_command',
@@ -966,6 +974,68 @@ export function registerPreviewTools(
                   silent: false,
                 },
             async () => text(await tools.device(target)),
+          )
+        } catch (error) {
+          return failure(error)
+        }
+      },
+    )
+
+    server.registerTool(
+      'preview_add_viewport',
+      {
+        title: T.preview_add_viewport,
+        description: `Add or update a custom viewport preset in Gui's viewport menu (does not switch the active preview viewport). Built-in sizes already exist: Desktop (fill), Laptop (1440×900), Tablet (820×1180), Mobile (390×844). Common CSS-px sizes: ${formatPopularViewports()}. Name the preset after the exact device the user asked for. Defaults to \`scope: 'project'\` (saved in Gui prefs for this project only); use \`scope: 'global'\` only when the user asks to save it across all projects. Works regardless of whether the preview shows web, a website, or an iPhone.`,
+        inputSchema: {
+          name: z
+            .string()
+            .max(100)
+            .optional()
+            .describe(
+              `Optional preset name (trimmed to ${MAX_PRESET_NAME} chars; empty uses dimensions)`,
+            ),
+          width: z
+            .number()
+            .int()
+            .min(CUSTOM_VIEWPORT_SIDE.min)
+            .max(CUSTOM_VIEWPORT_SIDE.max)
+            .describe(
+              `Viewport width in CSS px (${CUSTOM_VIEWPORT_SIDE.min}–${CUSTOM_VIEWPORT_SIDE.max})`,
+            ),
+          height: z
+            .number()
+            .int()
+            .min(CUSTOM_VIEWPORT_SIDE.min)
+            .max(CUSTOM_VIEWPORT_SIDE.max)
+            .describe(
+              `Viewport height in CSS px (${CUSTOM_VIEWPORT_SIDE.min}–${CUSTOM_VIEWPORT_SIDE.max})`,
+            ),
+          scope: z
+            .enum(['project', 'global'])
+            .optional()
+            .describe(
+              "Preset scope: 'project' (default, this project only) or 'global' (all projects)",
+            ),
+        },
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async ({ name, width, height, scope }) => {
+        try {
+          const resolvedScope: ViewportPresetScope = scope ?? 'project'
+          return await withActivity({ label: 'Saving viewport preset', silent: true }, async () =>
+            text(
+              await tools.addViewportPreset({
+                name: name ?? '',
+                width,
+                height,
+                scope: resolvedScope,
+              }),
+            ),
           )
         } catch (error) {
           return failure(error)

@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DEVICE_NAMES } from '../src/shared/device'
 import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../src/shared/layout'
 import {
   type AgentId,
@@ -208,6 +209,29 @@ function expectedFrame(canvas: Rect, size: Size) {
 
 const frameLabel = (session: GuiSession) => session.chrome.locator('main p').first()
 
+/**
+ * Chooses `choice` from the viewport menu and verifies its entries against `entries`, the
+ * phones this machine offers (Android can appear after launch once the login shell env loads),
+ * and Custom Size….
+ */
+async function expectViewportMenu(
+  session: GuiSession,
+  button: ReturnType<GuiSession['chrome']['getByRole']>,
+  choice: string,
+  entries: string[],
+) {
+  const devices = async () =>
+    (await session.state()).preview.devices.map((kind) => DEVICE_NAMES[kind])
+  const before = await devices()
+  const items = await chooseFromButtonMenu(session.app, button, choice)
+  const after = await devices()
+  if (process.platform === 'darwin') expect(after).toContain('iPhone')
+  const same = before.length === after.length && before.every((name, i) => name === after[i])
+  const expected = [...entries, ...after, 'Custom Size…']
+  if (same) expect(items).toEqual(expected)
+  else expect([[...entries, ...before, 'Custom Size…'], expected]).toContainEqual(items)
+}
+
 /** Waits for the page to lay out at `size`, and returns the layout then. */
 async function pageAt(session: GuiSession, size: Size, label: string) {
   return waitFor(async () => {
@@ -281,6 +305,7 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
     { label: 'Laptop Viewport', accelerator: `${device}+2` },
     { label: 'Tablet Viewport', accelerator: `${device}+3` },
     { label: 'Mobile Viewport', accelerator: `${device}+4` },
+    { label: 'Rotate Viewport', accelerator: 'Alt+CmdOrCtrl+O' },
   ])
   // One button in the toolbar: the viewport showing, which opens a menu of all four.
   const viewport = session.chrome.getByRole('button', { name: /^Viewport: / })
@@ -292,13 +317,11 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   // As large as the screen allows: whatever the canvas, the page is exactly the device's size.
   await session.app.evaluate(setContentSize, LARGE_WINDOW)
   await sleep(300)
-  expect(await chooseFromButtonMenu(session.app, viewport, 'Laptop')).toEqual(
-    // The phones this machine can show after them, then a way to add a size of one's own.
-    [
-      ...VIEWPORTS.map(({ name }) => name),
-      ...(process.platform === 'darwin' ? ['iPhone'] : []),
-      'Custom Size…',
-    ],
+  await expectViewportMenu(
+    session,
+    viewport,
+    'Laptop',
+    VIEWPORTS.map(({ name }) => name),
   )
   await expect(viewport).toHaveAccessibleName('Viewport: Laptop')
   await expect(viewport).toHaveAttribute('title', 'Laptop · 1440 × 900')
@@ -391,28 +414,31 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   const { chrome, app } = session
   const viewport = chrome.getByRole('button', { name: /^Viewport: / })
   const sheet = chrome.getByRole('dialog', { name: 'Custom size' })
+  const filter = sheet.getByRole('textbox', { name: 'Filter presets' })
   const name = sheet.getByRole('textbox', { name: 'Name' })
   const width = sheet.getByRole('textbox', { name: 'Width' })
   const height = sheet.getByRole('textbox', { name: 'Height' })
   const add = sheet.getByRole('button', { name: 'Add size' })
 
-  // Custom Size… opens a sheet over the window, the name ready to type, on the preview's size.
+  // Custom Size… opens a sheet over the window, the preset filter ready to type.
   await chooseFromButtonMenu(app, viewport, 'Custom Size…')
   await expect(sheet).toBeVisible()
-  await expect(name).toBeFocused()
-  await expect(width).toHaveValue('1280')
+  await expect(filter).toBeFocused()
   expect((await session.state()).viewportSheetOpen).toBe(true)
 
   // Esc closes it, and nothing changes.
-  await name.press('Escape')
+  await filter.press('Escape')
   await expect(sheet).toHaveCount(0)
   expect((await session.state()).viewportSheetOpen).toBe(false)
   await expect(viewport).toHaveAccessibleName('Viewport: Desktop')
 
-  // A side out of range can't be added; only digits go in. (Typed once the sheet is ready, the
-  // name focused, as a person would: it opens once the window under it is pictured.)
+  // A side out of range can't be added; only digits go in. Switch to the Custom tab, starting
+  // on the preview's size, with Name focused.
   await chooseFromButtonMenu(app, viewport, 'Custom Size…')
+  await expect(filter).toBeFocused()
+  await sheet.getByRole('button', { name: 'Custom', exact: true }).click()
   await expect(name).toBeFocused()
+  await expect(width).toHaveValue('1280')
   await width.fill('50')
   await expect(width).toHaveAttribute('aria-invalid', 'true')
   await expect(add).toBeDisabled()
@@ -434,11 +460,9 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   ])
 
   // It's in the menu, after the devices, and comes back from there.
-  expect(await chooseFromButtonMenu(app, viewport, 'Laptop')).toEqual([
+  await expectViewportMenu(session, viewport, 'Laptop', [
     ...VIEWPORTS.map(({ name }) => name),
     'Small laptop',
-    ...(process.platform === 'darwin' ? ['iPhone'] : []),
-    'Custom Size…',
   ])
   await expectFrame(session, 'laptop')
   await chooseFromButtonMenu(app, viewport, 'Small laptop')
@@ -472,11 +496,9 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   expect((await session.state()).preview.viewport).toBe('1024x700')
   await expect(viewport).toHaveAccessibleName('Viewport: 1024 × 700')
   // Still the menu's, first, so Electron doesn't check Desktop in its place.
-  expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).toEqual([
+  await expectViewportMenu(session, viewport, 'Mobile', [
     '1024 × 700',
     ...VIEWPORTS.map(({ name }) => name),
-    ...(process.platform === 'darwin' ? ['iPhone'] : []),
-    'Custom Size…',
   ])
   await expectFrame(session, 'mobile')
 })
@@ -535,12 +557,14 @@ test('picking in a scaled frame finds, highlights and frames the right element',
   expect(Math.abs(drawn.width - button.width * scale)).toBeLessThanOrEqual(4)
   expect(Math.abs(drawn.height - button.height * scale)).toBeLessThanOrEqual(4)
   expect(covers(drawn, unscaled)).toBe(false)
-  const outlinePaint = await outline.evaluate((el) => {
-    const s = getComputedStyle(el)
-    return { borderTopWidth: s.borderTopWidth, opacity: s.opacity }
-  })
-  expect(outlinePaint.borderTopWidth).not.toBe('0px')
-  expect(outlinePaint.opacity).not.toBe('0')
+  // The outline starts at opacity 0 while its fade-in animation plays.
+  const readPaint = () =>
+    outline.evaluate((el) => {
+      const s = getComputedStyle(el)
+      return { borderTopWidth: s.borderTopWidth, opacity: s.opacity }
+    })
+  await expect.poll(async () => (await readPaint()).borderTopWidth).not.toBe('0px')
+  await expect.poll(async () => (await readPaint()).opacity).not.toBe('0')
   // The page itself is unmarked: nothing drawn into it, scaled or not.
   expect(difference(await viewColor(session, onScreen(inButton)), plain)).toBeLessThan(12)
   expect(difference(await viewColor(session, unscaled), blank)).toBeLessThan(6)

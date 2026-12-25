@@ -17,7 +17,8 @@
     "./**/*.ts",
     "../smoke/**/*.ts",
     "../playwright.config.ts",
-    "../src/preload/api.d.ts"
+    "../src/preload/api.d.ts",
+    "../src/shared/csv-raw.d.ts"
   ],
   "exclude": ["fixtures"]
 }

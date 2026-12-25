@@ -164,18 +164,55 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
         </List>
       </SettingsGroup>
 
-      {settings.viewportPresets.length > 0 && (
-        <SettingsGroup
-          heading="Preview sizes"
-          description="Sizes you added with Custom Size… in the viewport menu."
-        >
-          <List>
-            {settings.viewportPresets.map((preset) => (
-              <ViewportPresetRow key={preset.viewport} preset={preset} />
+      {(() => {
+        const projectEntries = Object.entries(settings.projectViewportPresets ?? {}).filter(
+          ([, presets]) => presets.length > 0,
+        )
+        if (settings.viewportPresets.length === 0 && projectEntries.length === 0) return null
+        const folderOf = (root: string) => root.split(/[/\\]/).filter(Boolean).at(-1) ?? root
+        const counts = new Map<string, number>()
+        for (const [root] of projectEntries) {
+          const folder = folderOf(root)
+          counts.set(folder, (counts.get(folder) ?? 0) + 1)
+        }
+        const labelOf = (root: string) => {
+          const parts = root.split(/[/\\]/).filter(Boolean)
+          const folder = parts.at(-1) ?? root
+          return (counts.get(folder) ?? 0) > 1 && parts.length >= 2
+            ? `${parts.at(-2)}/${folder}`
+            : folder
+        }
+        return (
+          <SettingsGroup
+            heading="Preview sizes"
+            description="Sizes you added with Custom Size… in the viewport menu or from chat."
+          >
+            {settings.viewportPresets.length > 0 && (
+              <List>
+                {settings.viewportPresets.map((preset) => (
+                  <ViewportPresetRow
+                    key={preset.viewport}
+                    preset={preset}
+                    scopeLabel="All projects"
+                  />
+                ))}
+              </List>
+            )}
+            {projectEntries.map(([root, presets]) => (
+              <List key={root}>
+                {presets.map((preset) => (
+                  <ViewportPresetRow
+                    key={`${root}:${preset.viewport}`}
+                    preset={preset}
+                    projectRoot={root}
+                    scopeLabel={labelOf(root)}
+                  />
+                ))}
+              </List>
             ))}
-          </List>
-        </SettingsGroup>
-      )}
+          </SettingsGroup>
+        )
+      })()}
 
       <SettingsGroup heading="Power">
         <List>
@@ -204,11 +241,20 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
   )
 }
 
-/** A size the user added: its name and size, and Delete, which takes it out of the menu. */
-function ViewportPresetRow({ preset }: { preset: ViewportPreset }) {
+/** A size the user or agent added: its name, scope, size, and Delete. */
+function ViewportPresetRow({
+  preset,
+  projectRoot,
+  scopeLabel,
+}: {
+  preset: ViewportPreset
+  projectRoot?: string
+  scopeLabel: string
+}) {
   const size = customSize(preset.viewport)
   const dimensions = size ? `${size.width} × ${size.height}` : preset.viewport
   const name = preset.name || dimensions
+  const detail = preset.name ? `${dimensions} · ${scopeLabel}` : scopeLabel
   return (
     <ListItem
       heading={
@@ -216,13 +262,17 @@ function ViewportPresetRow({ preset }: { preset: ViewportPreset }) {
           {name}
         </span>
       }
-      detail={preset.name ? <span className="tabular-nums">{dimensions}</span> : undefined}
+      detail={
+        <span className="tabular-nums" title={projectRoot ?? 'All projects'}>
+          {detail}
+        </span>
+      }
       trailing={
         <Button
           variant="ghost"
           bleed="end"
           aria-label={`Delete ${name}`}
-          onClick={() => gui.deleteViewportPreset(preset.viewport)}
+          onClick={() => gui.deleteViewportPreset(preset.viewport, projectRoot ?? null)}
         >
           Delete
         </Button>

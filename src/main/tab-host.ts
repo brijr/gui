@@ -49,4 +49,6 @@ export interface TabHost {
   shareRecent(recent: RecentProject[]): void
   /** The canvases changed (one made, renamed or deleted): every start screen lists them. */
   shareBoards(boards: RecentBoard[]): void
+  /** Viewport presets changed (global or project-scoped): refresh every window's menu. */
+  shareViewportPresets(): void
 }

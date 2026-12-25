@@ -72,6 +72,8 @@ export interface Prefs {
   rulers: boolean
   /** Preview sizes the user added (Custom Size…), in the order added; Settings deletes them */
   viewportPresets: ViewportPreset[]
+  /** Project-scoped custom viewport presets, keyed by absolute project root */
+  projectViewportPresets: Record<string, ViewportPreset[]>
   /** Each project's ruler guides, by project root; kept here, never in the project */
   guides: Record<string, RulerGuide[]>
   /** What each project's preview was last chosen to be, by project root */
@@ -131,6 +133,7 @@ const DEFAULTS: Prefs = {
   keepAwakeMode: 'off',
   rulers: false,
   viewportPresets: [],
+  projectViewportPresets: {},
   guides: {},
   previewTargets: {},
   outsideAgents: false,
@@ -297,6 +300,21 @@ function viewportPresets(value: unknown): ViewportPreset[] {
   return [...presets.values()].slice(0, MAX_VIEWPORT_PRESETS)
 }
 
+const PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+export function sanitizeProjectViewportPresets(value: unknown): Record<string, ViewportPreset[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const result: Record<string, ViewportPreset[]> = {}
+  for (const [root, list] of Object.entries(value as Record<string, unknown>)) {
+    if (PROTO_KEYS.has(root) || !isAbsolute(root)) continue
+    const cleaned = viewportPresets(list)
+    if (cleaned.length > 0) result[root] = cleaned
+  }
+  return result
+}
+
+const projectViewportPresets = sanitizeProjectViewportPresets
+
 export function getPrefs(): Prefs {
   if (cached) return cached
   try {
@@ -328,6 +346,7 @@ export function getPrefs(): Prefs {
         : DEFAULTS.keepAwakeMode,
       rulers: parsed.rulers === true,
       viewportPresets: viewportPresets(parsed.viewportPresets),
+      projectViewportPresets: projectViewportPresets(parsed.projectViewportPresets),
       guides: guides(parsed.guides),
       previewTargets: previewTargets(parsed.previewTargets),
       outsideAgents: parsed.outsideAgents === true,
@@ -376,6 +395,7 @@ export function getPrefs(): Prefs {
       askRoots: [],
       autoRoots: [],
       viewportPresets: [],
+      projectViewportPresets: {},
       guides: {},
       previewTargets: {},
       projectCanvases: {},
@@ -453,6 +473,69 @@ export function keepProjectCanvas(project: string, canvas: string) {
   setPrefs({
     projectCanvases: { ...all, [project]: [canvas, ...rest].slice(0, MAX_KEPT_CANVASES) },
   })
+}
+
+/**
+ * Adds or updates a custom viewport preset globally (`projectRoot` null/omitted) or scoped to
+ * `projectRoot`. Reports whether it was added, updated in place, and any evicted oldest preset.
+ */
+export function addViewportPreset(
+  preset: ViewportPreset,
+  projectRoot?: string | null,
+): { added: boolean; updated: boolean; evicted: ViewportPreset | null } {
+  const prefs = getPrefs()
+  const scoped = projectRoot !== undefined && projectRoot !== null
+  if (scoped && (PROTO_KEYS.has(projectRoot) || !isAbsolute(projectRoot))) {
+    throw new Error('Project viewport preset root must be an absolute path.')
+  }
+  const current = scoped
+    ? Object.hasOwn(prefs.projectViewportPresets, projectRoot)
+      ? prefs.projectViewportPresets[projectRoot]
+      : []
+    : prefs.viewportPresets
+  const updated = current.some((each) => each.viewport === preset.viewport)
+  const evicted = !updated && current.length >= MAX_VIEWPORT_PRESETS ? (current[0] ?? null) : null
+  const next = updated
+    ? current.map((each) => (each.viewport === preset.viewport ? preset : each))
+    : [...current, preset].slice(-MAX_VIEWPORT_PRESETS)
+  if (scoped) {
+    setPrefs({
+      projectViewportPresets: { ...prefs.projectViewportPresets, [projectRoot]: next },
+    })
+  } else {
+    setPrefs({ viewportPresets: next })
+  }
+  return { added: !updated, updated, evicted }
+}
+
+/** Deletes a viewport preset globally or from `projectRoot`, pruning empty project keys. */
+export function deleteViewportPreset(viewport: string, projectRoot?: string | null): boolean {
+  const prefs = getPrefs()
+  if (projectRoot !== undefined && projectRoot !== null) {
+    if (
+      PROTO_KEYS.has(projectRoot) ||
+      !isAbsolute(projectRoot) ||
+      !Object.hasOwn(prefs.projectViewportPresets, projectRoot)
+    ) {
+      return false
+    }
+    const current = prefs.projectViewportPresets[projectRoot]
+    if (!current.some((each) => each.viewport === viewport)) return false
+    const next = current.filter((each) => each.viewport !== viewport)
+    if (next.length === 0) {
+      const { [projectRoot]: _removed, ...rest } = prefs.projectViewportPresets
+      setPrefs({ projectViewportPresets: rest })
+    } else {
+      setPrefs({
+        projectViewportPresets: { ...prefs.projectViewportPresets, [projectRoot]: next },
+      })
+    }
+    return true
+  }
+  const current = prefs.viewportPresets
+  if (!current.some((each) => each.viewport === viewport)) return false
+  setPrefs({ viewportPresets: current.filter((each) => each.viewport !== viewport) })
+  return true
 }
 
 export function isTrustedRemoteOrigin(origin: string): boolean {

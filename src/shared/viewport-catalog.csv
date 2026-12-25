@@ -1,0 +1,64 @@
+# Popular phone, tablet, laptop, and display CSS-px viewport dimensions for agent and picker reference.
+# Device dimensions and model aliases are sourced in part from https://yesviz.com/mobiles.php,
+# with Apple/Google logical-resolution corrections kept where YesViz differs (e.g. iPhone 12/13
+# mini at 375x812, Pixel 9 at 412x915, and iPhone 16e at 390x844).
+name,width,height,aliases
+iPhone SE (1st gen),320,568,iPhone 5s
+iPhone SE / 6s,375,667,iPhone 6s|iPhone 7|iPhone 8|iPhone SE (2nd gen)|iPhone SE (3rd gen)
+iPhone 13 mini,375,812,iPhone X|iPhone XS|iPhone 11 Pro|iPhone 12 mini
+iPhone 16e,390,844,iPhone 12|iPhone 12 Pro|iPhone 13|iPhone 13 Pro|iPhone 14|iPhone 17e
+iPhone 16,393,852,iPhone 14 Pro|iPhone 15|iPhone 15 Pro
+iPhone 18 Pro,402,874,iPhone 16 Pro|iPhone 17|iPhone 17 Pro|iPhone 18
+iPhone 11 / XR,414,896,iPhone 11|iPhone 11 Pro Max|iPhone XR|iPhone XS Max
+iPhone Air,420,912,iPhone 17 Air
+iPhone 14 Plus / 13 Pro Max,428,926,iPhone 12 Pro Max|iPhone 13 Pro Max|iPhone 14 Plus
+iPhone 15 Plus / Pro Max,430,932,iPhone 14 Pro Max|iPhone 15 Plus|iPhone 15 Pro Max|iPhone 16 Plus
+iPhone 18 Pro Max,440,956,iPhone 16 Pro Max|iPhone 17 Pro Max
+iPhone Duo (Outer),466,678,iPhone Duo (Folded)|iPhone Fold (Outer)|iPhone Fold (Folded)
+iPhone Duo (Unfolded),890,626,iPhone Fold (Unfolded)
+iPhone Duo (Inner),669,951,iPhone Fold (Inner)
+Small Android,360,640,
+Galaxy S26,360,780,Samsung Galaxy S24|Samsung Galaxy S25|Samsung Galaxy S26|Samsung Galaxy S23|Galaxy S23|Galaxy S24|Galaxy S25|Samsung Galaxy Z Flip 6|Galaxy Z Flip 6|Samsung Galaxy A56|Galaxy A56
+Nothing Phone (3a),360,797,
+Galaxy S20,360,800,Samsung Galaxy S20
+Galaxy Z Flip 7,360,840,Samsung Galaxy Z Flip 7
+OnePlus Nord 4,360,924,
+Galaxy S21 Ultra,384,854,Samsung Galaxy S21 Ultra|Samsung Galaxy S20+|Galaxy S20+
+Pixel 5 / Redmi Note,393,851,Google Pixel 5|Google Pixel 4a|Xiaomi Mi 10 5G|Xiaomi Redmi Note 8|Xiaomi Redmi Note 8 Pro
+Redmi Note 9 Pro,393,873,Xiaomi Mi 10T Pro 5G
+Galaxy Note20 Ultra,412,883,Samsung Galaxy Note20 Ultra
+Galaxy S26 Ultra,412,891,Samsung Galaxy S24 Ultra|Samsung Galaxy S25 Ultra|Samsung Galaxy S26 Ultra|Galaxy S25 Ultra|Samsung Galaxy S25 Edge|Galaxy S25 Edge|Samsung Galaxy S24+|Samsung Galaxy S25+|Samsung Galaxy S26+|Galaxy S24+|Galaxy S25+|Galaxy S26+
+Galaxy A55 / Pixel 7 Pro,412,892,Samsung Galaxy A55|Samsung Galaxy A54|Samsung Galaxy A35|Galaxy A55|Galaxy A54|Galaxy A35|Google Pixel 7 Pro|Google Pixel 6 Pro|Pixel 7 Pro|Pixel 6 Pro|OnePlus 7 Pro
+OnePlus 13,412,905,OnePlus 12
+OnePlus 8 Pro,412,906,
+Galaxy S20 FE,412,914,Samsung Galaxy S20 FE|Samsung Galaxy A71|OnePlus 8T|OnePlus 7T
+Motorola Edge 60,407,904,Motorola Edge 60 Fusion
+Pixel 11 Pro,410,914,Google Pixel 10 Pro|Google Pixel 11 Pro|Pixel 10 Pro
+Pixel 9 / Android Flagship,412,915,Google Pixel 6|Google Pixel 6a|Google Pixel 7|Google Pixel 7a|Google Pixel 8|Google Pixel 8a|Google Pixel 9|Pixel 6|Pixel 6a|Pixel 7|Pixel 7a|Pixel 8|Pixel 8a|Pixel 9|Motorola Edge 50|Motorola Razr 50 Ultra|Motorola Moto G|OnePlus 9|OnePlus Nord 2|Xiaomi 15|Nothing Phone (2)|Nothing Phone (3)|Sony Xperia 1
+Galaxy A36,412,918,Samsung Galaxy A36
+OnePlus 10 Pro,412,919,OnePlus 9 Pro
+Pixel 9 Pro Fold (Cover),412,922,Google Pixel 9 Pro Fold (Cover)
+Pixel 9 Pro Fold (Inner),692,717,Google Pixel 9 Pro Fold (Inner)
+Pixel 11,412,924,Google Pixel 9a|Google Pixel 10|Google Pixel 11|Pixel 9a|Pixel 10
+Pixel 11 Pro Fold (Unfolded),791,820,Google Pixel 11 Pro Fold (Unfolded)
+Pixel 11 Pro XL,448,997,Google Pixel 9 Pro XL|Google Pixel 10 Pro XL|Google Pixel 11 Pro XL|Pixel 9 Pro XL|Pixel 10 Pro XL
+Motorola Razr 60 Ultra,412,980,Moto Razr 60 Ultra
+Motorola Razr (Cover),424,360,Motorola Razr 50 Ultra (Cover)|Motorola Razr 60 Ultra (Cover)
+Galaxy Z Fold (Cover),344,882,Samsung Galaxy Z Fold 6 (Cover)
+Galaxy Z Fold 7 (Cover),412,960,Samsung Galaxy Z Fold 7 (Cover)|Galaxy Z Fold 7 (Folded)|Samsung Galaxy Z Fold 7 (Folded)
+Galaxy Z Fold (Unfolded),768,1076,Samsung Galaxy Z Fold 6 (Unfolded)
+Galaxy Z Fold 7 (Unfolded),984,1092,Samsung Galaxy Z Fold 7 (Unfolded)
+iPad mini,744,1133,Apple iPad mini|iPad mini 7
+Galaxy Tab S10,800,1280,Samsung Galaxy Tab S9|Samsung Galaxy Tab S10|Galaxy Tab S9
+"iPad Air 11"" M2",820,1180,"Apple iPad 11th Gen|Apple iPad Air 11"" M2"
+"iPad Pro 11"" M4",834,1210,"Apple iPad Pro 11"" M4"
+"iPad Pro 13""",1024,1366,"Apple iPad Pro 13""|iPad Pro 12.9""|Apple iPad Air 13"" M2"
+"iPad Pro 13"" M4",1032,1376,"Apple iPad Pro 13"" M4"
+"MacBook Air 13""",1280,832,"Apple MacBook Air 13""|MacBook Air M3 13""|MacBook Air M4 13"""
+"MacBook Air 15""",1440,932,"MacBook Air M3 15""|MacBook Air M4 15"""
+"Surface Pro 13""",1440,960,"Microsoft Surface Pro 13""|Microsoft Surface Pro"
+"MacBook Pro 14""",1512,982,"Apple MacBook Pro 14""|MacBook Pro M4 14"""
+"Surface Laptop 13.8""",1536,1024,"Microsoft Surface Laptop 13.8""|Microsoft Surface Laptop"
+"MacBook Pro 16""",1728,1117,"Apple MacBook Pro 16""|MacBook Pro M4 16"""
+Full HD (1080p),1920,1080,1080p Desktop|FHD Monitor
+QHD / Studio Display 5K,2560,1440,1440p Monitor|Apple Studio Display 5K|4K Display @ 150%

@@ -512,12 +512,24 @@ export function customViewportOf(width: unknown, height: unknown): CustomViewpor
   return side(width) && side(height) ? `${width as number}x${height as number}` : null
 }
 
-/** A preset from what the user typed, its name trimmed to MAX_PRESET_NAME; null for a bad size. */
+/** Strips bidi overrides/BOM and collapses newlines/control chars so preset names stay single-line. */
+export function sanitizePresetName(raw: string): string {
+  return raw
+    .replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g, '')
+    .replace(/[\s\p{Cc}\u2028\u2029]+/gu, ' ')
+    .trim()
+    .slice(0, MAX_PRESET_NAME)
+}
+
+/** A preset from what the user or agent typed, its name sanitized and trimmed to MAX_PRESET_NAME. */
 export function viewportPreset(name: unknown, width: unknown, height: unknown) {
   const viewport = customViewportOf(width, height)
   if (!viewport || typeof name !== 'string') return null
-  return { name: name.trim().slice(0, MAX_PRESET_NAME), viewport } satisfies ViewportPreset
+  return { name: sanitizePresetName(name), viewport } satisfies ViewportPreset
 }
+
+/** Whether a custom viewport preset applies to the current project or all projects. */
+export type ViewportPresetScope = 'project' | 'global'
 
 /**
  * The presets with `preset` added at the end; one of the same size takes its name in its place.
@@ -532,18 +544,81 @@ export function withViewportPreset(
   return presets.map((each) => (each.viewport === preset.viewport ? preset : each))
 }
 
+/**
+ * Merges global and project-scoped viewport presets for the active project's menu:
+ * - Global presets keep their order; same-size project presets override their name in place.
+ * - Project-only presets follow in order.
+ * - When unique sizes exceed MAX_VIEWPORT_PRESETS (15), project presets take priority and
+ *   the oldest non-overridden global presets are omitted from the merged list.
+ */
+export function mergeViewportPresets(
+  globalPresets: readonly ViewportPreset[],
+  projectPresets: readonly ViewportPreset[],
+): ViewportPreset[] {
+  const projectBySize = new Map(projectPresets.map((p) => [p.viewport, p]))
+  const globalBySize = new Map(globalPresets.map((p) => [p.viewport, p]))
+  const combinedGlobal = [...globalBySize.values()].map((p) => projectBySize.get(p.viewport) ?? p)
+  const projectOnly = [...projectBySize.values()].filter((p) => !globalBySize.has(p.viewport))
+  const merged = [...combinedGlobal, ...projectOnly]
+  if (merged.length <= MAX_VIEWPORT_PRESETS) return merged
+
+  const overflow = merged.length - MAX_VIEWPORT_PRESETS
+  let dropped = 0
+  return merged
+    .filter((preset) => {
+      if (dropped < overflow && !projectBySize.has(preset.viewport)) {
+        dropped++
+        return false
+      }
+      return true
+    })
+    .slice(-MAX_VIEWPORT_PRESETS)
+}
+
 /** The preset's name, else its size: "Pixel 8", "1280 × 720". */
 const presetName = (presets: readonly ViewportPreset[], id: CustomViewport) =>
   presets.find((preset) => preset.viewport === id)?.name || null
 
+/** Device category inferred from CSS-px dimensions (orientation-aware). */
+export function viewportCategoryForSize(
+  width: number,
+  height: number,
+): 'mobile' | 'tablet' | 'laptop' | 'desktop' {
+  const short = Math.min(width, height)
+  const long = Math.max(width, height)
+  if (short <= 500) return 'mobile'
+  if (short <= 1024 && (height > width || long <= 1200)) return 'tablet'
+  if (long <= 1728) return 'laptop'
+  return 'desktop'
+}
+
+/** Whether a custom CSS-px viewport represents a touch phone or tablet (never small ad/OG frames). */
+function isTouchViewportSize(width: number, height: number): boolean {
+  const short = Math.min(width, height)
+  const long = Math.max(width, height)
+  if (short <= 500) return short >= 320 && long >= 360
+  if (short < 600 || short > 1024) return false
+  return height > width ? long <= 1400 : long <= 1200 && long / short <= 1.65
+}
+
 /** The viewport `id`, named as the user named it when it's one of their `presets`. */
-export function viewportSpec(id: Viewport, presets: readonly ViewportPreset[] = []): ViewportSpec {
+export function viewportSpec(
+  id: Viewport,
+  presets: readonly ViewportPreset[] = [],
+  rotated = false,
+): ViewportSpec {
   const size = customSize(id)
   if (size) {
-    const name = presetName(presets, id as CustomViewport) ?? `${size.width} × ${size.height}`
-    return { id, name, size, mobile: false }
+    const effective = rotated ? { width: size.height, height: size.width } : size
+    const name =
+      presetName(presets, id as CustomViewport) ?? `${effective.width} × ${effective.height}`
+    return { id, name, size: effective, mobile: isTouchViewportSize(size.width, size.height) }
   }
-  return VIEWPORTS.find((viewport) => viewport.id === id) ?? VIEWPORTS[0]
+  const spec = VIEWPORTS.find((viewport) => viewport.id === id) ?? VIEWPORTS[0]
+  if (rotated && spec.size) {
+    return { ...spec, size: { width: spec.size.height, height: spec.size.width } }
+  }
+  return spec
 }
 
 /** The window height a long page at a non-device width opens at (Laptop's). */
@@ -573,8 +648,9 @@ export function frameLabel(
   scale: number,
   presets: readonly ViewportPreset[] = [],
   zoomed = false,
+  rotated = false,
 ) {
-  const { name, size } = viewportSpec(id, presets)
+  const { name, size } = viewportSpec(id, presets, rotated)
   const percent = Math.floor(scale * 100)
   // A frame's own size is named by its size alone; a preset the user named, by its name first.
   const custom = isCustomViewport(id)
@@ -603,6 +679,8 @@ export interface ViewportFrame {
   clip: Rect
   /** The frame is not at its fit scale: the label shows the percent even above 100% */
   zoomed: boolean
+  /** Whether the frame is rotated between portrait and landscape */
+  rotated?: boolean
 }
 
 /**
@@ -684,6 +762,8 @@ export interface PreviewState {
   /** The phone's id, for `watchDevice` and `deviceInput`: each start has its own; null with none */
   deviceSession: string | null
   viewport: Viewport
+  /** Whether the current fixed-size viewport is rotated between portrait and landscape */
+  viewportRotated: boolean
   /** The device frame the preview is shown in; null for Desktop, which fills the canvas */
   frame: ViewportFrame | null
   /**
@@ -739,6 +819,8 @@ export interface MorphPlacement {
   scale: number
   /** The device frame around it, drawn with its label; null for Desktop */
   frame: Viewport | null
+  /** Whether the frame is rotated between portrait and landscape */
+  rotated?: boolean
 }
 
 /**
@@ -757,6 +839,8 @@ export type MorphEvent =
       scale: number
       /** The device the frame's label names; null for Desktop at both ends */
       viewport: Viewport | null
+      /** Whether the frame is rotated between portrait and landscape */
+      rotated?: boolean
       /** The device frame's edge and label: 1 around a device, 0 around Desktop */
       opacity: number
     }
@@ -1939,6 +2023,8 @@ export interface SettingsState {
   cli: CliInstallState
   /** Preview sizes the user added (Custom Size…), which Settings can delete */
   viewportPresets: ViewportPreset[]
+  /** Project-scoped custom viewport presets, keyed by absolute project root */
+  projectViewportPresets?: Record<string, ViewportPreset[]>
 }
 
 export interface CliInstallState {

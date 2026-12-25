@@ -92,7 +92,9 @@ import {
   isCustomViewport,
   isRegion,
   isTerminalId,
+  MAX_VIEWPORT_PRESETS,
   type MorphKind,
+  mergeViewportPresets,
   type NodeSetup,
   type PageCommentOptions,
   type PanelEdge,
@@ -121,6 +123,7 @@ import {
   type Viewport,
   type ViewportFrame,
   type ViewportPreset,
+  viewportPreset,
   viewportSpec,
   type WorkspaceApp,
 } from '../shared/types'
@@ -183,7 +186,14 @@ import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
 import { menuLabel, popupMenu } from './popup-menu'
-import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
+import {
+  addViewportPreset as addStoredViewportPreset,
+  getPrefs,
+  recordRecentModel,
+  saveAgentSetting,
+  savePreviewTarget,
+  setPrefs,
+} from './prefs'
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
@@ -958,6 +968,7 @@ export class ProjectTab implements ChatPanelOwner {
         ...WEB_TARGET,
         devices: availableDevices(),
         viewport: 'desktop',
+        viewportRotated: false,
         frame: null,
         zoom: 1,
         selecting: false,
@@ -2207,12 +2218,26 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private canShow(viewport: Viewport) {
     if (!isCustomViewport(viewport) || viewport === this.agentViewport.shown) return true
-    if (getPrefs().viewportPresets.some((preset) => preset.viewport === viewport)) return true
+    const prefs = getPrefs()
+    const root = this.projectPresetRoot
+    const projectPresets =
+      root && Object.hasOwn(prefs.projectViewportPresets, root)
+        ? prefs.projectViewportPresets[root]
+        : []
+    if (
+      prefs.viewportPresets.some((preset) => preset.viewport === viewport) ||
+      projectPresets.some((preset) => preset.viewport === viewport)
+    ) {
+      return true
+    }
     const board = this.resources.board
     const frame = board?.openId ? board.frame(board.openId) : null
     return frame !== null && frameViewport(frame) === viewport
   }
 
+  private effectiveViewportRotated() {
+    return !this.state.preview.agentViewport && this.state.preview.viewportRotated
+  }
   /** Back to the board: the preview hides and unloads, and its picking ends. */
   private closeFrame() {
     this.clearFrameCheck()
@@ -2355,6 +2380,43 @@ export class ProjectTab implements ChatPanelOwner {
         current()
           ? this.switchPreviewDevice(target)
           : Promise.reject(new Error('The project was closed')),
+      addViewportPreset: async ({ name, width, height, scope }) => {
+        if (!current()) throw new Error('The project was closed')
+        const preset = viewportPreset(name, width, height)
+        if (!preset) throw new Error('Invalid viewport preset size or name.')
+        const root = scope === 'project' ? this.projectPresetRoot : null
+        if (scope === 'project' && !root) {
+          throw new Error('Project-scoped viewport presets are only available in a local project.')
+        }
+        const { updated, evicted } = addStoredViewportPreset(preset, root)
+        this.host.shareViewportPresets()
+        const label = preset.name ? `${preset.name} (${width}×${height})` : `${width}×${height}`
+        const scopeLabel = scope === 'project' ? 'this project' : 'all projects'
+        const parts = [
+          `${updated ? 'Updated' : 'Added'} viewport preset ${label} for ${scopeLabel}.`,
+        ]
+        if (evicted) {
+          const evictedLabel = evicted.name
+            ? `${evicted.name} (${evicted.viewport})`
+            : evicted.viewport
+          parts.push(`Evicted oldest preset ${evictedLabel} (limit ${MAX_VIEWPORT_PRESETS}).`)
+        }
+        const prefs = getPrefs()
+        const projectRoot = this.projectPresetRoot
+        if (projectRoot) {
+          const projectList = prefs.projectViewportPresets[projectRoot] ?? []
+          const uniqueSizes = new Set([
+            ...prefs.viewportPresets.map((p) => p.viewport),
+            ...projectList.map((p) => p.viewport),
+          ])
+          if (uniqueSizes.size > MAX_VIEWPORT_PRESETS) {
+            parts.push(
+              `Note: merged presets exceed ${MAX_VIEWPORT_PRESETS}, so oldest global presets are hidden from this project’s menu.`,
+            )
+          }
+        }
+        return parts.join(' ')
+      },
       variations: (input) => this.variations.show(input),
       // A late call from an opening since replaced mustn't touch the next project's guides.
       guides: {
@@ -3115,6 +3177,9 @@ export class ProjectTab implements ChatPanelOwner {
         viewport: isCustomViewport(this.state.preview.viewport)
           ? 'desktop'
           : this.state.preview.viewport,
+        viewportRotated: isCustomViewport(this.state.preview.viewport)
+          ? false
+          : this.state.preview.viewportRotated,
         ...WEB_TARGET,
         url: null,
         error: null,
@@ -3641,12 +3706,23 @@ export class ProjectTab implements ChatPanelOwner {
     // A viewport is the web page's: choosing one leaves the phone.
     const fromPhone = this.showsPhone
     if (fromPhone) this.setPreviewTarget('web')
-    this.showViewport(viewport, !fromPhone)
+    this.showViewport(viewport, !fromPhone, viewport !== this.state.preview.viewport)
   }
 
-  private showViewport(viewport: Viewport, morph: boolean) {
+  /** Switches the active fixed-size viewport between portrait and landscape. */
+  rotateViewport() {
+    if (this.showsPhone) return shell.beep()
+    const { size } = viewportSpec(this.state.preview.viewport)
+    if (!size || size.width === size.height) return shell.beep()
+    this.agentViewport.userChose()
+    this.morphLayout('viewport')
+    this.patchPreview({ viewportRotated: !this.state.preview.viewportRotated })
+    this.layout()
+  }
+
+  private showViewport(viewport: Viewport, morph: boolean, resetRotation = false) {
     if (morph && viewport !== this.state.preview.viewport) this.morphLayout('viewport')
-    this.patchPreview({ viewport })
+    this.patchPreview(resetRotation ? { viewport, viewportRotated: false } : { viewport })
     this.layout()
   }
 
@@ -3688,14 +3764,15 @@ export class ProjectTab implements ChatPanelOwner {
     const { viewport } = this.state.preview
     const area = this.previewArea()
     if (area.width <= 0 || area.height <= 0) return
+    const rotated = this.effectiveViewportRotated()
     if (step === 0) {
-      this.setCamera(viewport, actualSizePreviewCamera(viewport, area))
+      this.setCamera(viewport, actualSizePreviewCamera(viewport, area, rotated))
       return
     }
-    const current = this.cameras[viewport] ?? fitPreviewCamera(viewport, area)
+    const current = this.cameras[viewport] ?? fitPreviewCamera(viewport, area, rotated)
     const factor = step === 1 ? ZOOM_STEP : 1 / ZOOM_STEP
     const at = { x: area.width / 2, y: area.height / 2 }
-    const next = zoomPreviewCamera(viewport, area, current, factor, at)
+    const next = zoomPreviewCamera(viewport, area, current, factor, at, rotated)
     if (next.zoom === current.zoom) return shell.beep()
     this.setCamera(viewport, next)
   }
@@ -3712,7 +3789,8 @@ export class ProjectTab implements ChatPanelOwner {
     const { viewport } = this.state.preview
     const area = this.previewArea()
     if (area.width <= 0 || area.height <= 0) return
-    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
+    const rotated = this.effectiveViewportRotated()
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null, rotated)
     // The pointer in view pixels from `area`'s top-left (where `camera` is anchored): the page's
     // CSS pixel under it, drawn at the camera's zoom, offset by where the view sits in `area`.
     const at = {
@@ -3728,7 +3806,8 @@ export class ProjectTab implements ChatPanelOwner {
     const { viewport } = this.state.preview
     const area = this.previewArea()
     if (area.width <= 0 || area.height <= 0) return
-    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
+    const rotated = this.effectiveViewportRotated()
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null, rotated)
     // Convert overlay-local pixels (origin at `placed.visible`) into `area`-local pixels.
     const inArea = {
       x: at.x + (placed.visible.x - area.x),
@@ -3748,8 +3827,12 @@ export class ProjectTab implements ChatPanelOwner {
     const { viewport } = this.state.preview
     const area = this.previewArea()
     if (area.width <= 0 || area.height <= 0) return
-    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null)
-    this.setCamera(viewport, panPreviewCamera(viewport, area, placed.camera, pan.dx, pan.dy))
+    const rotated = this.effectiveViewportRotated()
+    const placed = placePreview(viewport, area, this.cameras[viewport] ?? null, rotated)
+    this.setCamera(
+      viewport,
+      panPreviewCamera(viewport, area, placed.camera, pan.dx, pan.dy, rotated),
+    )
   }
 
   private zoomWheelAt(
@@ -3763,7 +3846,8 @@ export class ProjectTab implements ChatPanelOwner {
   ) {
     const factor = wheelZoomFactor(deltaY, ctrlKey, metaKey)
     if (factor === 1) return
-    this.setCamera(viewport, zoomPreviewCamera(viewport, area, camera, factor, at))
+    const rotated = this.effectiveViewportRotated()
+    this.setCamera(viewport, zoomPreviewCamera(viewport, area, camera, factor, at, rotated))
   }
 
   /**
@@ -3774,8 +3858,9 @@ export class ProjectTab implements ChatPanelOwner {
   private setCamera(viewport: Viewport, camera: PreviewCamera | null) {
     const area = this.previewArea()
     if (area.width <= 0 || area.height <= 0) return
+    const rotated = this.effectiveViewportRotated()
     const had = this.cameras[viewport]
-    const next = camera ? resolvePreviewCamera(viewport, area, camera) : null
+    const next = camera ? resolvePreviewCamera(viewport, area, camera, rotated) : null
     if (!next || next.fit) {
       if (!had) return
       delete this.cameras[viewport]
@@ -5055,7 +5140,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.presence.setHold({ label: 'Using website', outside: false })
     } else if (this.agentViewport.shown !== null) {
       this.presence.setHold({
-        label: `Checking ${viewportSpec(this.agentViewport.shown).name}`,
+        label: `Checking ${viewportSpec(this.agentViewport.shown, this.mergedViewportPresets()).name}`,
         outside: this.agentViewportOutside,
       })
     } else {
@@ -5629,7 +5714,8 @@ export class ProjectTab implements ChatPanelOwner {
     // The user's own, while the agent's check shows another for a moment.
     const { name, size } = viewportSpec(
       this.agentViewport.user ?? this.state.preview.viewport,
-      getPrefs().viewportPresets,
+      this.mergedViewportPresets(),
+      this.state.preview.viewportRotated,
     )
     if (size) return { name, ...size, fixed: true }
     // Desktop lays out at the canvas's size (at any camera zoom): the width the agent is told.
@@ -6455,6 +6541,19 @@ export class ProjectTab implements ChatPanelOwner {
     void this.resources.chat?.cancel()
   }
 
+  /** Shared project key for project-scoped viewport presets (only on local project tabs). */
+  get projectPresetRoot(): string | null {
+    return this.kind === 'project' ? (this.state.project?.root ?? null) : null
+  }
+
+  private mergedViewportPresets(): ViewportPreset[] {
+    const prefs = getPrefs()
+    const root = this.projectPresetRoot
+    return mergeViewportPresets(
+      prefs.viewportPresets,
+      root ? (prefs.projectViewportPresets[root] ?? []) : [],
+    )
+  }
   /** Auto mode for this tab's project (see ChatMeta.autoApprove); off without one or on remote tabs. */
   get autoApprove() {
     if (this.state.remote) return false
@@ -7087,10 +7186,11 @@ export class ProjectTab implements ChatPanelOwner {
     const preview = this.state.preview
     // Even while nothing shows, so a page that loads lays out at its viewport's size at once.
     const { viewport } = preview
+    const rotated = this.effectiveViewportRotated()
     // A website the agent opened over the app stays at its fit size: the camera is the app's.
     if (this.website) delete this.cameras[viewport]
     const stored = this.cameras[viewport] ?? null
-    const placed = placePreview(viewport, area, stored)
+    const placed = placePreview(viewport, area, stored, rotated)
     // A stored camera follows the area: clamped to it (a resize, the drawer or chat moving the
     // canvas), and dropped once it fits again.
     if (stored) {
@@ -7116,7 +7216,7 @@ export class ProjectTab implements ChatPanelOwner {
     // Where the view goes: here, or mid-morph where its resize has got to on the way. (A
     // zoomed-in view's rect is the page at the camera's zoom; mid-morph `rect / scale` is its
     // layout size, as before.)
-    const target = { rect: bounds, scale, frame }
+    const target = { rect: bounds, scale, frame, rotated }
     const live = this.morph.place(target)
     this.placePreviewView(live?.rect ?? bounds, live ? live.emulation : emulation)
     // A website the agent opened lies over the app, in its viewport, whether or not the app
@@ -7167,7 +7267,7 @@ export class ProjectTab implements ChatPanelOwner {
     // Mid-morph the chrome draws the device frame where the view is; this one shows once it rests.
     const nextFrame =
       frame && !this.showsPhone
-        ? this.frameChrome(viewport, bounds, scale, area, placed.zoomed)
+        ? { ...this.frameChrome(viewport, bounds, scale, area, placed.zoomed), rotated }
         : null
     if (
       fromCamera &&

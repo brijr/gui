@@ -153,7 +153,9 @@ export function App() {
           <ViewportSheet
             open={viewportSheet}
             viewport={state.preview.viewport}
+            presets={state.viewportPresets}
             forFrame={state.board !== null && !state.board.open}
+            canScopeProject={state.project !== null && !state.board && !state.remote}
           />
           <SpeechSheet model={state.speechSheet} />
           <ComparisonSheet view={state.comparison} />

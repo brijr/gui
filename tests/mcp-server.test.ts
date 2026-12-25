@@ -111,6 +111,7 @@ test('a canvas lists its own tools and none that need a dev server, rulers or we
     'preview_open_website',
     'preview_back',
     'preview_device',
+    'preview_add_viewport',
     'preview_guides',
     'preview_variations',
   ]) {

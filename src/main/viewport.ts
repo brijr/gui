@@ -51,12 +51,12 @@ export interface PreviewPlacement {
   camera: PreviewCamera
 }
 
-const frameSize = (viewport: Viewport) => viewportSpec(viewport).size
+const frameSize = (viewport: Viewport, rotated = false) => viewportSpec(viewport, [], rotated).size
 
 /** A page's layout size: a device frame's own, or the canvas's for Desktop. */
-function pageSize(viewport: Viewport, area: Rect) {
+function pageSize(viewport: Viewport, area: Rect, rotated = false) {
   return (
-    frameSize(viewport) ?? {
+    frameSize(viewport, rotated) ?? {
       width: Math.max(1, Math.round(area.width)),
       height: Math.max(1, Math.round(area.height)),
     }
@@ -67,8 +67,8 @@ function pageSize(viewport: Viewport, area: Rect) {
  * The camera that fits `viewport` in `area`: Desktop fills it at 100%; a device frame sits
  * centered under its label at the largest scale that fits (the same place `placeFrame` gives).
  */
-export function fitPreviewCamera(viewport: Viewport, area: Rect): PreviewCamera {
-  const size = frameSize(viewport)
+export function fitPreviewCamera(viewport: Viewport, area: Rect, rotated = false): PreviewCamera {
+  const size = frameSize(viewport, rotated)
   if (!size) return { x: 0, y: 0, zoom: 1 }
   const zoom = frameFitScale(size, area)
   const width = Math.round(size.width * zoom)
@@ -99,8 +99,9 @@ export function clampPreviewCamera(
   viewport: Viewport,
   area: Rect,
   camera: PreviewCamera,
+  rotated = false,
 ): PreviewCamera {
-  const page = pageSize(viewport, area)
+  const page = pageSize(viewport, area, rotated)
   const zoom = clampZoom(camera.zoom)
   const axis = (value: number, pageLength: number, areaLength: number) => {
     const drawn = pageLength * zoom
@@ -119,8 +120,8 @@ export function clampPreviewCamera(
 }
 
 /** `camera` within a hair of fitting `area`, so it can follow it as it resizes. */
-function isFitCamera(viewport: Viewport, area: Rect, camera: PreviewCamera) {
-  const fit = fitPreviewCamera(viewport, area)
+function isFitCamera(viewport: Viewport, area: Rect, camera: PreviewCamera, rotated = false) {
+  const fit = fitPreviewCamera(viewport, area, rotated)
   return (
     Math.abs(camera.zoom - fit.zoom) < 0.0005 &&
     Math.abs(camera.x - fit.x) * camera.zoom < 0.5 &&
@@ -133,11 +134,14 @@ export function resolvePreviewCamera(
   viewport: Viewport,
   area: Rect,
   stored: PreviewCamera | null,
+  rotated = false,
 ): { camera: PreviewCamera; fit: boolean } {
-  const fit = fitPreviewCamera(viewport, area)
+  const fit = fitPreviewCamera(viewport, area, rotated)
   if (!stored) return { camera: fit, fit: true }
-  const camera = clampPreviewCamera(viewport, area, stored)
-  return isFitCamera(viewport, area, camera) ? { camera: fit, fit: true } : { camera, fit: false }
+  const camera = clampPreviewCamera(viewport, area, stored, rotated)
+  return isFitCamera(viewport, area, camera, rotated)
+    ? { camera: fit, fit: true }
+    : { camera, fit: false }
 }
 
 /** Zoomed by `factor` around `at` (view pixels from the visible area's top-left), kept on the page. */
@@ -147,8 +151,9 @@ export function zoomPreviewCamera(
   camera: PreviewCamera,
   factor: number,
   at: { x: number; y: number },
+  rotated = false,
 ): PreviewCamera {
-  return clampPreviewCamera(viewport, area, zoomAbout(camera, factor, at))
+  return clampPreviewCamera(viewport, area, zoomAbout(camera, factor, at), rotated)
 }
 
 /** Dragged by (`dx`, `dy`) view pixels: the page follows the pointer, kept on the page. */
@@ -158,22 +163,37 @@ export function panPreviewCamera(
   camera: PreviewCamera,
   dx: number,
   dy: number,
+  rotated = false,
 ): PreviewCamera {
-  return clampPreviewCamera(viewport, area, {
-    x: camera.x - dx / camera.zoom,
-    y: camera.y - dy / camera.zoom,
-    zoom: camera.zoom,
-  })
+  return clampPreviewCamera(
+    viewport,
+    area,
+    {
+      x: camera.x - dx / camera.zoom,
+      y: camera.y - dy / camera.zoom,
+      zoom: camera.zoom,
+    },
+    rotated,
+  )
 }
 
 /** 100%, centered on the page (within the area): Desktop's fitting camera, a frame at its CSS size. */
-export function actualSizePreviewCamera(viewport: Viewport, area: Rect): PreviewCamera {
-  const page = pageSize(viewport, area)
-  return clampPreviewCamera(viewport, area, {
-    x: page.width / 2 - area.width / 2,
-    y: page.height / 2 - area.height / 2,
-    zoom: 1,
-  })
+export function actualSizePreviewCamera(
+  viewport: Viewport,
+  area: Rect,
+  rotated = false,
+): PreviewCamera {
+  const page = pageSize(viewport, area, rotated)
+  return clampPreviewCamera(
+    viewport,
+    area,
+    {
+      x: page.width / 2 - area.width / 2,
+      y: page.height / 2 - area.height / 2,
+      zoom: 1,
+    },
+    rotated,
+  )
 }
 
 function intersect(a: Rect, b: Rect): Rect {
@@ -194,13 +214,14 @@ export function placePreview(
   viewport: Viewport,
   area: Rect,
   camera: PreviewCamera | null = null,
+  rotated = false,
 ): PreviewPlacement {
-  const spec = viewportSpec(viewport)
+  const spec = viewportSpec(viewport, [], rotated)
   const size = spec.size
   const frame = size ? viewport : null
-  const resolved = resolvePreviewCamera(viewport, area, camera)
+  const resolved = resolvePreviewCamera(viewport, area, camera, rotated)
   const view = resolved.camera
-  const page = pageSize(viewport, area)
+  const page = pageSize(viewport, area, rotated)
   const zoom = view.zoom
   const width = Math.max(1, Math.round(page.width * zoom))
   const height = Math.max(1, Math.round(page.height * zoom))
@@ -390,6 +411,10 @@ export class ViewportEmulation {
         mobile,
         scale,
         dontSetVisibleSize: true,
+        screenOrientation:
+          width > height
+            ? { type: 'landscapePrimary', angle: 90 }
+            : { type: 'portraitPrimary', angle: 0 },
       })
     } else {
       await this.inspector.command('Emulation.clearDeviceMetricsOverride')

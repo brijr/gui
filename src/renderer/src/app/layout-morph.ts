@@ -100,8 +100,13 @@ class MorphFrame {
   private readonly edge = document.createElement('div')
   private readonly label = document.createElement('p')
   private style: FrameStyle
-  private labelled: { viewport: Viewport; scale: number; text: string; checking: boolean } | null =
-    null
+  private labelled: {
+    viewport: Viewport
+    scale: number
+    rotated?: boolean
+    text: string
+    checking: boolean
+  } | null = null
 
   constructor(
     readonly id: number,
@@ -126,10 +131,11 @@ class MorphFrame {
     if (!borderChanged && !labelChanged) return
     this.style = { ...style }
     if (borderChanged) this.applyBorder()
-    if (labelChanged && this.labelled) this.setLabel(this.labelled.viewport, this.labelled.scale)
+    if (labelChanged && this.labelled)
+      this.setLabel(this.labelled.viewport, this.labelled.scale, this.labelled.rotated)
   }
 
-  draw({ rect, scale, viewport, opacity }: Extract<MorphEvent, { type: 'frame' }>) {
+  draw({ rect, scale, viewport, opacity, rotated }: Extract<MorphEvent, { type: 'frame' }>) {
     const { x, y, width, height } = rect
     const shown = viewport ? String(clamp01(opacity)) : '0'
     this.edge.style.opacity = shown
@@ -138,7 +144,7 @@ class MorphFrame {
     this.edge.style.height = `${height + 2}px`
     this.label.style.opacity = shown
     this.label.style.transform = `translate(${x}px, ${y - FRAME_LABEL_HEIGHT}px)`
-    if (viewport) this.setLabel(viewport, scale)
+    if (viewport) this.setLabel(viewport, scale, rotated)
   }
 
   dispose() {
@@ -152,17 +158,18 @@ class MorphFrame {
   }
 
   /** The label above a device frame, as canvas.tsx draws it. */
-  private setLabel(viewport: Viewport, scale: number) {
-    const { name, detail } = frameLabel(viewport, scale)
+  private setLabel(viewport: Viewport, scale: number, rotated = false) {
+    const { name, detail } = frameLabel(viewport, scale, [], rotated)
     const text = name + detail
     const checking = this.style.agentViewport
     if (
       this.labelled?.viewport === viewport &&
+      this.labelled.rotated === rotated &&
       this.labelled.text === text &&
       this.labelled.checking === checking
     )
       return
-    this.labelled = { viewport, scale, text, checking }
+    this.labelled = { viewport, scale, rotated, text, checking }
     const strong = document.createElement('span')
     strong.className = 'font-medium text-muted'
     strong.textContent = name

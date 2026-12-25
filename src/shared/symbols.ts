@@ -59,6 +59,7 @@ export const SYMBOLS = {
   Redo2: 'arrow.uturn.forward',
   Reply: 'arrowshape.turn.up.left',
   RotateCw: 'arrow.clockwise',
+  RotateCwSquare: 'rotate.right',
   Search: 'magnifyingglass',
   Settings: 'gearshape',
   Shapes: 'square.on.circle',

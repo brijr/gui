@@ -259,6 +259,7 @@ export class PreviewMorph {
       scale: springs.s.value,
       // The device the label names: where it's going, or the one it's leaving for Desktop.
       viewport: to.frame ?? this.from?.frame ?? null,
+      rotated: to.frame ? to.rotated : this.from?.rotated,
       opacity: Math.min(1, Math.max(0, springs.frame.value)),
     })
   }

@@ -52,6 +52,7 @@ import type {
   VariationAction,
   Viewport,
   ViewportFrame,
+  ViewportPresetScope,
   WhileWorking,
   WindowState,
 } from './types'
@@ -155,7 +156,9 @@ export const Send = {
   forward: 'preview:forward',
   reload: 'preview:reload',
   setViewport: 'preview:viewport',
+  rotateViewport: 'preview:rotate-viewport',
   addViewportPreset: 'preview:add-viewport-preset',
+  removeViewportPreset: 'preview:remove-viewport-preset',
   zoomPreview: 'preview:zoom',
   /** The pick overlay's ⌃/⌘ + wheel at a point over the page: zooms the preview's camera there */
   zoomPreviewAt: 'preview:zoom-at',
@@ -633,12 +636,21 @@ export interface GuiApi {
   forward(): void
   reload(): void
   setViewport(viewport: Viewport): void
+  rotateViewport(): void
   /**
    * Custom Size…: adds a preview size to the viewport menu (`WindowState.viewportPresets`),
    * named `name` (empty to be named by its size), and shows the preview at it. One already
    * there of that size takes the new name. Ignored outside CUSTOM_VIEWPORT_SIDE.
    */
-  addViewportPreset(name: string, width: number, height: number): void
+  addViewportPreset(
+    name: string,
+    width: number,
+    height: number,
+    scope?: ViewportPresetScope,
+    select?: boolean,
+  ): void
+  /** Removes a saved viewport preset from the active project, or globally if not overridden */
+  removeViewportPreset(viewport: CustomViewport): void
   /** Zooms the viewport shown in (`step` 1), out (-1), or to 100% (0), like the View menu */
   zoomPreview(step: 1 | -1 | 0): void
   /** Fits the viewport shown in the canvas again (the address bar's percent pill) */
@@ -1067,7 +1079,7 @@ export interface GuiApi {
   /** Soft synthesized chimes for finished threads, waiting prompts, and errors */
   setSoundEffects(on: boolean): void
   /** Takes the preview size `viewport` out of the viewport menu; a preview showing it keeps it */
-  deleteViewportPreset(viewport: CustomViewport): void
+  deleteViewportPreset(viewport: CustomViewport, projectRoot?: string | null): void
   /** Main wants a synthesized chime played in this window's chrome */
   onPlaySound(cb: (sound: GuiSound) => void): Unsubscribe
   /** Agents outside Gui may use its tools; resolves once it listens (or failed to: see Settings) */

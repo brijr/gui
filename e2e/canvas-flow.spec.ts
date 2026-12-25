@@ -71,6 +71,7 @@ test('Custom Size… in the Frame menu adds a named frame, and the size stays in
     'Custom Size…',
   ])
   await expect(sheet).toBeVisible()
+  await sheet.getByRole('button', { name: 'Custom', exact: true }).click()
   await sheet.getByRole('textbox', { name: 'Name' }).fill('Banner')
   await sheet.getByRole('textbox', { name: 'Width' }).fill('1200')
   await sheet.getByRole('textbox', { name: 'Height' }).fill('628')

@@ -13,7 +13,6 @@ import {
   type StorageUsage,
   type ViewportPreset,
   type WhileWorking,
-  withViewportPreset,
 } from '../shared/types'
 import { agentHealth } from './agent-status'
 import { customAgentEntries, deleteCustomAgent, saveCustomAgent } from './agents'
@@ -23,6 +22,8 @@ import { archiveStoredChat, historyFile } from './history'
 import { windowChrome } from './os'
 import { outsideAgentsState, refreshOutsideTailscale } from './outside-agents'
 import {
+  addViewportPreset as addStoredViewportPreset,
+  deleteViewportPreset as deleteStoredViewportPreset,
   getPrefs,
   prefsEvents,
   untrustRemoteOrigin as removeTrustedRemoteOrigin,
@@ -159,6 +160,7 @@ async function buildState(): Promise<SettingsState> {
     outsideAgents: outsideAgentsState(),
     cli,
     viewportPresets: prefs.viewportPresets,
+    projectViewportPresets: prefs.projectViewportPresets,
   }
 }
 
@@ -226,18 +228,20 @@ export function setSoundEffects(on: boolean) {
   setPrefs({ soundEffects: on })
 }
 
-/** Custom Size…: in every window's viewport menu from now on, and in Settings to delete. */
-export function addViewportPreset(preset: ViewportPreset) {
-  setPrefs({ viewportPresets: withViewportPreset(getPrefs().viewportPresets, preset) })
+/** Custom Size…: in the viewport menu from now on, and in Settings to delete. */
+export function addViewportPreset(preset: ViewportPreset, projectRoot?: string | null) {
+  addStoredViewportPreset(preset, projectRoot)
   shareViewportPresets()
 }
 
 /** Out of the viewport menus; a preview showing it keeps it until the user picks another. */
-export function deleteViewportPreset(viewport: CustomViewport) {
-  const presets = getPrefs().viewportPresets
-  if (!presets.some((preset) => preset.viewport === viewport)) return
-  setPrefs({ viewportPresets: presets.filter((preset) => preset.viewport !== viewport) })
+export function deleteViewportPreset(
+  viewport: CustomViewport,
+  projectRoot?: string | null,
+): boolean {
+  if (!deleteStoredViewportPreset(viewport, projectRoot)) return false
   shareViewportPresets()
+  return true
 }
 
 export async function saveCustom(originalName: string | null, entry: CustomAgentEntry) {

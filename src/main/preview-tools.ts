@@ -10,7 +10,13 @@ import {
 } from '../shared/coords'
 import type { PreviewTarget } from '../shared/device'
 import { shortcutText } from '../shared/shortcuts'
-import type { ElementContext, Rect, RulerGuide, StartCommandInput } from '../shared/types'
+import type {
+  ElementContext,
+  Rect,
+  RulerGuide,
+  StartCommandInput,
+  ViewportPresetScope,
+} from '../shared/types'
 import {
   base64Bytes,
   type DecodedImage,
@@ -271,6 +277,13 @@ export interface PreviewToolsDeps extends Omit<PageDeps, 'kind'> {
   phone?: () => ShownPhone | null
   /** preview_device: switches between web and a phone, or reports the current target and simulator. */
   device?: (target?: PreviewTarget) => Promise<string>
+  /** preview_add_viewport: adds or updates a project-scoped or global viewport preset. */
+  addViewportPreset?: (input: {
+    name: string
+    width: number
+    height: number
+    scope: ViewportPresetScope
+  }) => Promise<string>
   guides: GuidesHost
 }
 
@@ -1288,6 +1301,20 @@ export class PreviewTools extends PageTools {
   async setStartCommand(input: StartCommandInput | null) {
     this.assertLive()
     const outcome = await this.deps.setStartCommand(input)
+    this.assertLive()
+    return outcome
+  }
+
+  async addViewportPreset(input: {
+    name: string
+    width: number
+    height: number
+    scope: ViewportPresetScope
+  }) {
+    this.assertLive()
+    if (!this.deps.addViewportPreset)
+      throw new Error('Adding viewport presets isn’t available here.')
+    const outcome = await this.deps.addViewportPreset(input)
     this.assertLive()
     return outcome
   }

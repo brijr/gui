@@ -224,6 +224,13 @@ export const SHORTCUTS = {
   viewportLaptop: viewportShortcut('laptop'),
   viewportTablet: viewportShortcut('tablet'),
   viewportMobile: viewportShortcut('mobile'),
+  rotateViewport: {
+    label: 'Rotate Viewport',
+    accelerator: 'Alt+CmdOrCtrl+O',
+    menu: 'view',
+    group: 'preview',
+    description: 'Switch the preview frame between portrait and landscape',
+  },
   zoomIn: {
     label: 'Zoom In',
     accelerator: 'CmdOrCtrl+Plus',

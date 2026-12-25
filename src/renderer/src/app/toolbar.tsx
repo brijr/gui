@@ -23,6 +23,7 @@ import {
   type UpdateOffer,
   VIEWPORTS,
   type ViewportPreset,
+  viewportCategoryForSize,
   viewportSpec,
   type WindowState,
 } from '../../../shared/types'
@@ -54,6 +55,7 @@ import {
   MousePointer2,
   Plus,
   RotateCw,
+  RotateCwSquare,
   Ruler,
   Shapes,
   Smartphone,
@@ -205,7 +207,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     min: ADDRESS_MIN,
     padding,
     sliding,
-    content: toggled(preview),
+    content: `${toggled(preview)}:${canRotateViewport(preview, state.viewportPresets) ? 'r' : ''}`,
   })
   const uncapturable = captureBlocked(preview, false, appUp(state), state.remote !== null)
   const capturable = uncapturable === null
@@ -230,7 +232,12 @@ export function Toolbar({ state }: { state: WindowState }) {
     !isPreset(presets, preview.viewport)
       ? preview.viewport
       : null
-  if (!shown('viewport')) section(...viewportItems(preview, checking, presets))
+  if (!shown('viewport')) {
+    section(...viewportItems(preview, checking, presets))
+    if (canRotateViewport(preview, presets)) {
+      more.push({ id: 'rotate-viewport', label: 'Rotate Viewport', shortcut: 'rotateViewport' })
+    }
+  }
   const tools: ToolbarMenuItem[] = []
   if (!shown('rulers'))
     tools.push({
@@ -290,13 +297,20 @@ export function Toolbar({ state }: { state: WindowState }) {
           <UpdateButton offer={state.update} words={fit('update') !== 'compact'} />
 
           {shown('viewport') && (
-            <ViewportButton
-              preview={preview}
-              presets={presets}
-              own={checking}
-              ownTitle="The agent’s check"
-              agentChecking={preview.target === 'web' && preview.agentViewport}
-            />
+            <div className="flex shrink-0 items-center gap-0.5">
+              <ViewportButton
+                preview={preview}
+                presets={presets}
+                own={checking}
+                ownTitle="The agent’s check"
+                agentChecking={preview.target === 'web' && preview.agentViewport}
+              />
+              <RotateViewportButton
+                preview={preview}
+                presets={presets}
+                agentChecking={preview.target === 'web' && preview.agentViewport}
+              />
+            </div>
           )}
 
           <div className="flex shrink-0 items-center gap-1">
@@ -347,6 +361,7 @@ export function Toolbar({ state }: { state: WindowState }) {
                 if (id === 'select') gui.toggleSelect()
                 else if (id === 'voice') gui.toggleVoice()
                 else if (id === 'rulers') gui.toggleRulers()
+                else if (id === 'rotate-viewport') gui.rotateViewport()
                 else if (id === 'screenshot') void screenshotUnder(button)
                 else chooseViewport(id)
               }}
@@ -506,6 +521,41 @@ function ChatButton({ visible }: { visible: boolean }) {
 const isPreset = (presets: readonly ViewportPreset[], viewport: string) =>
   presets.some((preset) => preset.viewport === viewport)
 
+function rotatedViewportSize(preview: PreviewState, presets: readonly ViewportPreset[]) {
+  if (preview.target !== 'web') return null
+  return viewportSpec(preview.viewport, presets, preview.viewportRotated).size
+}
+
+function canRotateViewport(preview: PreviewState, presets: readonly ViewportPreset[]) {
+  const size = rotatedViewportSize(preview, presets)
+  return size !== null && size.width !== size.height
+}
+
+/** Toggles the active fixed-size viewport between portrait and landscape. */
+function RotateViewportButton({
+  preview,
+  presets,
+  agentChecking = false,
+}: {
+  preview: PreviewState
+  presets: readonly ViewportPreset[]
+  agentChecking?: boolean
+}) {
+  const size = rotatedViewportSize(preview, presets)
+  if (!size || size.width === size.height) return null
+  const label = size.width < size.height ? 'Switch to landscape' : 'Switch to portrait'
+  return (
+    <IconButton
+      label={label}
+      shortcut="rotateViewport"
+      icon={RotateCwSquare}
+      pressed={!agentChecking && preview.viewportRotated}
+      onClick={() => gui.rotateViewport()}
+      className={HIT_AREA}
+    />
+  )
+}
+
 /**
  * The size menu: an open canvas frame's own size (`own`) first when it has one, and the size
  * showing when it's no other item's; then the viewports, the sizes the user added (`presets`)
@@ -604,23 +654,32 @@ function ViewportButton({
   const isOwn = !isPhone && Boolean(own && viewport === own)
   // A size the user added, by its name, with its size in the tooltip.
   const added = !isPhone && !isOwn ? customSize(viewport) : null
-  const addedName = viewportSpec(viewport, presets).name
-  const addedSize = added && `${added.width} × ${added.height}`
+  const effectiveSpec = viewportSpec(viewport, presets, !agentChecking && preview.viewportRotated)
+  const effectiveSize = effectiveSpec.size
+  const addedName = effectiveSpec.name
+  const addedSize = effectiveSize && `${effectiveSize.width} × ${effectiveSize.height}`
+  const choice = VIEWPORT_CHOICES.find((item) => item.value === viewport) ?? VIEWPORT_CHOICES[0]
   const current = isPhone
     ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
     : isOwn && own
       ? {
-          label: viewportSpec(own).name,
-          title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own).name}`,
+          label: viewportSpec(own, [], !agentChecking && preview.viewportRotated).name,
+          title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own, [], !agentChecking && preview.viewportRotated).name}`,
           icon: Crop,
         }
       : added
         ? {
             label: addedName,
             title: `${addedName === addedSize ? 'Custom size' : addedName} · ${addedSize}`,
-            icon: Crop,
+            icon: VIEWPORT_ICONS[viewportCategoryForSize(added.width, added.height)],
           }
-        : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
+        : {
+            ...choice,
+            title:
+              !agentChecking && preview.viewportRotated && effectiveSize
+                ? `${choice.label} · ${effectiveSize.width} × ${effectiveSize.height}`
+                : choice.title,
+          }
   const title =
     agentChecking && !isPhone && !isOwn && current
       ? `The agent’s check · ${current.title}`
@@ -722,7 +781,7 @@ function BoardToolbar({
     padding,
     sliding,
     key: open ? 'frame' : 'board',
-    content: toggled(preview),
+    content: `${toggled(preview)}:${open && canRotateViewport(preview, state.viewportPresets) ? 'r' : ''}`,
   })
   // Another frame or canvas, like another tab, shows its toggles at once.
   const motion = { instant, scene: `${state.activeTab}:${board.id}:${open?.id ?? ''}` }
@@ -749,7 +808,12 @@ function BoardToolbar({
   if (open) {
     if (!shown('reload'))
       section({ id: 'reload', label: 'Reload Frame', shortcut: 'reload', enabled: !!preview.url })
-    if (!shown('viewport')) section(...viewportItems(preview, own, state.viewportPresets))
+    if (!shown('viewport')) {
+      section(...viewportItems(preview, own, state.viewportPresets))
+      if (canRotateViewport(preview, state.viewportPresets)) {
+        more.push({ id: 'rotate-viewport', label: 'Rotate Viewport', shortcut: 'rotateViewport' })
+      }
+    }
     section(
       ...(shown('screenshot')
         ? []
@@ -825,6 +889,7 @@ function BoardToolbar({
 
   const choose = (id: string, button: HTMLElement | null) => {
     if (id === 'reload') gui.reload()
+    else if (id === 'rotate-viewport') gui.rotateViewport()
     else if (id === 'screenshot') void screenshotUnder(button)
     else if (id === 'select') gui.toggleSelect()
     else if (id === 'voice') gui.toggleVoice()
@@ -933,12 +998,19 @@ function BoardToolbar({
             />
           )}
           {shown('viewport') && (
-            <ViewportButton
-              preview={preview}
-              presets={state.viewportPresets}
-              own={own}
-              agentChecking={preview.agentViewport}
-            />
+            <div className="flex shrink-0 items-center gap-0.5">
+              <ViewportButton
+                preview={preview}
+                presets={state.viewportPresets}
+                own={own}
+                agentChecking={preview.agentViewport}
+              />
+              <RotateViewportButton
+                preview={preview}
+                presets={state.viewportPresets}
+                agentChecking={preview.agentViewport}
+              />
+            </div>
           )}
           {(shown('screenshot') || shown('select')) && (
             <div className="flex shrink-0 items-center gap-1">

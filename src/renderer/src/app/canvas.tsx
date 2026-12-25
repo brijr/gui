@@ -253,7 +253,7 @@ function ViewportEdge({
       <DeviceFrame
         rect={inset(rect)}
         label={inset(label)}
-        {...frameLabel(shown.viewport, shown.scale, presets, shown.zoomed)}
+        {...frameLabel(shown.viewport, shown.scale, presets, shown.zoomed, shown.rotated)}
         agentActive={agentActive}
         agentViewport={agentViewport}
       />
