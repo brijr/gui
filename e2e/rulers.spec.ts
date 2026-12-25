@@ -388,7 +388,9 @@ test('a guide is selected with a click, and deleted with a key or from its menu'
     ])
   }
 
-  await send('preview', shiftR)
+  // The toolbar's button: a key sent to a page that has only just loaded can go unheard.
+  await session.chrome.getByRole('button', { name: 'Rulers', exact: true }).click()
+  await expect(session.chrome.locator('[data-ruler]')).toHaveCount(2)
   const top = await session.chrome.locator('[data-ruler="top"]').boundingBox()
   const left = await session.chrome.locator('[data-ruler="left"]').boundingBox()
   if (!top || !left) throw new Error('No rulers')
