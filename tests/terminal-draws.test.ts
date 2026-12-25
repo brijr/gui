@@ -49,8 +49,20 @@ async function pass(ms: number, { covered = false } = {}) {
   }
 }
 
+/** A terminal row's height, as the font below measures. */
+const ROW = 16
+
+interface Mark {
+  x: number
+  y: number
+  /** What was drawn there, in which color */
+  what: string
+}
+
 /** An element, or the document. */
 class FakeElement extends EventTarget {
+  /** What a canvas shows, by row: the boxes and the text on it that no later box covers. */
+  marks = new Map<number, Mark[]>()
   style = {}
   width = 0
   height = 0
@@ -81,15 +93,26 @@ class FakeElement extends EventTarget {
     return { left: 0, top: 0, right: 640, bottom: 240, width: 640, height: 240 }
   }
   getContext() {
-    return new Proxy(
-      {
-        measureText: () => ({ width: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 4 }),
+    const own: Record<string | symbol, unknown> = {
+      measureText: () => ({ width: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 4 }),
+      fillRect: (x: number, y: number, width: number, height: number) => {
+        for (let row = Math.floor(y / ROW); row * ROW < y + height; row++) {
+          const left = this.marks
+            .get(row)
+            ?.filter((at) => at.x < x || at.x >= x + width || at.y < y || at.y >= y + height)
+          if (left) this.marks.set(row, left)
+        }
+        mark(x, y, `${width}x${height} ${own.fillStyle}`)
       },
-      {
-        get: (own, name) => (name in own ? own[name as 'measureText'] : () => {}),
-        set: () => true,
-      },
-    )
+      fillText: (text: string, x: number, y: number) => mark(x, y, `${text} ${own.fillStyle}`),
+    }
+    const mark = (x: number, y: number, what: string) => {
+      const row = Math.floor(y / ROW)
+      const marks = this.marks.get(row)
+      if (marks) marks.push({ x, y, what })
+      else this.marks.set(row, [{ x, y, what }])
+    }
+    return new Proxy(own, { get: (_, name) => own[name] ?? (() => {}) })
   }
 }
 
@@ -148,6 +171,9 @@ restore()
 interface Parts {
   canvas: FakeElement
   renderer: { render: (...args: unknown[]) => void }
+  wasmTerm: object
+  viewportY: number
+  scrollbarOpacity: number
   selectionManager: { selectionStart: object; selectionEnd: object }
 }
 type Mounted = ReturnType<typeof mountTerminal>
@@ -164,6 +190,8 @@ beforeEach(async () => {
   page = new FakeElement()
   terminal = mountTerminal(page as unknown as HTMLElement, { interactive: true, onResize() {} })
   parts = terminal.term as unknown as Parts
+  // An observer tells the size it starts with.
+  resized()
   const { render } = parts.renderer
   parts.renderer.render = (...args) => {
     draws++
@@ -186,6 +214,21 @@ async function drawsIn(ms: number, options?: { covered: boolean }) {
   return draws - before
 }
 
+/** What's on the canvas, whatever order its rows were drawn in. */
+const picture = () =>
+  [...parts.canvas.marks.values()]
+    .flat()
+    .map(({ x, y, what }) => `${y} ${x} ${what}`)
+    .sort((a, b) => (a < b ? -1 : 1))
+
+/** The canvas shows all the terminal holds: drawing every row again changes nothing. */
+function expectAllDrawn() {
+  const shown = picture()
+  const { renderer, wasmTerm, viewportY, scrollbarOpacity } = parts
+  renderer.render(wasmTerm, true, viewportY, terminal.term, scrollbarOpacity)
+  expect(shown).toEqual(picture())
+}
+
 /** Waits for one of the looks a terminal at rest takes, so that none comes by itself next. */
 async function afterALook() {
   for (let i = 0; i < 100; i++) if ((await drawsIn(FRAME)) > 0) return
@@ -204,21 +247,81 @@ const outside = (type: string, x: number, y: number) => mouse(type, x, y, [stubs
 
 test('a terminal rests once nothing changes, but for a look each second', async () => {
   expect(await drawsIn(10_000)).toBeLessThanOrEqual(10)
-  terminal.write('more')
+  terminal.term.selectAll()
   // Every frame for a while, as it always did, then none.
   expect(await drawsIn(480)).toBe(30)
   await pass(64)
   expect(await drawsIn(900)).toBe(0)
 })
 
-test('output that keeps coming draws every frame', async () => {
+test('output is drawn once, all of it, in the next frame', async () => {
+  await afterALook()
+  terminal.write('more')
+  expect(await drawsIn(FRAME)).toBe(1)
+  expectAllDrawn()
+  expect(await drawsIn(900)).toBe(0)
+})
+
+test('a line a second costs a draw or two a second', async () => {
   let drawn = 0
+  for (let i = 0; i < 10; i++) {
+    terminal.write(`${i}\r\n`)
+    drawn += await drawsIn(1000)
+  }
+  expect(drawn).toBeGreaterThanOrEqual(10)
+  expect(drawn).toBeLessThanOrEqual(20)
+})
+
+test('output that keeps coming is drawn as it comes, at most once a frame', async () => {
   for (let i = 0; i < 20; i++) {
     terminal.write(`${i}\r\n`)
-    drawn += await drawsIn(10 * FRAME)
+    expect(await drawsIn(FRAME)).toBe(1)
+    expect(await drawsIn(5 * FRAME)).toBe(0)
   }
   // Its scrollbar isn't showing: it's at the bottom.
-  expect(drawn).toBe(200)
+  for (let i = 0; i < 20; i++) {
+    for (const piece of ['\x1b[3', `${i % 8}mhal`, 'f\r\nand', ' half']) terminal.write(piece)
+    expect(await drawsIn(FRAME)).toBe(1)
+  }
+  expectAllDrawn()
+  expect(await drawsIn(900)).toBe(0)
+})
+
+test('a full-screen program that repaints in several writes is drawn whole', async () => {
+  const repaints = [
+    ['\x1b[?1049h', '\x1b[2J\x1b[H', '\x1b[7mtitle\x1b[0m', '\x1b[5;1Hbody', '\x1b[10;3H'],
+    ['\x1b[?2026h\x1b[?25l', '\x1b[5;1H\x1b[Kother', '\x1b[H\x1b[2L', '\x1b[?25h\x1b[?2026l'],
+    ['\x1b[3;8r\x1b[8;1H\r\n\n', '\x1b[r\x1b[2;2H\x1b[4', '1mred', '\x1b[0m\x1b[12;1H'],
+    ['\x1b[?1049l', 'back at the prompt $ '],
+  ]
+  for (const between of [0, 1, 3]) {
+    for (const writes of repaints) {
+      for (const write of writes) {
+        terminal.write(write)
+        await pass(between * FRAME)
+      }
+      if (between === 0) await pass(FRAME)
+      // Not a look: none is due this soon after a draw.
+      expectAllDrawn()
+    }
+  }
+})
+
+test('output draws nothing away from what else keeps it drawing', async () => {
+  terminal.term.selectAll()
+  await pass(160)
+  terminal.write('x')
+  expect(await drawsIn(304)).toBe(19)
+})
+
+test('output while scrolled up goes back to the bottom, and is drawn', async () => {
+  terminal.term.scrollLines(-20)
+  await pass(4000)
+  await afterALook()
+  terminal.write('at the bottom')
+  expect(await drawsIn(2 * FRAME)).toBeGreaterThanOrEqual(1)
+  expect(terminal.term.getViewportY()).toBe(0)
+  expectAllDrawn()
 })
 
 const CHANGES: Record<string, () => void | Promise<void>> = {
@@ -301,9 +404,13 @@ test('a change nothing told it of shows within a second', async () => {
 })
 
 test('output in a covered window draws once frames come again', async () => {
-  terminal.write('x')
-  expect(await drawsIn(5000, { covered: true })).toBe(0)
+  for (let i = 0; i < 50; i++) {
+    terminal.write(`covered ${i}\r\n`)
+    expect(await drawsIn(100, { covered: true })).toBe(0)
+  }
   expect(await drawsIn(FRAME)).toBe(1)
+  expectAllDrawn()
+  expect(await drawsIn(900)).toBe(0)
 })
 
 test('paused, it draws nothing; resumed, it draws right away', async () => {
@@ -319,6 +426,7 @@ test('paused, it draws nothing; resumed, it draws right away', async () => {
   const before = draws
   terminal.resume()
   expect(draws).toBe(before + 1)
+  expectAllDrawn()
   expect(host.terminalRendering).toBe(true)
   await pass(1000)
   expect(await drawsIn(5000)).toBeLessThanOrEqual(5)
@@ -326,7 +434,7 @@ test('paused, it draws nothing; resumed, it draws right away', async () => {
 
 for (const state of ['awake', 'at rest']) {
   test(`disposed ${state}, it leaves nothing behind`, async () => {
-    if (state === 'awake') terminal.write('x')
+    if (state === 'awake') terminal.term.selectAll()
     terminal.dispose()
     expect(frames.size + timers.size).toBe(0)
     expect(await drawsIn(2000)).toBe(0)
