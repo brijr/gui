@@ -1,6 +1,7 @@
 import { type ComponentProps, useState } from 'react'
 import { cn } from './cn'
 import { ChevronRight } from './icons'
+import { textPieces } from './long-text'
 import { PRESS } from './ui'
 
 interface DisclosureProps extends Omit<ComponentProps<'button'>, 'onToggle'> {
@@ -99,7 +100,7 @@ export function TechnicalDetails({
             'max-h-48 w-full select-text overflow-y-auto scroll-stable whitespace-pre-wrap break-words pl-4 text-left font-mono text-caption text-muted',
           )}
         >
-          {text}
+          {textPieces(text)}
         </pre>
       )}
     </div>

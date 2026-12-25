@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
+import { cutTexts } from '../lib/long-text'
 import {
   MARKDOWN_NODE_BUDGET,
   MAX_MARKDOWN_TAIL,
@@ -47,7 +48,10 @@ function prepare(node: Nodes): number {
     }
   }
   let count = 1
-  if ('children' in node) for (const child of node.children) count += prepare(child)
+  if ('children' in node) {
+    cutTexts(node)
+    for (const child of node.children) count += prepare(child)
+  }
   // The view can subdivide one huge list/table too, retaining its actual parent element.
   node.data = { ...node.data, guiMarkdownNodes: count }
   return count

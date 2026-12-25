@@ -53,6 +53,7 @@ import {
   Wrench,
   X,
 } from '../lib/icons'
+import { textPieces } from '../lib/long-text'
 import { PathText } from '../lib/path-text'
 import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
@@ -351,7 +352,7 @@ export function PromptText({
   let at = 0
   for (const part of messageRefParts(text)) {
     if (typeof part === 'string') {
-      nodes.push(part)
+      nodes.push(textPieces(part))
       at += part.length
       continue
     }
@@ -814,7 +815,7 @@ function Thought({ id, text }: { id: string; text: string }) {
       </Disclosure>
       {open && (
         <p className={cn(reveal, 'whitespace-pre-wrap break-words pl-4 text-body text-muted')}>
-          {text}
+          {textPieces(text)}
         </p>
       )}
     </div>
@@ -1245,7 +1246,7 @@ function Permission({
         !asked &&
         subject !== fileNames(locations) && (
           <pre className="max-h-32 select-text overflow-y-auto scrollbar-slim whitespace-pre-wrap wrap-anywhere rounded-md bg-fill py-1.5 pl-2 scroll-stable-2 font-mono text-small text-fg">
-            {subject}
+            {textPieces(subject)}
           </pre>
         )
       )}
@@ -1553,7 +1554,7 @@ function SubagentTask({ id, text }: { id: string; text: string }) {
             'select-text whitespace-pre-wrap break-words pl-4 text-body text-muted',
           )}
         >
-          {text}
+          {textPieces(text)}
         </p>
       )}
     </div>

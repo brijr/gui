@@ -7,6 +7,7 @@ import { fileName, isFolder } from '../../../shared/file-links'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { FileText, Folder } from '../lib/icons'
+import { hasLongWord } from '../lib/long-text'
 import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
@@ -316,6 +317,8 @@ export function PromptEditor({
       // ProseMirror's own stylesheet isn't used: it turns ligatures off. What it needs is here.
       'relative whitespace-break-spaces break-words outline-none focus-visible:outline-none',
       'data-empty:before:pointer-events-none data-empty:before:absolute data-empty:before:text-subtle data-empty:before:content-[attr(data-placeholder)]',
+      // The box's text is one node, so a font that kerns every pair would stall it (textPieces).
+      hasLongWord(draftText(state.doc)) && '[font-kerning:none]',
       className,
     ),
   })

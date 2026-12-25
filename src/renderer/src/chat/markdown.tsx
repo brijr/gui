@@ -14,6 +14,7 @@ import {
 import { jsx, jsxs } from 'react/jsx-runtime'
 import type { Components } from 'react-markdown'
 import { ErrorBoundary } from '../lib/error-boundary'
+import { textPieces } from '../lib/long-text'
 import { MARKDOWN_NODE_BUDGET, type MarkdownBlock } from './markdown-model'
 import { finishedMarkdown, type MarkdownDisplay, MarkdownRequest } from './markdown-worker-client'
 
@@ -130,7 +131,7 @@ export const MarkdownTree = memo(function MarkdownTree({ block }: { block: Markd
 function Waiting({ text }: { text: string }) {
   return (
     <p className="invisible whitespace-pre-wrap" aria-hidden>
-      {text}
+      {textPieces(text)}
     </p>
   )
 }
@@ -158,7 +159,10 @@ function StreamedMarkdown({ text, live }: { text: string; live: boolean }) {
       className="markdown break-words"
       data-markdown-phase={display.complete ? 'complete' : live ? 'live' : 'settling'}
     >
-      <ErrorBoundary resetKey={text} fallback={() => <p className="whitespace-pre-wrap">{text}</p>}>
+      <ErrorBoundary
+        resetKey={text}
+        fallback={() => <p className="whitespace-pre-wrap">{textPieces(text)}</p>}
+      >
         {/* The unfinished block is keyed by where it starts, as it will be once it settles. */}
         {(display.tail ? [...display.blocks, display.tail] : display.blocks).map((block, index) => (
           <Fragment key={block.key}>
@@ -166,7 +170,7 @@ function StreamedMarkdown({ text, live }: { text: string; live: boolean }) {
             <MarkdownTree block={block} />
           </Fragment>
         ))}
-        {display.raw && <p className="whitespace-pre-wrap">{display.raw}</p>}
+        {display.raw && <p className="whitespace-pre-wrap">{textPieces(display.raw)}</p>}
         {display.waiting && <Waiting text={display.waiting} />}
       </ErrorBoundary>
     </div>
@@ -183,7 +187,10 @@ export function Markdown({ text, live = false }: { text: string; live?: boolean 
   return (
     <div className="markdown break-words" data-markdown-phase="complete">
       {/* Agent output: if it can't be drawn as Markdown, show it as written. */}
-      <ErrorBoundary resetKey={text} fallback={() => <p className="whitespace-pre-wrap">{text}</p>}>
+      <ErrorBoundary
+        resetKey={text}
+        fallback={() => <p className="whitespace-pre-wrap">{textPieces(text)}</p>}
+      >
         <Suspense fallback={<Waiting text={text} />}>
           <SmallMarkdown text={text} components={markdownComponents} />
         </Suspense>
