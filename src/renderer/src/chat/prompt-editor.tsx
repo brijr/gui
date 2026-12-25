@@ -10,7 +10,7 @@ import { FileText, Folder } from '../lib/icons'
 import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
-import { applyDraft, pickById, pieceAttached, useChat } from './store'
+import { pickById, pieceAttached, typeDraft, useChat } from './store'
 
 /** The picks' markers in the order the draft has them, for their numbers. */
 let numbered: { doc: Node; ids: string[] } | null = null
@@ -354,7 +354,7 @@ export function PromptEditor({
         cut: (editorView) => remember(editorView),
         copy: (editorView) => remember(editorView),
       },
-      dispatchTransaction: applyDraft,
+      dispatchTransaction: typeDraft,
     })
     view.current = editor
     // The store's draft is the truth: the view follows it, whoever changed it.

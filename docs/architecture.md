@@ -110,6 +110,7 @@ Agents communicate over the [Agent Client Protocol](https://agentclientprotocol.
 - **Claude Code and Codex binaries (`src/main/agent-binaries.ts`):** Gui does not ship their CLIs. It uses your install when its version matches the adapter; otherwise **Install** downloads the exact version from npm, verifies its `bun.lock` hash, and stores it in Gui's data folder without touching your install.
 - **Native ACP CLIs** (Grok Build, Kiro, OpenCode, Devin, Cursor, fx, jcode, Muse Code, Antigravity CLI) and the `pi` / `amp` CLIs are resolved from your login-shell `PATH`.
 - On launch, Gui checks bundled agents and the selected agent by starting (not prompting) a session. **Check again** in **Settings → Agents** checks every installed agent. Each agent's own config (`CLAUDE.md`, hooks, Codex/OpenCode/Pi settings) applies as usual.
+- A chat's agent starts with the first words typed in its message box (`ChatController.draftBegan`), so Send doesn't wait for it. Nothing is sent to it, it starts only where Send would start it (trusted folder, agent ready), a failure stays quiet until Send, its session counts as the chat's only once a message goes to it, and never sent to, it stops after 15 minutes.
 - **Too old:** a native CLI below its `minVersion` (`src/main/agents.ts`) reads **Update needed** and holds the chat's messages. Its button runs the update in the user's terminal (`src/main/terminal.ts`; on Windows it copies the command). Each time the user comes back, Gui reads the version again and checks the agent once it changed.
 
 ### Agent-specific rules

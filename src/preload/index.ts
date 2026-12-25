@@ -209,6 +209,7 @@ const api: GuiApi = {
   chatBoxHeight: send(Send.chatBoxHeight),
   holdChat: send(Send.holdChat),
   chatDrafted: send(Send.chatDrafted),
+  draftBegan: send(Send.draftBegan),
   keepUnsent: send(Send.keepUnsent),
   filePathOf: (file) => webUtils.getPathForFile(file),
   send: (text, images, recordings, followUp, steer) =>

@@ -5,6 +5,7 @@ import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-trans
 import { fileLink, folderPath } from '../../../shared/file-links'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
 import {
+  type AgentId,
   type ChatFloat,
   type ChatMeta,
   type ChatSnapshot,
@@ -279,9 +280,31 @@ function newDraft(text = ''): EditorState {
   return createDraft(text, pieceAttached)
 }
 
-/** A change to the draft, from the message box or from outside it. */
+/** A change to the draft that isn't typing (typeDraft). */
 export function applyDraft(tr: Transaction) {
   useChat.setState(({ draft }) => ({ draft: draft.apply(tr) }))
+}
+
+/** The agent this draft asked main to start, so it asks once. */
+let startedEarly: AgentId | null = null
+
+/**
+ * A change made in the message box itself. Its first words start the agent, so Send doesn't
+ * wait for that; a message put there any other way (brought back, an example) doesn't.
+ */
+export function typeDraft(tr: Transaction) {
+  applyDraft(tr)
+  if (!tr.docChanged) return
+  const { draft, meta } = useChat.getState()
+  if (!hasWords(draft.doc)) startedEarly = null
+  else if (
+    meta?.status === 'idle' &&
+    meta.agent?.status === 'ready' &&
+    startedEarly !== meta.agentId
+  ) {
+    startedEarly = meta.agentId
+    gui.draftBegan()
+  }
 }
 
 function editDraft(change: (draft: EditorState) => Transaction) {
@@ -300,6 +323,7 @@ export function replaceDraftText(text: string, caret: number) {
 
 /** An empty draft, with nothing to undo: ⌘Z goes back to undoing the agent's changes. */
 function clearDraft() {
+  startedEarly = null
   useChat.setState({ draft: newDraft() })
 }
 
@@ -904,6 +928,7 @@ function applyTurn(turn: Turn) {
 }
 
 function onReset(snapshot: ChatSnapshot) {
+  startedEarly = null
   cancelRecoveryRetry()
   recoveryRequired = false
   const generation = ++recoveryGeneration

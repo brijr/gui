@@ -274,6 +274,8 @@ const CANCEL_SETTLE_MS = 10_000
  * to arrive: agents report them just after the session starts, not with it.
  */
 const COMMANDS_WAIT_MS = 2000
+/** An agent started for a message that was never sent stops after this long. */
+const UNSENT_AGENT_MS = 15 * 60_000
 /** Paths listed in the overwrite warning before it summarizes the rest. */
 const OVERWRITE_LIST_MAX = 8
 
@@ -398,6 +400,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * says so, as it would had it started the agent itself.
    */
   private newSessionNotice = false
+  /**
+   * The agent was started early and no message has gone to it: should it stop, nothing the
+   * user asked for did, and its empty session isn't one to pick back up.
+   */
+  private unused = false
+  private unusedTimer: NodeJS.Timeout | undefined
   /**
    * What each queued message (`meta.queue`, by id) takes to the agent: the full images and
    * what was picked, with its crops. The meta only carries thumbnails, to keep IPC small.
@@ -2280,6 +2288,26 @@ export class ChatController extends EventEmitter<ChatEvents> {
     })
   }
 
+  /**
+   * The user began writing a message: the agent starts now, so Send doesn't wait for it.
+   * Nothing is sent, and nothing starts that Send itself would hold back (an agent to install
+   * or sign in to, a folder not trusted). Never sent, the agent doesn't stay for good.
+   */
+  draftBegan() {
+    if (this.meta.agent?.status !== 'ready') return
+    void this.warmUp().then((started) => {
+      if (!started || !this.unused) return
+      clearTimeout(this.unusedTimer)
+      this.unusedTimer = setTimeout(() => {
+        if (!this.unused || this.active) return
+        this.stopAgent()
+        this.resumeSessionId = this.sessionId
+        this.patchMeta({ status: 'idle' })
+      }, UNSENT_AGENT_MS)
+      this.unusedTimer.unref()
+    })
+  }
+
   /** The early start behind loadCommands; one at a time, so typing `/` again starts nothing. */
   private warmUp(): Promise<boolean> {
     if (this.warming) return this.warming
@@ -2310,24 +2338,29 @@ export class ChatController extends EventEmitter<ChatEvents> {
     record: TurnRecord | null,
   ): Promise<{ agent: AgentSession; info: AgentInfo }> {
     if (record && this.warming) {
-      // Started early for the command menu: this turn takes that agent once it's up.
+      // Started early: this turn takes that agent once it's up.
       this.patchMeta({ status: 'starting', error: null, errorDetail: null })
+      const epoch = this.epoch
       await this.warming
+      // Stopped, or the chat closed, meanwhile: that agent is gone and no other should start.
+      if (record.cancelRequested || this.epoch !== epoch)
+        throw new Error(`${this.meta.agentName} was stopped while starting.`)
       if (this.agent && this.agentInfo && this.meta.status === 'starting') {
         this.patchMeta({ status: 'ready' })
       }
     }
-    if (record && this.newSessionNotice) {
-      this.newSessionNotice = false
-      this.pushNewSessionNotice(record)
-    }
     if (this.agent && this.agentInfo) {
-      if (!this.agent.restartsFor(this.policy())) return { agent: this.agent, info: this.agentInfo }
+      if (!this.agent.restartsFor(this.policy())) {
+        if (record && this.unused) this.takeEarlySession(record, this.agentInfo)
+        return { agent: this.agent, info: this.agentInfo }
+      }
       // The agent only takes Ask or Auto as a session starts: pick the conversation back
       // up under the new one.
       this.resumeSessionId = this.sessionId
     }
     this.stopAgent()
+    this.newSessionNotice = false
+    this.unused = record === null
     const name = this.meta.agentName
     if (record) this.patchMeta({ status: 'starting', error: null, errorDetail: null })
     const epoch = this.epoch
@@ -2370,7 +2403,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.refreshToolNotice()
       // The saved session was resumed or replaced; a failed start keeps it for next time.
       this.resumeSessionId = null
-      this.sessionId = info.sessionId
+      // A new session started early counts from its first message (takeEarlySession).
+      const counts = record !== null || info.resumed
+      if (counts) this.sessionId = info.sessionId
       if (info.resumed) {
         // It remembers earlier turns, and has the instructions if they got through.
         const variant = this.agentHasTools ? 'tools' : 'plain'
@@ -2391,7 +2426,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         models: this.nextModels(),
       })
       if (info.commands) this.rememberCommands(agent.agentId, info.commands)
-      this.hadSession = true
+      if (counts) this.hadSession = true
       return { agent, info }
     } catch (error) {
       if (this.agent === agent) {
@@ -2410,6 +2445,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
       }
       throw error
     }
+  }
+
+  /** The first message to an agent started early: its session is now the one to pick back up. */
+  private takeEarlySession(record: TurnRecord, info: AgentInfo) {
+    this.unused = false
+    this.sessionId = info.sessionId
+    this.hadSession = true
+    if (this.newSessionNotice) this.pushNewSessionNotice(record)
+    this.newSessionNotice = false
   }
 
   /** Says what the agent can't reach of Gui's tools, under the message box (tool-reach.ts). */
@@ -2431,6 +2475,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private stopAgent() {
     this.agent?.dispose()
     this.agent = null
+    this.unused = false
+    clearTimeout(this.unusedTimer)
     this.toolAccess?.close()
     this.toolAccess = null
     this.agentInfo = null
@@ -2604,9 +2650,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private onAgentExit(agent: AgentSession, error: DetailedError) {
     if (this.agent !== agent) return
+    const { unused } = this
     this.stopAgent()
     // The next message restarts the agent; it should pick the conversation back up.
     this.resumeSessionId = this.sessionId
+    if (unused) {
+      // Started early, it goes quietly; a message waiting on it starts another.
+      if (!this.active) this.patchMeta({ status: 'idle' })
+      return
+    }
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 

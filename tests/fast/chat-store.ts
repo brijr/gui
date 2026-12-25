@@ -8,6 +8,8 @@ const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Err
 /** The message being written, as main holds it. */
 const unsent: NonNullable<ChatSnapshot['unsent']> = {}
 let keepUnsentCalls = 0
+/** How often main was asked to start the agent for a message being typed. */
+let draftsBegan = 0
 /** Where each file is on disk; one that isn't there has no path. */
 const filePaths = new Map<File, string>()
 const gui = new Proxy(
@@ -23,6 +25,7 @@ const gui = new Proxy(
           keepUnsentCalls++
           unsent[part] = json
         }
+      if (name === 'draftBegan') return () => draftsBegan++
       if (name.startsWith('on'))
         return (listener: (value: never) => void) => {
           listeners.set(name, listener)
@@ -50,7 +53,7 @@ Object.assign(globalThis, {
   },
   matchMedia: () => media,
 })
-const { connectChat, useChat } = await import('../../src/renderer/src/chat/store')
+const { connectChat, typeDraft, useChat } = await import('../../src/renderer/src/chat/store')
 const meta = { queue: [], selection: [], docked: true } as unknown as ChatMeta
 const turn: Turn = {
   id: 'turn',
@@ -274,7 +277,7 @@ assert.equal(serializeDraft(useChat.getState().draft.doc).text, '[Image 1] make 
 const { applyDraft, noteSend, setFollowUp, settleSend } = await import(
   '../../src/renderer/src/chat/store'
 )
-const { createDraft } = await import('../../src/renderer/src/chat/draft')
+const { createDraft, draftText } = await import('../../src/renderer/src/chat/draft')
 const picked = { ...meta, queue: [], selection: [{ id: 'pick' }] } as unknown as ChatMeta
 emit('onChatReset', { meta: picked, turns: [], revisions: {} })
 await new Promise((resolve) => setTimeout(resolve, 10))
@@ -493,6 +496,60 @@ say('onChatAttach', { name: 'late.png', mimeType: 'image/png', data: 'AAAA', thu
 assert.equal(useChat.getState().attachments.length, MAX_IMAGES - 1)
 assert.equal(notice(), `Up to ${MAX_IMAGES} images per message.`)
 disconnectReload()
+
+// The first words typed ask main for the agent, once a draft; what's put there otherwise doesn't.
+const ready = { ...meta, agentId: 'claude', status: 'idle', agent: { status: 'ready' } }
+const restored = { draft: JSON.stringify(createDraft('Brought back').doc) }
+useChat.setState({ draft: createDraft(), attachments: [], pendingImages: 0 })
+requests.length = 0
+const disconnectTyping = connectChat()
+requests.shift()?.resolve({
+  meta: ready as unknown as ChatMeta,
+  turns: [],
+  revisions: {},
+  unsent: restored,
+})
+await new Promise((resolve) => setTimeout(resolve, 10))
+const type = (text: string) => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.insertText(text, draft.selection.from, draft.selection.to))
+}
+const clear = () => {
+  const { draft } = useChat.getState()
+  typeDraft(draft.tr.delete(0, draft.doc.content.size))
+}
+const setMeta = (patch: object) =>
+  useChat.setState({ meta: { ...ready, ...patch } as unknown as ChatMeta })
+assert.equal(draftText(useChat.getState().draft.doc), 'Brought back')
+assert.equal(draftsBegan, 0)
+// Moving the caret changes nothing in it.
+typeDraft(useChat.getState().draft.tr.setMeta('moved', true))
+assert.equal(draftsBegan, 0)
+type('!')
+type('!')
+assert.equal(draftsBegan, 1)
+clear()
+type('  ')
+assert.equal(draftsBegan, 1)
+type('M')
+type('ake it blue')
+assert.equal(draftsBegan, 2)
+// Another agent, picked halfway, is asked for in turn, once it's ready.
+setMeta({ agentId: 'codex', agent: { status: 'checking' } })
+type(' or')
+assert.equal(draftsBegan, 2)
+setMeta({ agentId: 'codex' })
+type(' red')
+type(' now')
+assert.equal(draftsBegan, 3)
+// One that's running, or failed, isn't.
+for (const status of ['ready', 'starting', 'working', 'error']) {
+  clear()
+  setMeta({ status })
+  type('Again')
+}
+assert.equal(draftsBegan, 3)
+disconnectTyping()
 console.log(
   'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, and stopped-reply prompt restoration.',
 )

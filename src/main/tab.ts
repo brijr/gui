@@ -6871,6 +6871,11 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.setDrafted(drafted)
   }
 
+  /** The user began writing a message: see ChatController.draftBegan. */
+  draftBegan() {
+    if (this.host.isActive(this)) this.resources.chat?.draftBegan()
+  }
+
   keepUnsent(part: UnsentPart, json: string) {
     this.unsent[part] = json
   }
