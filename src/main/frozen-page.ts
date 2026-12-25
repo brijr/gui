@@ -17,6 +17,11 @@ const BUSY_PAGE = 0.1
  * what an idle page is waiting on (a pasted image being encoded, shaders compiling).
  */
 const BUSY_REST = 0.5
+/**
+ * Of all the machine's cores, over a wait: with hardly any left (a build, another app), an idle
+ * page may only be waiting for its turn on one.
+ */
+const FULL_MACHINE = 0.95
 /** The processes a page waits on: main, for the clipboard and fonts, and the GPU process. */
 const REST = new Set(['Browser', 'GPU'])
 
@@ -58,9 +63,9 @@ export interface Unanswered {
   /** What it was asked after: it got the keyboard, a key, a click, or was pasted into */
   asked: 'keyboard' | 'key' | 'click' | 'paste'
   /**
-   * busy: it kept computing. waiting: it sat idle while Gui's main or GPU process worked,
-   * which it may have been waiting on. idle: it sat idle, and so did they. unknown: its CPU
-   * time couldn't be read.
+   * busy: it kept computing. waiting: it sat idle while Gui's main or GPU process worked, or
+   * the machine had no core to spare, which it may have been waiting on. idle: it sat idle, and
+   * neither was so. unknown: its CPU time couldn't be read.
    */
   state: 'busy' | 'waiting' | 'idle' | 'unknown'
   /** How long it had to answer, or took to, without the waits main or the machine held up */
@@ -121,7 +126,8 @@ export function look(pid: number, before: Reading | null, after: Reading, ms: nu
   }
   const seconds = ms / 1000
   const share = { page: page / seconds, rest: rest / seconds }
-  const state = share.page >= BUSY_PAGE ? 'busy' : share.rest >= BUSY_REST ? 'waiting' : 'idle'
+  const held = share.rest >= BUSY_REST || (around.machine ?? 0) >= FULL_MACHINE
+  const state = share.page >= BUSY_PAGE ? 'busy' : held ? 'waiting' : 'idle'
   return { state, ...share, ...around }
 }
 
@@ -178,9 +184,10 @@ export function isPaste({ type, key, code, control, meta, shift, alt }: Input) {
  * after the user turns to it: it got the keyboard, a key, or a click.
  *
  * Not answering isn't enough to end it: a page may only be busy (a long chat drawn on a slow
- * laptop), or waiting on Gui's main or GPU process. One whose process sits idle for `patience`
- * waits in a row, while those do too, is stuck, and is ended at once. One that keeps computing,
- * or waits while Gui works, is given until `MOST_WAITS`. So is one asked just after the machine
+ * laptop), or waiting on Gui's main or GPU process, or for its turn on a machine that's full.
+ * One whose process sits idle for `patience` waits in a row, with none of that, is stuck, and is
+ * ended at once. One that keeps computing, or waits while Gui works or the machine is full, is
+ * given until `MOST_WAITS`. So is one asked just after the machine
  * wakes, or Gui's GPU process goes away, as a page comes back from those slowly, and one just
  * pasted into, which waits for the app the text was copied from.
  */
