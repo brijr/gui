@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { app } from 'electron'
 import type { RecentProject } from '../shared/types'
 import { writeFileAtomic } from './atomic-file'
-import { lastMessage } from './history'
+import { lastMessageAt } from './history'
+import { canonical } from './root-store'
 
 const MAX_RECENT = 12
 const file = () => join(app.getPath('userData'), 'recent-projects.json')
@@ -40,14 +41,50 @@ let lastWithChats: RecentProject[] | null = null
 
 export const recentSoFar = () => lastWithChats
 
-/** The list with each project's last message, for the start screen's recent chats. */
+/**
+ * Real paths of recent projects (their chats are kept by those), where the disk gave another
+ * than the saved one: a folder that's a link by now, or that an older Gui saved as one.
+ */
+const moved = new Map<string, string>()
+let checking = false
+const movedListeners = new Set<() => void>()
+
+/** Runs `listener` when a project's chats turn out to be another folder's than `withChats` read. */
+export function onRecentMoved(listener: () => void) {
+  movedListeners.add(listener)
+  return () => movedListeners.delete(listener)
+}
+
+/**
+ * Looks up the projects' real paths, one at a time: on a network drive that doesn't answer,
+ * each lookup holds one of Node's four file threads for good, and without those nothing opens.
+ */
+async function checkFolders(recent: RecentProject[]) {
+  if (checking) return
+  checking = true
+  for (const { root } of recent) {
+    const real = await canonical(root)
+    if (real === (moved.get(root) ?? root)) continue
+    moved.set(root, real)
+    for (const listener of movedListeners) listener()
+  }
+  checking = false
+}
+
+/**
+ * The list with each project's last message, for the start screen's recent chats. Never waits
+ * for a project's own folder, which can be on a drive that doesn't answer (`checkFolders`).
+ */
 export async function withChats(recent: RecentProject[]): Promise<RecentProject[]> {
+  const shown = recent.slice(0, MAX_RECENT)
   lastWithChats = await Promise.all(
-    recent.slice(0, MAX_RECENT).map(async (project) => ({
+    shown.map(async (project) => ({
       ...project,
-      chat: await lastMessage(project.root),
+      chat: await lastMessageAt(moved.get(project.root) ?? project.root),
     })),
   )
+  // After the list, so what this finds is never overwritten by it.
+  void checkFolders(shown)
   return lastWithChats
 }
 

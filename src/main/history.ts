@@ -119,7 +119,12 @@ export function claimedHistoryFiles() {
 
 /** The start screen reads a durable, bounded summary rather than the transcript. */
 export async function lastMessage(root: string) {
-  return readLastMessage(await historyFile(root))
+  return lastMessageAt(await realpath(root).catch(() => root))
+}
+
+/** `lastMessage` of the project whose real path is `real`, without looking at its folder. */
+export function lastMessageAt(real: string) {
+  return readLastMessage(join(dir(), `${historyName(real)}.json`))
 }
 
 export async function loadHistory(file: string): Promise<SavedChat | null> {
