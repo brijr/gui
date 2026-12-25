@@ -40,6 +40,10 @@ for (const file of [setup, app, ...shortcuts]) {
   if (!existsSync(file)) fail(`${file} isn't there before the update.`)
 }
 
+for (const name of readdirSync(folder, { recursive: true, encoding: 'utf8' })) {
+  if (name.length >= 167) fail(`${name} is too long for NEW_VERSION_MAX_LENGTH in installer.nsh.`)
+}
+
 /** Starts the setup as electron-updater does when Gui quits (BaseUpdater.js: addQuitHandler, spawnLog). */
 function update() {
   const installer = spawn(resolve(setup), ['--updated', '/S'], { detached: true, stdio: 'ignore' })
