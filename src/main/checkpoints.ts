@@ -89,6 +89,10 @@ const SHA_RE = /^[0-9a-f]{4,64}$/i
  * add its whole size to the store each time. Undo leaves them as they are.
  */
 const MAX_FILE_BYTES = MAX_CHECKPOINT_FILE_BYTES
+/** From this many new or changed files, a snapshot stores their contents in one pack (`pack`). */
+const PACK_FROM_FILES = 100
+/** Bigger files aren't: reading them twice would take longer than making a file for each. */
+const PACK_FILE_BYTES = 32 * 1024
 /** How often `add` is run again when nothing explains why it failed. */
 const ADD_RETRIES = 2
 /**
@@ -191,7 +195,7 @@ interface GitOptions {
   /** Paths are taken as written (the default); off for Gui's own pathspec magic */
   literal?: boolean
   /** Written to git's stdin */
-  input?: string
+  input?: string | AsyncIterable<Buffer>
   /** Another repository to read from instead of the shadow one: a nested one's `.git` */
   gitDir?: string
   /** Collects what git warned about in a call that went well */
@@ -245,10 +249,13 @@ export class Checkpoints {
       const repo = await this.ready()
       // First, because `leftOut` can't list a project with a link behind a symlink.
       const links = await this.links(repo)
-      const { secrets, large, noCommit, linkedDirs, closed, unlisted } = await this.leftOut(repo)
+      const { secrets, large, small, noCommit, linkedDirs, closed, unlisted } =
+        await this.leftOut(repo)
       const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
       const known = [...out, ...links.keys()]
       const unreadable = [...closed]
+      // Not when some may be files the project ignores (see below).
+      if (unlisted.length === 0) await this.pack(repo, small)
       if (!unlisted.includes('.')) {
         unreadable.push(...(await this.add(repo, ['-A'], ['.'], [...known, ...unlisted])))
       }
@@ -827,6 +834,51 @@ export class Checkpoints {
   }
 
   /**
+   * Stores the contents of `files` in the shadow repo as one pack, for the `add` that follows:
+   * git doesn't write contents it already has. Otherwise `add` makes a new file for each, which
+   * takes Windows 5 to 10 ms: half a minute or more for the first snapshot of 5,000 files.
+   *
+   * Nothing depends on this. `add` still reads every file and decides what is recorded, and a
+   * file missing here, or stored here other than git records it, is one more that `add` writes.
+   */
+  private async pack(repo: Repo, files: string[]): Promise<void> {
+    if (files.length < PACK_FROM_FILES) return
+    try {
+      // `-a` lists only the attributes a file has.
+      const args = ['check-attr', '-z', '-a', '--stdin']
+      const listed = (await this.git(repo, args, { input: files.join('\0') })).split('\0')
+      const attributes = new Map<string, Map<string, string>>()
+      for (let i = 0; i + 2 < listed.length; i += 3) {
+        const its = attributes.get(listed[i]) ?? new Map<string, string>()
+        attributes.set(listed[i], its.set(listed[i + 1], listed[i + 2]))
+      }
+      // Only git can say what these hold; a filter may be there to keep something out.
+      const others = ['filter', 'ident', 'working-tree-encoding']
+      const plain = files.filter((file) => !others.some((name) => attributes.get(file)?.has(name)))
+      if (plain.length < PACK_FROM_FILES) return
+      const settings = ['pack.compression=1', 'fastimport.unpackLimit=0']
+      await this.git(
+        repo,
+        [...settings.flatMap((each) => ['-c', each]), 'fast-import', '--quiet', '--depth=0'],
+        { workTree: false, input: blobs(repo.root, plain, attributes) },
+      )
+    } catch (error) {
+      console.error('[gui] failed to store files in one pack', error)
+      // What it wrote so far is of no use, and may be what filled the disk. A `gc` beside this
+      // (`pruneIfDue`) that loses its unfinished pack here stops, and deletes nothing.
+      const packs = join(repo.gitDir, 'objects', 'pack')
+      for (const [dir, start] of [
+        [packs, 'tmp_pack_'],
+        [repo.gitDir, 'fast_import_crash_'],
+      ]) {
+        for (const name of await readdir(dir).catch(() => [])) {
+          if (name.startsWith(start)) await rm(join(dir, name), { force: true }).catch(() => {})
+        }
+      }
+    }
+  }
+
+  /**
    * Records `paths` as `git add` does with the options `how`, all but `excluded`, and returns
    * what it left out on top because it can't be read.
    *
@@ -926,11 +978,13 @@ export class Checkpoints {
    * folders holding a repository of their own that has no commit yet, and (on Windows)
    * directory junctions/symlinks that Git for Windows would otherwise walk into. Then what git
    * skips by itself, with a warning: folders it can't list (`closed`, with the ignore files it
-   * can't read) and those whose ignore rules it therefore doesn't know (`unlisted`).
+   * can't read) and those whose ignore rules it therefore doesn't know (`unlisted`). Of the new
+   * and changed files that are left, `small` has the ones to `pack`.
    */
   private async leftOut(repo: Repo): Promise<{
     secrets: string[]
     large: string[]
+    small: string[]
     noCommit: string[]
     linkedDirs: string[]
     closed: string[]
@@ -953,6 +1007,7 @@ export class Checkpoints {
       ...new Set(all.filter((path) => mayHoldSecrets(path) && !isUnderAny(path, linkedSet))),
     ]
     const large: string[] = []
+    const small: string[] = []
     const candidates = [...new Set(changed)].filter(
       (path) => !mayHoldSecrets(path) && !isUnderAny(path, linkedSet),
     )
@@ -968,6 +1023,7 @@ export class Checkpoints {
       )
       batch.forEach((path, j) => {
         if (sizes[j] > MAX_FILE_BYTES) large.push(path)
+        else if (sizes[j] > 0 && sizes[j] <= PACK_FILE_BYTES) small.push(path)
       })
     }
     // Git lists a new folder with a repository of its own as one entry, "name/", and records
@@ -996,7 +1052,7 @@ export class Checkpoints {
         unlisted.push(posix.dirname(path))
       })
     }
-    return { secrets, large, noCommit, linkedDirs, closed, unlisted }
+    return { secrets, large, small, noCommit, linkedDirs, closed, unlisted }
   }
 
   /**
@@ -1418,6 +1474,38 @@ async function accessTo(
   } catch (error) {
     return gone(error) ? 'gone' : 'closed'
   }
+}
+
+/** The contents of `files` as `git fast-import` reads them, a few at a time. */
+async function* blobs(
+  root: string,
+  files: string[],
+  attributes: Map<string, Map<string, string>>,
+): AsyncGenerator<Buffer> {
+  for (let i = 0; i < files.length; i += 64) {
+    const parts = await Promise.all(
+      files.slice(i, i + 64).map(async (file) => {
+        const contents = await readFile(join(root, file)).catch(() => null)
+        if (!contents) return []
+        const its = attributes.get(file)
+        const stored = asRecorded(contents, its?.get('text'), its?.get('eol'))
+        return [Buffer.from(`blob\ndata ${stored.length}\n`), stored, Buffer.from('\n')]
+      }),
+    )
+    yield Buffer.concat(parts.flat())
+  }
+}
+
+/** A file's contents with line ends as git records them, by its `text` and `eol` attributes. */
+function asRecorded(contents: Buffer, text?: string, eol?: string): Buffer {
+  const auto = text === 'auto'
+  if (text === 'unset' || !(auto || text === 'set' || eol)) return contents
+  if (!contents.includes('\r\n')) return contents
+  // One character a byte, so that nothing else changes.
+  const chars = contents.toString('latin1')
+  // For `auto`, git leaves alone what it takes for binary.
+  if (auto && /\0|\r(?!\n)/.test(chars)) return contents
+  return Buffer.from(chars.replaceAll('\r\n', '\n'), 'latin1')
 }
 
 /** The folder that keeps Gui from `path`: the first one above it that can be looked at. */

@@ -247,4 +247,5 @@ Official releases ask for a Gui account before a project opens, until the user s
 - **Redo** reverses an undo until the next message or direct text edit clears it. `⌘Z` and `⇧⌘Z` operate on the latest turn while chat is visible.
 - Nested git repositories inside a project are recorded only as commit links, left untouched on undo and redo, and noted on the message.
 - Files Gui can't read (no permission, or held open by another program) and files over the size limit are left out of a snapshot; the rest of the project is still recorded.
+- When 100 or more files are new or changed (a project's first snapshot, a formatter run), their contents go into the shadow repository as one pack before `git add` records them, because `git add` alone makes a file for each, which is slow on Windows. `git add` still decides what is recorded.
 - Undo and redo never overwrite or delete what no snapshot holds: a file that was left out, one that git ignored before the turn, or a folder standing in a file's place once something was added to it. It stays as it is, and the message says so.

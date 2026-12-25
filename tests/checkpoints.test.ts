@@ -729,6 +729,189 @@ describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
   })
 })
 
+describe.skipIf(!gitRuns)('many new or changed files', () => {
+  // Making a file is slow on Windows, and git makes one for everything it records: 25 s before
+  // the first message in a project of 5,000 files. So the contents go into one pack first.
+  // What is recorded must be just what `git add` alone records.
+  const MANY = 150
+  const many = (text: (i: number) => string) =>
+    Object.fromEntries(Array.from({ length: MANY }, (_, i) => [`src/d${i % 9}/f${i}.ts`, text(i)]))
+  const lines = (i: number, end = '\n') => `export const a${i} = ${i}${end}`.repeat(3)
+
+  /** How many objects the shadow repo of `root` has in files of their own and in packs. */
+  function stored(root: string) {
+    const out = git(root, `--git-dir=${join(store, shadowRepoName(root))}`, 'count-objects', '-v')
+    const count = (name: string) => Number(new RegExp(`^${name}: (\\d+)`, 'm').exec(out)?.[1])
+    return { alone: count('count'), packed: count('in-pack'), packs: count('packs') }
+  }
+
+  /** The tree `git add` alone makes of `root`, in a repository of its own. */
+  function plainTree(root: string, gitEnv = env) {
+    const dir = mkdtempSync(join(base, 'plain-'))
+    const run = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [`--git-dir=${dir}`, `--work-tree=${root}`, '-c', 'core.autocrlf=false', ...args],
+        { cwd: root, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      ).trim()
+    run('init', '--quiet')
+    run('add', '-A')
+    return run('write-tree')
+  }
+
+  // Shouts what it is given: what a filter was there to take out must not be stored either.
+  const FILTER = {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'filter.shout.clean',
+    GIT_CONFIG_VALUE_0: 'tr a-z A-Z',
+  }
+  const ATTRIBUTES: Record<string, string> = {
+    none: '',
+    'text=auto': '* text=auto\n',
+    'every kind': [
+      '* text=auto eol=lf',
+      '*.txt text eol=crlf',
+      '*.raw -text',
+      '*.id ident',
+      '*.loud filter=shout',
+      '*.wide working-tree-encoding=UTF-16LE',
+      '',
+    ].join('\n'),
+  }
+
+  for (const [kind, attributes] of Object.entries(ATTRIBUTES)) {
+    for (const format of ['sha1', 'sha256']) {
+      test(`the first snapshot is the one git makes alone (attributes: ${kind}; ${format})`, async () => {
+        const root = project(`many-${kind.replace(/\W/g, '-')}-${format}`, {
+          ...many((i) => lines(i, i % 2 ? '\r\n' : '\n')),
+          'empty.ts': '',
+          'one.ts': 'x',
+          'mixed.ts': 'a\r\nb\nc\r\n',
+          'lone.ts': 'a\r\nb\rc\r\n',
+          'zero.bin': 'a\r\n\0b\r\n',
+          'control.bin': `${'\x01'.repeat(50)}\r\n`,
+          'windows.txt': 'a\r\nb\r\n',
+          'as-is.raw': 'a\r\nb\r\n',
+          'name.id': '$Id: 0123 $\n',
+          'quiet.loud': 'hush\r\n',
+          'wide.wide': 'a\0\r\0\n\0',
+          'ünïcödé/日本語 “x”.ts': 'é\r\n',
+          'a [b] #1 !.ts': 'x\n',
+          'run.sh': '#!/bin/sh\n',
+          'big.txt': 'line\r\n'.repeat(60_000),
+          ...(attributes && { '.gitattributes': attributes }),
+        })
+        writeFileSync(join(root, 'latin.ts'), Buffer.from([0xe9, 0xff, 0x0d, 0x0a, 0x80, 0x0a]))
+        writeFileSync(join(root, 'limit.bin'), '')
+        truncateSync(join(root, 'limit.bin'), MAX_CHECKPOINT_FILE_BYTES)
+        chmodSync(join(root, 'run.sh'), 0o755)
+        if (CAN_SYMLINK_FILES) symlinkSync('src/d1/f1.ts', join(root, 'link.ts'))
+        const gitEnv = { ...env, ...FILTER, GIT_DEFAULT_HASH: format }
+        const points = new Checkpoints(root, store, gitEnv)
+        const sha = await points.snapshot('first')
+        expect((await points.trees([sha])).get(sha)).toBe(plainTree(root, gitEnv))
+        const { alone, packed, packs } = stored(root)
+        expect(packs).toBe(1)
+        expect(packed).toBeGreaterThanOrEqual(MANY)
+        expect(alone).toBeLessThan(40)
+      }, 20_000)
+    }
+  }
+
+  test('later ones too, and an ordinary turn makes no pack', async () => {
+    const attributes = '* text=auto eol=lf\n'
+    const root = project('many-later', { '.gitattributes': attributes, 'a.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, { 'a.ts': 'new\n', 'b.ts': 'new\n' })
+    expect(stored(root).packs).toBe(0)
+    // An agent that formats the whole project, say.
+    const second = await turn(
+      points,
+      root,
+      many((i) => lines(i, '\r\n')),
+    )
+    expect(stored(root)).toMatchObject({ packs: 1, packed: MANY })
+    const third = await turn(
+      points,
+      root,
+      many((i) => lines(i + 1)),
+    )
+    expect(stored(root).packs).toBe(2)
+    expect((await points.trees([third.after])).get(third.after)).toBe(plainTree(root))
+    await undo(points, [third])
+    expect((await points.trees([second.after])).get(second.after)).toBe(plainTree(root))
+    await undo(points, [first, second])
+    expect(state(root, ['a.ts', 'b.ts', 'src/d1/f1.ts'])).toEqual({
+      'a.ts': 'old\n',
+      'b.ts': null,
+      'src/d1/f1.ts': null,
+    })
+  }, 20_000)
+
+  test('what a filter takes out is never stored', async () => {
+    const root = project('many-filtered', {
+      ...many((i) => `hush ${i}\n`),
+      '.gitattributes': 'src/d1/* filter=shout\n',
+    })
+    const points = new Checkpoints(root, store, { ...env, ...FILTER })
+    const sha = await points.snapshot('first')
+    expect(await points.read(sha, 'src/d1/f1.ts')).toBe('HUSH 1\n')
+    expect(stored(root).packs).toBe(1)
+    const objects = git(
+      root,
+      `--git-dir=${join(store, shadowRepoName(root))}`,
+      ...['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'],
+    ).split('\n')
+    expect(objects).toContain(git(root, 'hash-object', '--no-filters', 'src/d2/f2.ts'))
+    expect(objects).not.toContain(git(root, 'hash-object', '--no-filters', 'src/d1/f1.ts'))
+  }, 20_000)
+
+  test.skipIf(!CAN_LOCK)(
+    'one Gui can’t read is left out, and the others are still in one pack',
+    async () => {
+      const root = project('many-unread', { ...many(lines), 'db/dev.sqlite': 'mine\n' })
+      const unlock = await lock(join(root, 'db/dev.sqlite'))
+      const points = new Checkpoints(root, store, env)
+      try {
+        const sha = await points.snapshot('first')
+        expect(recorded(root, sha)).toEqual(Object.keys(many(lines)).sort())
+        expect(stored(root)).toMatchObject({ packs: 1, packed: MANY })
+      } finally {
+        await unlock()
+      }
+    },
+    20_000,
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    'when storing them in one pack fails, they are recorded as before, and nothing is left behind',
+    async () => {
+      const root = project('many-failing', many(lines))
+      const dir = join(store, shadowRepoName(root))
+      const bin = join(base, 'git-no-import')
+      mkdirSync(bin)
+      const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' })
+      // As when the disk fills up: part of a pack, git's report, and most of the input unread.
+      writeFileSync(
+        join(bin, 'git'),
+        `#!/bin/sh
+case " $* " in *" fast-import "*)
+: > "${bin}/tried"; : > "${dir}/objects/pack/tmp_pack_abc"; : > "${dir}/fast_import_crash_1"; exit 128;; esac
+exec "${real.trim()}" "$@"\n`,
+        { mode: 0o755 },
+      )
+      const points = new Checkpoints(root, store, { ...env, PATH: `${bin}:${env.PATH}` })
+      const sha = await points.snapshot('first')
+      expect(existsSync(join(bin, 'tried'))).toBe(true)
+      expect((await points.trees([sha])).get(sha)).toBe(plainTree(root))
+      expect(stored(root)).toMatchObject({ packs: 0, packed: 0 })
+      expect(readdirSync(join(dir, 'objects/pack'))).toEqual([])
+      expect(existsSync(join(dir, 'fast_import_crash_1'))).toBe(false)
+    },
+    20_000,
+  )
+})
+
 describe.skipIf(!gitRuns)('files Gui can’t read', () => {
   // Another user's file, or on Windows a database its program holds open. Git stops at the
   // first one, which used to cost the whole project its undo point, on every turn. They are
