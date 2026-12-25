@@ -217,7 +217,7 @@ Press ⇧R (outside text fields) or click the ruler button in the toolbar to sho
 - Click a guide to select it, then press Delete or ⌫ to delete it, or right-click it and choose **Delete Guide**. Esc or a click elsewhere deselects it.
 - Guides snap to the nearest edge or center of the element under your pointer, scroll with your page, and save per project (up to 50).
 
-Guides are drawn over the preview, so they never show up in your DOM, screenshots, or recordings. While rulers are visible, your agent sees your guides with every message, can flag elements within 8 px of a guide, and can add or remove guides for you. Canvases do not have rulers.
+Guides are drawn over the preview, so they never show up in your DOM, screenshots, or recordings. While rulers are visible, your agent sees your guides with every message, can flag elements within 8 px of a guide, and can add or remove guides for you. Canvases, and websites the agent opens in the preview, do not have rulers.
 
 ## Screenshots and recordings
 

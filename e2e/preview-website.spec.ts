@@ -790,3 +790,46 @@ test('with the app on a phone, a website stays out of sight until the web page i
   await expect.poll(shown).toBe(true)
   await expect(back).toBeVisible()
 })
+
+test('a website has no rulers: it keeps the whole canvas, and they come back with the app', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch)
+  const rulers = session.chrome.locator('[data-ruler]')
+  const toggle = session.chrome.getByRole('button', { name: 'Rulers', exact: true })
+  const back = session.chrome.getByRole('button', { name: 'Back to your app' })
+  /** Runs in main: where the website's view lies in the window, while it shows. */
+  const bounds = () =>
+    session.app.evaluate(({ BrowserWindow, WebContentsView }, host) => {
+      for (const win of BrowserWindow.getAllWindows())
+        for (const view of win.contentView.children)
+          if (
+            view instanceof WebContentsView &&
+            view.getVisible() &&
+            view.webContents.getURL().includes(host)
+          )
+            return view.getBounds()
+      return null
+    }, HOST)
+
+  const [opened] = await ask(session, [{ name: 'preview_open_website', args: { url: site.url } }])
+  expect(opened.isError, text(opened)).not.toBe(true)
+  const before = await waitFor(bounds, 'the website on screen')
+
+  // Rulers on (⇧R, View → Rulers): the rulers measure the app's page, so the website keeps
+  // the whole canvas rather than moving over for rulers that aren't drawn.
+  await session.chrome.evaluate(() => window.gui.toggleRulers())
+  await waitFor(async () => (await session.state()).preview.rulers, 'the rulers turned on')
+  expect(await bounds()).toEqual(before)
+  await expect(rulers).toHaveCount(0)
+  await expect(toggle).toHaveAttribute('aria-disabled', 'true')
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(toggle).toHaveAttribute('title', 'Only available on your own app')
+
+  // Back on the app, the rulers show again, and the button is the user's.
+  await back.click()
+  await waitFor(() => !websiteOpen(session), 'the website to close')
+  await expect(rulers).toHaveCount(2)
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  await expect(toggle).not.toHaveAttribute('aria-disabled')
+})
