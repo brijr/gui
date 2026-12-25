@@ -25,7 +25,7 @@ guardGhosttyWrites()
  */
 const MAX_TERMINAL_MEMORY = 128 * 1024 * 1024
 
-/** How long a terminal draws every frame after something changed what it shows, in ms. */
+/** How long a terminal draws every frame after something but output changed it, in ms. */
 const AWAKE_MS = 500
 /** How often a terminal at rest still looks for a change nothing told it of, in ms. */
 const GLANCE_MS = 1000
@@ -160,9 +160,10 @@ export function mountTerminal(
   let paused = false
   let disposed = false
   // Ghostty's own loop draws every frame for as long as the terminal is open, changed or not.
-  // This one rests AWAKE_MS after the last change, and only ever right after drawing: in a
-  // covered window, where frames don't come, it waits for one. At rest it draws a frame every
-  // GLANCE_MS, so a change that didn't wake it still shows.
+  // This one draws output once, in the next frame, and every frame for AWAKE_MS after any other
+  // change. It only ever rests right after drawing: in a covered window, where frames don't
+  // come, it waits for one. At rest it draws a frame every GLANCE_MS, so a change that didn't
+  // wake it still shows.
   let awakeUntil = 0
   let glance: ReturnType<typeof setTimeout> | undefined
   const cancelFrame = () => {
@@ -197,7 +198,8 @@ export function mountTerminal(
   }
   // All that Ghostty draws from. The scrollbar's fade isn't here: it draws its own frames.
   const parts = term as unknown as Record<'wasmTerm' | 'renderer' | 'selectionManager', object>
-  onCall(parts.wasmTerm, 'write', wake)
+  // Ghostty has read all of a write when it returns, so the next frame shows all of it.
+  onCall(parts.wasmTerm, 'write', askForFrame)
   onCall(parts.renderer, 'setHoveredHyperlinkId', wake)
   onCall(parts.renderer, 'setHoveredLinkRange', wake)
   onCall(parts.selectionManager, 'requestRender', wake)
