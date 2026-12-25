@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { CaptureInterrupted } from '../src/main/errors'
-import { awaitCapture, whileDrawing } from '../src/main/page-capture'
+import { awaitCapture, copyShown, whileDrawing } from '../src/main/page-capture'
+import { viewportRect } from '../src/shared/coords'
 
 // Chromium draws the page at a capture's clip and scale until the capture comes back; one the
 // page reloads under never does. The capture gives up then, and the viewport is sent again.
@@ -99,6 +100,12 @@ describe('a page made to draw', () => {
     const slow = () => new Promise((resolve) => setTimeout(resolve, 120, 'answered'))
     expect(await whileDrawing(wc, false, slow)).toBe('answered')
     expect(copies).toEqual([])
+  })
+
+  test('a picture taken while Electron calls it visible leaves it hidden too', async () => {
+    const { wc, copies } = standInPage({ seen: true })
+    await copyShown(wc, viewportRect(0, 0, 40, 30), { width: 80, height: 60 }, 1)
+    expect(copies).toEqual([[{ x: 0, y: 0, width: 40, height: 30 }, { stayHidden: true }]])
   })
 
   test('one that goes out of sight meanwhile is made to draw from then on', async () => {
