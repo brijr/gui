@@ -12,38 +12,27 @@ interface RepositoryPage {
 
 const CONCURRENCY = 4
 const PAGE = 100
+/** Pages of one installation asked for together. A listing wastes at most all but the first. */
+const TOGETHER = 3
 const HINT_TTL_MS = 10 * 60_000
 const MAX_ACCOUNTS = 32
 const MAX_HINTS = 5000
-
-type Gate = <T>(run: () => Promise<T>) => Promise<T>
-/** At most `CONCURRENCY` of a listing's requests at once, whichever installation they're for. */
-function gate(): Gate {
-  let active = 0
-  const waiting: (() => void)[] = []
-  return async (run) => {
-    if (active < CONCURRENCY) active++
-    else await new Promise<void>((resolve) => waiting.push(resolve))
-    try {
-      return await run()
-    } finally {
-      // A finished request hands its place to the next one waiting.
-      const next = waiting.shift()
-      if (next) next()
-      else active--
-    }
-  }
-}
 
 /** Where a listing had a repository: its installation, and the page of that installation. */
 interface Place {
   installation: number
   page: number
 }
+/** What a listing's walks share: how many are running, and how many pages each may ask for. */
+interface Pace {
+  running: number
+  together: number
+}
+const ONE_BY_ONE: Pace = { running: 1, together: 1 }
 
 /** Discovery hints narrow a fresh access check; they never authorize a mutation. */
 export class GitHubRepositories {
-  private hints = new Map<string, { until: number; repositories: Map<number, Place> }>()
+  private hints = new Map<string, { until: number; repositories: Map<number, Place | undefined> }>()
 
   constructor(
     private readonly read: ReadGitHub,
@@ -53,39 +42,40 @@ export class GitHubRepositories {
   async list(token: string, account: string): Promise<ConnectedRepository[]> {
     const output: ConnectedRepository[] = []
     const places = new Map<number, Place>()
-    const limit = gate()
+    const pace: Pace = { running: 0, together: TOGETHER }
     for (let page = 1; ; page++) {
       const { installations } = await this.read<{ installations: { id: number }[] }>(
         token,
         `/user/installations?per_page=100&page=${page}`,
       )
-      const batches: ConnectedRepository[][][] = Array.from(
+      const batches: ConnectedRepository[][] = Array.from(
         { length: installations.length },
         () => [],
       )
       let next = 0
       let failure: unknown
+      pace.running = Math.min(CONCURRENCY, installations.length)
       await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, installations.length) }, async () => {
+        Array.from({ length: pace.running }, async () => {
           while (next < installations.length && failure === undefined) {
             const index = next++
             try {
-              batches[index] = await this.inInstallation(token, installations[index].id, limit)
+              batches[index] = await this.inInstallation(token, installations[index].id, pace)
             } catch (error) {
               failure = error
             }
           }
+          pace.running--
         }),
       )
       // Wait for in-flight requests before rejecting, so failures cannot leave discovery running.
       if (failure !== undefined) throw failure
-      batches.forEach((pages, index) => {
-        pages.forEach((found, before) => {
-          const place = { installation: installations[index].id, page: before + 1 }
-          for (const repo of found) places.set(repo.id, place)
-          output.push(...found)
-        })
-      })
+      for (const batch of batches) {
+        output.push(...batch)
+        // Every page but an installation's last is full, so the position tells the page.
+        for (const [index, { id, installationId: installation }] of batch.entries())
+          places.set(id, { installation, page: Math.floor(index / PAGE) + 1 })
+      }
       if (installations.length < 100) break
     }
     const repositories = [...new Map(output.map((repo) => [repo.id, repo])).values()].sort((a, b) =>
@@ -100,15 +90,22 @@ export class GitHubRepositories {
     const place = hints && hints.until > Date.now() ? hints.repositories.get(id) : undefined
     if (place) {
       // This endpoint filters by the current user's AND app's access on every request.
-      const { found } = await this.page(token, place.installation, place.page).catch((error) => {
-        if (this.missing(error)) return { found: [] }
-        throw error
-      })
-      const fresh = found.find((repo) => repo.id === id)
+      if (place.page > 1) {
+        // Look where it was. If it isn't there, that cost one request and decides nothing.
+        const { found } = await this.page(token, place.installation, place.page).catch((error) => {
+          if (this.missing(error)) return { found: [] }
+          throw error
+        })
+        const fresh = found.find((repo) => repo.id === id)
+        if (fresh) return fresh
+      }
+      const fresh = (await this.inInstallation(token, place.installation, ONE_BY_ONE, id)).find(
+        (repo) => repo.id === id,
+      )
       if (fresh) return fresh
       hints?.repositories.delete(id)
     }
-    // A missing/moved repository, new process, or expired hint falls back to fresh discovery.
+    // A missing/moved installation, new process, or expired hint falls back to fresh discovery.
     return (await this.list(token, account)).find((repo) => repo.id === id) ?? null
   }
 
@@ -128,44 +125,46 @@ export class GitHubRepositories {
     return { total, found }
   }
 
-  /** An installation's repositories by page, up to the first page that isn't full. */
-  private async inInstallation(token: string, installation: number, limit: Gate) {
-    const read = (page: number) => limit(() => this.page(token, installation, page))
-    try {
-      const first = await read(1)
-      let pages = [first]
-      // GitHub's count only says which pages to ask for together. The first page that isn't
-      // full, or fails, is still where the walk ends, whatever came back after it.
-      let end = first.found.length < PAGE ? 1 : Math.floor((first.total ?? 0) / PAGE) + 1
-      let next = 2
-      const failures = new Map<number, unknown>()
-      await Promise.all(
-        Array.from({ length: Math.min(CONCURRENCY, end - 1) }, async () => {
-          while (next <= end) {
-            const page = next++
-            try {
-              pages[page - 1] = await read(page)
-              if (pages[page - 1].found.length < PAGE) end = Math.min(end, page)
-            } catch (error) {
-              failures.set(page, error)
-              end = Math.min(end, page)
-            }
-          }
-        }),
+  /**
+   * An installation's repositories, page after page until one isn't full. GitHub's count lets it
+   * ask for the next pages early, but they're only used if the list held still meanwhile.
+   */
+  private async inInstallation(token: string, installation: number, pace: Pace, target?: number) {
+    const output: ConnectedRepository[] = []
+    const seen = new Set<number>()
+    for (let page = 1, last = 1; ; ) {
+      // The walks running share the four requests, so this never adds up to more than that.
+      const share = Math.min(pace.together, Math.floor(CONCURRENCY / pace.running))
+      const answers = await Promise.allSettled(
+        Array.from({ length: Math.max(1, Math.min(share, last - page + 1)) }, (_, early) =>
+          this.page(token, installation, page + early),
+        ),
       )
-      if (failures.has(end)) throw failures.get(end)
-      pages = pages.slice(0, end)
-      // Pages read out of order can miss a repository if the list changed meanwhile: start over.
-      const ids = pages.flatMap(({ found }) => found.map((repo) => repo.id))
-      if (pages.some(({ total }) => total !== first.total) || new Set(ids).size < ids.length)
-        pages = []
-      // One at a time: after a change, or when the count is missing or too low.
-      while (!pages.length || pages[pages.length - 1].found.length === PAGE)
-        pages.push(await read(pages.length + 1))
-      return pages.map(({ found }) => found)
-    } catch (error) {
-      if (this.missing(error)) return []
-      throw error
+      let counted: number | undefined
+      for (const [early, answer] of answers.entries()) {
+        // The page before it was full, so this one counts. Refused ends the walk: no retries.
+        if (answer.status === 'rejected') {
+          if (this.missing(answer.reason)) return []
+          throw answer.reason
+        }
+        const { total, found } = answer.value
+        if (!early) counted = total
+        // The list changed: what was asked for early is dropped, and it's one page at a time now.
+        const changed = total !== counted || found.some((repo) => seen.has(repo.id))
+        if (changed) pace.together = 1
+        if (changed && early) break
+        for (const repo of found) seen.add(repo.id)
+        output.push(...found)
+        page++
+        if (target !== undefined && seen.has(target)) return output
+        if (found.length < PAGE) {
+          // The count promised more than there was, so it isn't used again.
+          if (early < answers.length - 1) pace.together = 1
+          return output
+        }
+        if (changed) break
+      }
+      last = Math.floor((counted ?? 0) / PAGE) + 1
     }
   }
 
@@ -180,10 +179,7 @@ export class GitHubRepositories {
     this.hints.set(account, {
       until: now + HINT_TTL_MS,
       repositories: new Map(
-        repositories.slice(0, MAX_HINTS).flatMap((repo) => {
-          const place = places.get(repo.id)
-          return place ? [[repo.id, place] as const] : []
-        }),
+        repositories.slice(0, MAX_HINTS).map((repo) => [repo.id, places.get(repo.id)]),
       ),
     })
     while (this.hints.size > MAX_ACCOUNTS) {
