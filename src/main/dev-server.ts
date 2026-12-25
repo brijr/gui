@@ -4,6 +4,7 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
+import { IS_WINDOWS } from '../shared/platform'
 import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
@@ -28,7 +29,7 @@ import {
   processGroups,
 } from './ports'
 import { spawnPty } from './process'
-import { endProcessGroups } from './process-groups'
+import { earlyExitCode, endProcessGroups } from './process-groups'
 import { realRelative } from './project'
 import { getShellEnv, loginShellPath } from './shell-env'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
@@ -44,6 +45,9 @@ const MAX_PRINTED = 10
 const OWNERSHIP_GRACE_MS = 20_000
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
+/** An install that worked is over after this many looks in a row without output (`endWhenQuiet`). */
+const QUIET_LOOKS = 5
+const QUIET_LOOK_MS = 50
 /** Attached-server health polling cadence (ms). */
 const ATTACH_POLL_STARTING_MS = 400
 const ATTACH_POLL_RUNNING_MS = 1500
@@ -447,6 +451,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
             timedOut = true
             void this.stop()
           }, timeoutMs)
+    if (IS_WINDOWS) void this.endWhenQuiet(proc)
     return new Promise((resolve) => {
       this.onEnd(proc, ({ exitCode, signal }) => {
         if (timer) clearTimeout(timer)
@@ -554,6 +559,29 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const handlers = this.endings.get(proc) ?? []
     this.endings.delete(proc)
     for (const handler of handlers) handler(exit)
+  }
+
+  /**
+   * Windows: ends a one-off command that worked once its output has gone quiet, rather than a
+   * second later with node-pty. Only one that worked: when it didn't, its last line says why,
+   * and nothing but node-pty's word means that line has come.
+   */
+  private async endWhenQuiet(proc: IPty) {
+    let quiet = 0
+    proc.onData(() => {
+      quiet = 0
+    })
+    while (this.endings.has(proc)) {
+      await new Promise((resolve) => setTimeout(resolve, QUIET_LOOK_MS))
+      // Looks rather than time: after Gui was held up, what's waiting is read between them.
+      if (earlyExitCode(proc) !== 0 || ++quiet <= QUIET_LOOKS || this.stopping) continue
+      const { run } = this
+      this.end(proc, { exitCode: 0 })
+      // Should more come after all, the next run's log keeps it.
+      proc.onData((chunk) => {
+        if (run !== this.run && !this.disposed) this.write(chunk)
+      })
+    }
   }
 
   /** Stops whatever is running and resolves once it and everything it started have exited. */

@@ -50,6 +50,14 @@ function ttyOf(proc: IPty): string | null {
   return ptsName ? basename(ptsName) : null
 }
 
+/**
+ * Windows: the exit code node-pty has as soon as the program ends, a second before it reports
+ * the exit. Undefined until then, or should node-pty keep it elsewhere one day.
+ */
+export function earlyExitCode(pty: IPty): number | undefined {
+  return (pty as IPty & { _agent?: { _exitCode?: number } })._agent?._exitCode
+}
+
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=,tty=']
 const PS_OPTIONS = { encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024 } as const
 

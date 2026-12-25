@@ -6,9 +6,9 @@ import * as shellEnv from '../src/main/shell-env'
 import * as platform from '../src/shared/platform'
 
 /*
- * Stopping a dev server on Windows, on any computer: node-pty and taskkill are stand-ins. As
- * on Windows, a PTY's exit is told (`tell`) long after its processes are gone (`alive`), and
- * the clock stands still, so nothing here is over because time went by.
+ * The end of a dev server or an install on Windows, on any computer: node-pty and taskkill are
+ * stand-ins. As on Windows, a PTY's exit is told (`tell`) long after its processes are gone
+ * (`alive`), and the clock stands still, so nothing here is over because time went by.
  */
 const real = {
   expo: { ...expo },
@@ -22,6 +22,7 @@ let driven = false
 class FakePty {
   private exits: ((exit: { exitCode: number }) => void)[] = []
   private data: ((chunk: string) => void)[] = []
+  readonly _agent: { _exitCode?: number } = {}
   constructor(readonly pid: number) {}
   onExit(handler: (exit: { exitCode: number }) => void) {
     this.exits.push(handler)
@@ -31,6 +32,11 @@ class FakePty {
   }
   print(chunk: string) {
     for (const handler of this.data) handler(chunk)
+  }
+  /** Its program ended, which node-pty knows and doesn't say yet. */
+  leave(exitCode: number) {
+    this._agent._exitCode = exitCode
+    alive.delete(this.pid)
   }
   /** node-pty's own word that it ended. */
   tell(exitCode: number) {
@@ -298,10 +304,91 @@ test('closing the project while its server stops ends both', async () => {
   expect(alive.size).toBe(0)
 })
 
+/** An install under way, and what it came to once it's over. */
+async function installing() {
+  const { server } = devServer()
+  let result: number | string | null | undefined
+  void server.runTask('npm install', '/project').then((value) => {
+    result = value
+  })
+  await settled()
+  return { server, result: () => result }
+}
+
+test('an install that worked is over once its output is quiet', async () => {
+  const { server, result } = await installing()
+  await wait(5000)
+  expect(result()).toBeUndefined()
+
+  pty(0).leave(0)
+  pty(0).print('added 1 package\r\n')
+  await wait(1000)
+  expect(result()).toBe(0)
+  const log = server.logs()
+  expect(log.indexOf('exited with code 0')).toBeGreaterThan(log.indexOf('added 1 package'))
+
+  pty(0).tell(0)
+  await settled()
+  expect(server.logs()).toBe(log)
+})
+
+test('output that keeps coming after an install ended is waited for', async () => {
+  const { result } = await installing()
+  pty(0).leave(0)
+  for (let i = 0; i < 20; i++) {
+    pty(0).print(`line ${i}\r\n`)
+    await wait(160)
+    expect(result()).toBeUndefined()
+  }
+  await wait(1000)
+  expect(result()).toBe(0)
+})
+
+test('Gui being held up does not count as quiet', async () => {
+  const { result } = await installing()
+  pty(0).leave(0)
+  // Ten seconds pass, but only one look comes of it, and then what was waiting is read.
+  await wait(20)
+  jest.setSystemTime(Date.now() + 10_000)
+  await wait(40)
+  expect(result()).toBeUndefined()
+  pty(0).print('added 1 package\r\n')
+  await wait(160)
+  expect(result()).toBeUndefined()
+})
+
+test('output later still is kept in the log, and is not the new server’s', async () => {
+  const { server, result } = await installing()
+  pty(0).leave(0)
+  await wait(1000)
+  expect(result()).toBe(0)
+  await server.start('npm run dev')
+  const { lastLine } = server.state
+  pty(0).print('found 0 vulnerabilities\r\n')
+  await wait(200)
+  expect(count(server.logs(), 'found 0 vulnerabilities')).toBe(1)
+  expect(server.state).toMatchObject({ status: 'starting', lastLine })
+})
+
+test('a failed install waits for node-pty, so its error is never cut off', async () => {
+  const { server, result } = await installing()
+  pty(0).leave(1)
+  await wait(900)
+  expect(result()).toBeUndefined()
+  pty(0).print('npm error 404 Not Found\r\n')
+  await wait(900)
+  expect(result()).toBeUndefined()
+  pty(0).tell(1)
+  await settled()
+  expect(result()).toBe(1)
+  expect(server.state.errorLine).toContain('404 Not Found')
+})
+
 test('a crash is still told with its code, by node-pty', async () => {
   const { server } = await running()
   alive.clear()
-  await wait(500)
+  pty(0).leave(7)
+  await wait(900)
   expect(server.state.status).toBe('starting')
   pty(0).tell(7)
   expect(server.state).toMatchObject({ status: 'exited', exitCode: 7 })
