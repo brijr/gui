@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { SAVED_ASSET } from '../shared/board'
 import {
   boundedTool,
@@ -59,35 +59,29 @@ export function settleHistory(value: unknown): SavedChat {
   }
 }
 
-/**
- * A chat's `tailFile`. The chat's file names the one tail that goes with it (its own `tail`
- * field), and names a new one, or none, each time it's written: a tail left over from an
- * earlier version of the file, or beside another chat's, never matches.
- */
+/** A chat's `tailFile`: what the reply under way has said since the chat was last written whole. */
 export interface HistoryTail {
   version: 1
-  tail: string
+  /** SHA-256 of the one chat file it goes with; beside any other it's left over, and ignored */
+  chat: string
   turnId: string
   items: TurnItem[]
 }
 
-/** A chat as its file and tail have it together; just the file's, when the tail isn't its own. */
-export function settleWithTail(value: unknown, text: string | null): SavedChat {
-  const saved = value as (Partial<SavedChat> & { tail?: unknown }) | null
-  if (text && typeof saved?.tail === 'string' && Array.isArray(saved.turns)) {
-    try {
-      const { version, tail, turnId, items }: Partial<HistoryTail> = JSON.parse(text)
-      if (version === 1 && tail === saved.tail && Array.isArray(items)) {
-        const turns = saved.turns.map((turn) =>
-          turn.id === turnId && turn.status === 'running' ? { ...turn, items } : turn,
-        )
-        return settleHistory({ ...saved, turns })
-      }
-    } catch {
-      // A damaged tail must not cost the chat its own, whole file.
+/** The chat in `text` with its tail's reply; as it is when the tail isn't its own, or is damaged. */
+export function settleWithTail(saved: SavedChat, text: string, tailText: string | null): SavedChat {
+  try {
+    const tail: HistoryTail | null = tailText ? JSON.parse(tailText) : null
+    if (tail?.version === 1 && tail.chat === createHash('sha256').update(text).digest('hex')) {
+      const turns = saved.turns.map((turn) =>
+        turn.id === tail.turnId ? { ...turn, items: tail.items } : turn,
+      )
+      return settleHistory({ ...saved, turns })
     }
+  } catch {
+    // The chat's own file is whole without it.
   }
-  return settleHistory(value)
+  return settleHistory(saved)
 }
 
 /** An unreadable transcript must not be treated as having no retained resources. */

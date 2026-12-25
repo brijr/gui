@@ -23,7 +23,7 @@ parentPort?.on('message', async (request: HistoryWorkerRequest) => {
   parentPort?.postMessage({ result })
 })
 
-/** What a reply under way saved beside the chat; null without one, or if it can't be read. */
+/** Null without one, or if it stays unreadable: that must not keep the chat from opening. */
 async function readTail(file: string) {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -55,8 +55,7 @@ export async function readHistoryInWorker(
     if (next.done) loaded = null
     return result
   }
-  // Before the chat itself: if a save replaces both meanwhile, the chat read is the newer one.
-  // Only a load needs it: it changes nothing a list shows and holds nothing to keep.
+  // Before the chat: if a save replaces both meanwhile, the chat read is the newer one.
   const tail = request.action === 'load' ? await readTail(request.file) : null
   let text: string
   let source: ReturnType<typeof historyStamp> | undefined
@@ -89,11 +88,13 @@ export async function readHistoryInWorker(
       if (saved?.version !== 1 || !Array.isArray(saved.turns)) throw new Error('unknown format')
       return { status: 'ok', action: 'recent', source, recent: lastMessageFor(saved) }
     }
-    if (request.action === 'summary') {
-      const summary = summarizeHistory(settleHistory(parsed))
-      return { status: 'ok', action: 'summary', source, summary }
-    }
-    const parts = historyParts(settleWithTail(parsed, tail))
+    const chat =
+      request.action === 'load'
+        ? settleWithTail(parsed as SavedChat, text, tail)
+        : settleHistory(parsed)
+    if (request.action === 'summary')
+      return { status: 'ok', action: 'summary', source, summary: summarizeHistory(chat) }
+    const parts = historyParts(chat)
     const next = nextHistoryParts(parts)
     loaded = next.done ? null : { id: request.id ?? '', source, parts }
     return { status: 'ok', action: 'load', source, ...next }

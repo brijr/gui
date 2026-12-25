@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { SavedChat } from '../src/main/history'
-import { snapshotHistory, streamingTurn } from '../src/main/history-format'
+import { serializeHistory, snapshotHistory, streamingTurn } from '../src/main/history-format'
 import { settleHistory } from '../src/main/history-record'
 import { tailFile } from '../src/main/history-summary'
 import { HistoryWriter } from '../src/main/history-writer'
@@ -65,9 +65,10 @@ const turn = (index: number, status: Turn['status'] = 'done'): Turn => ({
   reverted: false,
 })
 
-/** Three finished turns and one under way. */
-function chat(): SavedChat {
+/** Three finished turns and one under way, 1 MB of it unless it's to be `small`. */
+function chat({ small = false } = {}): SavedChat {
   const turns = [turn(1), turn(2), turn(3), turn(4, 'running')]
+  if (!small) turns[0].prompt = 'x'.repeat(1_000_000)
   return {
     version: 1,
     id: uuid(99),
@@ -99,7 +100,6 @@ const load = async (file: string) => JSON.parse(JSON.stringify(await loadHistory
 test('a streaming reply saves its own turn, not the whole chat again', async () => {
   const { file } = await project()
   const state = chat()
-  state.turns[0].items = [text('long', 'x'.repeat(500_000))]
   const writer = new HistoryWriter(file, () => state)
   await save(writer)
   const whole = await stat(file)
@@ -116,8 +116,26 @@ test('a streaming reply saves its own turn, not the whole chat again', async () 
   Object.assign(running(state), { status: 'done', endedAt: 9 })
   await save(writer)
   expect(await exists(tailFile(file))).toBe(false)
-  // Finished, it's the file it always was: nothing in it names a tail.
   expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot(state))
+})
+
+test('a chat under 1 MB is written whole for every save, as ever', async () => {
+  const { file } = await project()
+  const state = chat({ small: true })
+  const writer = new HistoryWriter(file, () => state)
+  for (let n = 0; n < 3; n++) {
+    reply(state, `word ${n}`)
+    await save(writer)
+    expect(await readFile(file, 'utf8')).toBe(serializeHistory(state))
+    expect(await exists(tailFile(file))).toBe(false)
+  }
+  // Until it has grown.
+  reply(state, 'x'.repeat(1_000_000))
+  await save(writer)
+  expect(await exists(tailFile(file))).toBe(false)
+  reply(state, 'more')
+  await save(writer)
+  expect(await exists(tailFile(file))).toBe(true)
 })
 
 const picked = { kind: 'element', url: 'http://localhost/?token=1' } as never
@@ -192,8 +210,7 @@ for (const [name, change] of Object.entries(changes)) {
     change(state)
     await save(writer)
     expect(await exists(tailFile(file))).toBe(false)
-    const { tail: _tail, ...saved } = JSON.parse(await readFile(file, 'utf8'))
-    expect(saved).toEqual(snapshot(state))
+    expect(await readFile(file, 'utf8')).toBe(serializeHistory(state))
     expect(await load(file)).toEqual(opened(state))
   })
 }
@@ -272,8 +289,8 @@ test('whatever a crash leaves of the two files, neither is matched with another�
       await truncate(tailFile(file), length)
       expect(await load(file)).toEqual(wholes[whole])
     }
-    const { tail } = JSON.parse(await readFile(file, 'utf8'))
-    const named = { version: 1, tail, turnId: uuid(4) }
+    const named = JSON.parse(await readFile(at('tail', whole), 'utf8'))
+    delete named.items
     for (const odd of [null, [], 'x', named, { ...named, items: [null] }, { ...named, items: 1 }]) {
       await writeFile(tailFile(file), JSON.stringify(odd))
       expect(await load(file)).toEqual(wholes[whole])
@@ -287,7 +304,7 @@ test('whatever a crash leaves of the two files, neither is matched with another�
   expect((await readdir(dirname(file))).filter((name) => name.includes('corrupt'))).toEqual([])
 })
 
-test('a tail goes with its file by name, whatever the file system says of the file', async () => {
+test('a tail goes with its file by content, whatever the file system says of the file', async () => {
   const { file } = await project()
   const state = chat()
   const writer = new HistoryWriter(file, () => state)
@@ -300,10 +317,10 @@ test('a tail goes with its file by name, whatever the file system says of the fi
   await copyFile(`${file}.copy`, file)
   await utimes(file, 1, 1)
   expect(await load(file)).toEqual(opened(state))
-  // A chat an older Gui went on with names no tail, so an old one can't reach into it.
-  const { tail: _tail, ...older } = JSON.parse(await readFile(file, 'utf8'))
-  await writeFile(file, JSON.stringify(older))
-  expect((await load(file)).turns.at(-1).items).toHaveLength(1)
+  // A chat an older Gui went on with is another file, so an old tail can't reach into it.
+  await writeFile(file, JSON.stringify({ ...snapshot(state), title: 'Older' }))
+  reply(state, 'never saved')
+  expect((await load(file)).turns.at(-1).items).toHaveLength(2)
 })
 
 test('a chat file that was removed or replaced meanwhile is written whole again', async () => {
@@ -323,7 +340,7 @@ test('a chat file that was removed or replaced meanwhile is written whole again'
   }
 })
 
-test('during a long reply the chat is still written whole now and then, less often when it’s big', async () => {
+test('during a long reply the chat’s own file is never much more than 15 seconds behind', async () => {
   const { file } = await project()
   const state = chat()
   let later = 0
@@ -331,27 +348,22 @@ test('during a long reply the chat is still written whole now and then, less oft
   const clock = spyOn(performance, 'now').mockImplementation(() => now() + later)
   cleanups.push(() => clock.mockRestore())
   const writer = new HistoryWriter(file, () => state)
-  /** Whether a save `seconds` on wrote the whole chat. */
+  /** Whether a save `seconds` on wrote the whole chat: all an older Gui would read. */
   const wholeAfter = async (seconds: number) => {
     later += seconds * 1000
-    const before = await stat(file).catch(() => null)
-    reply(state, 'streamed')
+    reply(state, `${later}`)
     await save(writer)
-    const whole = (await stat(file)).ino !== before?.ino
-    if (whole) expect(JSON.parse(await readFile(file, 'utf8')).turns).toEqual(snapshot(state).turns)
-    return whole
+    return (await readFile(file, 'utf8')) === serializeHistory(state)
   }
   expect(await wholeAfter(0)).toBe(true)
-  expect(await wholeAfter(50)).toBe(false)
-  expect(await wholeAfter(11)).toBe(true)
-  // 10 MB: every two minutes.
-  state.turns[0].items = [text('long', 'x'.repeat(10_000_000))]
-  expect(await wholeAfter(0)).toBe(true)
-  expect(await wholeAfter(110)).toBe(false)
-  expect(await wholeAfter(15)).toBe(true)
+  for (let round = 0; round < 3; round++) {
+    expect(await wholeAfter(1)).toBe(false)
+    expect(await wholeAfter(12)).toBe(false)
+    expect(await wholeAfter(3)).toBe(true)
+  }
 })
 
-test('closing or quitting mid-reply leaves one whole file, even with no change announced', async () => {
+test('closing or quitting mid-reply writes the whole file, even with no change announced', async () => {
   for (const end of ['close', 'saveSync'] as const) {
     const { file } = await project()
     const state = chat()
@@ -361,8 +373,10 @@ test('closing or quitting mid-reply leaves one whole file, even with no change a
     await save(writer)
     expect(await exists(tailFile(file))).toBe(true)
     await writer[end]()
-    expect(await exists(tailFile(file))).toBe(false)
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot(state))
+    expect(await readFile(file, 'utf8')).toBe(serializeHistory(state))
+    // Quitting may leave the tail behind, but nothing reads it any more.
+    if (end === 'close') expect(await exists(tailFile(file))).toBe(false)
+    expect(await load(file)).toEqual(opened(state))
   }
 })
 
@@ -378,25 +392,21 @@ test('quitting while a tail is on its way keeps what quit saved', async () => {
   await writer.close()
   await new Promise((resolve) => setTimeout(resolve, 100))
   expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot(state))
-  const names = (await readdir(dirname(file))).filter((name) => /tail|tmp/.test(name))
-  expect(names).toEqual([])
+  expect((await readdir(dirname(file))).filter((name) => name.endsWith('.tmp'))).toEqual([])
 })
 
-test('a tail that can’t be written falls back to the whole chat', async () => {
+test('a tail that can’t be written falls back to the whole chat at once', async () => {
   const { file } = await project()
   const state = chat()
   const writer = new HistoryWriter(file, () => state)
   await save(writer)
   // Nothing can be renamed over a folder with something in it.
   await mkdir(join(tailFile(file), 'x'), { recursive: true })
-  const error = spyOn(console, 'error').mockImplementation(() => undefined)
-  cleanups.push(() => error.mockRestore())
-  reply(state, 'streamed')
-  await save(writer)
-  expect(error).toHaveBeenCalled()
-  reply(state, 'more')
-  await save(writer)
-  expect(await load(file)).toEqual(opened(state))
+  for (const word of ['streamed', 'more']) {
+    reply(state, word)
+    await save(writer)
+    expect(await readFile(file, 'utf8')).toBe(serializeHistory(state))
+  }
 })
 
 test('a chat a crash left mid-reply opens, is archived and is cleaned up with its tail', async () => {

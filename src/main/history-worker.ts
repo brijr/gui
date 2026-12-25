@@ -1,10 +1,11 @@
+import { createHash, type Hash } from 'node:crypto'
 import { type FileHandle, open, rm, stat } from 'node:fs/promises'
 import { parentPort } from 'node:worker_threads'
 import { writeTemp } from './atomic-file'
 import type { HistoryWriteRequest, HistoryWriteResult } from './history-format'
 import { historyStamp, type LiveSummary, summaryFile } from './history-summary'
 
-const writes = new Map<string, { file: string; target: string; handle: FileHandle }>()
+const writes = new Map<string, { file: string; target: string; handle: FileHandle; hash: Hash }>()
 parentPort?.on('message', async (request: HistoryWriteRequest) => {
   try {
     let result: HistoryWriteResult = null
@@ -12,7 +13,7 @@ parentPort?.on('message', async (request: HistoryWriteRequest) => {
       const file = await writeTemp(request.file, '')
       try {
         const handle = await open(file, 'a')
-        writes.set(request.id, { file, target: request.file, handle })
+        writes.set(request.id, { file, target: request.file, handle, hash: createHash('sha256') })
         result = { file }
       } catch (error) {
         await rm(file, { force: true })
@@ -21,8 +22,10 @@ parentPort?.on('message', async (request: HistoryWriteRequest) => {
     } else {
       const write = writes.get(request.id)
       if (!write) throw new Error('History write ended.')
-      if (request.action === 'append') await write.handle.writeFile(request.text)
-      else {
+      if (request.action === 'append') {
+        write.hash.update(request.text)
+        await write.handle.writeFile(request.text)
+      } else {
         writes.delete(request.id)
         try {
           if (request.action === 'finish') await write.handle.sync()
@@ -31,7 +34,7 @@ parentPort?.on('message', async (request: HistoryWriteRequest) => {
         }
         if (request.action === 'abort') await rm(write.file, { force: true })
         else {
-          result = { file: write.file }
+          result = { file: write.file, hash: write.hash.digest('hex') }
           if (request.recent !== undefined) {
             const summary: LiveSummary = {
               version: 1,

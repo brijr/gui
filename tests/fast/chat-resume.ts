@@ -143,12 +143,12 @@ const button = {
 
 let projects = 0
 /** Reopens the chat from its file, as Gui does at launch. */
-async function reopen() {
+async function reopen(saved = closedMidReply()) {
   const root = join(userData, `project-${++projects}`)
   await mkdir(root, { recursive: true })
   const file = await history.claimHistoryFile(root)
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, serializeHistory(closedMidReply()))
+  await writeFile(file, serializeHistory(saved))
   const controller = new ChatController(root, {} as never, {
     agentId: 'claude',
     docked: false,
@@ -253,10 +253,12 @@ try {
   }
 
   {
-    // While the reply streams, the chat's own file stays as it is: nothing else in the chat
+    // While the reply streams, a big chat's own file stays as it is: nothing else in the chat
     // looks changed from one save to the next, or each would write all of it.
     store.set('claude', { status: 'ready' })
-    const tab = await reopen()
+    const big = closedMidReply()
+    big.turns[0].prompt = 'x'.repeat(1_000_000)
+    const tab = await reopen(big)
     assert.equal(tab.chat.resume(CUT), true)
     await tab.says('Picking up')
     const { ino } = await stat(tab.file)

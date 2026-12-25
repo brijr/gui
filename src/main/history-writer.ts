@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { rmSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { open, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import type { Turn } from '../shared/types'
-import { replaceFile, writeFileAtomicSync } from './atomic-file'
+import { replaceFile, writeFileAtomic, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
 import {
-  copyContainers,
   type HistoryWriteRequest,
   type HistoryWriteResult,
   historyChunks,
@@ -19,7 +17,6 @@ import type { HistoryTail } from './history-record'
 import {
   type HistoryStamp,
   historyStamp,
-  type LastMessage,
   type LiveSummary,
   lastMessageFor,
   sameHistoryStamp,
@@ -37,58 +34,55 @@ const worker = new BackgroundWorker<HistoryWriteRequest, HistoryWriteResult>(
 )
 const writers = new Set<HistoryWriter>()
 
-/**
- * While a reply streams, only its turn is saved (`tailFile`), and the chat's file is still
- * written whole this often: as a floor under the tail, and for an older Gui, which doesn't
- * read one. Less often past 5 MB, so that never writes more than 5 MB a minute.
- */
-const WHOLE_EVERY_MS = 60_000
-const WHOLE_SIZE = 5_000_000
+/** From this size on, a chat isn't written whole for every save of a streaming reply… */
+const TAIL_FROM_BYTES = 1_000_000
+/** …but only this often: about what a crash can cost in an older Gui, which doesn't read tails. */
+const WHOLE_EVERY_MS = 15_000
 
 /** Archive snapshots use the same yielding serialization and bounded disk worker as live saves. */
-export async function writeHistorySnapshot(file: string, snapshot: SavedChat) {
-  await persistSnapshot(file, snapshot, undefined, () => false)
+export function writeHistorySnapshot(file: string, snapshot: SavedChat) {
+  return persistSnapshot(file, snapshot, false, () => false)
 }
 
-/** Writes `snapshot`, and with `recent` its summary: its length, or null if it was stopped. */
+/** Resolves to the written file's hash. */
 async function persistSnapshot(
   file: string,
-  snapshot: object,
-  recent: LastMessage | null | undefined,
+  snapshot: SavedChat,
+  withSummary: boolean,
   stopped: () => boolean,
-): Promise<number | null> {
+) {
   const id = randomUUID()
   let tmp: string | null = null
   let summary: string | null = null
-  let length = 0
+  let hash: string | undefined
   try {
     tmp = (await worker.run({ action: 'begin', id, file }))?.file ?? null
     if (!tmp) throw new Error('History temporary file unavailable.')
     for await (const text of historyChunks(snapshot)) {
       if (stopped()) break
       await worker.run({ action: 'append', id, text })
-      length += text.length
     }
     const finished = await worker.run(
       stopped()
         ? { action: 'abort', id }
-        : { action: 'finish', id, ...(recent !== undefined ? { recent } : {}) },
+        : { action: 'finish', id, ...(withSummary ? { recent: lastMessageFor(snapshot) } : {}) },
     )
     summary = finished?.summary ?? null
+    hash = finished?.hash
     // Re-check `stopped()` synchronously before each rename attempt (including after any
     // Windows sharing-error backoff) so a quit `saveSync` is never overwritten.
-    if (!(await replaceFile(tmp, file, { sync: true, shouldCommit: () => !stopped() }))) return null
-    tmp = null
-    if (
-      summary &&
-      (await replaceFile(summary, summaryFile(file), {
-        sync: true,
-        shouldCommit: () => !stopped(),
-      }))
-    ) {
-      summary = null
+    if (await replaceFile(tmp, file, { sync: true, shouldCommit: () => !stopped() })) {
+      tmp = null
+      if (
+        summary &&
+        (await replaceFile(summary, summaryFile(file), {
+          sync: true,
+          shouldCommit: () => !stopped(),
+        }))
+      ) {
+        summary = null
+      }
     }
-    return length
   } finally {
     if (tmp) {
       await worker.run({ action: 'abort', id }).catch(() => undefined)
@@ -96,6 +90,7 @@ async function persistSnapshot(
     }
     if (summary) await rm(summary, { force: true }).catch(() => undefined)
   }
+  return hash
 }
 
 /** Flushes the renames in `folder` to disk, where the system has that (Windows doesn't). */
@@ -110,13 +105,12 @@ export function flushHistorySync() {
   for (const writer of writers) writer.saveSync()
 }
 
-/** The chat's file as this writer last wrote it whole, with a turn under way. */
+/** A big chat's file as it was last written whole, with a reply under way. */
 interface Base {
-  /** The tail that goes with it (`HistoryTail`) */
-  tail: string
   chat: SavedChat
+  hash: string
   stamp: HistoryStamp
-  /** When it's written whole again, whatever changes */
+  /** When it's written whole again, whatever changed */
   until: number
 }
 
@@ -128,14 +122,12 @@ export class HistoryWriter {
   private task: Promise<void> | null = null
   /** A save was asked for and hasn't started */
   private dirty = false
-  /** The chat changed since the last write that started, or that write failed */
+  /** The chat changed since the last whole write that started, or that write failed */
   private unsaved: boolean
   private closed = false
   private syncFinished = false
   private finalChat: SavedChat | null = null
   private base: Base | null = null
-  /** The tail has more than the file */
-  private tailed = false
 
   /** `saved`: the file already holds what `read` returns (the chat was just loaded from it). */
   constructor(
@@ -161,7 +153,7 @@ export class HistoryWriter {
 
   /** The file may not hold the chat as it is: it changed, or a write is still under way. */
   private get pending() {
-    return this.unsaved || this.tailed || this.task !== null
+    return this.unsaved || this.task !== null
   }
 
   /** Normal tab close: capture final state now, then wait before retiring its history claim. */
@@ -200,7 +192,6 @@ export class HistoryWriter {
         recent: lastMessageFor(saved),
       }
       writeFileAtomicSync(summaryFile(this.file), JSON.stringify(summary))
-      rmSync(tailFile(this.file), { force: true })
     } catch (error) {
       console.error('[gui] failed to save chat history', error)
     }
@@ -215,66 +206,63 @@ export class HistoryWriter {
     })
   }
 
-  /** `base`, unless it's due to be written again or its file isn't as this left it. */
-  private async usable(base: Base) {
-    if (performance.now() >= base.until) return null
-    const now = await stat(this.file).catch(() => null)
-    return now && sameHistoryStamp(historyStamp(now), base.stamp) ? base : null
-  }
-
-  private async writeTail(base: Base, turn: Turn) {
-    this.tailed = true
-    const tail: HistoryTail = {
-      version: 1,
-      tail: base.tail,
-      turnId: turn.id,
-      items: copyContainers(turn.items),
+  /**
+   * Saves only the reply under way, if nothing else changed since `base`. False when the chat
+   * has to be written whole: something did, it's time to, or anything at all went wrong.
+   */
+  private async saveTail(base: Base) {
+    if (performance.now() >= base.until) return false
+    try {
+      const { hash: chat, stamp } = base
+      if (!sameHistoryStamp(stamp, historyStamp(await stat(this.file))) || this.closed) return false
+      const turn = streamingTurn(this.read(), base.chat)
+      if (!turn) return false
+      const tail: HistoryTail = { version: 1, chat, turnId: turn.id, items: turn.items }
+      await writeFileAtomic(tailFile(this.file), JSON.stringify(tail), {
+        sync: true,
+        shouldCommit: () => !this.syncFinished,
+      })
+      return true
+    } catch {
+      return false
     }
-    await persistSnapshot(tailFile(this.file), tail, undefined, () => this.syncFinished)
   }
 
-  private async writeWhole(chat: SavedChat) {
+  private async saveWhole(chat: SavedChat) {
     this.base = null
-    const streams = !this.closed && chat.turns.some((turn) => turn.status === 'running')
-    // Naming a new tail, or none, is what retires the one there may be; deleting it is tidying.
-    const tail = streams ? randomUUID() : null
-    const length = await persistSnapshot(
-      this.file,
-      tail ? { ...chat, tail } : chat,
-      lastMessageFor(chat),
-      () => this.syncFinished,
-    )
-    if (length === null) return
-    // One left by a crash too. A power cut must not keep what's done to a tail from here on
-    // and forget this file's rename.
+    const hash = await persistSnapshot(this.file, chat, true, () => this.syncFinished)
+    const file = await stat(this.file).catch(() => null)
     const old = await stat(tailFile(this.file)).catch(() => null)
-    if (tail || old) await syncFolder(dirname(this.file))
+    const tails =
+      !this.closed &&
+      !!file &&
+      file.size >= TAIL_FROM_BYTES &&
+      chat.turns.some((turn) => turn.status === 'running')
+    // A power cut must not forget this file's rename but keep what's done to tails after it.
+    if (old || tails) await syncFolder(dirname(this.file))
     if (this.syncFinished) return
-    this.tailed = false
+    // It went with the file before this one, perhaps one a crash or quitting left.
     if (old) await rm(tailFile(this.file), { force: true }).catch(() => undefined)
-    if (!tail) return
+    if (!tails || !hash) return
     this.base = {
-      tail,
       chat,
-      stamp: historyStamp(await stat(this.file)),
-      until: performance.now() + WHOLE_EVERY_MS * Math.max(1, length / WHOLE_SIZE),
+      hash,
+      stamp: historyStamp(file),
+      until: performance.now() + WHOLE_EVERY_MS,
     }
   }
 
   private async drain() {
     while (this.dirty && !this.syncFinished) {
-      const base = this.base && (await this.usable(this.base))
-      if (this.syncFinished) return
       this.dirty = false
-      this.unsaved = false
       try {
-        const chat = this.finalChat ?? this.read()
-        const streaming = base && !this.finalChat ? streamingTurn(chat, base.chat) : null
-        if (base && streaming) await this.writeTail(base, streaming)
-        else await this.writeWhole(this.finalChat ?? snapshotHistory(chat))
+        // Still unsaved then: closing and quitting write the chat's own file.
+        if (this.base && (await this.saveTail(this.base))) continue
+        if (this.syncFinished) return
+        this.unsaved = false
+        await this.saveWhole(this.finalChat ?? snapshotHistory(this.read()))
       } catch (error) {
         if (this.syncFinished) return
-        this.base = null
         this.unsaved = true
         console.error('[gui] failed to save chat history', error)
         // Ordinary close must still persist if its worker failed or the bounded queue filled.
