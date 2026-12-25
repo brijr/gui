@@ -126,6 +126,8 @@ export interface ScreenshotOptions {
 /** A screenshot of part of the page, and which part (page coordinates, CSS pixels). */
 export interface FramedScreenshot extends Screenshot {
   area: Rect
+  /** Parts of the page were still loading as it was taken, and may be missing (page-arrival.ts) */
+  unfinished?: boolean
 }
 
 /** What was copied from the screen, not encoded yet. */
@@ -456,6 +458,11 @@ export class PageTools {
     return this.page.wc.isDestroyed() ? '' : this.page.wc.getTitle()
   }
 
+  /** The page is there, but parts of it are still loading and may never come (page-arrival.ts). */
+  unfinished() {
+    return this.page.inspector.arrival.unfinished
+  }
+
   /** What happened on the page since the last tool (a blocked form post), once; or null */
   takeNotice() {
     return this.page.notice?.() ?? null
@@ -515,19 +522,23 @@ export class PageTools {
 
   private async take(options: ScreenshotOptions): Promise<FramedScreenshot | Copied> {
     this.assertLoaded()
+    const { wc, inspector } = this.page
     // An edit that just landed can reload the page (Astro, or HMR giving up); mid-reload
-    // it's blank, so wait for the new page to load and paint.
-    if (this.page.wc.isLoading()) {
-      await stoppedLoading(this.page.wc, RELOAD_TIMEOUT_MS)
-      await sleep(300)
+    // it's blank, so wait for the new page to load and paint. Not for parts that may never come.
+    const loaded = () =>
+      inspector.arrival.orLate(stoppedLoading(wc, RELOAD_TIMEOUT_MS), RELOAD_TIMEOUT_MS)
+    if (wc.isLoading() && !inspector.arrival.late) {
+      await loaded()
+      if (!inspector.arrival.late) await sleep(300)
       this.assertLoaded()
     }
     const width = options.width ? Math.round(Math.min(Math.max(options.width, 240), 3840)) : null
     const once = () =>
-      this.page.inspector.exclusive((session) =>
-        session.withoutHighlight(() => {
+      inspector.exclusive((session) =>
+        session.withoutHighlight(async () => {
           this.assertLoaded()
-          return this.capture(session, options, width)
+          const unfinished = this.unfinished()
+          return { ...(await this.capture(session, options, width)), unfinished }
         }),
       )
     // A reload under the capture (hot reload giving up, the agent's own preview_reload): once
@@ -535,7 +546,7 @@ export class PageTools {
     const shoot = () =>
       once().catch(async (error: unknown) => {
         if (!(error instanceof CaptureInterrupted)) throw error
-        if (this.page.wc.isLoading()) await stoppedLoading(this.page.wc, RELOAD_TIMEOUT_MS)
+        if (wc.isLoading()) await loaded()
         await sleep(300)
         return once()
       })
@@ -638,22 +649,26 @@ export class PageTools {
           ? 'Nothing earlier on this website to go back to.'
           : "Nothing earlier in the user's app to go back to.",
       )
-    const moved = settled(wc, NAVIGATION_TIMEOUT_MS)
-    history.goBack()
-    await moved
+    await this.page.inspector.arrival.next(() => {
+      const moved = settled(wc, NAVIGATION_TIMEOUT_MS)
+      history.goBack()
+      return moved
+    }, NAVIGATION_TIMEOUT_MS)
     // An in-page move renders after the event; a load paints after it stops.
     await sleep(300)
     this.assertLive()
     return { url: this.url(), loading: !wc.isDestroyed() && wc.isLoading() }
   }
 
-  /** Reloads the page; where it is after, and whether it's still loading after RELOAD_TIMEOUT_MS. */
+  /** Reloads the page; where it is after, and whether it (or parts of it) is still loading. */
   async reload() {
     this.assertLoaded()
     const { wc } = this.page
-    const loaded = stoppedLoading(wc, RELOAD_TIMEOUT_MS)
-    wc.reload()
-    await loaded
+    await this.page.inspector.arrival.next(() => {
+      const loaded = stoppedLoading(wc, RELOAD_TIMEOUT_MS)
+      wc.reload()
+      return loaded
+    }, RELOAD_TIMEOUT_MS)
     this.assertLive()
     return {
       url: wc.isDestroyed() ? '' : wc.getURL(),
@@ -1214,7 +1229,9 @@ export class PreviewTools extends PageTools {
       return opened
     }
     const failed = await withTimeout(
-      this.deps.navigate(url.toString()).then(() => this.deps.loaded()),
+      this.page.inspector.arrival
+        .next(() => this.deps.navigate(url.toString()), NAVIGATION_TIMEOUT_MS)
+        .then(() => this.deps.loaded()),
       remote
         ? `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; verify the remote dev server is reachable`
         : `${url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,
@@ -1230,7 +1247,7 @@ export class PreviewTools extends PageTools {
   /** As a page's, and for an app whose server is restarting it waits, as the preview does. */
   override async reload() {
     const reloaded = await super.reload()
-    if (reloaded.loading) return reloaded
+    if (reloaded.loading && !this.unfinished()) return reloaded
     const failed = await withTimeout(
       this.deps.loaded(),
       `${reloaded.url} didn't finish loading within ${NAVIGATION_TIMEOUT_MS / 1000}s; it may still be compiling (check dev_server_logs)`,

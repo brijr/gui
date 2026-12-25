@@ -24,7 +24,8 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
-import { awaitCapture, whileDrawing } from './page-capture'
+import { PageArrival } from './page-arrival'
+import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
 import { normalizeSourcePath, projectRelativePath, resolveStack } from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
@@ -640,6 +641,8 @@ const CSS_IDLE_MS = 3000
 
 /** Finding, highlighting and reading elements over the Chrome DevTools Protocol. */
 export class Inspector extends EventEmitter<InspectorEvents> {
+  /** How far the page has come: all there but for parts that may never load, say */
+  readonly arrival: PageArrival
   private readonly dbg
   /** Settles when the last queued exclusive section has finished. */
   private lockTail: Promise<void> = Promise.resolve()
@@ -665,6 +668,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.dbg.on('detach', () => this.emit('detach'))
     wc.on('did-navigate', this.onNavigated)
     wc.on('did-start-navigation', this.onLeaving)
+    this.arrival = new PageArrival(
+      wc,
+      () => ownScriptsCame(this),
+      () => this.whileDrawing(!onScreen(wc), () => drawnAgain(this)),
+    )
   }
 
   /** A new document: put the viewport back, whatever a capture under the last one left. */
@@ -1107,6 +1115,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.removeAllListeners()
     if (this.cssIdle) clearTimeout(this.cssIdle)
     this.cssIdle = null
+    this.arrival.dispose()
     if (!this.wc.isDestroyed()) {
       this.wc.off('did-navigate', this.onNavigated)
       this.wc.off('did-start-navigation', this.onLeaving)

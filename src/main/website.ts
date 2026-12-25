@@ -236,7 +236,11 @@ export class Website {
     wc.on('did-fail-load', onFail)
     this.loading++
     try {
-      await within(wc.loadURL(url.toString()), LOAD_TIMEOUT_MS)
+      const { arrival } = this.inspector
+      await within(
+        arrival.next(() => wc.loadURL(url.toString()), LOAD_TIMEOUT_MS),
+        LOAD_TIMEOUT_MS,
+      )
     } finally {
       this.loading--
       if (!wc.isDestroyed()) wc.off('did-fail-load', onFail)

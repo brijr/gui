@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, jest, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
 import type { EncodableImage } from '../src/main/agent-image'
 
 // The agent's page tools against a stand-in page: what they refuse and what they return.
@@ -34,7 +35,8 @@ class FakeImage implements EncodableImage {
 const { encodeWithin, MAX_AGENT_IMAGE_BYTES } = await import('../src/main/agent-image')
 const { changedStyles, PreviewTools, VITE_ALLOWED_HOSTS_HINT, viteAllowedHostsHint, withinBytes } =
   await import('../src/main/preview-tools')
-const { describeClip } = await import('../src/main/mcp-preview-tools')
+const { describeClip, registerPreviewTools } = await import('../src/main/mcp-preview-tools')
+const { LATE_PARTS_MS, PageArrival } = await import('../src/main/page-arrival')
 const { logTail, LOG_LINE_MAX, LOG_TAIL_MAX } = await import('../src/main/startup')
 type Deps = ConstructorParameters<typeof PreviewTools>[0]
 
@@ -76,6 +78,8 @@ function page(options: {
   draws?: boolean
   /** Why the page isn't there once a load is over (`PreviewToolsDeps.loaded`) */
   loaded?: () => Promise<string | null>
+  /** The load preview_navigate asks for; done at once without one */
+  navigate?: () => Promise<void>
 }) {
   const sent: { method: string; params?: Record<string, unknown> }[] = []
   let withoutHighlightCalls = 0
@@ -140,7 +144,18 @@ function page(options: {
   let drawings = 0
   /** What was sent to an unseen page while nothing made it draw, which Chromium never answers */
   const unanswered: string[] = []
+  let loading = options.loading ?? false
+  /** What Chromium says of the page's loads, for a test to say (page-arrival.ts) */
+  const events = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    isLoading: () => loading,
+  })
   const inspector = {
+    arrival: new PageArrival(
+      events as never,
+      async () => true,
+      async () => true,
+    ),
     whileDrawing: async <T>(_unseen: boolean, act: () => Promise<T>) => {
       drawing = true
       drawings++
@@ -170,7 +185,8 @@ function page(options: {
     },
     querySelector: async () => 7,
   }
-  let loading = options.loading ?? false
+  /** How often the page's loading was waited for */
+  let waits = 0
   const wc = {
     isDestroyed: () => false,
     getURL: () => options.url ?? 'http://localhost:5173/',
@@ -178,7 +194,11 @@ function page(options: {
     isLoading: () => loading,
     reload: () => undefined,
     // A redirect: one load stops, and the next is already under way.
-    on: (_event: string, listener: () => void) => setTimeout(listener, 10),
+    on: (_event: string, listener: () => void) => {
+      waits++
+      // A page with a part that never answers never stops loading.
+      if (!hung) setTimeout(listener, 10)
+    },
     off: () => undefined,
     ...(options.shown !== undefined
       ? {
@@ -191,6 +211,7 @@ function page(options: {
         }
       : {}),
   }
+  let hung = false
   const deps = {
     wc,
     inspector,
@@ -237,7 +258,7 @@ function page(options: {
     },
     website: { shown: () => null, takeClosedNote: () => null, close: () => undefined },
     devOrigin: () => 'http://localhost:5173',
-    navigate: async () => undefined,
+    navigate: options.navigate ?? (async () => undefined),
     currentUrl: () => options.url ?? 'http://localhost:5173/',
     loaded: options.loaded ?? (async () => null),
   } as unknown as Deps
@@ -272,6 +293,15 @@ function page(options: {
         .map((c) => Number(c.params?.deltaY)),
     stillLoading: (value: boolean) => {
       loading = value
+    },
+    waits: () => waits,
+    /** A page whose HTML is all in, with a part that never answers */
+    arriveHung: () => {
+      loading = true
+      hung = true
+      events.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      events.emit('did-navigate')
+      events.emit('dom-ready')
     },
   }
 }
@@ -445,6 +475,110 @@ test("reload and navigate say when the page didn't load, once the preview is don
   await expect(tools.navigate('/')).rejects.toThrow(failure)
   const { tools: shown } = page({})
   expect(await shown.reload()).toEqual({ url: 'http://localhost:5173/', loading: false })
+})
+
+describe('a page with a part that never answers', () => {
+  /** Runs `tool` on a clock of its own; how long it took on it */
+  async function timed<T>(tool: () => Promise<T>) {
+    jest.useFakeTimers()
+    try {
+      const started = Date.now()
+      let took = -1
+      const running = tool().finally(() => {
+        took = Date.now() - started
+      })
+      running.catch(() => undefined)
+      while (took < 0 && Date.now() - started < 60_000) {
+        jest.advanceTimersByTime(50)
+        for (let i = 0; i < 40; i++) await Promise.resolve()
+      }
+      return { took, result: await running }
+    } finally {
+      jest.useRealTimers()
+    }
+  }
+
+  /** What the agent is told by Gui's own tool of that name */
+  async function told(tools: unknown, name: string, args: Record<string, unknown> = {}) {
+    type Handler = (args: unknown) => Promise<{ content: { text?: string }[] }>
+    const handlers = new Map<string, Handler>()
+    registerPreviewTools(
+      {
+        registerTool: (tool: string, _spec: unknown, run: Handler) => handlers.set(tool, run),
+      } as never,
+      tools as never,
+      {} as never,
+    )
+    const { content } = (await handlers.get(name)?.(args)) ?? { content: [] }
+    return content.map((part) => part.text ?? '').join('\n')
+  }
+
+  test('is waited for once: the next picture is taken at once, and says so', async () => {
+    const set = page({ shown: true })
+    const { result } = await timed(async () => {
+      const at: number[] = [Date.now()]
+      set.arriveHung()
+      const first = await set.tools.screenshot({})
+      at.push(Date.now())
+      const waits = set.waits()
+      const next = await told(set.tools, 'preview_screenshot')
+      at.push(Date.now())
+      return { first, next, at, waitedAgain: set.waits() - waits }
+    })
+    const [start, one, two] = result.at
+    expect(one - start).toBeGreaterThanOrEqual(LATE_PARTS_MS)
+    expect(one - start).toBeLessThan(LATE_PARTS_MS + 500)
+    expect(result.first.unfinished).toBe(true)
+    expect(two - one).toBeLessThan(100)
+    expect(result.waitedAgain).toBe(0)
+    expect(result.next).toContain('still loading')
+  })
+
+  test('opens and reloads without waiting for the part, and the agent hears of it', async () => {
+    const set = page({ shown: true, navigate: () => new Promise(() => set.arriveHung()) })
+    const opened = await timed(() => told(set.tools, 'preview_navigate', { path: '/' }))
+    expect(opened.took).toBeLessThan(LATE_PARTS_MS + 1000)
+    expect(opened.result).toContain("Opened in the user's app. Some parts of the page")
+    const reloaded = await timed(() => {
+      const reloading = told(set.tools, 'preview_reload')
+      setTimeout(set.arriveHung, 200)
+      return reloading
+    })
+    expect(reloaded.took).toBeGreaterThan(LATE_PARTS_MS)
+    expect(reloaded.took).toBeLessThan(LATE_PARTS_MS + 1000)
+    expect(reloaded.result).toContain('Reloaded. Some parts of the page')
+    expect(reloaded.result).not.toContain('check again')
+  })
+
+  test('but one that isn’t there yet is waited for as before', async () => {
+    const set = page({ navigate: () => new Promise(() => undefined) })
+    set.stillLoading(true)
+    const opened = await timed(() => told(set.tools, 'preview_navigate', { path: '/' }))
+    expect(opened.took).toBeGreaterThanOrEqual(30_000)
+    expect(opened.result).toContain("didn't finish loading within 30s")
+    expect(set.tools.unfinished()).toBe(false)
+  })
+
+  test('stops there when the project closes meanwhile', async () => {
+    let live = true
+    const set = page({ shown: true, live: () => live })
+    const shot = timed(() => {
+      set.arriveHung()
+      setTimeout(() => (live = false), 1000)
+      return set.tools.screenshot({})
+    })
+    await expect(shot).rejects.toThrow(/project was closed/)
+    expect(set.copies).toHaveLength(0)
+  })
+
+  test('and nothing is added when everything loaded', async () => {
+    const { tools } = page({ shown: true })
+    expect(await told(tools, 'preview_navigate', { path: '/' })).toStartWith(
+      "Opened in the user's app:\n",
+    )
+    expect(await told(tools, 'preview_reload')).toStartWith('Reloaded.\n')
+    expect(await told(tools, 'preview_screenshot')).not.toContain('loading')
+  })
 })
 
 describe('screenshots fit what the agent takes in', () => {

@@ -74,6 +74,41 @@ export function onScreen(wc: Pick<WebContents, 'isDestroyed' | 'mainFrame'>): bo
 }
 
 /**
+ * The page's own scripts have all come, or failed to: each one has a timing entry by then. Not
+ * another site's (analytics, a widget), which may never answer. A script Chromium keeps no entry
+ * for counts as still to come, and so does an async module (React Router's and React's own start of
+ * an app): what it imports holds up the load too, and nothing says when that's all in.
+ */
+const OWN_SCRIPTS_CAME = `[...document.scripts].every((script) => {
+  if (script.noModule) return true
+  if (script.src && new URL(script.src).origin !== location.origin) return true
+  if (script.type === 'module' && script.async) return false
+  return !script.src || performance.getEntriesByName(script.src).length > 0
+})`
+
+/** Gui's world in the page, where page scripts can't patch what it uses */
+async function guiWorld(inspector: Commands) {
+  const { frameTree } = await inspector.command<{ frameTree: { frame: { id: string } } }>(
+    'Page.getFrameTree',
+  )
+  const { executionContextId } = await inspector.command<{ executionContextId: number }>(
+    'Page.createIsolatedWorld',
+    { frameId: frameTree.frame.id, worldName: 'gui-tools' },
+  )
+  return executionContextId
+}
+
+/** Whether the page has all of its own scripts, which may build all it shows. */
+export async function ownScriptsCame(inspector: Commands): Promise<boolean> {
+  const { result } = await inspector.command<{ result: { value?: unknown } }>('Runtime.evaluate', {
+    expression: OWN_SCRIPTS_CAME,
+    contextId: await guiWorld(inspector),
+    returnByValue: true,
+  })
+  return result.value === true
+}
+
+/**
  * Waits for the page to draw two more frames, so a change made before (a scroll, a style, our
  * highlight hidden) is on screen; false when it doesn't within DRAWN_TIMEOUT_MS (out of sight,
  * or too busy to draw). Runs in Gui's world, where page scripts can't patch
@@ -82,17 +117,11 @@ export function onScreen(wc: Pick<WebContents, 'isDestroyed' | 'mainFrame'>): bo
 export async function drawnAgain(inspector: Commands): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined
   try {
-    const { frameTree } = await inspector.command<{ frameTree: { frame: { id: string } } }>(
-      'Page.getFrameTree',
-    )
-    const { executionContextId } = await inspector.command<{ executionContextId: number }>(
-      'Page.createIsolatedWorld',
-      { frameId: frameTree.frame.id, worldName: 'gui-tools' },
-    )
+    const contextId = await guiWorld(inspector)
     const drawn = inspector
       .command<{ result: { value?: unknown } }>('Runtime.evaluate', {
         expression: TWO_FRAMES,
-        contextId: executionContextId,
+        contextId,
         awaitPromise: true,
         returnByValue: true,
       })

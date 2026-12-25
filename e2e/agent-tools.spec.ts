@@ -252,6 +252,80 @@ test("the agent's reload and navigate wait for an app that's restarting, and say
   await waitFor(shown, 'the page, once the app answers', { timeout: 30_000 })
 })
 
+// Chromium says a page is loading until its last part is in: one image that never answers held
+// each picture up for 10 s, and an open page was reported as failed (page-arrival.ts).
+test('an image that never answers holds the agent up once, and it hears the page has such a part', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const asked: string[] = []
+  const server = createServer((request) => void asked.push(request.url ?? ''))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    writeFileSync(
+      join(session.fixture.root, 'index.html'),
+      `<!doctype html><title>Hung</title><h1>All but the image</h1>
+      <img src="http://127.0.0.1:${port}/never.png">`,
+    )
+    await installToolAgent(session)
+    const [opened, first, second, snapshot, reloaded, plain] = await ask(session, [
+      { name: 'preview_navigate', args: { path: '/' } },
+      { name: 'preview_screenshot' },
+      { name: 'preview_screenshot', args: { width: 390 } },
+      { name: 'preview_snapshot' },
+      { name: 'preview_reload' },
+      { write: { path: 'index.html', text: '<!doctype html><h1>No image</h1>' } },
+      { name: 'preview_navigate', args: { path: '/' } },
+    ])
+    for (const result of [opened, first, second, reloaded]) {
+      expect(result.isError, text(result)).toBeFalsy()
+      expect(JSON.stringify(result.content)).toContain('Some parts of the page')
+    }
+    expect(JSON.stringify(snapshot.content)).toContain('All but the image')
+    expect(text(plain)).toMatch(/^Opened in the user's app:\n/)
+    expect(asked.length).toBeGreaterThan(0)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+// As Next.js sends its scripts: `async`, so the HTML is all in while the page has nothing to show.
+test('a page its own slow script builds is waited for, and pictured once it is there', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root } = session.fixture
+  writeFileSync(
+    join(root, 'slow-script.mjs'),
+    `import { createServer } from 'node:http'
+    const page = '<!doctype html><title>Slow</title><div id="root"></div><script async src="/app.js"></script>'
+    const server = createServer((request, response) => {
+      const script = request.url === '/app.js'
+      response.setHeader('content-type', script ? 'text/javascript' : 'text/html')
+      response.setHeader('cache-control', 'no-store')
+      setTimeout(() => response.end(script ? "document.getElementById('root').innerHTML = '<h1>Built</h1>'" : page), script ? 7000 : 0)
+    })
+    server.listen(0, () => console.log('  Local:   http://localhost:' + server.address().port + '/'))`,
+  )
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  manifest.scripts.dev = 'node slow-script.mjs'
+  writeFileSync(join(root, 'package.json'), JSON.stringify(manifest))
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+  await session.waitForPreview()
+  await installToolAgent(session)
+  const [opened, picture, snapshot] = await ask(session, [
+    { name: 'preview_navigate', args: { path: '/' } },
+    { name: 'preview_screenshot' },
+    { name: 'preview_snapshot' },
+  ])
+  expect(text(opened)).toMatch(/^Opened in the user's app:\n/)
+  expect(JSON.stringify(picture.content)).not.toContain('Some parts of the page')
+  expect(JSON.stringify(snapshot.content)).toContain('Built')
+})
+
 test("the dev server tool gives its status and output; Gui's own tools read this chat", async ({
   launch,
 }) => {
