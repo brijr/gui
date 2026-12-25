@@ -1,4 +1,4 @@
-import { execFile } from './process'
+import { execFile, spawnProcess, writeInput } from './process'
 
 /**
  * Windows' answers to `ps` and `lsof`, for ports.ts. Windows has no process groups, so
@@ -8,7 +8,8 @@ import { execFile } from './process'
  * Measured on GitHub's windows-latest runner: `netstat -ano` takes about 20 ms; the process
  * table, from PowerShell's CIM (wmic is gone from current Windows), about 300 ms warm and
  * 2.5 s the first time. So the table is read again only when a process starts listening
- * that the last table didn't know.
+ * that the last table didn't know, and by a PowerShell that's already running while a dev
+ * server starts (`keepReader`): about 40 ms.
  */
 
 export interface WindowsListener {
@@ -72,19 +73,112 @@ export function parseParents(text: string): Map<number, number> {
 const TABLE_SCRIPT =
   'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'
 
-/** Each running process's parent, or null when PowerShell couldn't say. */
+const powershell = () => `${system32()}\\WindowsPowerShell\\v1.0\\powershell.exe`
+const PS_FLAGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
+/** How long a read of the table gets: seconds, the first time. */
+const READ_MS = 15_000
+
+/**
+ * Reads the table for each line it's sent. Asking about one process first loads what that
+ * takes. `$input`, as a locked-down PowerShell (constrained language) refuses [Console]::In.
+ */
+const READER_SCRIPT = `Get-CimInstance Win32_Process -Filter 'ProcessId=4' | Out-Null; $input | ForEach-Object { ${TABLE_SCRIPT}; 'end' }`
+/** Most servers open their port well within this; a later one waits for a new PowerShell. */
+const IDLE_MS = 30_000
+
+type Answer = Map<number, number> | null | undefined
+interface Reader {
+  /** The table as read after this call; null when it took too long, undefined when it failed. */
+  ask(): Promise<Answer>
+  /** Starts its idle time again. */
+  stay(): void
+}
+let reader: Reader | null = null
+/** One took too long: none is kept again, so whatever holds it up does so only once. */
+let gaveUp = false
+
+/**
+ * Keeps a PowerShell ready to read the process table, until it hasn't been asked for a while.
+ * It ends by itself when Gui does, which closes its input.
+ */
+export function keepReader() {
+  if (gaveUp) return
+  if (reader) return reader.stay()
+  try {
+    reader = startReader()
+  } catch {
+    // PowerShell can't start: `readParents` says so to whoever asks.
+  }
+}
+
+function startReader(): Reader {
+  const child = spawnProcess(powershell(), [...PS_FLAGS, READER_SCRIPT], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  // Not one of the children a restart of Gui would cut short.
+  child.unref()
+  /** Who asked, answered in order */
+  const asked: ((answer: Answer) => void)[] = []
+  let partial = ''
+  let rows: string[] = []
+  let timer: NodeJS.Timeout | undefined
+  const close = (answer: null | undefined) => {
+    if (reader === self) reader = null
+    clearTimeout(timer)
+    child.kill()
+    for (const settle of asked.splice(0)) settle(answer)
+  }
+  const self: Reader = {
+    ask: () =>
+      new Promise((resolve) => {
+        const late = setTimeout(() => {
+          gaveUp = true
+          close(null)
+        }, READ_MS)
+        asked.push((answer) => {
+          clearTimeout(late)
+          resolve(answer)
+        })
+        self.stay()
+        if (!writeInput(child, Buffer.from('\n'))) close(undefined)
+      }),
+    stay() {
+      clearTimeout(timer)
+      timer = setTimeout(close, IDLE_MS, undefined)
+      timer.unref()
+    },
+  }
+  child.once('error', () => close(undefined))
+  child.once('exit', () => close(undefined))
+  child.stdout?.on('data', (chunk: Buffer) => {
+    const lines = (partial + chunk.toString()).split(/\r?\n/)
+    partial = lines.pop() ?? ''
+    for (const line of lines) {
+      if (line !== 'end') {
+        rows.push(line)
+        continue
+      }
+      const parents = parseParents(rows.join('\n'))
+      rows = []
+      asked.shift()?.(parents.size > 0 ? parents : undefined)
+    }
+  })
+  self.stay()
+  return self
+}
+
+/** Each running process's parent as of now, or null when PowerShell couldn't say. */
 export async function readParents(): Promise<Map<number, number> | null> {
-  const powershell = `${system32()}\\WindowsPowerShell\\v1.0\\powershell.exe`
-  const out = await run(
-    powershell,
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', TABLE_SCRIPT],
-    15_000,
-  )
+  // It began to start before a new one would: when it's too slow, so is a new one.
+  const answer = await reader?.ask()
+  if (answer !== undefined) return answer
+  const out = await run(powershell(), [...PS_FLAGS, TABLE_SCRIPT], READ_MS)
   return out === null ? null : parseParents(out)
 }
 
 let table: Map<number, number> | null = null
 let listening = new Set<number>()
+let reading: Promise<void> | null = null
 
 /**
  * The process table, read again only when one of `pids` (listening processes) wasn't
@@ -92,9 +186,21 @@ let listening = new Set<number>()
  * listening (its process exited) before Windows gave the pid out again.
  */
 async function parentsFor(pids: number[]) {
+  // Two servers starting look at once: the second waits for the table the first is reading,
+  // rather than take the old one, whose numbers may be other processes' now.
+  while (reading) await reading.catch(() => {})
   const stale = table === null || pids.some((pid) => !listening.has(pid))
   listening = new Set(pids)
-  if (stale) table = (await readParents()) ?? table
+  if (stale) {
+    reading = readParents()
+      .then((parents) => {
+        table = parents ?? table
+      })
+      .finally(() => {
+        reading = null
+      })
+    await reading
+  }
   return table
 }
 

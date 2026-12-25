@@ -19,7 +19,14 @@ import {
 import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
 import { commandShell } from './os'
 import { Output } from './output'
-import { listenersOf, listenersOn, loopbackFor, portOpen, processGroups } from './ports'
+import {
+  expectListeners,
+  listenersOf,
+  listenersOn,
+  loopbackFor,
+  portOpen,
+  processGroups,
+} from './ports'
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
@@ -241,6 +248,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (run === this.run && this.state.status === 'starting') this.update({ slow: true })
     }, SLOW_START_MS).unref()
 
+    expectListeners()
     let proc: IPty
     try {
       proc = this.spawn(command, this.cwd, env, run, false, expo ? EXPO_ENV : {})
