@@ -590,6 +590,59 @@ describe.skipIf(!onMac)('Expo Go’s copies', () => {
     expect(await expo.kept()).toEqual([])
   })
 
+  test('goes on from where its connection was lost, with the same file only', async () => {
+    const expo = new Expo()
+    expo.builds = { 57: '57.0.1', 58: '58.0.7' }
+    const bytes = new Map<string, Buffer>()
+    let etag = '"one"'
+    let cut = true
+    const asked: string[] = []
+    const port = await serve(async (request, response) => {
+      const url = request.url ?? ''
+      const { range } = request.headers
+      asked.push(range ? `${url} ${range}` : url)
+      const all = bytes.get(url) ?? Buffer.alloc(0)
+      const from = Number(range?.match(/^bytes=(\d+)-$/)?.[1] ?? 0)
+      const headers = { etag, 'content-length': all.length - from }
+      const rest = { 'content-range': `bytes ${from}-${all.length - 1}/${all.length}` }
+      response.writeHead(from ? 206 : 200, from ? { ...headers, ...rest } : headers)
+      if (!cut) return void response.end(all.subarray(from))
+      response.write(all.subarray(from, 100), () => setTimeout(() => response.destroy(), 50))
+    })
+    const tools = await expo.open()
+    for (const version of ['57.0.1', '58.0.7']) {
+      const from = `${tools.versions.replace('/versions', '')}/Expo-Go-${version}.tar.gz`
+      bytes.set(`/${version}`, Buffer.from(await (await fetch(from)).arrayBuffer()))
+    }
+    tools.download = (url, file, options) => {
+      const version = /Expo-Go-([\d.]+)\.tar/.exec(url)?.[1]
+      const at = `http://127.0.0.1:${port}/${version}`
+      return download(at, file, { ...options, mayFetch: () => true })
+    }
+    const go = new ExpoGo(tools)
+    const lose = () => expect(go.get(58, expo.asker)).rejects.toThrow('internet connection')
+    await lose()
+    // Only the last one's is kept.
+    await expect(go.get(57, expo.asker)).rejects.toThrow('internet connection')
+    expect(await expo.kept()).toHaveLength(1)
+    await lose()
+    expect(await expo.kept()).toHaveLength(1)
+    expect(asked).toEqual(['/58.0.7', '/57.0.1', '/58.0.7'])
+    asked.length = 0
+    cut = false
+    expect((await go.get(58, expo.asker)).app.version).toBe('58.0.7')
+    expect(asked).toEqual(['/58.0.7 bytes=100-'])
+    expect(await expo.kept()).toEqual(['58-58.0.7.app'])
+
+    asked.length = 0
+    cut = true
+    await expect(go.get(57, expo.asker)).rejects.toThrow('internet connection')
+    cut = false
+    etag = '"two"'
+    expect((await go.get(57, expo.asker)).app.version).toBe('57.0.1')
+    expect(asked).toEqual(['/57.0.1', '/57.0.1 bytes=100-', '/57.0.1'])
+  })
+
   test('what a crash left half downloaded goes', async () => {
     const expo = new Expo()
     await mkdir(join(expo.folder, '.part-1'), { recursive: true })
