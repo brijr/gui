@@ -18,6 +18,7 @@ import { getPrefs, setPrefs } from './prefs'
 import { runningChildren, stoppingAgents } from './process'
 import { endingProcesses } from './process-groups'
 import { projectsClosing } from './project-handoff'
+import { resumeUpdates, type UpdateExecutor } from './resume-update'
 import { updateButton } from './update-button'
 import { updatePrompts } from './update-prompts'
 import { updateSchedule } from './update-schedule'
@@ -248,6 +249,7 @@ function loadUpdater() {
   updater ??= import('electron-updater').then((module) => {
     // CommonJS: its named exports are on the default export.
     const { autoUpdater } = module.default
+    resumeUpdates((autoUpdater as unknown as { httpExecutor?: UpdateExecutor }).httpExecutor)
     // Squirrel.Mac would refuse it: a check only says a version exists (`move.updateFound`).
     autoUpdater.autoDownload = inApplications()
     autoUpdater.autoInstallOnAppQuit = true
