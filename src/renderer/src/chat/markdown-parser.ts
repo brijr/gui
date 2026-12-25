@@ -10,6 +10,7 @@ import {
   type MarkdownBlock,
   type MarkdownUpdate,
 } from './markdown-model'
+import { boundTables } from './markdown-tables'
 
 export { MAX_MARKDOWN_TAIL } from './markdown-model'
 
@@ -63,7 +64,9 @@ function html(tree: MarkdownRoot) {
 
 /** Parse once off the UI thread. References and footnotes see the whole document. */
 export function completeMarkdown(text: string): MarkdownBlock[] {
-  const tree = html(parser.parse(text))
+  const parsed = parser.parse(text)
+  boundTables(parsed, text)
+  const tree = html(parsed)
   const blocks: MarkdownBlock[] = []
   for (const child of tree.children) {
     // remark-rehype separates root blocks with newlines; the view supplies these between
@@ -89,15 +92,17 @@ export function completeMarkdown(text: string): MarkdownBlock[] {
 export class StreamingMarkdown {
   private source = ''
   private offset = 0
+  /** Cells the settled blocks' tables added to their short rows. */
+  private added = 0
   private live = true
 
   update(text: string, live: boolean): MarkdownUpdate {
     const reset = !text.startsWith(this.source) || (!this.live && live)
-    if (reset) this.offset = 0
+    if (reset) this.offset = this.added = 0
     this.source = text
     this.live = live
     if (!live) {
-      this.offset = 0
+      this.offset = this.added = 0
       return {
         reset: true,
         complete: true,
@@ -117,7 +122,9 @@ export class StreamingMarkdown {
     for (const node of settled) {
       const start = this.offset + (node.position?.start.offset ?? 0)
       const end = this.offset + (node.position?.end.offset ?? 0)
-      const rendered = html({ type: 'root', children: [node] })
+      const root: MarkdownRoot = { type: 'root', children: [node] }
+      this.added = boundTables(root, pending, this.added)
+      const rendered = html(root)
       // Definitions don't draw anything; keep them in the original source for completion.
       if (rendered.children.length) blocks.push(block(String(start), end, rendered))
     }
@@ -125,7 +132,9 @@ export class StreamingMarkdown {
     let tail: MarkdownBlock | null = null
     if (last) {
       this.offset += last.position?.start.offset ?? 0
-      tail = block(String(this.offset), text.length, html({ type: 'root', children: [last] }))
+      const root: MarkdownRoot = { type: 'root', children: [last] }
+      boundTables(root, pending, this.added)
+      tail = block(String(this.offset), text.length, html(root))
     }
     // A very dense unfinished list/table also stays text: bounding bytes alone doesn't
     // bound the number of React elements a mutable root block could recreate.
