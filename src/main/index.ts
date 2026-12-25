@@ -159,6 +159,7 @@ import {
 } from './outside-agents'
 import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
+import { isEditingText } from './page-script'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
@@ -2118,24 +2119,6 @@ function lockDownSessions() {
   })
 }
 
-/** Runs in an isolated world, so a previewed page can't fake where focus is. */
-const EDITING_TEXT = `(() => {
-  const el = document.activeElement
-  if (!el) return false
-  // The chat box keeps focus after sending; empty, it has no typing to undo.
-  if (el.hasAttribute('data-undo-passthrough') && (el.value ?? el.textContent) === '') return false
-  if (el.isContentEditable || el.tagName === 'TEXTAREA') return true
-  return el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(el.type)
-})()`
-
-async function isEditingText(wc: WebContents) {
-  try {
-    return (await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: EDITING_TEXT }])) === true
-  } catch {
-    return false
-  }
-}
-
 /**
  * The window a menu command acts on: the focused one, or with no Gui window focused (e.g.
  * the menu clicked from a script), a lone project window, the only one it can mean.
@@ -2157,9 +2140,12 @@ function menuTab() {
  */
 async function editHistory(direction: 'undo' | 'redo') {
   const wc = webContents.getFocusedWebContents()
-  const textEdit = () => (direction === 'undo' ? wc?.undo() : wc?.redo())
-  if (wc && !wc.isDestroyed() && (await isEditingText(wc))) return textEdit()
+  // The tab it's pressed in: another can be in front by the time the page has answered.
   const tab = menuTab()
+  const textEdit = () => {
+    if (wc && !wc.isDestroyed()) wc[direction]()
+  }
+  if (wc && !wc.isDestroyed() && (await isEditingText(wc))) return textEdit()
   if (!tab) return textEdit()
   // On a canvas, the user's own board changes come back (and go again) before the agent's turns
   // do; with a frame open live, only they do (undoBoard).
