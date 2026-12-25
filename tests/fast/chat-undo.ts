@@ -140,7 +140,7 @@ async function open(name: string, files: Files) {
 }
 
 const unrecorded =
-  'alone. Gui has no saved version of what was there: git ignored it, it was too large, or it couldn’t be read.'
+  'alone. Gui may not have a saved copy of what was there, or another program has it open.'
 
 try {
   // A turn makes git stop ignoring a folder, and the next one works in it.
