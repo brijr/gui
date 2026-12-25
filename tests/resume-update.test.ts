@@ -503,7 +503,8 @@ test('when the rest can’t be written, the update fails with the disk’s reaso
   await sleep(50)
   rmSync(destination)
   mkdirSync(destination)
-  expect((await done)?.syscall).toBe('open')
+  // Windows opens the folder and refuses the write.
+  expect(['open', 'write']).toContain((await done)?.syscall)
   expect(asked.length).toBe(4)
 })
 
