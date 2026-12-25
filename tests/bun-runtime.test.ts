@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { defaultPackageManagerForPath } from '../src/main/executables'
 import { detectProject } from '../src/main/project'
-import { installTargets } from '../src/main/setup'
+import { detectSetup, installTargets } from '../src/main/setup'
+import { resolveProject } from '../src/main/start-commands'
 import { needsNode } from '../src/main/tab-helpers'
 import type { ProjectInfo } from '../src/shared/types'
 
@@ -91,6 +92,47 @@ describe('Bun fallback for empty and lockfile-less projects', () => {
       'package.json': { packageManager: 'pnpm@9.0.0', scripts: { dev: 'vite' } },
     })
     expect((await detectProject(pnpmDeclared, null, 'bun')).project.packageManager).toBe('pnpm')
+  })
+
+  test('a fallback that has to be looked up is only looked up when nothing names one', async () => {
+    let asked = 0
+    const never = () => {
+      asked++
+      return new Promise<never>(() => {})
+    }
+    const pkg = { scripts: { dev: 'vite' }, devDependencies: { vite: '^8.0.0' } }
+    const locked = makeProject('lazy-locked', { 'package.json': pkg, 'yarn.lock': '' })
+    const declared = makeProject('lazy-declared', {
+      'package.json': { ...pkg, packageManager: 'pnpm@9.0.0' },
+    })
+    for (const [dir, packageManager] of [
+      [locked, 'yarn'],
+      [declared, 'pnpm'],
+    ] as const) {
+      const { project } = await resolveProject(dir, null, never)
+      expect(project.packageManager).toBe(packageManager)
+      expect((await detectSetup(project, null, never))?.dependencies).toBe('missing')
+      expect((await installTargets(project, never)).map((t) => t.packageManager)).toEqual([
+        packageManager,
+      ])
+    }
+    expect(asked).toBe(0)
+
+    const undeclared = makeProject('lazy-undeclared', { 'package.json': pkg })
+    const { project } = await resolveProject(undeclared, null, async () => 'bun')
+    expect(project.packageManager).toBe('bun')
+    expect(project.devCommand).toBe('bun run dev')
+    // An app outside the root's workspaces is asked about on its own.
+    const nested = makeProject('lazy-nested', {
+      'package.json': pkg,
+      'yarn.lock': '',
+      'web/package.json': pkg,
+    })
+    const targets = await installTargets(
+      { ...project, root: nested, appDir: 'web' },
+      async () => 'bun',
+    )
+    expect(targets.map((t) => t.packageManager)).toEqual(['yarn', 'bun'])
   })
 
   test('needsNode stays true for custom node commands or mixed npm install targets', () => {

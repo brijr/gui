@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NativeImage } from 'electron'
@@ -17,7 +17,7 @@ import {
   thumbWidthOf,
 } from '../shared/board'
 import { replaceFile, writeFileAtomic } from './atomic-file'
-import { boardAssetSignature, pageSignature } from './board-assets'
+import { boardAssetSignature, isBoardAsset, pageSignature, UsedAssets } from './board-assets'
 import {
   type BoardCaptureQueue,
   boardCaptureQueue,
@@ -100,6 +100,9 @@ const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 interface CachedThumbnail {
   captureVersion?: number
+  /** Names of the shared files its page may have used; without them, it may have used any */
+  uses?: string[]
+  /** The signature of those files, or of all of them */
   assets: string
   page: string
   width: number
@@ -117,11 +120,28 @@ interface CachedThumbnail {
 interface ThumbnailRequest {
   job: CaptureJob<void>
   started: boolean
+  /** The page it's rendering, once it knows */
+  page: string | null
+  /** Asked for again as it was already rendering that page: tried once more if it fails */
+  again: boolean
 }
 
 /** Owns capture lifetime, prioritization, and freshness, independently of board mutations. */
 export class BoardCaptures {
   private assets = ''
+  /** Each shared file's part of `assets`, by name */
+  private names = new Map<string, string>()
+  /** What each frame's page has asked the canvas's server for as it was captured, since opening */
+  private uses = new Map<string, UsedAssets>()
+  /**
+   * What scripts fetched themselves. They can store it, and another page of the canvas use it
+   * without asking the server: it counts for every frame captured from then on.
+   */
+  private readonly kept = new UsedAssets()
+  /** Captures under way, each with its frame's `uses` */
+  private rendering = new Set<{ id: string; uses: UsedAssets }>()
+  /** Frames whose thumbnail was asked for and isn't in: waiting, being made, or failed */
+  private due = new Set<string>()
   private cache: Record<string, CachedThumbnail> = {}
   private captured = new Set<string>()
   /**
@@ -196,9 +216,32 @@ export class BoardCaptures {
     if (this.refreshing.delete(id) && !this.disposed) this.host.changed(id)
   }
 
+  /**
+   * The canvas's server was asked for a file, there or not. Any page being captured may be the
+   * one asking. `dest` is what for (Sec-Fetch-Dest).
+   */
+  served(path: string, dest: string | undefined) {
+    for (const { id, uses } of this.rendering) {
+      uses.add(path)
+      // Another frame's page (in an iframe, say) isn't among the shared files looked at.
+      if (!isBoardAsset(path) && path.replaceAll('\\', '/') !== `${FRAMES_DIR}/${id}.html`)
+        uses.all = true
+    }
+    // A service worker can answer for the server from here on.
+    if (dest === 'serviceworker') this.kept.all = true
+    else if (!dest || dest === 'empty' || dest.endsWith('worker')) this.kept.add(path)
+  }
+
+  /** The shared files as they are now: those with these names, or all of them. */
+  private signature(uses: string[] | undefined) {
+    if (!Array.isArray(uses)) return this.assets
+    const files = uses.map((name) => this.names.get(name) ?? null)
+    return createHash('sha256').update(JSON.stringify(files)).digest('hex')
+  }
+
   async open() {
     const [assets, text] = await Promise.all([
-      boardAssetSignature(this.host.root),
+      boardAssetSignature(this.host.root, this.names),
       readFile(this.cachePath, 'utf8').catch(() => null),
     ])
     if (this.disposed) return
@@ -231,7 +274,7 @@ export class BoardCaptures {
           !mid ||
           !page ||
           cached?.captureVersion !== CAPTURE_VERSION ||
-          cached.assets !== assets ||
+          cached.assets !== this.signature(cached.uses) ||
           cached.page !== page ||
           cached.width !== frame.width ||
           cached.height !== frame.height ||
@@ -268,6 +311,7 @@ export class BoardCaptures {
   thumbnail(id: string, interactive = false): Promise<void> {
     if (this.disposed || !this.host.frame(id)) return Promise.resolve()
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1)
+    this.due.add(id)
     const priority = interactive
       ? CAPTURE_PRIORITY.interactive
       : this.visible.has(id)
@@ -280,9 +324,11 @@ export class BoardCaptures {
     }
     const request: ThumbnailRequest = {
       started: false,
+      page: null,
+      again: false,
       job: this.queue.schedule(priority, async (signal) => {
         request.started = true
-        await this.capture(id, signal)
+        await this.capture(id, signal, request)
       }),
     }
     this.thumbnails.set(id, request)
@@ -292,16 +338,39 @@ export class BoardCaptures {
       .finally(() => {
         if (this.thumbnails.get(id) !== request) return
         this.thumbnails.delete(id)
-        this.settled(id)
+        if (request.again && this.due.has(id)) void this.thumbnail(id)
+        else this.settled(id)
       })
       .then(() => undefined)
   }
 
+  /**
+   * The watcher saw the frame's page as Gui itself wrote it, and asked for its thumbnail then:
+   * it's made again only if that was of another page or failed.
+   */
+  async written(id: string) {
+    const page = await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`))
+    const request = this.thumbnails.get(id)
+    if (request && !request.started) return
+    // One yet to look at its page checks it again once rendered.
+    const made = request ? (request.page ?? page) : this.due.has(id) ? null : this.cache[id]?.page
+    if (!page || made !== page) void this.thumbnail(id)
+    else if (request) request.again = true
+  }
+
+  /** Whether a shared file changed. The frames that may use one that did are captured again. */
   async invalidateAssets(): Promise<boolean> {
-    const next = await boardAssetSignature(this.host.root)
+    const names = new Map<string, string>()
+    const next = await boardAssetSignature(this.host.root, names)
     if (this.disposed || next === this.assets) return false
     this.assets = next
-    for (const frame of this.host.frames()) void this.thumbnail(frame.id)
+    this.names = names
+    for (const { id } of this.host.frames()) {
+      const cached = this.cache[id]
+      // One being captured may be yet to ask for the file, or have the old one: it starts again.
+      if (this.due.has(id) || !cached || cached.assets !== this.signature(cached.uses))
+        void this.thumbnail(id)
+    }
     return true
   }
 
@@ -313,6 +382,8 @@ export class BoardCaptures {
     this.captured.delete(id)
     this.refreshing.delete(id)
     this.hung.delete(id)
+    this.uses.delete(id)
+    this.due.delete(id)
     delete this.cache[id]
     const removal = Promise.all([
       rm(this.path(id), { force: true }),
@@ -397,13 +468,14 @@ export class BoardCaptures {
     )
   }
 
-  private async capture(id: string, signal: AbortSignal) {
+  private async capture(id: string, signal: AbortSignal, request: ThumbnailRequest) {
     const frame = this.host.frame(id)
     if (!frame || this.disposed || signal.aborted) return
     const revision = this.revisions.get(id)
     const assets = this.assets
     const page = await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`))
     if (!page || this.disposed || signal.aborted) return
+    request.page = page
     // A page that hung would hold the queue again for nothing; it's tried once it changes.
     const attempt = `${assets}\n${page}`
     if (this.hung.get(id) === attempt) return
@@ -413,6 +485,11 @@ export class BoardCaptures {
       this.host.frame(id) !== null &&
       this.revisions.get(id) === revision &&
       this.assets === assets
+    // Added to, never started over: a page can store a file and not ask for it the next time.
+    const uses = this.uses.get(id) ?? new UsedAssets()
+    this.uses.set(id, uses)
+    const rendering = { id, uses }
+    this.rendering.add(rendering)
     let image: NativeImage | null
     try {
       image = await this.renderer.render(
@@ -427,6 +504,8 @@ export class BoardCaptures {
       this.hung.set(id, attempt)
       console.warn(`[gui] frame ${id} stopped responding while its thumbnail was made`)
       return
+    } finally {
+      this.rendering.delete(rendering)
     }
     if (!image || !current()) return
     if (page !== (await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`)))) {
@@ -470,9 +549,12 @@ export class BoardCaptures {
       else await rm(this.midPath(id), { force: true })
       await replaceFile(temp, this.path(id))
       if (!current()) return
+      const names = UsedAssets.list(uses, this.kept)
+      this.due.delete(id)
       this.cache[id] = {
         captureVersion: CAPTURE_VERSION,
-        assets,
+        uses: names,
+        assets: this.signature(names),
         page,
         width: frame.width,
         height: frame.height,

@@ -1,0 +1,334 @@
+/// <reference types="vite/client" />
+import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+// When a drawer terminal draws, counted in frames: the real mountTerminal and Ghostty, on a page
+// and a clock made up here.
+
+const FRAME = 16
+
+let now = 0
+let nextId = 1
+const frames = new Map<number, () => void>()
+const timers = new Map<number, { at: number; run: () => void; every?: number }>()
+const clock = {
+  requestAnimationFrame: (run: () => void) => {
+    frames.set(nextId, run)
+    return nextId++
+  },
+  cancelAnimationFrame: (id: number) => void frames.delete(id),
+  setTimeout: (run: () => void, wait = 0) => {
+    timers.set(nextId, { at: now + wait, run })
+    return nextId++
+  },
+  setInterval: (run: () => void, every: number) => {
+    timers.set(nextId, { at: now + every, run, every })
+    return nextId++
+  },
+  clearTimeout: (id: number) => void timers.delete(id),
+  clearInterval: (id: number) => void timers.delete(id),
+}
+/** Lets time go by, a frame at a time; a covered window gets its timers but no frames. */
+async function pass(ms: number, { covered = false } = {}) {
+  for (const end = now + ms; now < end; ) {
+    now += FRAME
+    for (const [id, timer] of [...timers]) {
+      if (timer.at > now || !timers.has(id)) continue
+      if (timer.every) timer.at = now + timer.every
+      else timers.delete(id)
+      timer.run()
+    }
+    if (!covered) {
+      const due = [...frames.values()]
+      frames.clear()
+      for (const run of due) run()
+    }
+    // Links are found in promises.
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+}
+
+/** An element, or the document. */
+class FakeElement extends EventTarget {
+  style = {}
+  width = 0
+  height = 0
+  clientWidth = 640
+  clientHeight = 240
+  parentElement: FakeElement | null = null
+  get parentNode() {
+    return this.parentElement
+  }
+  appendChild(child: FakeElement) {
+    child.parentElement = this
+  }
+  removeChild(child: FakeElement) {
+    child.parentElement = null
+  }
+  contains(other: unknown) {
+    return other === this || (other as FakeElement).parentElement === this
+  }
+  hasAttribute() {
+    return false
+  }
+  setAttribute() {}
+  removeAttribute() {}
+  focus() {}
+  select() {}
+  setSelectionRange() {}
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 640, bottom: 240, width: 640, height: 240 }
+  }
+  getContext() {
+    return new Proxy(
+      {
+        measureText: () => ({ width: 8, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 4 }),
+      },
+      {
+        get: (own, name) => (name in own ? own[name as 'measureText'] : () => {}),
+        set: () => true,
+      },
+    )
+  }
+}
+
+let page: FakeElement
+let resized = () => {}
+const getComputedStyle = () => ({
+  getPropertyValue: (name: string) =>
+    name === '--text-small'
+      ? '12px'
+      : name === '--font-mono'
+        ? 'mono'
+        : name[0] === 'p'
+          ? '0'
+          : '#123456',
+})
+const stubs = {
+  ...clock,
+  window: { ...clock, getComputedStyle, devicePixelRatio: 2 },
+  document: Object.assign(new FakeElement(), {
+    fonts: { ready: Promise.resolve() },
+    documentElement: new FakeElement(),
+    createElement: () => new FakeElement(),
+    execCommand: () => true,
+  }),
+  getComputedStyle,
+  ResizeObserver: class {
+    constructor(callback: () => void) {
+      resized = callback
+    }
+    observe() {}
+    disconnect() {}
+  },
+  WheelEvent: { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 },
+}
+const real = Object.fromEntries(
+  Object.keys(stubs).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+)
+const realNow = [performance.now, Date.now] as const
+
+const wasm = join(import.meta.dirname, '../node_modules/ghostty-web/dist/ghostty-vt.wasm')
+mock.module('ghostty-web/ghostty-vt.wasm?url', () => ({ default: pathToFileURL(wasm).href }))
+
+function restore() {
+  for (const [name, own] of Object.entries(real)) {
+    if (own) Object.defineProperty(globalThis, name, own)
+    else delete (globalThis as Record<string, unknown>)[name]
+  }
+  performance.now = realNow[0]
+  Date.now = realNow[1]
+}
+Object.assign(globalThis, { document: stubs.document, getComputedStyle: stubs.getComputedStyle })
+const { mountTerminal, showMatch } = await import('../src/renderer/src/app/terminal')
+restore()
+
+/** Parts Ghostty keeps private. */
+interface Parts {
+  canvas: FakeElement
+  renderer: { render: (...args: unknown[]) => void }
+  selectionManager: { selectionStart: object; selectionEnd: object }
+}
+type Mounted = ReturnType<typeof mountTerminal>
+let terminal: Mounted
+let parts: Parts
+let draws = 0
+
+beforeEach(async () => {
+  Object.assign(globalThis, stubs)
+  performance.now = () => now
+  Date.now = () => now
+  frames.clear()
+  timers.clear()
+  page = new FakeElement()
+  terminal = mountTerminal(page as unknown as HTMLElement, { interactive: true, onResize() {} })
+  parts = terminal.term as unknown as Parts
+  const { render } = parts.renderer
+  parts.renderer.render = (...args) => {
+    draws++
+    render.apply(parts.renderer, args)
+  }
+  for (let i = 0; i < 100; i++)
+    terminal.write(`line ${i} \x1b]8;;http://a.b/\x07link\x1b]8;;\x07 http://c.d/\r\n`)
+  await pass(3000)
+})
+afterEach(() => {
+  terminal.dispose()
+  restore()
+})
+afterAll(restore)
+
+/** Frames drawn while `ms` go by. */
+async function drawsIn(ms: number, options?: { covered: boolean }) {
+  const before = draws
+  await pass(ms, options)
+  return draws - before
+}
+
+/** Waits for one of the looks a terminal at rest takes, so that none comes by itself next. */
+async function afterALook() {
+  for (let i = 0; i < 100; i++) if ((await drawsIn(FRAME)) > 0) return
+  throw new Error('It took no look')
+}
+
+/** A mouse event over the terminal's canvas, or one outside it, on its way up the page. */
+function mouse(type: string, x: number, y: number, on = [parts.canvas, page, stubs.document]) {
+  for (const target of on) {
+    const event = new Event(type, { cancelable: true })
+    const where = { clientX: x, clientY: y, offsetX: x, offsetY: y, button: 0, deltaMode: 0 }
+    target.dispatchEvent(Object.assign(event, where, { deltaY: y }))
+  }
+}
+const outside = (type: string, x: number, y: number) => mouse(type, x, y, [stubs.document])
+
+test('a terminal rests once nothing changes, but for a look each second', async () => {
+  expect(await drawsIn(10_000)).toBeLessThanOrEqual(10)
+  terminal.write('more')
+  // Every frame for a while, as it always did, then none.
+  expect(await drawsIn(480)).toBe(30)
+  await pass(64)
+  expect(await drawsIn(900)).toBe(0)
+})
+
+test('output that keeps coming draws every frame', async () => {
+  let drawn = 0
+  for (let i = 0; i < 20; i++) {
+    terminal.write(`${i}\r\n`)
+    drawn += await drawsIn(10 * FRAME)
+  }
+  // Its scrollbar isn't showing: it's at the bottom.
+  expect(drawn).toBe(200)
+})
+
+const CHANGES: Record<string, () => void | Promise<void>> = {
+  output: () => terminal.write('x'),
+  'a cursor that only moves': () => terminal.write('\x1b[3D'),
+  'clearing it (⌘K)': () => terminal.term.clear(),
+  'the wheel': () => mouse('wheel', 10, -200, [page]),
+  'scrolling by lines': () => terminal.term.scrollLines(-3),
+  'its scrollbar': () => mouse('mousedown', 632, 20, [page]),
+  'Select All': () => terminal.term.selectAll(),
+  'a match Find shows': () => showMatch(terminal.term, { row: 3, col: 0, length: 4 }),
+  'a match already in sight': () => showMatch(terminal.term, { row: 98, col: 0, length: 4 }),
+  'a double click': () => mouse('dblclick', 10, 20),
+  'a new size': () => {
+    page.clientHeight = 400
+    resized()
+  },
+  'a drag': () => {
+    mouse('mousedown', 10, 20)
+    mouse('mousemove', 90, 60)
+  },
+  'a link under the pointer': () => mouse('mousemove', 8 * 9, 20),
+  'an address under the pointer': () => mouse('mousemove', 8 * 20, 20),
+}
+for (const [name, change] of Object.entries(CHANGES)) {
+  test(`it draws the next frame, then rests: ${name}`, async () => {
+    await afterALook()
+    await change()
+    expect(await drawsIn(2 * FRAME)).toBeGreaterThanOrEqual(1)
+    mouse('mouseup', 90, 60)
+    await pass(4000)
+    expect(await drawsIn(3000)).toBeLessThanOrEqual(3)
+  })
+}
+
+test('it draws what a click outside deselects, and a link the pointer leaves', async () => {
+  terminal.term.selectAll()
+  await pass(600)
+  await afterALook()
+  outside('mousedown', 10, 900)
+  outside('click', 10, 900)
+  expect(terminal.term.hasSelection()).toBe(false)
+  expect(await drawsIn(2 * FRAME)).toBeGreaterThanOrEqual(1)
+
+  mouse('mousemove', 8 * 9, 20)
+  await pass(600)
+  await afterALook()
+  mouse('mouseleave', 0, 900, [page])
+  expect(await drawsIn(2 * FRAME)).toBeGreaterThanOrEqual(1)
+})
+
+test('it draws scrolling while its scrollbar shows, which fades by itself', async () => {
+  terminal.term.scrollLines(-3)
+  await pass(800)
+  expect(await drawsIn(160)).toBe(0)
+  terminal.term.scrollLines(-3)
+  expect(await drawsIn(2 * FRAME)).toBe(2)
+  await pass(1400)
+  // The fade, a frame at a time, and nothing after.
+  expect(await drawsIn(400)).toBeGreaterThan(10)
+  expect(await drawsIn(3000)).toBeLessThanOrEqual(3)
+})
+
+test('a selection dragged past the edge keeps drawing as it scrolls', async () => {
+  terminal.term.scrollToTop()
+  await pass(4000)
+  mouse('mousedown', 10, 20)
+  mouse('mousemove', 90, 60)
+  outside('mousemove', 90, 900)
+  // Held still out there: only Ghostty's own timer moves it now.
+  expect(await drawsIn(960)).toBeGreaterThanOrEqual(60)
+  outside('mouseup', 90, 900)
+})
+
+test('a change nothing told it of shows within a second', async () => {
+  await afterALook()
+  parts.selectionManager.selectionStart = { col: 0, absoluteRow: 95 }
+  parts.selectionManager.selectionEnd = { col: 9, absoluteRow: 95 }
+  expect(await drawsIn(1024)).toBe(1)
+})
+
+test('output in a covered window draws once frames come again', async () => {
+  terminal.write('x')
+  expect(await drawsIn(5000, { covered: true })).toBe(0)
+  expect(await drawsIn(FRAME)).toBe(1)
+})
+
+test('paused, it draws nothing; resumed, it draws right away', async () => {
+  const host = page as unknown as { terminalRendering: boolean }
+  // Resting isn't paused.
+  expect(host.terminalRendering).toBe(true)
+  terminal.pause()
+  expect(host.terminalRendering).toBe(false)
+  terminal.write('x')
+  terminal.term.selectAll()
+  expect(await drawsIn(5000)).toBe(0)
+  expect(frames.size + timers.size).toBe(0)
+  const before = draws
+  terminal.resume()
+  expect(draws).toBe(before + 1)
+  expect(host.terminalRendering).toBe(true)
+  await pass(1000)
+  expect(await drawsIn(5000)).toBeLessThanOrEqual(5)
+})
+
+for (const state of ['awake', 'at rest']) {
+  test(`disposed ${state}, it leaves nothing behind`, async () => {
+    if (state === 'awake') terminal.write('x')
+    terminal.dispose()
+    expect(frames.size + timers.size).toBe(0)
+    expect(await drawsIn(2000)).toBe(0)
+  })
+}
