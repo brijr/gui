@@ -696,7 +696,7 @@ export class Checkpoints {
    * can't be told, so those count too, and so does one the turn seems to have moved out of
    * where it was ignored: it hasn't changed since before the checkpoint. An older Gui's
    * snapshot doesn't say what was ignored. Its turn can have made git see any file it added if
-   * it changed an ignore file.
+   * it changed an ignore file that was there; one it made, as in a new project, hides files.
    */
   private async unknownAt(
     repo: Repo,
@@ -716,14 +716,23 @@ export class Checkpoints {
     const absent = files.filter((file) => !entries.has(file) && !unknown.has(file))
     if (undo.length === 0 || absent.length === 0) return unknown
     const isRules = (path: string) => posix.basename(path).toLowerCase() === '.gitignore'
-    const changedRules = undo.some((turn) => turn.before === sha && turn.paths.some(isRules))
-    const ignored = new Set(left.ignored ?? (changedRules ? [ANY] : []))
+    const rules = undo.flatMap((turn) => (turn.before === sha ? turn.paths.filter(isRules) : []))
+    const hadRules = rules.some((path) => entries.has(toRepoPath(repo.root, path)))
+    const said = left.ignored ?? (hadRules ? [ANY] : [])
+    // A name that stands for many (`shorten`) goes for files nothing ignored, too. Only a turn
+    // that changed the rules is in doubt for those: any other made them itself.
+    const isSure = (name: string) => rules.length > 0 || !name.includes('*')
+    const ignored = new Set(said.filter(isSure))
     for (const file of absent) {
       const name = ignoredBy(file, ignored)
       if (name) unknown.set(file, name)
     }
-    const moved = [...ignored].map((path) => lstat(join(repo.root, path)).catch(() => null))
-    if (left.ignored && !(await Promise.all(moved)).includes(null)) return unknown
+    // Nothing was moved out of there if it all still is, and no folder has changed since.
+    const isAsItWas = async (name: string) => {
+      const info = await lstat(join(repo.root, name)).catch(() => null)
+      return isSure(name) && info !== null && !(info.isDirectory() && info.mtimeMs >= at)
+    }
+    if (left.ignored && !(await Promise.all(said.map(isAsItWas))).includes(false)) return unknown
 
     const older = absent.filter((file) => {
       const there = disk.get(file)

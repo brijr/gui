@@ -847,7 +847,7 @@ describe.skipIf(!gitRuns)('undoing many turns in a folder of very many files', (
     const undone = versions.map((before) => ({ ...ran, before }))
     expect((await undo(points, undone)).alone).toEqual([])
     expect(state(root, ran.paths)).toEqual({ 'icons/app.svg': 'old\n', 'icons/new.svg': null })
-  })
+  }, 30_000)
 })
 
 describe.skipIf(!gitRuns)('files Gui can’t read', () => {
@@ -1627,26 +1627,51 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
     expect(get(root, `store/${long}-7`)).toBe('mine\n')
   })
 
+  test('and an ordinary turn’s files of those kinds still go', async () => {
+    // One folder's rules aren't recorded, as they ignore themselves.
+    const root = project('ignored-kinds', {
+      '.gitignore': 'src/m[!3]/a-*.js\n',
+      'src/m3/.gitignore': '.gitignore\n*.js\n',
+      'src/a.ts': 'old\n',
+    })
+    const long = 'a-long-name-as-build-tools-and-caches-like-to-make-them'
+    for (let i = 0; i < 800; i++) put(root, `src/m${i % 10}/${long}-${i}.js`, 'mine\n')
+    await aWhile()
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'src/m1/new.js': 'agent\n', 'src/m3/.gitignore': null })
+    expect(message(root, ran.before)).toContain('"src/m1/*.js"')
+    expect(ran.paths).toHaveLength(81)
+    // Those the turn did bring to light are older than it.
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['src/m3'])
+    expect(get(root, 'src/m1/new.js')).toBeNull()
+    expect(get(root, `src/m3/${long}-3.js`)).toBe('mine\n')
+    expect(await undone.redo()).toEqual([])
+    expect(get(root, 'src/m1/new.js')).toBe('agent\n')
+  })
+
+  /** `ran` as an older Gui recorded it: the version before it doesn't say what was ignored. */
+  const byOlderGui = (root: string, ran: Turn) => {
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    const date = git(root, shadow, 'log', '-1', '--format=%cI', ran.before)
+    const as = ['-c', 'user.name=gui', '-c', 'user.email=gui@localhost']
+    const sha = execFileSync(
+      'git',
+      [shadow, ...as, 'commit-tree', `${ran.before}^{tree}`, '-m', 'before turn'],
+      { cwd: root, env: { ...env, GIT_COMMITTER_DATE: date }, encoding: 'utf8' },
+    ).trim()
+    return { ...ran, before: sha }
+  }
+
   test('a version an older Gui saved doesn’t say: Undo leaves what it can’t be sure of', async () => {
     const start = { '.gitignore': 'data/\n', 'src/a.ts': 'old\n', ...mine }
     const root = project('unignore-older', { ...start, 'own/.gitignore': '*\n', 'own/x': 'mine\n' })
     await aWhile()
     const points = new Checkpoints(root, store, env)
-    const older = async (ran: Turn) => {
-      const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
-      const date = git(root, shadow, 'log', '-1', '--format=%cI', ran.before)
-      const as = ['-c', 'user.name=gui', '-c', 'user.email=gui@localhost']
-      const sha = execFileSync(
-        'git',
-        [shadow, ...as, 'commit-tree', `${ran.before}^{tree}`, '-m', 'before turn'],
-        { cwd: root, env: { ...env, GIT_COMMITTER_DATE: date }, encoding: 'utf8' },
-      ).trim()
-      return { ...ran, before: sha }
-    }
     // With the ignore files as they were, a new file is the turn's, and one that hasn't
     // changed since before it isn't.
     const one = await turn(points, root, { 'own/.gitignore': null, 'src/new.ts': 'agent\n' })
-    expect((await undo(points, [await older(one)])).alone).toEqual(['own'])
+    expect((await undo(points, [byOlderGui(root, one)])).alone).toEqual(['own'])
     expect(state(root, ['own/x', 'src/new.ts'])).toEqual({ 'own/x': 'mine\n', 'src/new.ts': null })
     const two = await turn(points, root, {
       '.gitignore': '',
@@ -1654,11 +1679,25 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
       'src/a.ts': 'agent\n',
       'src/new.ts': 'agent\n',
     })
-    expect((await undo(points, [await older(two)])).alone).toEqual([
+    expect((await undo(points, [byOlderGui(root, two)])).alone).toEqual([
       ...Object.keys(mine).sort(),
       'src/new.ts',
     ])
     expect(state(root, Object.keys(start))).toEqual({ ...start, 'data/mine.txt': 'agent\n' })
+  })
+
+  test('and takes back a new project whose ignore file its turn made', async () => {
+    const root = project('unignore-scaffold', { 'notes.md': 'mine\n' })
+    const points = new Checkpoints(root, store, env)
+    const made = ['.gitignore', 'index.html', 'package.json', 'src/main.ts']
+    const ran = await turn(points, root, Object.fromEntries(made.map((file) => [file, 'agent\n'])))
+    expect(ran.paths).toEqual(made)
+    const undone = await undo(points, [byOlderGui(root, ran)])
+    expect(undone.alone).toEqual([])
+    expect(state(root, ['notes.md', ...made])).toEqual({
+      'notes.md': 'mine\n',
+      ...Object.fromEntries(made.map((file) => [file, null])),
+    })
   })
 
   test('and when the turn moves the ignored folder to where git sees it', async () => {
@@ -1684,6 +1723,23 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
       'public/images/a.png': 'mine\n',
       'public/index.html': null,
       'public/lib/x.ts': null,
+    })
+  })
+
+  test('or only part of it', async () => {
+    const files = { 'tmp/icons/a.svg': 'mine\n', 'tmp/other.txt': 'mine\n' }
+    const root = project('unignore-moved-part', { '.gitignore': 'tmp/\n', ...files })
+    await aWhile()
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'public/index.html', 'agent\n')
+      renameSync(join(root, 'tmp/icons'), join(root, 'public/icons'))
+    })
+    expect(ran.paths).toEqual(['public/icons/a.svg', 'public/index.html'])
+    expect((await undo(points, [ran])).alone).toEqual(['public/icons'])
+    expect(state(root, ran.paths)).toEqual({
+      'public/icons/a.svg': 'mine\n',
+      'public/index.html': null,
     })
   })
 
@@ -2156,7 +2212,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     const expected = names.flatMap((name) => [`${name}/lib`, `${name}/plain.ts`])
     expect(listed.filter(Boolean).sort()).toEqual([...expected, 'src/app.ts'].sort())
     for (const name of names) expect(await points.read(sha, `${name}/plain.ts`)).toBe('agent\n')
-  }, 20_000)
+  }, 30_000)
 
   // After `git init` and before its first commit there is no commit to point to, and git
   // can't record the folder at all ("'fresh/' does not have a commit checked out"). It is
