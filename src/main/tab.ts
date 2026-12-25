@@ -125,6 +125,7 @@ import {
   type WorkspaceApp,
 } from '../shared/types'
 import type { VoiceAction, VoiceCaptureFailure } from '../shared/voice'
+import { agentPointer, tabSeen } from './agent-pointer'
 import { QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
@@ -166,7 +167,6 @@ import {
   renameArchived,
   retireHistoryFile,
 } from './history'
-import { DWELL_MS } from './input-pace'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
@@ -179,7 +179,6 @@ import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-v
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
-import { prefersReducedMotion } from './panel-flight'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
@@ -664,6 +663,7 @@ export class ProjectTab implements ChatPanelOwner {
   traceRecording(onCursor: (frame: CursorFrame) => void) {
     const contents = this.preview.webContents
     const trace = new RecordingTrace(contents)
+    this.recordingTrace = trace
     const cursor = new CursorTrack(contents, {
       pointer: () => {
         const at = this.cursorOverPreview()
@@ -687,6 +687,7 @@ export class ProjectTab implements ChatPanelOwner {
     contents.on('did-start-navigation', onStart)
     contents.on('dom-ready', onLoad)
     const detach = () => {
+      if (this.recordingTrace === trace) this.recordingTrace = null
       if (contents.isDestroyed()) return
       contents.off('did-start-navigation', onStart)
       contents.off('dom-ready', onLoad)
@@ -712,6 +713,8 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.focusChat()
   }
   private readonly problems = new Problems()
+  /** The trace of the recording under way, if the preview is being recorded */
+  private recordingTrace: RecordingTrace | null = null
   /** Picking over the preview: the overlay Gui draws it in, over the page. */
   private picker: Picker
   /** Rulers and guides over the preview (⇧R) */
@@ -5158,29 +5161,15 @@ export class ProjectTab implements ChatPanelOwner {
     return this.placement.width > 0
   }
 
-  /**
-   * The agent's pointer over `picker`'s page: every click, hover and keystroke the agent makes
-   * shows it, so the user can follow along, walkthrough or not, at a pace they can follow. Not
-   * while the page is out of sight or they're picking: then the input goes at once.
-   */
+  /** The agent's pointer over `picker`'s page, the app's or a website's (agent-pointer.ts). */
   private agentPointer(picker: Picker): AgentPointer {
-    return {
-      paced: () => !prefersReducedMotion() && (picker.guiding || this.inSight(picker)),
-      move: async (at, { click = false, ms, passing = false } = {}) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        // With Reduce motion it's there at once, and rests as long.
-        const glide = picker.guideCursor(at, prefersReducedMotion() ? 0 : ms)
-        await new Promise((resolve) => setTimeout(resolve, glide + (passing ? 0 : DWELL_MS)))
-        // Once the pointer is there, as the click it shows goes through
-        if (click) picker.guideClick()
-      },
-      showAt: (at) => {
-        if (!picker.guiding && !this.guideStep(picker, null, null)) return
-        picker.guideShowAt(at)
-      },
-      scroll: (ms) => picker.followScroll(ms),
-      key: (label) => picker.guideKey(label),
-    }
+    return agentPointer({
+      picker,
+      inSight: () => this.inSight(picker),
+      // A recording shows the pace of what's typed and scrolled, even of a hidden window.
+      watched: () => this.recordingTrace !== null || tabSeen(this.host, this),
+      begin: () => this.guideStep(picker, null, null),
+    })
   }
 
   /** The chat's versions row: its buttons and keys. */
