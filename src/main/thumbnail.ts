@@ -1,4 +1,4 @@
-import { nativeImage } from 'electron'
+import { type NativeImage, nativeImage } from 'electron'
 
 const MAX_WIDTH = 320
 const MAX_HEIGHT = 240
@@ -8,10 +8,9 @@ const MIN_SHORT_SIDE = 96
 const MAX_PIXELS = MAX_WIDTH * MAX_HEIGHT * 4
 
 /** A small JPEG data URL for showing a change at a glance; null when the image can't be read. */
-export function thumbnail(image: string | { data: string; mimeType: string } | null) {
+export function thumbnail(image: string | { data: string; mimeType: string } | NativeImage | null) {
   if (!image) return null
-  const dataUrl = typeof image === 'string' ? image : `data:${image.mimeType};base64,${image.data}`
-  const source = nativeImage.createFromDataURL(dataUrl)
+  const source = decoded(image)
   if (source.isEmpty()) return null
   const { width, height } = source.getSize()
   const fit = Math.min(MAX_WIDTH / width, MAX_HEIGHT / height)
@@ -25,7 +24,20 @@ export function thumbnail(image: string | { data: string; mimeType: string } | n
           quality: 'good',
         })
       : source
-  return `data:image/jpeg;base64,${small.toJPEG(80).toString('base64')}`
+  // A copy of the screen has the display's own colors. Reading it back from a PNG gives the
+  // web's, as the picture from before the change has; made small first, that takes no time.
+  const drawn =
+    typeof image === 'string' || 'data' in image
+      ? small
+      : nativeImage.createFromDataURL(small.toDataURL())
+  return `data:image/jpeg;base64,${drawn.toJPEG(80).toString('base64')}`
+}
+
+function decoded(image: string | { data: string; mimeType: string } | NativeImage) {
+  if (typeof image === 'string') return nativeImage.createFromDataURL(image)
+  if ('data' in image)
+    return nativeImage.createFromDataURL(`data:${image.mimeType};base64,${image.data}`)
+  return image
 }
 
 /**

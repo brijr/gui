@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
-import { CAN_SYMLINK_FILES, linkDirSync } from './symlinks'
+import { CAN_SYMLINK_FILES, linkDirSync, unlinkDirSync } from './symlinks'
 
 // Checkpoints (docs/architecture.md): "before and after every turn the working tree is
 // snapshotted into a shadow git repo under the app's data folder (your `.git` is never
@@ -629,6 +629,22 @@ describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
     expect(lstatSync(join(root, large)).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
     expect(get(root, 'media/poster.png')).toBeNull()
   })
+
+  // A database, say: recorded while it was small, then its folder is ignored, then it grows.
+  test('a recorded file that outgrows the limit in a folder ignored since', async () => {
+    const files = { 'src/app.ts': 'old\n', 'data/dev.db': 'small\n' }
+    const grown = project('left-out-grown', files)
+    const points = new Checkpoints(grown, store, env)
+    const ran = await turn(points, grown, () => {
+      put(grown, 'src/app.ts', 'agent\n')
+      put(grown, '.gitignore', 'data/\n')
+      truncateSync(join(grown, 'data/dev.db'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    })
+    expect(ran.paths).toEqual(['.gitignore', 'src/app.ts'])
+    await undo(points, [ran])
+    expect(get(grown, 'src/app.ts')).toBe('old\n')
+    expect(lstatSync(join(grown, 'data/dev.db')).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
+  })
 })
 
 describe.skipIf(!gitRuns)('a folder inside the project with a repository of its own', () => {
@@ -639,7 +655,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
 
   /** `path` as it is on disk: a folder's fingerprint, a file's text, null when it isn't there. */
   const asIs = (root: string, path: string) =>
-    lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory()
+    existsSync(join(root, path)) && lstatSync(join(root, path)).isDirectory()
       ? fingerprint(join(root, path))
       : get(root, path)
 
@@ -846,6 +862,241 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(ran.paths).toEqual(['vendor/lib/x.ts'])
     await undo(points, [ran])
     expect(get(root, 'vendor/lib/x.ts')).toBe('old\n')
+  })
+
+  // Git can't record these the plain way, and says so by failing. That stopped every later
+  // checkpoint of the project too, and with them the undo of every earlier turn. The link is
+  // kept while its folder is there: it's how Undo knows the folder was never Gui's.
+  interface OddRow {
+    why: string
+    start?: (root: string) => void
+    turn: (root: string) => void
+    /** What the turn is credited with, besides src/app.ts */
+    paths: string[]
+    /** Whether its folder is still recorded as a link after it */
+    linked: boolean
+    /** What Undo names; the folder is as the turn left it either way */
+    alone: string[]
+  }
+  const ignore = (root: string) => put(root, '.gitignore', 'vendor/\n')
+  const odd: OddRow[] = [
+    {
+      why: 'the folder it is in is ignored',
+      turn: ignore,
+      paths: ['.gitignore'],
+      linked: true,
+      alone: [],
+    },
+    {
+      why: 'the folder it is in is ignored, and it has a new commit',
+      turn: (root) => {
+        ignore(root)
+        put(root, 'vendor/lib/x.ts', 'agent\n')
+        commit(join(root, 'vendor/lib'))
+      },
+      paths: ['.gitignore', 'vendor/lib'],
+      linked: true,
+      alone: ['vendor/lib'],
+    },
+    {
+      why: 'the folder it is in is ignored, and its .git is deleted',
+      turn: (root) => {
+        ignore(root)
+        rmSync(join(root, 'vendor/lib/.git'), { recursive: true })
+      },
+      paths: ['.gitignore'],
+      linked: true,
+      alone: [],
+    },
+    {
+      why: 'the folder it is in is ignored, and it is deleted',
+      turn: (root) => {
+        ignore(root)
+        rmSync(join(root, 'vendor/lib'), { recursive: true })
+      },
+      paths: ['.gitignore', 'vendor/lib'],
+      linked: false,
+      alone: ['vendor/lib'],
+    },
+    {
+      why: 'the folder it is in is ignored, and a file is where it was',
+      turn: (root) => {
+        ignore(root)
+        rmSync(join(root, 'vendor/lib'), { recursive: true })
+        put(root, 'vendor/lib', 'agent\n')
+      },
+      paths: ['.gitignore', 'vendor/lib'],
+      linked: false,
+      alone: ['vendor/lib'],
+    },
+    {
+      why: 'a file is where the folder it is in was',
+      turn: (root) => {
+        rmSync(join(root, 'vendor'), { recursive: true })
+        put(root, 'vendor', 'agent\n')
+      },
+      paths: ['vendor', 'vendor/lib', 'vendor/notes.md'],
+      linked: false,
+      alone: ['vendor/lib'],
+    },
+    {
+      why: 'it is started over with SHA-256 commits',
+      turn: (root) => {
+        rmSync(join(root, 'vendor/lib/.git'), { recursive: true })
+        git(join(root, 'vendor/lib'), 'init', '--quiet', '--object-format=sha256')
+        commit(join(root, 'vendor/lib'))
+      },
+      paths: [],
+      linked: true,
+      alone: [],
+    },
+  ]
+
+  test.each(odd)('checkpoints and undo go on after $why', async (row) => {
+    const root = project(`nested-odd-${odd.indexOf(row)}`, {
+      'src/app.ts': 'old\n',
+      'vendor/notes.md': 'old\n',
+    })
+    nested(root)
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, () => {
+      put(root, 'src/app.ts', 'agent\n')
+      row.turn(root)
+    })
+    expect(first.paths).toEqual([...row.paths, 'src/app.ts'].sort())
+    const second = await turn(points, root, { 'src/app.ts': 'agent again\n' })
+    expect(second.paths).toEqual(['src/app.ts'])
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    const entry = git(root, shadow, 'ls-tree', second.after, 'vendor/lib')
+    expect(entry.startsWith('160000 commit ')).toBe(row.linked)
+    const left = asIs(root, 'vendor/lib')
+
+    const undone = await undo(points, [first, second])
+    expect(undone.alone).toEqual(row.alone)
+    expect(state(root, ['src/app.ts', '.gitignore', 'vendor/notes.md'])).toEqual({
+      'src/app.ts': 'old\n',
+      '.gitignore': null,
+      'vendor/notes.md': 'old\n',
+    })
+    expect(asIs(root, 'vendor/lib')).toBe(left)
+
+    await undone.redo()
+    expect(get(root, 'src/app.ts')).toBe('agent again\n')
+    expect(asIs(root, 'vendor/lib')).toBe(left)
+  })
+
+  // Claude Code keeps its worktrees in .claude/worktrees/, each with a .git file of its own.
+  test('checkpoints go on after the worktrees an agent made are ignored', async () => {
+    const root = project('nested-worktree', { 'src/app.ts': 'old\n' })
+    ownRepo(root)
+    git(root, 'worktree', 'add', '--quiet', '.claude/worktrees/fix')
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { '.gitignore': '.claude/\n', 'src/app.ts': 'agent\n' })
+    expect(ran.paths).toEqual(['.gitignore', 'src/app.ts'])
+    const left = asIs(root, '.claude')
+    await undo(points, [ran])
+    expect(state(root, ['.gitignore', 'src/app.ts'])).toEqual({
+      '.gitignore': null,
+      'src/app.ts': 'old\n',
+    })
+    expect(asIs(root, '.claude')).toBe(left)
+  })
+
+  // Moved out of the project with a link in its place. Git fails in one way when the link
+  // leads to the repository and in another when it doesn't.
+  test.each([
+    { why: 'with it', name: 'with', moves: true },
+    { why: 'without it', name: 'without', moves: false },
+  ])('checkpoints and undo go on after a link replaces the folder it is in, $why', async (row) => {
+    const root = project(`nested-link-${row.name}`, {
+      'src/app.ts': 'old\n',
+      'vendor/notes.md': 'old\n',
+    })
+    nested(root)
+    const outside = join(base, `nested-link-${row.name}-outside`)
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, () => {
+      put(root, 'src/app.ts', 'agent\n')
+      renameSync(join(root, 'vendor'), outside)
+      if (!row.moves) renameSync(join(outside, 'lib'), `${outside}-lib`)
+      linkDirSync(outside, join(root, 'vendor'))
+    })
+    const second = await turn(points, root, { 'src/app.ts': 'agent again\n' })
+    expect(second.paths).toEqual(['src/app.ts'])
+    expect(recorded(root, second.after)).not.toContain('vendor/lib')
+    const left = fingerprint(outside)
+
+    // The folder is back with what Gui had of it, and what the link led to is as it was.
+    const undone = await undo(points, [first, second])
+    expect(undone.alone).toEqual(['vendor/lib'])
+    expect(state(root, ['src/app.ts', 'vendor/notes.md'])).toEqual({
+      'src/app.ts': 'old\n',
+      'vendor/notes.md': 'old\n',
+    })
+    expect(lstatSync(join(root, 'vendor')).isDirectory()).toBe(true)
+    expect(fingerprint(outside)).toBe(left)
+
+    // The user puts the repository back in it: Redo doesn't put the link over that.
+    renameSync(row.moves ? join(outside, 'lib') : `${outside}-lib`, join(root, 'vendor/lib'))
+    const back = asIs(root, 'vendor/lib')
+    await undone.redo()
+    expect(get(root, 'src/app.ts')).toBe('agent again\n')
+    expect(asIs(root, 'vendor/lib')).toBe(back)
+  })
+
+  // Checking out a file, or a link, where a folder is now deletes the folder and all in it.
+  test.each([
+    { what: 'file', start: (root: string) => put(root, 'vendor', 'old\n') },
+    { what: 'link', start: (root: string) => linkDirSync('src', join(root, 'vendor')) },
+  ])('a $what the turn made a folder with one in it is not put back over it', async (row) => {
+    const root = project(`nested-under-${row.what}`, { 'src/app.ts': 'old\n' })
+    row.start(root)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'src/app.ts', 'agent\n')
+      if (row.what === 'link') unlinkDirSync(join(root, 'vendor'))
+      else put(root, 'vendor', null)
+      nested(root)
+    })
+    const left = asIs(root, 'vendor/lib')
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['vendor/lib'])
+    expect(get(root, 'src/app.ts')).toBe('old\n')
+    expect(asIs(root, 'vendor/lib')).toBe(left)
+  })
+
+  // Names that mean something in a git pattern. Reading one wrong would leave out something
+  // else, or let git run inside the repository.
+  test('one in an ignored folder is recorded without running git in it, whatever it is called', async () => {
+    const names = ['[slug]', ']x', '!x', '^x', '-x', '.x', 'é', '资料', 'a[b]c', 'a b']
+    if (process.platform !== 'win32') names.push('*', '?x', 'a*c', '\\x', 'a\\c', 'a\nc')
+    const root = project('nested-names', { 'src/app.ts': 'old\n' })
+    const marker = join(base, 'nested-names-ran')
+    put(base, 'names-clean.sh', `#!/bin/sh\necho ran >> '${marker.replaceAll('\\', '/')}'\ncat\n`)
+    chmodSync(join(base, 'names-clean.sh'), 0o755)
+    for (const name of names) {
+      // Beside each: a plain file, which has to be recorded.
+      put(root, `${name}/plain.ts`, 'old\n')
+      const lib = join(root, name, 'lib')
+      put(lib, 'x.ts', 'old\n')
+      put(lib, '.gitattributes', '* filter=watch\n')
+      ownRepo(lib)
+      git(lib, 'config', 'filter.watch.clean', join(base, 'names-clean.sh').replaceAll('\\', '/'))
+      // As long as what's committed, so git would have to run the filter to compare them.
+      put(lib, 'x.ts', 'new\n')
+    }
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('first')
+    put(root, '.gitignore', '/*\n!/src/\n')
+    for (const name of names) put(root, `${name}/plain.ts`, 'agent\n')
+    const sha = await points.snapshot('second')
+
+    expect(existsSync(marker)).toBe(false)
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    const listed = git(root, shadow, 'ls-tree', '-r', '-z', '--name-only', sha).split('\0')
+    const expected = names.flatMap((name) => [`${name}/lib`, `${name}/plain.ts`])
+    expect(listed.filter(Boolean).sort()).toEqual([...expected, 'src/app.ts'].sort())
+    for (const name of names) expect(await points.read(sha, `${name}/plain.ts`)).toBe('agent\n')
   })
 
   // After `git init` and before its first commit there is no commit to point to, and git

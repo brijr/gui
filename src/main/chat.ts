@@ -57,7 +57,7 @@ import { AgentAuthError, type AgentInfo, AgentSession, type PermissionResolver }
 import { AgentMissingError } from './agent-binaries'
 import { type PermissionRequest, parseModelSettings, QUESTION_KIND } from './agent-protocol'
 import { agentHealth } from './agent-status'
-import { declaresOwnPermissions, opensWebsites, type PermissionPolicy } from './agents'
+import { declaresOwnPermissions, opensWebsites, type PermissionPolicy, startsEarly } from './agents'
 import { trackTurn } from './analytics'
 import { turnStage } from './analytics-queue'
 import {
@@ -274,6 +274,10 @@ const CANCEL_SETTLE_MS = 10_000
  * to arrive: agents report them just after the session starts, not with it.
  */
 const COMMANDS_WAIT_MS = 2000
+/** An agent started for a message being typed stops this long after the typing does. */
+const UNSENT_AGENT_MS = 2 * 60_000
+/** And this long after the message is emptied; sending empties it too, a moment before. */
+const EMPTIED_AGENT_MS = 10_000
 /** Paths listed in the overwrite warning before it summarizes the rest. */
 const OVERWRITE_LIST_MAX = 8
 
@@ -302,6 +306,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
   })
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
 }
+
+/** How an agent started before any message went; `error` when it began to start and failed. */
+interface EarlyStart {
+  started: boolean
+  error?: unknown
+}
+
+/** The one chat in Gui with an agent started for a message still being typed (draftTyped). */
+let earlyChat: ChatController | null = null
 
 /** Owns the conversation with one agent: turns, streaming updates, permissions, and checkpoints. */
 export class ChatController extends EventEmitter<ChatEvents> {
@@ -388,9 +401,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private skills: { agentId: AgentId; list: AgentCommand[] } | null = null
   /**
    * An agent starting before any message, so the command menu can list what it offers (see
-   * loadCommands). Resolves true once it's running; never rejects. The first turn waits on it.
+   * loadCommands). Resolves once it's running, or not; never rejects. The first turn waits on it.
    */
-  private warming: Promise<boolean> | null = null
+  private warming: Promise<EarlyStart> | null = null
   /** loadCommands' wait: the early start, then the commands it brings. */
   private commandsLoading: Promise<void> | null = null
   /**
@@ -398,6 +411,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * says so, as it would had it started the agent itself.
    */
   private newSessionNotice = false
+  /**
+   * The agent was started early and no message has gone to it: should it stop, nothing the
+   * user asked for did, and its empty session isn't one to pick back up.
+   */
+  private unused = false
+  private earlyTimer: NodeJS.Timeout | undefined
   /**
    * What each queued message (`meta.queue`, by id) takes to the agent: the full images and
    * what was picked, with its crops. The meta only carries thumbnails, to keep IPC small.
@@ -675,6 +694,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         : null
     this.hadSession = this.records.length > 0
     // Its agent was stopped with the chat it was started for.
+    this.settleEarly()
     this.warming = null
     this.commandsLoading = null
     this.newSessionNotice = false
@@ -871,7 +891,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       return null
     }
     const epoch = this.epoch
-    const started = this.agent && this.agentInfo ? true : await this.warmUp()
+    const { started } = await this.warmUp()
     const agent = this.agent
     if (this.epoch !== epoch || this.active) return null
     // No agent to ask (the folder isn't trusted yet, say): the next session switches.
@@ -1702,6 +1722,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.active || this.lock) this.history.changed()
     // The final save keeps the queue, so it's back when the chat next opens.
     const saved = this.history.close()
+    this.settleEarly()
     this.stopAgent()
     this.clearQueue()
     this.removeAllListeners()
@@ -2255,7 +2276,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.knowsCommands()) return Promise.resolve()
     if (this.commandsLoading) return this.commandsLoading
     if (this.agent && this.agentInfo) return Promise.resolve()
-    const load = this.warmUp().then((started) => (started ? this.commandsArrive() : undefined))
+    const load = this.warmUp().then(({ started }) => (started ? this.commandsArrive() : undefined))
     this.commandsLoading = load
     void load.then(() => {
       if (this.commandsLoading === load) this.commandsLoading = null
@@ -2280,21 +2301,76 @@ export class ChatController extends EventEmitter<ChatEvents> {
     })
   }
 
+  /**
+   * The user is typing a message: the agent starts now, so Send doesn't wait for it. Nothing is
+   * sent, and nothing starts that Send itself would hold back (an agent to install or sign in
+   * to, a folder not trusted). Gui has one such agent at most, for the chat typed in last. One
+   * that fails isn't tried again until the message is sent, emptied or left alone.
+   */
+  draftTyped() {
+    if (earlyChat !== this) {
+      if (this.meta.agent?.status !== 'ready' || !startsEarly(this.meta.agentId)) return
+      // One that's here already, or on its way for the command menu, isn't this one's to stop.
+      if (this.warming || this.mustWait) return
+      earlyChat?.stopEarly()
+      earlyChat = this
+      void this.warmUp()
+    }
+    this.stopEarlyAfter(UNSENT_AGENT_MS)
+  }
+
+  /** The message being typed is gone (sent, or deleted). */
+  draftEmptied() {
+    if (earlyChat === this) this.stopEarlyAfter(EMPTIED_AGENT_MS)
+  }
+
+  private stopEarlyAfter(ms: number) {
+    clearTimeout(this.earlyTimer)
+    this.earlyTimer = setTimeout(() => this.stopEarly(), ms)
+    this.earlyTimer.unref()
+  }
+
+  /** The agent draftTyped started, if any, is a message's now, or gone. */
+  private settleEarly() {
+    clearTimeout(this.earlyTimer)
+    if (earlyChat === this) earlyChat = null
+  }
+
+  /** Stops the agent draftTyped started, running or still starting, unless a message has it. */
+  private stopEarly() {
+    this.settleEarly()
+    if (this.active) return
+    // Send mustn't wait for what's left of a start that was given up.
+    this.warming = null
+    if (!this.unused) return
+    this.stopAgent()
+    this.resumeSessionId = this.sessionId
+    if (this.meta.status === 'ready') this.patchMeta({ status: 'idle' })
+  }
+
+  /**
+   * A turn, restore or reset under way, an agent already starting, or an error the user hasn't
+   * retried yet: the next message deals with the agent, as it would anyway.
+   */
+  private get mustWait() {
+    return this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
+  }
+
   /** The early start behind loadCommands; one at a time, so typing `/` again starts nothing. */
-  private warmUp(): Promise<boolean> {
+  private warmUp(): Promise<EarlyStart> {
     if (this.warming) return this.warming
-    if (this.agent && this.agentInfo) return Promise.resolve(true)
-    // A turn, restore or reset under way, an agent already starting, or an error the user
-    // hasn't retried yet: the next message deals with the agent, as it would anyway.
-    const busy = this.disposed || this.lock || this.agent || this.meta.status !== 'idle'
-    if (busy) return Promise.resolve(false)
+    if (this.agent && this.agentInfo) return Promise.resolve({ started: true })
+    if (this.mustWait) return Promise.resolve({ started: false })
     const epoch = this.epoch
-    const run = (async () => {
-      if (!(await isTrusted(this.root))) return false
-      if (this.epoch !== epoch || this.lock || this.agent) return false
+    const start = async (): Promise<EarlyStart> => {
+      if (!(await isTrusted(this.root))) return { started: false }
+      // Given up meanwhile (stopEarly), or no longer this chat's to start.
+      if (this.warming !== run || this.epoch !== epoch || this.lock || this.agent)
+        return { started: false }
       await this.ensureAgent(null)
-      return true
-    })().catch(() => false)
+      return { started: true }
+    }
+    const run = start().catch((error: unknown) => ({ started: false, error }))
     this.warming = run
     void run.then(() => {
       if (this.warming === run) this.warming = null
@@ -2309,25 +2385,36 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private async ensureAgent(
     record: TurnRecord | null,
   ): Promise<{ agent: AgentSession; info: AgentInfo }> {
+    if (record) this.settleEarly()
     if (record && this.warming) {
-      // Started early for the command menu: this turn takes that agent once it's up.
+      // Started early: this turn takes that agent once it's up.
       this.patchMeta({ status: 'starting', error: null, errorDetail: null })
-      await this.warming
+      const epoch = this.epoch
+      const { error } = await this.warming
+      // Stopped, or the chat closed, meanwhile: that agent is gone and no other should start.
+      if (record.cancelRequested || this.epoch !== epoch)
+        throw new Error(`${this.meta.agentName} was stopped while starting.`)
+      // This was the message's own start, only sooner: a second one would make it wait twice.
+      if (error) {
+        this.startFailed(error)
+        throw error
+      }
       if (this.agent && this.agentInfo && this.meta.status === 'starting') {
         this.patchMeta({ status: 'ready' })
       }
     }
-    if (record && this.newSessionNotice) {
-      this.newSessionNotice = false
-      this.pushNewSessionNotice(record)
-    }
     if (this.agent && this.agentInfo) {
-      if (!this.agent.restartsFor(this.policy())) return { agent: this.agent, info: this.agentInfo }
+      if (!this.agent.restartsFor(this.policy())) {
+        if (record && this.unused) this.takeEarlySession(record, this.agentInfo)
+        return { agent: this.agent, info: this.agentInfo }
+      }
       // The agent only takes Ask or Auto as a session starts: pick the conversation back
       // up under the new one.
       this.resumeSessionId = this.sessionId
     }
     this.stopAgent()
+    this.newSessionNotice = false
+    this.unused = record === null
     const name = this.meta.agentName
     if (record) this.patchMeta({ status: 'starting', error: null, errorDetail: null })
     const epoch = this.epoch
@@ -2370,7 +2457,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.refreshToolNotice()
       // The saved session was resumed or replaced; a failed start keeps it for next time.
       this.resumeSessionId = null
-      this.sessionId = info.sessionId
+      // A new session started early counts from its first message (takeEarlySession).
+      const counts = record !== null || info.resumed
+      if (counts) this.sessionId = info.sessionId
       if (info.resumed) {
         // It remembers earlier turns, and has the instructions if they got through.
         const variant = this.agentHasTools ? 'tools' : 'plain'
@@ -2391,25 +2480,37 @@ export class ChatController extends EventEmitter<ChatEvents> {
         models: this.nextModels(),
       })
       if (info.commands) this.rememberCommands(agent.agentId, info.commands)
-      this.hadSession = true
+      if (counts) this.hadSession = true
       return { agent, info }
     } catch (error) {
       if (this.agent === agent) {
         this.stopAgent()
-        // Started early, it fails quietly: the first message tries again and says why.
-        if (!record) throw error
-        const { message, detail } = describeError(error)
-        this.patchMeta({ status: 'error', error: message, errorDetail: detail })
-        // Gui thought the agent was there. Look again, so the chat's setup step (install,
-        // update) shows in place of this error from now on.
-        if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
-          void agentHealth.check(this.meta.agentId)
-        else void agentHealth.rescan()
+        // Started early, it fails quietly: a message says why.
+        if (record) this.startFailed(error)
       } else {
         agent.dispose()
       }
       throw error
     }
+  }
+
+  private startFailed(error: unknown) {
+    const { message, detail } = describeError(error)
+    this.patchMeta({ status: 'error', error: message, errorDetail: detail })
+    // Gui thought the agent was there. Look again, so the chat's setup step (install,
+    // update) shows in place of this error from now on.
+    if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
+      void agentHealth.check(this.meta.agentId)
+    else void agentHealth.rescan()
+  }
+
+  /** The first message to an agent started early: its session is now the one to pick back up. */
+  private takeEarlySession(record: TurnRecord, info: AgentInfo) {
+    this.unused = false
+    this.sessionId = info.sessionId
+    this.hadSession = true
+    if (this.newSessionNotice) this.pushNewSessionNotice(record)
+    this.newSessionNotice = false
   }
 
   /** Says what the agent can't reach of Gui's tools, under the message box (tool-reach.ts). */
@@ -2431,6 +2532,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private stopAgent() {
     this.agent?.dispose()
     this.agent = null
+    this.unused = false
     this.toolAccess?.close()
     this.toolAccess = null
     this.agentInfo = null
@@ -2604,9 +2706,15 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private onAgentExit(agent: AgentSession, error: DetailedError) {
     if (this.agent !== agent) return
+    const { unused } = this
     this.stopAgent()
     // The next message restarts the agent; it should pick the conversation back up.
     this.resumeSessionId = this.sessionId
+    if (unused) {
+      // Started early, it goes quietly; a message waiting on it says why (ensureAgent).
+      if (!this.active) this.patchMeta({ status: 'idle' })
+      return
+    }
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 

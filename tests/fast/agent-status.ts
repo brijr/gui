@@ -94,6 +94,7 @@ mock.module('../../src/main/agents', () => ({
 }))
 mock.module('../../src/main/agent', () => ({
   AgentAuthError,
+  forgetVersions: () => undefined,
   installedVersion: async () => null,
   AgentSession: class {
     constructor(readonly agentId: AgentId) {}

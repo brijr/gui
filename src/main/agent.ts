@@ -1,10 +1,12 @@
+import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import * as acp from '@agentclientprotocol/sdk'
 import { z } from 'zod'
 import { parseCommands } from '../shared/commands'
+import { IS_WINDOWS } from '../shared/platform'
 import {
   type AgentCommand,
   type AgentId,
@@ -104,11 +106,42 @@ async function requireExecutable(
   return path
 }
 
+/** OpenCode's and Antigravity's own programs are over 200 MB; a shim that starts one is a few MB. */
+const PROGRAM_BYTES = 50 * 1024 * 1024
+
+/**
+ * Names the exact program at `path`, so that any change to it is another name (nothing can set
+ * its ctime back). Null for one that may be a launcher, whose program can become an older one
+ * while the launcher stays as it is: a script (npm's, Muse's own) or a small shim, or a version
+ * manager's link to itself (mise, Volta), which goes by another name.
+ */
+async function programIdentity(path: string) {
+  // There a version manager's shim can be a copy of, or a hard link to, its own large .exe.
+  if (IS_WINDOWS) return null
+  try {
+    const real = await realpath(path)
+    const file = await stat(real, { bigint: true })
+    if (basename(real) !== basename(path) || file.size < PROGRAM_BYTES) return null
+    return [real, file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(' ')
+  } catch {
+    return null
+  }
+}
+
+/** The programs `requireVersion` found new enough since Gui started, and for which version. */
+const newEnough = new Set<string>()
+
+/** Reads every agent's version again at its next start: the user asked Gui to look again. */
+export function forgetVersions() {
+  newEnough.clear()
+}
+
 /**
  * Refuses a CLI older than `minVersion` before it's started: an older one may not have the
  * command Gui runs, and take its arguments as something else (an older `muse` reads `acp` as a
  * prompt). A version Gui couldn't read isn't one that's too old: the check failed, and trying
- * again reads it again.
+ * again reads it again. Reading it starts the whole program, so one found new enough isn't
+ * read again until its file changes.
  */
 export async function requireVersion(
   agent: Pick<AgentDefinition, 'name'>,
@@ -116,6 +149,9 @@ export async function requireVersion(
   minVersion: { version: string; update: string },
   env: NodeJS.ProcessEnv,
 ) {
+  const program = await programIdentity(path)
+  const known = `${minVersion.version} ${program}`
+  if (program && newEnough.has(known)) return
   const read = await readCliVersion(path, env)
   if (read.version === null) {
     const message = `Gui couldn’t read ${agent.name}’s version, so it didn’t start it. It may still be setting itself up. Try again in a moment.`
@@ -123,7 +159,11 @@ export async function requireVersion(
       ? new TimeoutError(message, read.detail)
       : new DetailedError(message, read.detail)
   }
-  if (meetsVersion(read.version, minVersion.version)) return
+  if (meetsVersion(read.version, minVersion.version)) {
+    // Replaced meanwhile (agy updates itself as it runs), the version may be the other file's.
+    if (program && program === (await programIdentity(path))) newEnough.add(known)
+    return
+  }
   throw new AgentTooOldError(
     `Gui needs ${agent.name} ${minVersion.version} or newer. You have ${read.version}.`,
     read.version,
