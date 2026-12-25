@@ -293,13 +293,14 @@ const OverStill = createContext(false)
  * Where a message on the canvas stands: the middle of it while it fits, its text still starting
  * at the left, and scrolling from the top in a short window, fading at the edge where there's
  * more. `roomy`: the start screen's, sign-in's and an outside agent's question, alone in the
- * window, kept clear of its title bar above and as far from the bottom.
+ * window, kept clear of its title bar above and as far from the bottom. With no message (the app
+ * is on screen) it has no fade, which would be painted again at every size of a window resized.
  */
 function MessageColumn({ roomy = false, children }: { roomy?: boolean; children: ReactNode }) {
   return (
     <div
       className={cn(
-        'absolute inset-0 flex flex-col overflow-y-auto scroll-centered scroll-fade',
+        'absolute inset-0 flex flex-col overflow-y-auto scroll-centered scroll-fade has-[>:empty]:mask-none',
         roomy ? 'px-8 py-20' : 'p-8',
       )}
     >
