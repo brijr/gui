@@ -11,6 +11,24 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.54',
+    date: '2026-12-25',
+    changes: [
+      'Undo no longer deletes files of yours that git ignores, or that you later added to a folder your agent made. Before, it could, when your agent changed what git ignores or put a folder in place of a file. One file Gui can’t read, or an ignored folder with its own git repository, no longer stops Undo for the whole project.',
+      'A chat with a very wide table, or a very long line of Hindi, emoji or numbers, no longer freezes or fills the memory.',
+      'The first message in a project reaches your agent sooner: with 5,000 files on Windows, after about 3 seconds instead of 30. Claude Code and Codex now start while you type a chat’s first message, so their hooks and MCP servers can start even if you never send it. New OpenCode and Antigravity CLI chats can start sooner on Mac and Linux, too.',
+      'On Windows, your app stops and restarts about a second sooner, and starts sooner, too. Gui also no longer keeps 10 MB or more of memory for every install, dev server and terminal that has ended.',
+      'On Windows, Gui stays in place until its update is ready, and updates take about half as long. Before, one that was cut off could leave you without Gui. An update needs about 600 MB of free space: with less, you see “Failed to decompress files” and keep your version until you make room.',
+      'When the connection drops briefly while Gui installs Claude Code, Codex or Node.js, the download goes on from where it stopped instead of starting over. Gui’s own updates do the same, from the next one on.',
+      'An image, font or embed that never loads no longer holds up your agent: it usually opens the page in about 6 seconds, instead of failing after 30. Its pictures of the page can miss a part that takes over 5 seconds. Edits to a plain HTML page show up even while an image on it is stuck, and a canvas page that takes a few seconds to load gets its picture.',
+      'On Mac and Linux, a slow or stuck login shell holds up your agent and your app for 8 seconds at most. Until it answers, tools that only it knows, such as Node.js from nvm, can show as missing. A recent project on a network drive that doesn’t answer no longer leaves the start screen blank.',
+      'Your agent can scroll in a page you can’t see, behind another tab or in a hidden window, where it used to fail after 15 seconds. It also clicks and types there at once, instead of waiting 0.8 seconds for each click.',
+      'Gui no longer throws a recording away because the page is busy or your computer is slow to start it. One that scrolled over photos used to be lost after about 40 seconds; now it runs its full minute. In Voice mode, Gui hears you about 0.4 seconds sooner after a click, so it misses less of your first words.',
+      'Pages stay fast after you pick something. Before, one with 20,000 style rules added by a script could freeze for over 3 seconds on every load, and one with a lot of movement could keep a processor core busy. Long chats also write far less to your disk while your agent replies, and each tab takes about 20 MB less memory until you pick something in it.',
+      'If you connected GitHub and one owner there has more than 200 repositories, your list loads sooner, and cloning one from far down it can start sooner, too.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.53',
     date: '2026-12-24',
     changes: [
