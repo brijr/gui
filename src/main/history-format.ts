@@ -69,8 +69,11 @@ export function streamingTurn(chat: SavedChat, base: SavedChat): Turn | null {
   if (!running) return null
   const others = (turns: Turn[]) =>
     turns.map((turn) => (turn.id === running.id ? { ...turn, items: null } : turn))
-  const now = { ...chat, turns: others(chat.turns.map(savedTurn)) }
-  return same(now, { ...base, turns: others(base.turns) }) ? running : null
+  // The turns last: they're most of the work.
+  return same({ ...chat, turns: null }, { ...base, turns: null }) &&
+    same(others(chat.turns.map(savedTurn)), others(base.turns))
+    ? running
+    : null
 }
 
 /** Bound string escaping and IPC payloads; yield between chunks so input remains responsive. */
