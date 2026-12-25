@@ -13,6 +13,20 @@ import workletUrl from './voice-worklet.ts?worker&url'
 /** However main's message goes, the microphone closes this long after it opened. */
 const LONGEST_MS = MAX_VOICE_COMMENT_MS + 5000
 
+/**
+ * What runs the worklet, with no speakers behind it: nothing is played, and opening them
+ * first loses the start of what's said. Should that be refused, one with speakers hears too.
+ */
+function listeningContext() {
+  // TypeScript's DOM types don't have it yet.
+  const options: AudioContextOptions & { sinkId: { type: 'none' } } = { sinkId: { type: 'none' } }
+  try {
+    return new AudioContext(options)
+  } catch {
+    return new AudioContext()
+  }
+}
+
 class Microphone {
   stopped = false
   private stream: MediaStream | null = null
@@ -32,7 +46,7 @@ class Microphone {
       video: false,
     })
     if (this.stopped) return this.release()
-    const context = new AudioContext()
+    const context = listeningContext()
     this.context = context
     await context.audioWorklet.addModule(workletUrl)
     if (this.stopped) return this.release()

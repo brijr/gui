@@ -245,7 +245,7 @@ export function registerPreviewTools(
     'preview_snapshot',
     {
       title: T.preview_snapshot,
-      description: `Read URL, visible text, and up to 100 rendered headings/controls with CSS selectors, labels, values and state on ${shownPage}. Main document only (no iframes/shadow roots). Pass \`selector\` to scope to a subtree, \`viewportOnly: true\` for on-screen controls only, or \`includeText: false\` to refresh selectors cheaply. Pair with preview_screenshot for visuals.${onPhone(NOT_ON_PHONE)}`,
+      description: `Read URL, visible text, and up to 100 rendered headings/controls (those on screen first) with CSS selectors, labels, values and state on ${shownPage}. Main document only (no iframes/shadow roots). Pass \`selector\` to scope to a subtree, \`viewportOnly: true\` for on-screen controls only, or \`includeText: false\` to refresh selectors cheaply. Pair with preview_screenshot for visuals.${onPhone(NOT_ON_PHONE)}`,
       inputSchema: {
         selector: z
           .string()

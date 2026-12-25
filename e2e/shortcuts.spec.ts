@@ -1163,7 +1163,7 @@ test('at any zoom a pick finds the element, and the agent sees the page at its C
   await session.startPicking()
   await session.app.evaluate(({ BrowserWindow, WebContentsView }) => {
     const overlay = BrowserWindow.getAllWindows()
-      .flatMap((win) => win.contentView.children)
+      .flatMap((win) => win.contentView.children.flatMap((view) => [view, ...view.children]))
       .find(
         (view): view is InstanceType<typeof WebContentsView> =>
           view instanceof WebContentsView && view.webContents.getURL().endsWith('/pick.html'),

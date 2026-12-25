@@ -121,6 +121,120 @@ describe('Recordings', () => {
     recordings.dispose()
   })
 
+  // On a busy machine the recorder's first piece is a single byte, and the rest comes a second
+  // later: the clip is the same however its bytes were divided.
+  describe('a first piece that ends inside the header', () => {
+    /** Past what's kept back for the header, with every byte different from its neighbours */
+    const LONG = Uint8Array.from([...FIRST, ...Array.from({ length: 1500 }, (_, at) => at % 251)])
+    const INFO_END = FIRST.length - 12
+    const saved = (bytes: Uint8Array, durationMs: number) => {
+      const duration = Buffer.from([0x44, 0x89, 0x88, 0, 0, 0, 0, 0, 0, 0, 0])
+      duration.writeDoubleBE(durationMs, 3)
+      const head = Buffer.from(bytes.subarray(0, INFO_END))
+      // Info's size grows by the duration's 11 bytes.
+      head[INFO_END - 8] += duration.length
+      return Buffer.concat([head, duration, bytes.subarray(INFO_END)])
+    }
+    const record = async (pieces: Uint8Array[]) => {
+      const recordings = new Recordings(root)
+      const id = await recordings.start(false)
+      try {
+        await recordings.frame(id, 0, FRAME)
+        for (const piece of pieces) expect(await recordings.video(id, piece)).toBe(true)
+        await recordings.finish(id, 1500)
+        return await readFile(join(dirOf(id), 'video.webm'))
+      } finally {
+        await recordings.discard(id)
+        expect(existsSync(dirOf(id))).toBe(false)
+        recordings.dispose()
+      }
+    }
+    const split = (bytes: Uint8Array, size: number) =>
+      Array.from({ length: Math.ceil(bytes.length / size) }, (_, at) =>
+        bytes.slice(at * size, (at + 1) * size),
+      )
+
+    test('is kept with its duration, wherever it ends', async () => {
+      for (const bytes of [FIRST, LONG]) {
+        const whole = saved(bytes, 1500)
+        expect((await record([bytes])).equals(whole)).toBe(true)
+        for (let at = 1; at < FIRST.length; at++) {
+          const file = await record([bytes.slice(0, at), bytes.slice(at)])
+          expect({ at, same: file.equals(whole) }).toEqual({ at, same: true })
+        }
+      }
+    }, 30_000)
+
+    test('is kept when it all comes in small pieces', async () => {
+      for (const size of [1, 7, 1000, 1023, 1024])
+        expect((await record(split(LONG, size))).equals(saved(LONG, 1500))).toBe(true)
+      expect((await record(split(FIRST, 1))).equals(saved(FIRST, 1500))).toBe(true)
+    }, 30_000)
+
+    test('keeps pieces in order when they are sent without waiting', async () => {
+      const recordings = new Recordings(root)
+      const id = await recordings.start(false)
+      await recordings.frame(id, 0, FRAME)
+      const sent = split(LONG, 100).map((piece) => recordings.video(id, piece))
+      const finished = recordings.finish(id, 1500)
+      expect(await recordings.video(id, MORE)).toBe(false)
+      expect((await Promise.all(sent)).every(Boolean)).toBe(true)
+      await finished
+      expect((await readFile(join(dirOf(id), 'video.webm'))).equals(saved(LONG, 1500))).toBe(true)
+      await recordings.discard(id)
+      recordings.dispose()
+    })
+
+    test('is still refused as soon as it is not WebM', async () => {
+      for (let wrong = 0; wrong < 4; wrong++) {
+        const recordings = new Recordings(root)
+        const id = await recordings.start(false)
+        for (let at = 0; at < wrong; at++)
+          expect(await recordings.video(id, FIRST.slice(at, at + 1))).toBe(true)
+        await expect(recordings.video(id, new Uint8Array([0]))).rejects.toThrow(
+          'Invalid recording video.',
+        )
+        await recordings.discard(id)
+        expect(existsSync(dirOf(id))).toBe(false)
+        recordings.dispose()
+      }
+    })
+
+    test('a clip that ends before there is any video is refused', async () => {
+      for (const length of [0, 1, 3])
+        await expect(record(length ? [FIRST.slice(0, length)] : [])).rejects.toThrow(
+          'Invalid or oversized recording video.',
+        )
+    })
+
+    test('counts towards the size limit', async () => {
+      const recordings = new Recordings(root)
+      const id = await recordings.start(false)
+      expect(await recordings.video(id, FIRST.slice(0, 1))).toBe(true)
+      const rest = new Uint8Array(64 * 1024 * 1024)
+      rest.set(FIRST.subarray(1))
+      await expect(recordings.video(id, rest)).rejects.toThrow('size limit')
+      await recordings.discard(id)
+      recordings.dispose()
+    })
+
+    test('goes with a clip that is discarded, or whose project closes', async () => {
+      const recordings = new Recordings(root)
+      const discarded = await recordings.start(false)
+      expect(await recordings.video(discarded, FIRST.slice(0, 1))).toBe(true)
+      await recordings.discard(discarded)
+      expect(await recordings.video(discarded, FIRST.slice(1))).toBe(false)
+      expect(existsSync(dirOf(discarded))).toBe(false)
+      // The next clip starts afresh.
+      const id = await recordings.start(false)
+      expect(await recordings.video(id, FIRST.slice(0, 1))).toBe(true)
+      recordings.dispose()
+      expect(await recordings.video(id, FIRST.slice(1))).toBe(false)
+      for (let tries = 0; tries < 100 && existsSync(dirOf(id)); tries++) await sleep(20)
+      expect(existsSync(dirOf(id))).toBe(false)
+    })
+  })
+
   test.each([false, true])(
     'a clip whose stills are too large for it is kept to its end, with stills all through (narrated: %p)',
     async (narrated) => {

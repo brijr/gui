@@ -40,6 +40,17 @@ interface Live {
   voice: Voice | null
 }
 
+/**
+ * Stops the capture. Chromium holds on to its track for 30 seconds more, and with it whatever
+ * `onended` holds: the whole recording.
+ */
+function releaseCapture(stream: MediaStream | null) {
+  for (const track of stream?.getTracks() ?? []) {
+    track.onended = null
+    track.stop()
+  }
+}
+
 /** `unavailable`: why there's nothing to record (the toolbar's `captureBlocked`), or null. */
 export function RecordButton({
   state,
@@ -225,7 +236,7 @@ export function RecordButton({
         for (const off of offs) off()
         offs = []
         if (recorder.state !== 'inactive') recorder.stop()
-        for (const track of stream?.getTracks() ?? []) track.stop()
+        releaseCapture(stream)
         for (const track of composed.getTracks()) track.stop()
       }
       stop.current = finish
@@ -358,7 +369,7 @@ export function RecordButton({
       clearInterval(interval)
       clearTimeout(deadline)
       for (const off of offs) off()
-      for (const track of stream?.getTracks() ?? []) track.stop()
+      releaseCapture(stream)
       voice?.dispose()
       if (id) await gui.discardRecording(id).catch(() => undefined)
       busy.current = false

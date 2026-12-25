@@ -219,11 +219,11 @@ function terminalEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * own), then kills whatever is still there after a moment. Runs in the background; a quit
  * meanwhile finishes it before Gui exits.
  */
-function end(shells: Shell[]): Promise<void> {
+async function end(shells: Shell[]): Promise<void> {
   const procs = shells.flatMap((shell) => (shell.proc ? [shell.proc] : []))
   for (const shell of shells) {
     shell.run++
     shell.proc = null
   }
-  return endProcessGroups(procs, 'SIGHUP', HANGUP_GRACE_MS)
+  await endProcessGroups(procs, 'SIGHUP', HANGUP_GRACE_MS)
 }
