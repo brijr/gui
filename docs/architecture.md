@@ -108,7 +108,7 @@ Double-clicking text in design mode edits it in place on local apps and open can
 Agents communicate over the [Agent Client Protocol](https://agentclientprotocol.com).
 
 - **Bundled adapters** (`@agentclientprotocol/claude-agent-acp`, `@agentclientprotocol/codex-acp`, `pi-acp`, `amp-acp`) run on Electron's Node.
-- **Claude Code and Codex binaries (`src/main/agent-binaries.ts`):** Gui does not ship their CLIs. It uses your install when its version matches the adapter; otherwise **Install** downloads the exact version from npm, verifies its `bun.lock` hash, and stores it in Gui's data folder without touching your install.
+- **Claude Code and Codex binaries (`src/main/agent-binaries.ts`):** Gui does not ship their CLIs. It uses your install when its version matches the adapter; otherwise **Install** downloads the exact version from npm (asking for the rest when the connection breaks partway), verifies its `bun.lock` hash, and stores it in Gui's data folder without touching your install.
 - **Native ACP CLIs** (Grok Build, Kiro, OpenCode, Devin, Cursor, fx, jcode, Muse Code, Antigravity CLI) and the `pi` / `amp` CLIs are resolved from your login-shell `PATH`.
 - On launch, Gui checks bundled agents and the selected agent by starting (not prompting) a session. **Check again** in **Settings → Agents** checks every installed agent. Each agent's own config (`CLAUDE.md`, hooks, Codex/OpenCode/Pi settings) applies as usual.
 - Claude Code and Codex start with the first words typed in the message box (`ChatController.draftTyped`), so Send doesn't wait for them; both save nothing before a first message (`startsEarly` in `src/main/agents.ts`). Nothing is sent to the agent, it starts only where Send would start it (trusted folder, agent ready), and not in a background tab or while the app is starting. Gui has one such agent at most: it stops 2 minutes after the typing does, or 10 seconds after the message is emptied. Its session counts as the chat's only once a message goes to it, a failure before Send stays quiet, and a message sent while it starts takes that start's result as its own.
@@ -220,6 +220,8 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 `src/main/history.ts` persists each project's transcript, checkpoints, and agent session so chats, Undo, and agent memory survive restarts (resuming via ACP `session/resume`, falling back to `session/load`).
 
 Transcripts store display state rather than agent memory: tool steps keep only their title and paths (never output, diffs, or raw input). Caps live in `src/shared/bounded.ts`: titles past 16 KB keep start and end with an omission line, and steps keep the first 100 paths plus a count of the rest (older saved chats cap on load). User messages, agent replies, and thinking stay whole.
+
+While a reply streams in a chat of 1 MB or more, a save writes only the running turn's items, to `<chat>.tail.json` beside the chat's file. `HistoryWriter` compares the chat with its last whole save: if anything else differs, or anything goes wrong, it writes the whole file, as it does for smaller chats. The tail holds the hash of the one chat file it goes with, so one left by a crash is never merged into another version of the chat. The whole file is still written when a turn starts and ends, every 15 seconds in between, and on close and quit: that's what an older Gui opens.
 
 ## Settings
 

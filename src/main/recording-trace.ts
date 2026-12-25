@@ -52,7 +52,11 @@ const TRACER = String.raw`(() => {
   const log = []
   let dropped = false
   const now = () => performance.timeOrigin + performance.now()
+  // Ends with the recording: the page outlives it, and what's left would go on for each one made.
+  const over = new AbortController()
+  const listening = { capture: true, signal: over.signal }
   const push = (entry) => {
+    if (over.signal.aborted) return
     if (log.length >= MAX) { dropped = true; return }
     log.push(entry)
   }
@@ -93,15 +97,15 @@ const TRACER = String.raw`(() => {
 
   // Input. Typed characters are not logged, only that typing happened.
   const pointer = (event) => push({ kind: 'input', at: now(), event: event.type, target: describe(event.target), detail: Math.round(event.clientX) + ',' + Math.round(event.clientY) })
-  addEventListener('pointerdown', pointer, true)
-  addEventListener('click', (event) => push({ kind: 'input', at: now(), event: 'click', target: describe(event.target) }), true)
+  addEventListener('pointerdown', pointer, listening)
+  addEventListener('click', (event) => push({ kind: 'input', at: now(), event: 'click', target: describe(event.target) }), listening)
   let hovered = null
   addEventListener('pointerover', (event) => {
     const target = event.target.closest?.('a,button,[role],[tabindex],input,select,textarea,summary,label') ?? null
     if (!target || target === hovered) return
     hovered = target
     push({ kind: 'input', at: now(), event: 'hover', target: describe(target) })
-  }, true)
+  }, listening)
   let typing = null
   addEventListener('keydown', (event) => {
     if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
@@ -116,8 +120,8 @@ const TRACER = String.raw`(() => {
     typing = null
     const mods = [event.metaKey && 'Meta', event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift'].filter(Boolean)
     push({ kind: 'input', at: now(), event: 'key', target: describe(event.target), detail: [...mods, event.key].join('+') })
-  }, true)
-  addEventListener('focusin', (event) => push({ kind: 'input', at: now(), event: 'focus', target: describe(event.target) }), true)
+  }, listening)
+  addEventListener('focusin', (event) => push({ kind: 'input', at: now(), event: 'focus', target: describe(event.target) }), listening)
 
   // Scroll, one entry per burst.
   const scrolls = new Map()
@@ -141,7 +145,7 @@ const TRACER = String.raw`(() => {
       delete burst.timer
       delete burst.open
     }, 150)
-  }, true)
+  }, listening)
 
   // Animations and transitions: CSS ones and element.animate() alike, as they start.
   const seen = new WeakSet()
@@ -195,7 +199,7 @@ const TRACER = String.raw`(() => {
     }
   }
   watch(true)
-  const tick = () => { if (!globalThis.__guiTrace?.stopped) { watch(false); requestAnimationFrame(tick) } }
+  const tick = () => { if (!over.signal.aborted) { watch(false); requestAnimationFrame(tick) } }
   requestAnimationFrame(tick)
 
   // Classes, inline styles (script-driven motion, coalesced per element) and added/removed nodes.
@@ -278,7 +282,6 @@ const TRACER = String.raw`(() => {
   }))
 
   globalThis.__guiTrace = {
-    stopped: false,
     // What's under the pointer at a viewport point, for a narrated recording's cursor: the
     // control it's in when there is one, else the element itself.
     at(x, y) {
@@ -299,7 +302,7 @@ const TRACER = String.raw`(() => {
       return out
     },
     stop() {
-      this.stopped = true
+      over.abort()
       observer.disconnect()
       for (const po of performanceObservers) po.disconnect()
     },
@@ -315,12 +318,13 @@ export class RecordingTrace {
   private injected: Promise<void>
 
   /**
-   * `world`: the isolated world it traces from. Another trace of the same page at once (the
-   * agent's preview_motion during a user's recording) needs its own.
+   * `evaluate` runs its code in the isolated world it traces from. Another trace of the same
+   * page at once (the agent's preview_motion during a user's recording) needs its own.
    */
   constructor(
     private contents: WebContents,
-    private world = TRACE_WORLD,
+    private evaluate: (code: string) => Promise<unknown> = (code) =>
+      contents.executeJavaScriptInIsolatedWorld(TRACE_WORLD, [{ code }]),
   ) {
     this.injected = this.inject()
     this.timer = setInterval(() => void this.drain(), 1000)
@@ -413,7 +417,7 @@ export class RecordingTrace {
     try {
       if (this.contents.isDestroyed()) return null
       return await Promise.race([
-        this.contents.executeJavaScriptInIsolatedWorld(this.world, [{ code }]),
+        this.evaluate(code),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve(null), 1000)
         }),

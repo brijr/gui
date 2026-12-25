@@ -8,6 +8,7 @@ import {
 } from '../shared/coords'
 import type { Inspector } from './inspector'
 import { copyShown, drawnAgain, onScreen } from './page-capture'
+import { inGuiWorld } from './page-script'
 import type { PreviewInteractions } from './preview-interactions'
 import {
   type Bitmap,
@@ -39,7 +40,7 @@ const MEDIA_SETTLE_MS = 100
 /** Elements whose CSS animations `replay` restarts; a page with more restarts these. */
 const MAX_REPLAY_ELEMENTS = 5000
 /** Its own world, so it can trace while a user's recording traces in recording-trace's. */
-const MOTION_WORLD = 1004
+const MOTION_WORLD = 'gui-motion'
 
 // ---- Filming ----
 
@@ -336,16 +337,14 @@ async function film(deps: MotionDeps, plan: MotionPlan): Promise<FilmedMotion> {
 
     let restarted = 0
     if (plan.play === 'replay') {
-      restarted = Number(
-        await wc.executeJavaScriptInIsolatedWorld(MOTION_WORLD, [{ code: RESTART }]),
-      )
+      restarted = Number(await inGuiWorld(inspector, RESTART))
       if (!restarted)
         throw new Error(
           'Nothing to replay: the page has no CSS animations or Web Animations. Transitions need the change that starts them; play it with click, hover, press or scroll.',
         )
     }
     // After a replay's restart, so its own style changes aren't traced.
-    trace = new RecordingTrace(wc, MOTION_WORLD)
+    trace = new RecordingTrace(wc, (code) => inGuiWorld(inspector, code, MOTION_WORLD))
     await trace.ready()
     // Before the motion starts: the wait for the page to draw mustn't cost its first frames.
     const shown = onScreen(wc) && (await drawnAgain(inspector))

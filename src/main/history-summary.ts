@@ -33,6 +33,9 @@ export const sameHistoryStamp = (a: HistoryStamp, b: HistoryStamp) =>
 
 export const summaryFile = (file: string) => `${file.replace(/\.json$/, '')}.summary.json`
 
+/** The reply under way in a big chat, newer than the chat's own file has it (`HistoryTail`) */
+export const tailFile = (file: string) => `${file.replace(/\.json$/, '')}.tail.json`
+
 export interface LiveSummary {
   version: 1
   source: HistoryStamp

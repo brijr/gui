@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import type { NodeSetup, PackageManager } from '../shared/types'
 import { replaceFile } from './atomic-file'
-import { download } from './download'
+import { askForTheRest, download } from './download'
 import { describeError } from './errors'
 import { defaultPackageManagerForPath, findExecutable } from './executables'
 import { NODE, nodeBinDir, nodeExecutable, nodeRoot } from './node-paths'
@@ -112,6 +112,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
           what: 'Node.js',
           algorithm: 'sha256',
           encoding: 'hex',
+          ask: askForTheRest(),
           onProgress: (progress) => this.progress(progress),
           signal: controller.signal,
         },

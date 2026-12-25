@@ -179,6 +179,7 @@ import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-v
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
+import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
@@ -6045,9 +6046,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async reloadStaticPreservingScroll(resources: ProjectResources, generation: number) {
     const wc = this.preview.webContents
     if (wc.isDestroyed() || !resources.stillCurrent(generation)) return
-    const scroll = await wc
-      .executeJavaScriptInIsolatedWorld(1001, [{ code: '[window.scrollX, window.scrollY]' }])
-      .catch(() => null)
+    const scroll = await inPage(wc, '[window.scrollX, window.scrollY]')
     if (
       wc.isDestroyed() ||
       !resources.stillCurrent(generation) ||
@@ -6090,11 +6089,7 @@ export class ProjectTab implements ChatPanelOwner {
       Number.isFinite(y)
     ) {
       if (x > 0 || y > 0) {
-        await wc
-          .executeJavaScriptInIsolatedWorld(1001, [
-            { code: `window.scrollTo(${Math.round(x)}, ${Math.round(y)})` },
-          ])
-          .catch(() => undefined)
+        await inPage(wc, `window.scrollTo(${Math.round(x)}, ${Math.round(y)})`)
       }
     }
   }

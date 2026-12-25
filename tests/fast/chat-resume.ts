@@ -2,7 +2,7 @@
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { SavedChat } from '../../src/main/history'
@@ -50,6 +50,7 @@ mock.module('electron', () => ({
 
 const history = await import('../../src/main/history')
 const { serializeHistory } = await import('../../src/main/history-format')
+const { tailFile } = await import('../../src/main/history-summary')
 const { agentHealth } = await import('../../src/main/agent-status')
 const { flushPrefsSync } = await import('../../src/main/prefs')
 const { ChatController } = await import('../../src/main/chat')
@@ -142,12 +143,12 @@ const button = {
 
 let projects = 0
 /** Reopens the chat from its file, as Gui does at launch. */
-async function reopen() {
+async function reopen(saved = closedMidReply()) {
   const root = join(userData, `project-${++projects}`)
   await mkdir(root, { recursive: true })
   const file = await history.claimHistoryFile(root)
   await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, serializeHistory(closedMidReply()))
+  await writeFile(file, serializeHistory(saved))
   const controller = new ChatController(root, {} as never, {
     agentId: 'claude',
     docked: false,
@@ -160,13 +161,25 @@ async function reopen() {
   })
   // A turn that starts goes no further than this: no agent runs.
   const started: Turn[] = []
-  const internals = controller as unknown as { runTurn: (record: { turn: Turn }) => Promise<void> }
+  const internals = controller as unknown as {
+    runTurn: (record: { turn: Turn }) => Promise<void>
+    onUpdate: (update: unknown, agent: null) => void
+    history: { save: () => void; task: Promise<void> | null }
+  }
   internals.runTurn = async ({ turn }) => {
     started.push(turn)
   }
   return {
+    file,
     chat: controller,
     started,
+    /** The agent says `text`, and the chat is saved. */
+    async says(text: string) {
+      const content = { type: 'text', text }
+      internals.onUpdate({ sessionUpdate: 'agent_message_chunk', content }, null)
+      internals.history.save()
+      await internals.history.task
+    },
     meta: () => controller.snapshot().meta,
     turns: () => controller.snapshot().turns,
     async close() {
@@ -237,6 +250,29 @@ try {
     )
     await tab.close()
     console.log('Resume while the agent needs setting up passed.')
+  }
+
+  {
+    // While the reply streams, a big chat's own file stays as it is: nothing else in the chat
+    // looks changed from one save to the next, or each would write all of it.
+    store.set('claude', { status: 'ready' })
+    const big = closedMidReply()
+    big.turns[0].prompt = 'x'.repeat(1_000_000)
+    const tab = await reopen(big)
+    assert.equal(tab.chat.resume(CUT), true)
+    await tab.says('Picking up')
+    const { ino } = await stat(tab.file)
+    await tab.says(' where it stopped.')
+    await tab.says(' Done.')
+    assert.equal((await stat(tab.file)).ino, ino)
+    const [reply] = JSON.parse(await readFile(tailFile(tab.file), 'utf8')).items
+    assert.equal(reply.text, 'Picking up where it stopped. Done.')
+    // Closed mid-reply, all of it is in the chat's file again.
+    await tab.close()
+    await assert.rejects(stat(tailFile(tab.file)))
+    const saved = await history.loadHistory(tab.file)
+    assert.equal(JSON.stringify(saved?.turns[2]?.items), JSON.stringify([reply]))
+    console.log('Saving a streaming reply passed.')
   }
   flushPrefsSync()
 } finally {

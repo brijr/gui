@@ -129,18 +129,24 @@ const snapshotScript = (hide: string, options: SnapshotOptions = {}) => `(() => 
   }
   const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim().slice(0, 160);
   const selector = ${SELECTOR};
-  const elements = [];
-  let omitted = 0;
   const query = 'h1,h2,h3,button,a[href],input,textarea,select,summary,[role],[contenteditable],[tabindex]';
   const candidates = scopeSelector !== null && root instanceof Element && root.matches(query)
     ? [root, ...root.querySelectorAll(query)]
     : root.querySelectorAll(query);
+  const seen = [];
   for (const el of candidates) {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
     if (!rect.width || !rect.height || style.visibility === 'hidden' || style.visibility === 'collapse' || style.display === 'none') continue;
     const inViewport = rect.bottom > 0 && rect.right > 0 && rect.top < innerHeight && rect.left < innerWidth;
     if (viewportOnly && !inViewport) continue;
+    seen.push({ el, inViewport, order: seen.length });
+  }
+  /* What's on screen has the first call on the places, however far down the page it is */
+  const byNeed = [...seen.filter((each) => each.inViewport), ...seen.filter((each) => !each.inViewport)];
+  const elements = [];
+  let omitted = 0;
+  for (const { el, inViewport, order } of byNeed) {
     if (elements.length >= 100) { omitted++; continue; }
     const path = selector(el);
     if (path.length > ${MAX_SELECTOR}) { omitted++; continue; }
@@ -163,7 +169,7 @@ const snapshotScript = (hide: string, options: SnapshotOptions = {}) => `(() => 
     const expanded = el.getAttribute('aria-expanded');
     if (expanded) item.expanded = expanded;
     if (!inViewport) item.inViewport = false;
-    elements.push(item);
+    elements.push({ order, item });
   }
   const out = {
     url: location.href,
@@ -176,7 +182,7 @@ const snapshotScript = (hide: string, options: SnapshotOptions = {}) => `(() => 
     out.text = rawText.slice(0, 8000);
     if (rawText.length > 8000) out.textTruncated = true;
   }
-  out.elements = elements;
+  out.elements = elements.sort((a, b) => a.order - b.order).map(({ item }) => item);
   if (omitted > 0) out.omitted = omitted;
   return out;
 })()`

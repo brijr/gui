@@ -10,6 +10,7 @@ import {
 } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { pipeline, Readable } from 'node:stream'
+import type { Worker } from 'node:worker_threads'
 import type { UtilityProcess } from 'electron'
 import { type IPty, type IPtyForkOptions, spawn as nodeSpawnPty } from 'node-pty'
 import { IS_WINDOWS } from '../shared/platform'
@@ -213,15 +214,40 @@ export interface SpawnPtyOptions extends IPtyForkOptions {
   browser?: 'none' | false
 }
 
+/**
+ * Runs `start` and keeps the worker threads it makes, and no others: Node tells of each new one
+ * in a tick queued as it's made, which comes between the two queued here.
+ */
+function withWorkers<T>(start: () => T): { made: T; workers: Worker[] } {
+  const workers: Worker[] = []
+  const keep = (worker: Worker) => {
+    workers.push(worker)
+  }
+  process.nextTick(() => process.on('worker', keep))
+  try {
+    return { made: start(), workers }
+  } finally {
+    process.nextTick(() => process.off('worker', keep))
+  }
+}
+
 /** Starts `file` on a fresh PTY (terminals, dev servers) with the same env scrub as spawn. */
 export function spawnPty(file: string, args: string[] | string, options: SpawnPtyOptions): IPty {
   const { extra = {}, browser, env, ...rest } = options
-  const pty = nodeSpawnPty(file, args, {
-    ...rest,
-    env: childEnv(env ?? process.env, extra, { browser }),
-  })
+  const start = () =>
+    nodeSpawnPty(file, args, {
+      ...rest,
+      env: childEnv(env ?? process.env, extra, { browser }),
+    })
+  const { made: pty, workers } = IS_WINDOWS ? withWorkers(start) : { made: start(), workers: [] }
   running.add(pty)
-  pty.onExit(() => running.delete(pty))
+  pty.onExit(() => {
+    running.delete(pty)
+    // Windows: node-pty reads a PTY in a thread of its own, which it leaves running, 10 MB and
+    // more, until Gui quits (microsoft/node-pty#1025). By now nothing reads what it reads. Not
+    // with `kill`: seconds later that ends whatever has the exited shell's pid by then.
+    for (const worker of workers) void worker.terminate()
+  })
   return pty
 }
 
@@ -384,17 +410,28 @@ const taskkill = () => `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\ta
 
 /**
  * Windows: ends `pid` and every process descended from it (`taskkill /T /F`, which finds
- * them by parent pid). Resolves once taskkill is done; false when `pid` wasn't running.
+ * them by parent pid). Resolves once taskkill is done, with the processes it ended; null when
+ * `pid` wasn't running, or one of them couldn't be ended.
  */
-export function killProcessTree(pid: number): Promise<boolean> {
+export function killProcessTree(pid: number): Promise<number[] | null> {
   return new Promise((resolve) => {
     nodeExecFile(
       taskkill(),
       ['/PID', String(pid), '/T', '/F'],
       { windowsHide: true, timeout: 10_000 },
-      (error) => resolve(!error),
+      (error, stdout) => resolve(error ? null : endedPids(stdout)),
     )
   })
+}
+
+/**
+ * The pids taskkill names: in every language, each process it ended is a line with that
+ * process's pid and its parent's. Gui is the parent of the first.
+ */
+export function endedPids(stdout: string, self = process.pid): number[] {
+  const pids = new Set((stdout.match(/\d+/g) ?? []).map(Number))
+  pids.delete(self)
+  return [...pids]
 }
 
 /** `killProcessTree`, blocking: for quitting, when nothing runs after. */
