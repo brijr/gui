@@ -237,7 +237,7 @@ import {
   scriptsOf,
   startChanged,
 } from './start-scripts'
-import { reloadsItself, StartWatch, startDirs, startSignature } from './start-watch'
+import { RestartLimit, reloadsItself, StartWatch, startDirs, startSignature } from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
@@ -394,9 +394,13 @@ const packageFile = (appDir: string | null) =>
   appDir ? `${promptName(appDir)}/package.json` : 'package.json'
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
-/** At most this many automatic restarts in AUTO_RESTART_WINDOW_MS, so a loop can't run on. */
-const MAX_AUTO_RESTARTS = 3
-const AUTO_RESTART_WINDOW_MS = 60_000
+/** What the logs say when the files the app starts from changed (`RestartLimit`). */
+const RESTARTS = {
+  restart: 'Your project’s setup changed, so Gui is restarting your app.',
+  wait: 'Your project’s setup changed again. Gui will restart your app with the latest changes within a minute.',
+  leave:
+    'Your project’s setup keeps changing, so Gui has stopped restarting your app by itself. Restart it to use the latest changes.',
+}
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
 type ScreenshotResult = 'copied' | 'saved' | 'attached'
@@ -946,8 +950,8 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingAttachUrl: string | null = null
   /** A `gui --url` re-attach arrived while setup or retryStartup was already in flight. */
   private pendingCliReattach = false
-  /** When Gui last restarted the app by itself, for MAX_AUTO_RESTARTS */
-  private autoRestarts: number[] = []
+  /** How often Gui restarts the app by itself (`restartForChanges`) */
+  private restartLimit = new RestartLimit()
 
   constructor(host: TabHost) {
     this.host = host
@@ -3065,7 +3069,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.staticReloadQueued = false
     this.pendingAttachUrl = null
     this.pendingCliReattach = false
-    this.autoRestarts = []
+    this.restartLimit = new RestartLimit()
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
     this.rehighlightTimer = null
@@ -6253,11 +6257,10 @@ export class ProjectTab implements ChatPanelOwner {
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
     const signature = await startSignature(project)
     if (signature === this.startedSignature || !resources.stillCurrent(generation)) return
-    const now = Date.now()
-    this.autoRestarts = this.autoRestarts.filter((at) => now - at < AUTO_RESTART_WINDOW_MS)
-    if (this.autoRestarts.length >= MAX_AUTO_RESTARTS) return
-    this.autoRestarts.push(now)
-    this.resources.devServer?.print('Your project’s setup changed, so Gui is restarting your app.')
+    const next = this.restartLimit.next()
+    if (next.do === 'wait') this.resources.startWatch?.schedule(next.ms)
+    if (next.do === 'restart' || !next.again) this.resources.devServer?.print(RESTARTS[next.do])
+    if (next.do !== 'restart') return
     await this.retryStartup()
   }
 
