@@ -13,7 +13,8 @@
 // pages that don't exist); its videos are sent in parts too, and /install.sh, the Linux install
 // script, is sent as plain text. /crash, /waitlist and /t/v1 refuse an address that sends more
 // than the limits in wrangler.jsonc allow; downloads and feed requests past a limit are still
-// sent, just not counted.
+// sent, just not counted. /crash and /t/v1 also take only so much in a day, from everyone, and
+// nothing a web page sends.
 
 /**
  * The direct downloads served at /download/<key>, mapped to the attachment filename browsers
@@ -61,7 +62,9 @@ const DIRECT_DOWNLOADS = new Map([
  *   POSTHOG_HOST?: string
  *   ANALYTICS?: string
  *   USAGE_LIMITER?: RateLimit
+ *   USAGE_SLOW_LIMITER?: RateLimit
  *   CRASH_LIMITER?: RateLimit
+ *   CRASH_SLOW_LIMITER?: RateLimit
  *   WAITLIST_LIMITER?: RateLimit
  *   COUNT_LIMITER?: RateLimit
  * }} Env
@@ -347,13 +350,17 @@ async function waitlist(request, env) {
 const MAX_CRASH = 16_000
 const CRASH_KINDS = new Set(['main', 'rejection', 'renderer', 'window', 'process'])
 /**
- * The most reports kept in a day, from everyone. The busiest real day so far kept 164; past
- * this, reports are refused until the day's count falls, and none already kept are removed.
+ * How many reports are kept in a day, from everyone; the busiest real day so far kept 164. The
+ * first CRASHES_AT_ANY_RATE are kept however fast they come. The rest of the day's room is for
+ * addresses that send slowly (CRASH_SLOW_LIMITER), and is more than one address can use up in a
+ * day, so the others' reports are still kept. None already kept are removed.
  */
-const MAX_CRASHES_PER_DAY = 2000
+const CRASHES_AT_ANY_RATE = 2000
+const MAX_CRASHES_PER_DAY = 10_000
 
 /** Keeps a crash report from Gui. @param {Request} request @param {Env} env */
 async function crash(request, env) {
+  if (fromWebPage(request)) return new Response(null, { status: 403 })
   if (tooLarge(request, MAX_CRASH)) return new Response(null, { status: 413 })
   if (!(await underLimit(env.CRASH_LIMITER, 'crash', request))) return tooMany()
   const text = await request.text()
@@ -374,11 +381,17 @@ async function crash(request, env) {
   if (!kind || !CRASH_KINDS.has(kind) || !message || !version) {
     return new Response(null, { status: 400 })
   }
+  const slow = await underLimit(env.CRASH_SLOW_LIMITER, 'crash', request)
+  const most = slow ? MAX_CRASHES_PER_DAY : CRASHES_AT_ANY_RATE
   const time = now()
+  // Full when the report `most` places back is from the last day. IDs count up by one, so that
+  // report is looked up, not counted to: a full day costs no more to check than an empty one.
   const { meta } = await env.DB.prepare(
     `INSERT INTO crashes (kind, message, stack, version, os, arch, country, created_at)
      SELECT ?, ?, ?, ?, ?, ?, ?, ?
-     WHERE (SELECT COUNT(*) FROM crashes WHERE created_at > ?) < ?`,
+     WHERE NOT EXISTS (
+       SELECT 1 FROM crashes WHERE id = (SELECT MAX(id) FROM crashes) - ? AND created_at > ?
+     )`,
   )
     .bind(
       kind,
@@ -389,8 +402,8 @@ async function crash(request, env) {
       field('arch', 20),
       country(request),
       time,
+      most - 1,
       time - 86_400,
-      MAX_CRASHES_PER_DAY,
     )
     .run()
   if (meta.changes === 0) return tooMany()
@@ -514,6 +527,17 @@ const MAX_USAGE_EVENTS = 100
 const INSTALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** An event's time, if it's one the app could have queued: no older than a week, not ahead. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+/**
+ * How many events go on to PostHog in a day (UTC), from everyone, which also bounds what they
+ * cost. The first EVENTS_AT_ANY_RATE go on however fast they come. The rest of the day's room is
+ * for addresses that send slowly (USAGE_SLOW_LIMITER) and a SMALL_BATCH at a time, as one Gui
+ * does. Gui keeps the events that are refused and sends them again a few minutes later.
+ */
+const EVENTS_AT_ANY_RATE = 50_000
+const MAX_EVENTS_PER_DAY = 200_000
+const SMALL_BATCH = 20
+/** The most update checks counted in a day: each copy of Gui checks every four hours. */
+const MAX_UPDATE_CHECKS_PER_DAY = 100_000
 
 /**
  * The kill switch, `ANALYTICS` in wrangler.jsonc: unset to keep everything, `off` to keep
@@ -532,6 +556,7 @@ function usageSwitch(env) {
  * @param {Request} request @param {Env} env @param {Context} ctx
  */
 async function usage(request, env, ctx) {
+  if (fromWebPage(request)) return new Response(null, { status: 403 })
   const { off, dropped } = usageSwitch(env)
   if (off) return Response.json({ stop: true })
   if (tooLarge(request, MAX_USAGE_BYTES)) return new Response(null, { status: 413 })
@@ -564,7 +589,16 @@ async function usage(request, env, ctx) {
     const props = { ...kept.props, country: place }
     events.push(posthogEvent(kept.event, installId.toLowerCase(), kept.at, props))
   }
-  if (events.length > 0) ctx.waitUntil(forward(env, events))
+  if (events.length > 0) {
+    const slow =
+      batch.events.length <= SMALL_BATCH &&
+      (await underLimit(env.USAGE_SLOW_LIMITER, 'usage', request))
+    const most = slow ? MAX_EVENTS_PER_DAY : EVENTS_AT_ANY_RATE
+    const counted = underTotal(env, 'usage', events.length, most)
+    // Set to go before the answer is known: a Gui that is quitting doesn't wait for the reply.
+    ctx.waitUntil(counted.then((under) => (under ? forward(env, events) : undefined)))
+    if (!(await counted)) return tooMany()
+  }
   return new Response(null, { status: 204 })
 }
 
@@ -653,7 +687,9 @@ function countUpdateCheck(request, env, ctx, feed) {
     })
     // One address counts a few checks a minute at most. The feed is sent either way.
     const counted = async () => {
-      if (await underLimit(env.COUNT_LIMITER, 'update_check', request)) await forward(env, [event])
+      if (!(await underLimit(env.COUNT_LIMITER, 'update_check', request))) return
+      if (!(await underTotal(env, 'update_check', 1, MAX_UPDATE_CHECKS_PER_DAY))) return
+      await forward(env, [event])
     }
     ctx.waitUntil(counted())
   } catch (error) {
@@ -679,6 +715,37 @@ async function underLimit(limiter, name, request, delta = 1) {
     console.error('rate limit failed', error)
     return true
   }
+}
+
+/**
+ * Adds `n` to today's total of `what` (daily_totals), unless that takes it past `most`; false if
+ * it does. The total is one number for everyone and says nothing about who sent what. If it
+ * can't be kept the answer is false as well, since Gui sends refused events again later.
+ * @param {Env} env @param {string} what @param {number} n @param {number} most
+ */
+async function underTotal(env, what, n, most) {
+  try {
+    const { meta } = await env.DB.prepare(
+      `INSERT INTO daily_totals (day, what, total) VALUES (?, ?, ?)
+       ON CONFLICT (day, what) DO UPDATE SET total = total + excluded.total
+       WHERE total + excluded.total <= ?`,
+    )
+      .bind(new Date().toISOString().slice(0, 10), what, n, most)
+      .run()
+    return meta.changes > 0
+  } catch (error) {
+    console.error('daily total failed', error)
+    return false
+  }
+}
+
+/**
+ * Whether a web page sent this request. Gui sends its reports and events from its main process,
+ * which says `Sec-Fetch-Site: none` and has no Origin; a page's POST always has an Origin.
+ */
+function fromWebPage(/** @type {Request} */ request) {
+  const site = request.headers.get('sec-fetch-site') ?? 'none'
+  return request.headers.has('origin') || site !== 'none'
 }
 
 /** The client's address as rate limits count it: an IPv4 address, or an IPv6 /64. */

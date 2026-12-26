@@ -13,6 +13,8 @@
   // Gui's builds and update feed, published by scripts/release.sh.
   "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "gui-releases" }],
   // The Windows and Linux waitlist, a row for each counted download, and /downloads reads the total.
+  // Crash reports, and how many usage events and update checks each day had. A new file in
+  // migrations/ is applied (`bun run migrate`) before the worker that needs it is deployed.
   "d1_databases": [
     {
       "binding": "DB",
@@ -28,7 +30,9 @@
   "vars": { "ANALYTICS": "on" },
   // Limits on what one address (an IPv4 address, or an IPv6 /64) can send, per minute and per
   // Cloudflare location; they are approximate. A refused POST is answered 429 and nothing else.
-  // The namespace IDs are this account's own numbers and need nothing made first.
+  // The namespace IDs are this account's own numbers and need nothing made first. The SLOW ones
+  // refuse nothing by themselves: an address within them can still send once a day's reports or
+  // events have used up the room for any rate (worker.js CRASHES_AT_ANY_RATE, EVENTS_AT_ANY_RATE).
   "ratelimits": [
     // /t/v1, counted in events: an install sends at most 500 (its whole queue) every 5 minutes.
     {
@@ -36,8 +40,19 @@
       "namespace_id": "7001001",
       "simple": { "limit": 600, "period": 60 }
     },
+    // Counted in batches: an install sends one every 5 minutes.
+    {
+      "name": "USAGE_SLOW_LIMITER",
+      "namespace_id": "7001005",
+      "simple": { "limit": 1, "period": 60 }
+    },
     // /crash: an install sends at most 20 reports a launch.
     { "name": "CRASH_LIMITER", "namespace_id": "7001002", "simple": { "limit": 30, "period": 60 } },
+    {
+      "name": "CRASH_SLOW_LIMITER",
+      "namespace_id": "7001006",
+      "simple": { "limit": 2, "period": 60 }
+    },
     // /waitlist: a person signs up once.
     {
       "name": "WAITLIST_LIMITER",
