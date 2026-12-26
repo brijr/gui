@@ -63,6 +63,11 @@ export class EndGlide {
     return Math.max(0, this.offset.value)
   }
 
+  /** On its way: it sets the scroll position every frame. */
+  get gliding() {
+    return this.stop !== null
+  }
+
   /** Scrolls to the end, or as near it as the glide is. */
   readonly toEnd = () => {
     const el = this.scroller.current
@@ -179,7 +184,9 @@ export class EndGlide {
     this.over = over
     this.above.style.marginBottom = over ? `${-over}px` : ''
     this.above.style.zIndex = over ? '1' : ''
-    if (this.scroller.current)
-      this.scroller.current.style.paddingBottom = over ? `calc(var(--spacing) * 7 + ${over}px)` : ''
+    const el = this.scroller.current
+    if (!el) return
+    el.style.paddingBottom = over ? `calc(var(--spacing) * 7 + ${over}px)` : ''
+    el.toggleAttribute('data-over', over > 0)
   }
 }

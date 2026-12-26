@@ -7,11 +7,14 @@ export interface TerminalApp {
 }
 
 export const LINUX_TERMINALS: readonly TerminalApp[] = [
+  // Opens the terminal the user chose as their default, where it's installed.
+  { command: 'xdg-terminal-exec', args: (file) => [file] },
   { command: 'x-terminal-emulator', args: (file) => ['-e', file] },
   { command: 'gnome-terminal', args: (file) => ['--', file] },
   { command: 'ptyxis', args: (file) => ['--', file] },
   { command: 'konsole', args: (file) => ['-e', file] },
   { command: 'xfce4-terminal', args: (file) => ['-x', file] },
+  { command: 'ghostty', args: (file) => ['-e', file] },
   { command: 'kitty', args: (file) => [file] },
   { command: 'alacritty', args: (file) => ['-e', file] },
   { command: 'wezterm', args: (file) => ['start', '--', file] },
