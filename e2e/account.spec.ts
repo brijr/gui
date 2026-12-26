@@ -280,6 +280,10 @@ test('the sign-in page keeps still, and continuing without ends a sign-in under 
     await standIns(session)
     const chrome = session.chrome
     const top = async (part: Locator) => {
+      // Just clicked, the button is still easing back from the press: where it comes to rest.
+      await part.evaluate((el) => {
+        for (const animation of el.getAnimations()) animation.finish()
+      })
       const box = await part.boundingBox()
       if (!box) throw new Error('It isn’t on the page')
       return box.y

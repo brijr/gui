@@ -8,13 +8,14 @@ import { expect, test } from './helpers/test'
 // The chat moves between states with view transitions (src/renderer/src/chat/transitions.ts):
 // a sent message rises from the composer into the transcript or the queue, a queued message
 // moves into the transcript when its turn starts, an answered permission card collapses into
-// its line. New rows fade up once, while the user watches. A stand-in ACP agent (a small Node
-// script, in Muse Code's place) makes the turns; no agent login or usage is needed.
+// its line. New rows fade up once, while the user watches, and what was there already glides out
+// of their way (src/renderer/src/chat/end-glide.ts). A stand-in ACP agent (a small Node script,
+// in Muse Code's place) makes the turns; no agent login or usage is needed.
 
 /**
  * Speaks ACP on stdio, with a model setting. A prompt with WORK keeps working until Stop;
- * BRIEF works for a moment and ends; ASK asks to run a command; anything else takes a step and
- * answers.
+ * BRIEF works for a moment and ends; ASK asks to run a command; LONG answers in more lines than
+ * the chat shows; anything else takes a step and answers.
  */
 const AGENT_SCRIPT = String.raw`
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
@@ -46,6 +47,10 @@ const prompt = async ({ sessionId, prompt }) => {
   if (text.includes('BRIEF')) {
     await sleep(1500)
     say('Done.')
+    return { stopReason: 'end_turn' }
+  }
+  if (text.includes('LONG')) {
+    say(Array.from({ length: 40 }, (_, i) => 'Line ' + (i + 1) + '.').join('\n\n'))
     return { stopReason: 'end_turn' }
   }
   if (text.includes('ASK')) {
@@ -308,6 +313,71 @@ test('with reduced motion nothing moves: rows fade in place', async ({ launch })
     return row ? getComputedStyle(row).animationName : null
   })
   expect(animation).toBe('row-fade')
+})
+
+interface PlaceStore {
+  guiPlaces?: number[]
+  guiPlacesRecording?: boolean
+}
+
+/** Runs in the chat page: records where the answer's last line is drawn, every frame. */
+function recordPlaces() {
+  const store = globalThis as unknown as PlaceStore
+  const line = [...document.querySelectorAll('article p')].find((p) => p.textContent === 'Line 40.')
+  if (!line) throw new Error('The answer has no last line')
+  const places: number[] = []
+  store.guiPlaces = places
+  store.guiPlacesRecording = true
+  const record = () => {
+    places.push(line.getBoundingClientRect().top)
+    if (store.guiPlacesRecording) requestAnimationFrame(record)
+  }
+  record()
+}
+
+test('what was there glides up as a message is sent, and jumps with reduced motion', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session)
+  const { chat } = session
+  await session.waitForPreview()
+  await type(chat, 'LONG Walk me through it.')
+  await session.waitForTurn(0, 30_000)
+  await expect(chat.getByText('Line 40.', { exact: true })).toBeInViewport()
+
+  /** Each place the line was drawn at as `text` was sent, in order. */
+  const send = async (text: string) => {
+    // The end of the turn before has glided to rest too.
+    await sleep(600)
+    await chat.evaluate(recordPlaces)
+    await type(chat, text)
+    await sleep(900)
+    const places = await chat.evaluate(() => {
+      const store = globalThis as unknown as PlaceStore
+      store.guiPlacesRecording = false
+      return store.guiPlaces ?? []
+    })
+    return places.filter((top, i) => i === 0 || Math.abs(top - (places[i - 1] ?? 0)) > 0.5)
+  }
+
+  const glided = await send('BRIEF Go on.')
+  const way = (glided[0] ?? 0) - (glided.at(-1) ?? 0)
+  expect(way).toBeGreaterThan(40)
+  expect(glided.length).toBeGreaterThan(3)
+  for (let i = 1; i < glided.length; i++) {
+    const step = (glided[i - 1] ?? 0) - (glided[i] ?? 0)
+    // Only ever up, and never the whole way at once: a stalled frame, however long, takes a
+    // little over half of it (lib/motion.ts counts it as 0.1 s).
+    expect(step).toBeGreaterThan(0)
+    expect(step).toBeLessThan(way * 0.7)
+  }
+  await session.waitForTurn(1, 30_000)
+
+  await chat.emulateMedia({ reducedMotion: 'reduce' })
+  expect(await send('BRIEF And on.')).toHaveLength(2)
+  await session.waitForTurn(2, 30_000)
 })
 
 interface ScaleStore {
