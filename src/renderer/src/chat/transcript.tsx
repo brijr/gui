@@ -7,6 +7,7 @@ import { ErrorBoundary } from '../lib/error-boundary'
 import { readableError } from '../lib/errors'
 import { InlineError, Input } from '../lib/field'
 import { Archive, Ellipsis, MessageSquare, SquarePen } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { Banner, Card, Message } from '../lib/surface'
 import { Button, IconButton, PromptButton } from '../lib/ui'
 import { setDraft, useChat, waitingCard } from './store'
@@ -95,10 +96,7 @@ function CanvasCommitLine({ offer }: { offer: CanvasCommit }) {
       icon={Ellipsis}
       size="sm"
       aria-haspopup="menu"
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showCanvasCommitMenu({ x: Math.round(box.left), y: Math.round(box.bottom + 4) })
-      }}
+      onClick={(event) => gui.showCanvasCommitMenu(menuPoint(event.currentTarget))}
     />
   )
   return (

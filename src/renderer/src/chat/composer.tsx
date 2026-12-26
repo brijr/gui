@@ -30,6 +30,7 @@ import {
   TriangleAlert,
   X,
 } from '../lib/icons'
+import { motionMs, usePresence } from '../lib/motion'
 import { Card, Thumbnail } from '../lib/surface'
 import {
   Button,
@@ -96,12 +97,18 @@ export function useImageDrop(canvas: boolean) {
   return { dropping, handlers }
 }
 
-export function ImageDropOverlay() {
+/** Files dragged over the chat (`dropping`): that they can be dropped anywhere on it. */
+export function ImageDropOverlay({ dropping }: { dropping: boolean }) {
+  const present = usePresence(dropping, motionMs('--motion-exit'))
+  if (!present) return null
   return (
     <div
       aria-hidden="true"
       style={{ background: 'linear-gradient(var(--fill), var(--fill)), var(--raised)' }}
-      className="pointer-events-none absolute inset-2 z-chrome flex items-center gap-2 rounded-lg border border-dashed border-muted px-3 text-small font-medium text-muted"
+      className={cn(
+        'pointer-events-none absolute inset-2 z-chrome flex items-center gap-2 rounded-lg border border-dashed border-muted px-3 text-small font-medium text-muted transition-opacity starting:opacity-0',
+        !dropping && 'opacity-0 duration-(--motion-exit)',
+      )}
     >
       <Paperclip className="size-3.5 shrink-0" aria-hidden="true" />
       Drop files to attach

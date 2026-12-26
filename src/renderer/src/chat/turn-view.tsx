@@ -54,6 +54,7 @@ import {
   X,
 } from '../lib/icons'
 import { textPieces } from '../lib/long-text'
+import { motionMs, usePresence } from '../lib/motion'
 import { PathText } from '../lib/path-text'
 import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
@@ -258,6 +259,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
 function CopyReply({ turnId }: { turnId: string }) {
   const [copyCount, setCopyCount] = useState(0)
   const copied = copyCount > 0
+  const confirming = usePresence(copied, motionMs('--motion-exit'))
   useEffect(() => {
     if (!copyCount) return
     const timer = setTimeout(() => setCopyCount(0), 1500)
@@ -277,21 +279,32 @@ function CopyReply({ turnId }: { turnId: string }) {
         aria-label="Copy reply"
         title={copied ? 'Copied' : 'Copy reply'}
         className={cn(
-          'no-drag -ml-0.75 inline-flex h-5 items-center justify-center gap-1 rounded-sm font-medium text-caption transition-[color,background-color,opacity,scale] motion-safe:active:scale-[0.97]',
+          'relative no-drag -ml-0.75 flex size-5 items-center justify-center rounded-sm text-subtle transition-[color,background-color,opacity,scale] motion-safe:active:scale-[0.97]',
           PRESS,
-          copied ? 'bg-fill pr-1.5 pl-1 text-fg' : 'w-5 text-subtle hover:bg-hover hover:text-fg',
+          !copied && 'hover:bg-hover hover:text-fg',
         )}
         onClick={() => {
           void gui.copyReply(turnId).then(() => setCopyCount((n) => n + 1))
         }}
       >
-        {copied ? (
-          <>
+        <Copy
+          className={cn(
+            'pointer-events-none size-3.5 shrink-0 transition-opacity',
+            copied && 'opacity-0',
+          )}
+          aria-hidden="true"
+        />
+        {/* Over the button, wider than it, so it fades in and out without the button resizing. */}
+        {confirming && (
+          <span
+            className={cn(
+              'absolute inset-y-0 left-0 flex items-center gap-1 rounded-sm bg-fill pr-1.5 pl-1 font-medium text-caption text-fg transition-opacity starting:opacity-0',
+              !copied && 'pointer-events-none opacity-0 duration-(--motion-exit)',
+            )}
+          >
             <Check className="pointer-events-none size-3 shrink-0" aria-hidden="true" />
-            <span>Copied</span>
-          </>
-        ) : (
-          <Copy className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />
+            Copied
+          </span>
         )}
       </button>
     </div>
