@@ -160,6 +160,7 @@ import {
 import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
 import { isEditingText } from './page-script'
+import { folders } from './path-folders'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
@@ -2771,6 +2772,8 @@ if (!app.requestSingleInstanceLock()) {
   // Reading the login shell's environment takes about half a second. Started before `ready`,
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
+  // Usually found before the first window, so its menus have it from the start.
+  void lookForDevices()
   app.on('second-instance', (_event, argv, cwd) => {
     const connect = connectArgs(argv, cwd)
     const path = openedWith(argv, cwd)
@@ -2805,24 +2808,30 @@ if (!app.requestSingleInstanceLock()) {
     agentHealth.on('change', onAgentHealth)
     // Pick up agents installed (or added to agents.json) while Gui was in the background.
     app.on('browser-window-focus', () => void agentHealth.onAppFocus())
-    // The login shell answered late (shell-env.ts): agents shown as not installed, git, and
-    // projects that couldn't find Node.js or their package manager look again on its PATH.
-    const devicesFound = () => {
+    // The phones there are to preview on: Android's is in the menus as soon as it's found, now
+    // or when Android Studio was installed while Gui was in the background.
+    const lookForPhones = async () => {
+      if (!(await lookForDevices())) return
       for (const tab of allTabs()) tab.devicesFound()
       buildMenu()
     }
-    onShellEnvArrived(() => {
+    void lookForPhones()
+    app.on('browser-window-focus', () => void lookForPhones())
+    // The login shell answered late (shell-env.ts), or a slow folder on its PATH did
+    // (path-folders.ts): agents shown as not installed, git, phones, and projects that couldn't
+    // find Node.js or their package manager look again.
+    const programsArrived = () => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
-      for (const tab of allTabs()) tab.shellEnvArrived()
-      devicesFound()
-    })
+      void lookForPhones()
+      for (const tab of allTabs()) tab.programsArrived()
+    }
+    onShellEnvArrived(programsArrived)
+    folders.onLate(programsArrived)
     onRecentMoved(async () => {
       const recent = await withChats(await loadRecent())
       for (const tab of allTabs()) tab.setRecent(recent)
     })
-    // The phones there are to preview on: Android's tools may be on the login shell's PATH only.
-    void lookForDevices().then(devicesFound)
     app.on('browser-window-focus', () => void developerTools.recheck())
     // Auto Mode and Move Tab follow the window and project the menu acts on.
     app.on('browser-window-focus', syncMenuItems)

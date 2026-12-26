@@ -11,6 +11,7 @@ import { replaceFile } from './atomic-file'
 import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { tarPath } from './os'
+import { folders } from './path-folders'
 import { execFile } from './process'
 import { getShellEnv } from './shell-env'
 
@@ -186,25 +187,30 @@ async function findInstalled(id: PinnedAgentId, spec: AgentBinary) {
   const env = await getShellEnv()
   const home = homedir()
   const dirs = [
-    ...(env.PATH ?? '').split(delimiter),
-    ...COMMON_BIN_DIRS.map((dir) => join(home, dir)),
-    ...SYSTEM_BIN_DIRS,
+    ...new Set([
+      ...(env.PATH ?? '').split(delimiter).filter(Boolean),
+      ...COMMON_BIN_DIRS.map((dir) => join(home, dir)),
+      ...SYSTEM_BIN_DIRS,
+    ]),
   ]
-  const seen = new Set<string>()
-  let first: { path: string; version: string } | null = null
-  for (const dir of dirs) {
-    if (!dir || seen.has(dir)) continue
-    seen.add(dir)
-    // Windows: only a real program. The adapters start the CLI themselves, and can't start
-    // a batch file (npm's claude.cmd); Gui's own copy is used then.
-    const path = join(dir, IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id])
-    if (!(await isExecutable(path))) continue
-    const version = await cliVersion(path, env)
-    if (!version) continue
-    if (compatible(id, version, spec)) return { path, version }
-    first ??= { path, version }
+  // Windows: only a real program. The adapters start the CLI themselves, and can't start
+  // a batch file (npm's claude.cmd); Gui's own copy is used then.
+  const name = IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id]
+  const look = async () => {
+    let first: { path: string; version: string } | null = null
+    for (const dir of dirs) {
+      const path = await folders.find(dir, [name])
+      const version = path && (await cliVersion(path, env))
+      if (!version) continue
+      if (compatible(id, version, spec)) return { path, version }
+      first ??= { path, version }
+    }
+    return first
   }
-  return first
+  // None, or none it can run: it may be on a slow disk that hasn't answered yet.
+  const found = await look()
+  if (found && compatible(id, found.version, spec)) return found
+  return (await folders.read(dirs)) ? look() : found
 }
 
 async function resolve(id: PinnedAgentId): Promise<BinaryStatus> {

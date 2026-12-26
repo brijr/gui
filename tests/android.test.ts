@@ -35,8 +35,8 @@ import {
   parseWmSize,
 } from '../src/main/device/android-process'
 import {
-  androidUnavailable,
-  findAndroidBinaries,
+  type AndroidSetupEnv,
+  findAndroidTool,
   parseAvdList,
   pickAvd,
   readAvdDisplayName,
@@ -80,57 +80,60 @@ afterEach(() => {
 })
 
 describe('android SDK and AVD discovery', () => {
-  test('prefers ANDROID_HOME over PATH on Linux, macOS, and Windows', () => {
+  /** Where Gui finds each tool on a computer with only these files. */
+  const tools = async (files: string[], options: AndroidSetupEnv) => {
+    const exists = (path: string) => files.includes(path)
+    return {
+      adb: await findAndroidTool('adb', { ...options, exists }),
+      emulator: await findAndroidTool('emulator', { ...options, exists }),
+    }
+  }
+
+  test('prefers ANDROID_HOME over PATH on Linux, macOS, and Windows', async () => {
     const linuxAdb = join('/custom/sdk', 'platform-tools', 'adb')
     const linuxEmu = join('/custom/sdk', 'emulator', 'emulator')
-    const linuxFiles = new Set([linuxAdb, linuxEmu, join('/usr/bin', 'adb')])
     expect(
-      findAndroidBinaries({
+      await tools([linuxAdb, linuxEmu, join('/usr/bin', 'adb')], {
         env: { ANDROID_HOME: '/custom/sdk', PATH: '/usr/bin' },
         home: '/home/dev',
         platform: 'linux',
-        exists: (p) => linuxFiles.has(p),
       }),
     ).toEqual({ adb: linuxAdb, emulator: linuxEmu })
 
     const macAdb = join('/Users/dev', 'Library', 'Android', 'sdk', 'platform-tools', 'adb')
     const macEmu = join('/Users/dev', 'Library', 'Android', 'sdk', 'emulator', 'emulator')
-    const macFiles = new Set([macAdb, macEmu])
     expect(
-      findAndroidBinaries({
-        env: {},
-        home: '/Users/dev',
-        platform: 'darwin',
-        exists: (p) => macFiles.has(p),
-      }),
+      await tools([macAdb, macEmu], { env: {}, home: '/Users/dev', platform: 'darwin' }),
     ).toEqual({ adb: macAdb, emulator: macEmu })
 
     const winAdb = join('/win/local', 'Android', 'Sdk', 'platform-tools', 'adb.exe')
     const winEmu = join('/win/local', 'Android', 'Sdk', 'emulator', 'emulator.exe')
-    const winFiles = new Set([winAdb, winEmu])
     expect(
-      findAndroidBinaries({
+      await tools([winAdb, winEmu], {
         env: { LOCALAPPDATA: '/win/local', PATH: '/win/bin' },
         home: '/win',
         platform: 'win32',
-        exists: (p) => winFiles.has(p),
       }),
     ).toEqual({ adb: winAdb, emulator: winEmu })
   })
 
-  test('is offered only where the emulator is installed', () => {
-    const machine = (...files: string[]) => ({
-      env: {},
-      home: '/Users/me',
-      platform: 'darwin' as const,
-      exists: (path: string) => files.includes(path),
-    })
-    const sdk = join('/Users/me', 'Library', 'Android', 'sdk')
-    expect(androidUnavailable(machine())).toContain('Android Studio')
-    expect(androidUnavailable(machine(join(sdk, 'platform-tools', 'adb')))).toContain(
-      'Android Studio',
-    )
-    expect(androidUnavailable(machine(join(sdk, 'emulator', 'emulator')))).toBeNull()
+  test('finds them on the PATH where the SDK’s folder has none', async () => {
+    const adb = join('/usr/bin', 'adb')
+    const emulator = join('/opt/emulator', 'emulator')
+    expect(
+      await tools([adb, emulator], {
+        env: { PATH: '/usr/bin:/opt/emulator' },
+        home: '/home/dev',
+        platform: 'linux',
+      }),
+    ).toEqual({ adb, emulator })
+    expect(
+      await tools([join('/win/bin', 'emulator.exe')], {
+        env: { Path: '/win/sys; /win/bin' },
+        home: '/win',
+        platform: 'win32',
+      }),
+    ).toEqual({ adb: null, emulator: join('/win/bin', 'emulator.exe') })
   })
 
   test('parses AVD lists, ignores log lines, and prefers phone AVDs', () => {
