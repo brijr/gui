@@ -884,6 +884,13 @@ interface ProgressProps {
   className?: string
 }
 
+/**
+ * Where a meter's bar sits for `value` (0 to 1): as wide as its track, which clips it, and slid
+ * back by what's left, so its end stays round where scaling would squash it.
+ */
+export const filledTo = (value: number) =>
+  `translateX(${(Math.max(0, Math.min(1, value)) - 1) * 100}%)`
+
 /** How far along something is: a 4px neutral bar on a fill track. */
 export function Progress({ value, label, className }: ProgressProps) {
   const known = value !== undefined
@@ -900,11 +907,11 @@ export function Progress({ value, label, className }: ProgressProps) {
         // Remounted when it becomes known, so the sweep doesn't slide into the value.
         key={known ? 'known' : 'unknown'}
         className={cn(
-          'h-full origin-left rounded-full bg-muted transition-transform duration-(--motion-panel) motion-reduce:transition-none',
+          'h-full rounded-full bg-muted transition-transform duration-(--motion-panel) motion-reduce:transition-none',
           // Unknown: a third of the bar sweeps across; with reduced motion it pulses in place.
           !known && 'w-1/3 animate-sweep motion-reduce:w-full motion-reduce:animate-pulse',
         )}
-        style={known ? { transform: `scaleX(${Math.max(0, Math.min(1, value))})` } : undefined}
+        style={known ? { transform: filledTo(value) } : undefined}
       />
     </div>
   )

@@ -13,7 +13,7 @@ import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { CircleDot, Mic, Square, X } from '../lib/icons'
 import { menuPoint } from '../lib/menu-point'
-import { Button, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
+import { Button, filledTo, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
 import { PointerOverlay } from './recording-pointer'
 import { captureVoice, type Voice } from './recording-voice'
 import { Unfold } from './tool-toggle'
@@ -481,12 +481,15 @@ function Elapsed({ started }: { started: number }) {
   return <>{`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`}</>
 }
 
+/** What the level shows in silence: a dot, as long as the 24px bar is tall (4px). */
+const SILENT = 4 / 24
+
 /** The mic is hearing them: a level that moves as they talk, set on the bar without a render. */
 function Level({ voice }: { voice: Voice }) {
   const bar = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const timer = setInterval(() => {
-      if (bar.current) bar.current.style.transform = `scaleX(${Math.max(0.08, voice.level())})`
+      if (bar.current) bar.current.style.transform = filledTo(SILENT + (1 - SILENT) * voice.level())
     }, 1000 / 8)
     return () => clearInterval(timer)
   }, [voice])
@@ -501,8 +504,8 @@ function Level({ voice }: { voice: Voice }) {
       <span className="h-1 w-6 overflow-hidden rounded-full bg-hover">
         <span
           ref={bar}
-          style={{ transform: 'scaleX(0.08)' }}
-          className="block h-full w-full origin-left rounded-full bg-current transition-transform"
+          style={{ transform: filledTo(SILENT) }}
+          className="block h-full w-full rounded-full bg-current transition-transform"
         />
       </span>
     </span>
