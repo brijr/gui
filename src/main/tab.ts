@@ -159,6 +159,7 @@ import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
+import { FixWatch } from './fix-watch'
 import { Guides } from './guides'
 import { CloneStopped } from './half-copy'
 import {
@@ -981,6 +982,11 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingCliReattach = false
   /** How often Gui restarts the app by itself (`restartForChanges`) */
   private restartLimit = new RestartLimit()
+  /**
+   * Gui starts the stopped app again for a save (`startForFix`): what stopped it stays on screen
+   * until it runs, or stops anew. 'asked' until its command runs.
+   */
+  private mending: 'asked' | 'starting' | null = null
   /**
    * The app running outside Gui that the user chose to see (`showRunningApp`), and the start
    * (`startKey`) it stands in for. Kept nowhere: the next opening starts the project as usual.
@@ -2801,6 +2807,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.restartAfterTurn = false
         void this.restartForChanges()
       }
+      this.resources.fixWatch?.look()
       // The agent may have switched branches itself.
       void this.refreshBranch()
       if (!this.presence.outsideActive) {
@@ -3146,6 +3153,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.pendingAttachUrl = null
     this.pendingCliReattach = false
     this.restartLimit = new RestartLimit()
+    this.mending = null
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
     this.rehighlightTimer = null
@@ -3261,6 +3269,7 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     if (!devServer) return
     this.outsideApp = null
+    this.showStart()
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3437,9 +3446,51 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ drawer: { ...this.state.drawer, ...patch } })
   }
 
+  /** The app stopped with an error, by itself: a save may mend it (fix-watch.ts). */
+  private savesMayMend() {
+    const { devServer } = this.resources
+    const { project } = this.state
+    if (!devServer || !project?.devCommand || project.expo) return false
+    const { status, attached, alreadyRunning, exitCode } = devServer.state
+    // Not one that couldn't be run at all, nor one ended by a signal, which is from outside.
+    if (status !== 'exited' || attached || alreadyRunning || !exitCode || exitCode >= 128)
+      return false
+    return devServer.failureCause() !== 'tool_missing'
+  }
+
+  private watchForFix({ status }: DevServerState) {
+    const { resources } = this
+    const { project } = this.state
+    if (status === 'starting') resources.fixWatch?.started()
+    else if (status === 'exited' && project && this.savesMayMend()) {
+      const generation = resources.generation
+      resources.fixWatch ??= new FixWatch((startFile) => {
+        if (resources.stillCurrent(generation)) void this.startForFix(startFile)
+      })
+      resources.fixWatch.stopped(project.root, startDirs(project))
+      // A restart is no longer stopped, and nothing runs yet (`clearExit`): it's watched still.
+    } else if (status !== 'idle' || (resources.fixWatch?.isStarting && !this.retrying))
+      resources.fixWatch?.close()
+  }
+
+  /** Shows the start there is as it is, no longer as the failure before it (`mending`). */
+  private showStart() {
+    if (!this.mending) return
+    this.mending = null
+    const { devServer } = this.resources
+    if (devServer) this.onDevServer(devServer.state)
+  }
+
   private onDevServer(state: DevServerState) {
+    this.watchForFix(state)
     this.sendPhoneUrl(state)
     if (state.status !== 'running') this.dropAppLoad()
+    if (this.mending) {
+      const starting = state.status === 'starting'
+      const trying = starting ? !state.slow : this.mending === 'asked' && state.status !== 'running'
+      this.mending = !trying ? null : starting ? 'starting' : this.mending
+      if (trying) return
+    }
     const held = this.heldExit
     const hadHeldStarting =
       held?.generation === this.resources.generation && held.state.status === 'starting'
@@ -6239,6 +6290,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private async install(devServer: DevServer, project: ProjectInfo, installs: InstallTarget[]) {
     const current = () => devServer === this.resources.devServer
+    this.showStart()
     this.patchSetup({ dependencies: 'installing' })
     const env = await getShellEnv()
     for (const target of installs) {
@@ -6419,7 +6471,9 @@ export class ProjectTab implements ChatPanelOwner {
   private async restartForChanges() {
     const resources = this.resources
     const generation = resources.generation
-    const { project, devServer, setup } = this.state
+    const { project, setup } = this.state
+    // While Gui starts it for a save, the failure before that is what's shown.
+    const devServer = (this.mending && resources.devServer?.state) || this.state.devServer
     const runnable = !!(project?.devCommand || project?.staticSite)
     if (!runnable || this.resources.chat?.turnRunning) {
       if (runnable) this.restartAfterTurn = true
@@ -6452,6 +6506,30 @@ export class ProjectTab implements ChatPanelOwner {
     if (next.do === 'restart' || !next.again) this.resources.devServer?.print(RESTARTS[next.do])
     if (next.do !== 'restart') return
     await this.retryStartup()
+  }
+
+  /**
+   * Something was saved while the app was stopped by an error: starts it again, by the same path
+   * as any restart, once any turn in progress is over (`turnEnd` looks again).
+   */
+  private async startForFix(startFile: boolean) {
+    const { resources } = this
+    const { generation, fixWatch, devServer } = resources
+    const { project } = this.state
+    if (!fixWatch || !devServer || !project) return
+    // Changes to what it starts from restart it already, with a limit of their own; but for the
+    // ones a running dev server would have picked up itself.
+    const restarts = startFile && (await startSignature(project)) !== this.startedSignature
+    if (!resources.stillCurrent(generation) || resources.chat?.turnRunning) return
+    if (this.settingUp || this.retrying || this.switchingApp) return fixWatch.look()
+    if (!this.savesMayMend()) return fixWatch.close()
+    if (restarts || this.state.setup?.apps) return fixWatch.forget()
+    fixWatch.begin()
+    this.mending = 'asked'
+    devServer.print('You saved a change, so Gui is starting your app again.')
+    await this.retryStartup(true)
+    // It isn't starting: it waits on the user, or something it needs is gone.
+    if (resources.stillCurrent(generation) && this.mending === 'asked') this.showStart()
   }
 
   /** Switches the dev server to another monorepo app, then sets it up and starts it. */
@@ -6516,10 +6594,14 @@ export class ProjectTab implements ChatPanelOwner {
    * Gets the app going again from the top, as the project is now: the agent (or the user)
    * may have changed its scripts, installed its packages or set a start command since. Stops
    * what's running, reads the project again, then installs if needed and starts it.
+   * `mending`: for a save (`startForFix`), so what stopped it stays on screen meanwhile.
    */
-  retryStartup(): Promise<void> {
+  retryStartup(mending = false): Promise<void> {
+    if (!mending) this.showStart()
     this.retrying ??= this.restartFromTop().finally(() => {
       this.retrying = null
+      const { devServer, fixWatch } = this.resources
+      if (devServer?.state.status === 'idle') fixWatch?.close()
       if (this.pendingCliReattach && !this.disposed && this.resources.devServer) {
         this.pendingCliReattach = false
         void this.retryStartup()
