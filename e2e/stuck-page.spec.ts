@@ -96,7 +96,7 @@ test('Reload and the agent get past a page stuck in an endless loop', async ({ l
   writeFileSync(page, html('Mended again'))
   const [reloaded, , snapshot] = await ask(session, [
     { name: 'preview_reload' },
-    { wait: 2000 },
+    { name: 'preview_wait', args: { text: 'Mended again', ms: 10_000 } },
     { name: 'preview_snapshot' },
   ])
   expect(reloaded.isError, JSON.stringify(reloaded)).toBeFalsy()
