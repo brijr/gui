@@ -65,8 +65,8 @@ const reading = (processes: ProcessUse[], total = 0, idle = 0, free = 0): Readin
 
 /**
  * A page that answers after `delay`, or once told to, and is ended after `patience` idle waits,
- * on a machine half its cores of which are busy. While `busy`, its process computes flat out;
- * while `mainBusy`, Gui's main process does. `jump` moves the watchdog's clock on past its
+ * on a machine half its cores of which are busy, or all while `full`. While `busy`, its process
+ * computes flat out; while `mainBusy`, Gui's main process does. `jump` moves the watchdog's clock on past its
  * timers, as when main is held up.
  */
 function page(delay = 0, patience = 2) {
@@ -81,6 +81,7 @@ function page(delay = 0, patience = 2) {
     pasted: 0,
     busy: false,
     mainBusy: false,
+    full: false,
     /** CPU times can't be read */
     blind: false,
     jump: 0,
@@ -98,11 +99,13 @@ function page(delay = 0, patience = 2) {
   // CPU seconds used so far, without what `jump` adds.
   let pageCpu = 0
   let mainCpu = 0
+  let idle = 0
   let last = Date.now()
   const ticker = setInterval(() => {
     const at = Date.now()
     if (state.busy) pageCpu += (at - last) / 1000
     if (state.mainBusy) mainCpu += (at - last) / 1000
+    if (!state.full) idle += (at - last) / 2
     last = at
   }, 2)
   const wc = Object.assign(new EventEmitter(), {
@@ -157,7 +160,7 @@ function page(delay = 0, patience = 2) {
           // The user's own preview, computing all the time.
           { pid: 200, type: 'Tab', cpu: at / 1000 },
         ]
-        return reading(processes, at, at / 2, 312 * 1024)
+        return reading(processes, at, idle, 312 * 1024)
       },
       disturbance: () => state.disturbance,
       now,
@@ -402,6 +405,27 @@ test('an idle page waits while Gui works on what it may be waiting for', async (
   expect(ended[0].rest).toBeGreaterThan(0.5)
 })
 
+test('an idle page waits for its turn while the machine has no core to spare', async () => {
+  const { wc, state, log, ended, stop } = page(WAIT * 8)
+  state.full = true
+  wc.emit('focus')
+  await pass(WAIT * 12)
+  expect(log).toEqual([])
+  // One that never answers is ended in the end, and soon again once the machine has room.
+  state.delay = Infinity
+  wc.emit('focus')
+  await longest()
+  expect(ended).toEqual([expect.objectContaining({ state: 'waiting', page: 0 })])
+  expect(ended[0].machine).toBeCloseTo(1)
+  state.full = false
+  state.delay = Infinity
+  wc.emit('focus')
+  await pass(WAIT * 5)
+  stop()
+  expect(ended).toHaveLength(2)
+  expect(ended[1].state).toBe('idle')
+})
+
 test('a wait main or the machine held up does not count', async () => {
   // The machine sleeps during its first wait; the page answers in its third.
   const answers = page(WAIT * 2.6)
@@ -598,8 +622,11 @@ test('the page’s memory and what the machine did over the wait are read with i
   const before = reading([page], 100_000, 60_000, 900_000)
   const after = reading([other, { ...page, memory: MEMORY }], 108_000, 60_240, 312 * 1024)
   const seen = look(1, before, after, 2000)
-  expect(seen).toMatchObject({ state: 'idle', memory: MEMORY, free: 312 * 1024 })
+  expect(seen).toMatchObject({ state: 'waiting', memory: MEMORY, free: 312 * 1024 })
   expect(seen.machine).toBeCloseTo(0.97)
+  // 480 ms of them idle: the page could have run, and didn't.
+  const room = reading([page], 108_000, 60_480)
+  expect(look(1, before, room, 2000)).toMatchObject({ state: 'idle', machine: 0.94 })
 
   // Each is left out where it can't be read: Electron gives no memory on Linux, and Windows,
   // Node and Electron all give 0 for what they couldn't tell.
