@@ -32,6 +32,8 @@ export const dialogs = {
   answer: 1,
   /** The last such question, word for word */
   last: { message: '', detail: '', buttons: [] as string[] },
+  /** Runs while one is open */
+  whileAsked: () => {},
 }
 class Stub extends EventEmitter {}
 const noop = () => undefined
@@ -52,6 +54,7 @@ mock.module('electron', () => ({
       const { message, detail, buttons } = options
       dialogs.last = { message, detail, buttons }
       dialogs.asked.push(detail.split('\n').flatMap((line) => /^ {2}(.*)/.exec(line)?.[1] ?? []))
+      dialogs.whileAsked()
       return { response: dialogs.answer }
     },
     showErrorBox: noop,
@@ -88,7 +91,9 @@ mock.module('../../../src/main/shell-env', () => ({
 }))
 const history = await import('../../../src/main/history')
 const { ChatController } = await import('../../../src/main/chat')
-export const { Checkpoints, shadowRepoName } = await import('../../../src/main/checkpoints')
+export const { Checkpoints, holdCheckout, shadowRepoName } = await import(
+  '../../../src/main/checkpoints'
+)
 const { settleHistory } = await import('../../../src/main/history-record')
 
 let checks = 0
