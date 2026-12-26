@@ -29,7 +29,7 @@
   --elevation-panel: 0 4px 14px rgb(0 0 0 / 0.16);
   /* Dividers are hairlines, as in the app: one device pixel. */
   --hairline: 1px;
-  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
 }

@@ -335,7 +335,10 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
     letter-spacing: -0.01em;
     line-height: 1.2;
     text-decoration: none;
-    transition: opacity 150ms ease, transform 150ms ease, border-color 150ms ease;
+    transition:
+      opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .dl-button[data-primary='true'] {
     border-color: transparent;
@@ -421,7 +424,10 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
     font-weight: 450;
     cursor: pointer;
     min-width: 4.25rem;
-    transition: opacity 150ms ease, border-color 150ms ease, transform 150ms ease;
+    transition:
+      opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+      transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   .copy-btn[data-primary='true'] {
     border-color: transparent;
@@ -439,6 +445,12 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
   }
   .copy-btn:active {
     transform: scale(0.97);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dl-button:active,
+    .copy-btn:active {
+      transform: none;
+    }
   }
   .linux-grid {
     display: grid;
@@ -476,7 +488,7 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
     border-radius: 0.5rem;
     text-decoration: none;
     background: light-dark(#fff, rgba(255, 255, 255, 0.03));
-    transition: border-color 150ms ease;
+    transition: border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
   }
   @media (hover: hover) and (pointer: fine) {
     .file-link:hover {

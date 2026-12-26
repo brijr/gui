@@ -84,8 +84,10 @@
     .scrollbar[hidden] {
       display: none;
     }
+    /* There as the page starts to move, and slower to go. */
     .scrollbar.is-visible {
       opacity: 1;
+      transition-duration: 100ms;
     }
     .scrollbar-thumb {
       width: 6px;
