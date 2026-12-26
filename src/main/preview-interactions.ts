@@ -62,9 +62,34 @@ const MAX_SNAPSHOT_CHARS = 200_000
 /** The longest selector a tool takes; an element only a longer one reaches is left out. */
 const MAX_SELECTOR = 500
 
-/** A CSS selector for an element, the way preview_snapshot names it. Page JavaScript. */
-const SELECTOR = `(el) => {
-    const unique = (s) => { try { return document.querySelectorAll(s).length === 1; } catch { return false; } };
+/**
+ * A CSS selector for an element, the way preview_snapshot names it. Page JavaScript. A script
+ * names many elements in one go, while the page can't change: what it learns about a selector or
+ * an element's children it keeps, so a table of thousands of rows isn't counted anew for each.
+ */
+const SELECTOR = `((uniques, places) => (el) => {
+    const unique = (s) => {
+      let one = uniques.get(s);
+      if (one === undefined) {
+        try { one = document.querySelectorAll(s).length === 1; } catch { one = false; }
+        uniques.set(s, one);
+      }
+      return one;
+    };
+    /* Each child's place among its parent's children of the same tag, and how many there are. */
+    const childrenOf = (parent) => {
+      let found = places.get(parent);
+      if (!found) {
+        found = { nth: new Map(), count: new Map() };
+        for (const child of parent.children) {
+          const nth = (found.count.get(child.localName) || 0) + 1;
+          found.count.set(child.localName, nth);
+          found.nth.set(child, nth);
+        }
+        places.set(parent, found);
+      }
+      return found;
+    };
     const anchor = (node) => {
       if (node.id) {
         const s = '#' + CSS.escape(node.id);
@@ -90,11 +115,11 @@ const SELECTOR = `(el) => {
         break;
       }
       const tag = node.localName;
-      const siblings = node.parentElement ? Array.from(node.parentElement.children).filter(n => n.localName === tag) : [node];
-      parts.unshift(tag + (siblings.length > 1 ? ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')' : ''));
+      const siblings = node.parentElement ? childrenOf(node.parentElement) : null;
+      parts.unshift(tag + (siblings && siblings.count.get(tag) > 1 ? ':nth-of-type(' + siblings.nth.get(node) + ')' : ''));
     }
     return parts.join(' > ');
-  }`
+  })(new Map(), new Map())`
 
 export interface SnapshotOptions {
   /** Optional CSS selector to scope the snapshot to a subtree (e.g. 'main', '[role="dialog"]'). */
