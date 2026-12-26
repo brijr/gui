@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
+import * as fs from 'node:fs'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -115,6 +116,19 @@ describe('lookupProjectSetting', () => {
     const overridden = { [main]: 'apps/web', [wt]: 'apps/docs' }
     expect(lookupProjectSetting(overridden, wt)).toBe('apps/docs')
     expect(lookupProjectSetting(overridden, main)).toBe('apps/web')
+  })
+
+  test('with nothing saved for any project, the disk isn’t asked: Gui stands still for that', () => {
+    const { main, wt } = makeRepoWithWorktree()
+    const asked = spyOn(fs, 'realpathSync')
+    try {
+      expect(lookupProjectSetting({}, wt)).toBeUndefined()
+      expect(asked).not.toHaveBeenCalled()
+      expect(lookupProjectSetting({ [main]: 'apps/web' }, wt)).toBe('apps/web')
+      expect(asked).toHaveBeenCalled()
+    } finally {
+      asked.mockRestore()
+    }
   })
 
   test('worktree settings, Ask/Auto isolation, and consent rules with an isolated Electron stub', async () => {

@@ -109,6 +109,8 @@ export function mainWorktreeRoot(dir: string): string | null {
  */
 export function lookupProjectSetting<T>(record: Record<string, T>, root: string): T | undefined {
   if (Object.hasOwn(record, root)) return record[root]
+  // Nothing saved for any project: no need to ask the disk, which Gui stands still for.
+  if (Object.keys(record).length === 0) return undefined
   let real: string | null = null
   try {
     real = realpathSync(root)
