@@ -520,7 +520,9 @@ export async function listAgents(): Promise<AgentListing> {
     [...builtIn, ...custom.agents].map(async ({ id, name, launch, installUrl, terminalSignIn }) => {
       const wanted = requiredCli(launch)
       const fallback = launch.kind === 'command' ? launch.fallback : undefined
-      const found = wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH)
+      // The list doesn't wait for a slow disk: what's on one is added when it answers.
+      const found =
+        wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH, { wait: false })
       const command = found?.command ?? wanted
       // Sign in with the CLI by the name it was found under.
       const signIn =

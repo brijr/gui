@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { DeviceProblem, DeviceReason } from '../../shared/device'
+import { folders } from '../path-folders'
 import { type Run, RunError } from './simulators'
 
 /** The Android SDK tools Gui uses to run and talk to an emulator. */
@@ -30,11 +31,11 @@ export interface AndroidSetupEnv {
   env?: NodeJS.ProcessEnv
   home?: string
   platform?: NodeJS.Platform
-  exists?: (path: string) => boolean
+  exists?: (path: string) => boolean | Promise<boolean>
   readText?: (path: string) => string | null
 }
 
-const NO_EMULATOR =
+export const NO_EMULATOR =
   'Android previews need Android Studio and its emulator. Install Android Studio, create a phone virtual device, and try again.'
 const NO_ADB =
   'Android previews need Android SDK Platform-Tools (adb). Install it in Android Studio’s SDK Manager and try again.'
@@ -86,56 +87,33 @@ export function sdkCandidates(
   return roots
 }
 
-/** Looks up `name` in PATH entries (`PATH` or Windows `Path`). */
-function findInPath(
-  name: string,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  exists: (path: string) => boolean,
-): string | null {
-  const raw = env.PATH ?? env.Path ?? ''
-  const sep = platform === 'win32' ? ';' : ':'
-  for (const dir of raw.split(sep)) {
-    const trimmed = dir.trim()
-    if (!trimmed) continue
-    const candidate = join(trimmed, name)
-    if (exists(candidate)) return candidate
-  }
+/** The SDK folder each tool is in. */
+const SDK_FOLDERS = { adb: 'platform-tools', emulator: 'emulator' } as const
+
+/** Never on the main thread: a folder on the PATH can be on a disk that doesn't answer. */
+const isThere = async (path: string) =>
+  (await folders.find(dirname(path), [basename(path)])) !== null
+
+/** Finds an Android tool, in the SDK's folder before PATH (`PATH` or Windows `Path`). */
+export async function findAndroidTool(
+  tool: keyof AndroidBinaries,
+  {
+    env = process.env,
+    home = homedir(),
+    platform = process.platform,
+    exists = isThere,
+  }: Omit<AndroidSetupEnv, 'readText'> = {},
+): Promise<string | null> {
+  const windows = platform === 'win32'
+  const name = windows ? `${tool}.exe` : tool
+  const path = (env.PATH ?? env.Path ?? '').split(windows ? ';' : ':').map((dir) => dir.trim())
+  const dirs = [
+    ...sdkCandidates(env, home, platform).map((root) => join(root, SDK_FOLDERS[tool])),
+    ...path.filter(Boolean),
+  ]
+  for (const dir of dirs) if (await exists(join(dir, name))) return join(dir, name)
   return null
 }
-
-/** Finds `adb` and `emulator`, preferring the Android SDK folder before PATH. */
-export function findAndroidBinaries({
-  env = process.env,
-  home = homedir(),
-  platform = process.platform,
-  exists = existsSync,
-}: Omit<AndroidSetupEnv, 'readText'> = {}): { adb: string | null; emulator: string | null } {
-  const ext = platform === 'win32' ? '.exe' : ''
-  const adbName = `adb${ext}`
-  const emulatorName = `emulator${ext}`
-  const roots = sdkCandidates(env, home, platform)
-
-  let adb: string | null = null
-  let emulator: string | null = null
-  for (const root of roots) {
-    if (!adb) {
-      const candidate = join(root, 'platform-tools', adbName)
-      if (exists(candidate)) adb = candidate
-    }
-    if (!emulator) {
-      const candidate = join(root, 'emulator', emulatorName)
-      if (exists(candidate)) emulator = candidate
-    }
-  }
-  adb ??= findInPath(adbName, env, platform, exists)
-  emulator ??= findInPath(emulatorName, env, platform, exists)
-  return { adb, emulator }
-}
-
-/** Why Android isn't offered on this machine; null once Android's emulator is installed. */
-export const androidUnavailable = (options: Omit<AndroidSetupEnv, 'readText'> = {}) =>
-  findAndroidBinaries(options).emulator ? null : NO_EMULATOR
 
 /** Parses `emulator -list-avds`, skipping diagnostic lines and blanks. */
 export function parseAvdList(output: string): string[] {
@@ -181,8 +159,9 @@ export async function resolveAndroidSetup(
   signal: AbortSignal,
   options: AndroidSetupEnv = {},
 ): Promise<AndroidSetupResult> {
-  const { adb, emulator } = findAndroidBinaries(options)
+  const emulator = await findAndroidTool('emulator', options)
   if (!emulator) return problem('no_android_sdk', NO_EMULATOR)
+  const adb = await findAndroidTool('adb', options)
   if (!adb) return problem('no_android_sdk', NO_ADB)
 
   let output: string

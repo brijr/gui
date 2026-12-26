@@ -18,10 +18,17 @@ let listening: ports.PortListener[] = []
 /** PowerShells started: once for one answer, or kept to be asked again */
 let started = { once: 0, kept: 0 }
 let reads = 0
+/** The PATHs what was started looks for its commands on */
+let paths = new Set<string | undefined>()
 /** What becomes of the PowerShell that's kept */
 let kept: 'answers' | 'silent' | 'empty' | 'blocked' = 'answers'
 let readers: FakeReader[] = []
 
+const notePath = ({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}) => {
+  for (const [name, value] of Object.entries(env)) {
+    if (name.toUpperCase() === 'PATH') paths.add(value)
+  }
+}
 const rows = () => {
   reads++
   return [...parents].map(([pid, parent]) => `${pid} ${parent}\r\n`).join('')
@@ -56,7 +63,13 @@ mock.module('../src/main/process', () => ({
   ...real.processes,
   execFile: (...args: unknown[]) => {
     if (!driven) return (real.processes.execFile as (...a: unknown[]) => unknown)(...args)
-    const [file, flags, , done] = args as [string, string[], object, (e: null, o: string) => void]
+    const [file, flags, options, done] = args as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv },
+      (e: null, o: string) => void,
+    ]
+    notePath(options)
     if (file.endsWith('netstat.exe')) return done(null, netstat(flags.includes('TCPv6')))
     if (!file.endsWith('powershell.exe')) throw new Error(`unexpected ${file}`)
     started.once++
@@ -65,6 +78,7 @@ mock.module('../src/main/process', () => ({
   spawnProcess: (...args: Parameters<typeof processes.spawnProcess>) => {
     if (!driven) return real.processes.spawnProcess(...args)
     if (kept === 'blocked') throw new Error('spawn UNKNOWN')
+    notePath(args[2])
     started.kept++
     const child = new FakeReader()
     readers.push(child)
@@ -149,6 +163,7 @@ beforeEach(async () => {
   await windows.windowsListenersOf(4)
   started = { once: 0, kept: 0 }
   reads = 0
+  paths = new Set()
   readers = []
 })
 afterEach(async () => {
@@ -187,6 +202,16 @@ test('every answer is read after it was asked for, also when two are asked at on
   expect((await windows.readParents())?.has(200)).toBe(false)
   expect(reads).toBe(3)
   expect(started).toEqual({ once: 0, kept: 1 })
+})
+
+test('PowerShell doesn’t look on the PATH, where a folder’s disk may not answer', async () => {
+  windows.keepReader()
+  await windows.readParents()
+  kept = 'empty'
+  await windows.readParents()
+  await windows.windowsListeners()
+  expect(started).toEqual({ once: 1, kept: 1 })
+  expect([...paths]).toEqual([`${process.env.SystemRoot ?? 'C:\\Windows'}\\System32`])
 })
 
 test('two servers starting share one PowerShell', async () => {

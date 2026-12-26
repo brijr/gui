@@ -1,4 +1,4 @@
-import { execFile, spawnProcess, writeInput } from './process'
+import { childEnv, execFile, spawnProcess, writeInput } from './process'
 
 /**
  * Windows' answers to `ps` and `lsof`, for ports.ts. Windows has no process groups, so
@@ -21,11 +21,16 @@ export interface WindowsListener {
 
 const system32 = () => `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32`
 
+/**
+ * What's run here is Windows' own. PowerShell looks for each command on the PATH as well, and
+ * would wait there for as long as a folder on a disk that's gone takes to say so.
+ */
+const env = () => childEnv(process.env, { PATH: system32() })
+
 function run(file: string, args: string[], timeout: number) {
   return new Promise<string | null>((resolve) => {
-    execFile(file, args, { timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) =>
-      resolve(error ? null : String(stdout)),
-    )
+    const options = { env: env(), timeout, maxBuffer: 16 * 1024 * 1024 }
+    execFile(file, args, options, (error, stdout) => resolve(error ? null : String(stdout)))
   })
 }
 
@@ -113,6 +118,7 @@ export function keepReader() {
 
 function startReader(): Reader {
   const child = spawnProcess(powershell(), [...PS_FLAGS, READER_SCRIPT], {
+    env: env(),
     stdio: ['pipe', 'pipe', 'ignore'],
   })
   // Not one of the children a restart of Gui would cut short.

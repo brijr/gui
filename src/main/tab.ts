@@ -433,6 +433,13 @@ class NotPicked extends Error {}
 /** The phones this machine can show. */
 const availableDevices = () => DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind))
 
+/**
+ * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
+ * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
+ */
+const savedTarget = (project: ProjectInfo): PreviewTarget =>
+  lookupProjectSetting(getPrefs().previewTargets, project.root) ?? (project.expo ? 'iphone' : 'web')
+
 /** The app's address, once its server is up and until it isn't. */
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
@@ -929,7 +936,7 @@ export class ProjectTab implements ChatPanelOwner {
   private retrying: Promise<void> | null = null
   /**
    * The last start stopped because its package manager wasn't on the PATH: tried again when
-   * the login shell's PATH arrives (`shellEnvArrived`).
+   * the login shell's PATH arrives (`programsArrived`).
    */
   private missingCommand = false
   /**
@@ -3517,16 +3524,10 @@ export class ProjectTab implements ChatPanelOwner {
     this.layout()
   }
 
-  /**
-   * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
-   * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
-   */
   private showSavedTarget() {
     const { project, preview } = this.state
     if (!project) return
-    const target =
-      lookupProjectSetting(getPrefs().previewTargets, project.root) ??
-      (project.expo ? 'iphone' : 'web')
+    const target = savedTarget(project)
     if (target !== preview.target) this.showTarget(target)
   }
 
@@ -6050,11 +6051,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts): a
-   * start that stopped for want of Node.js or its package manager tries again. Nothing that's
-   * running or starting is touched.
+   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts), or a
+   * slow folder on it answered (path-folders.ts): a start that stopped for want of Node.js or its
+   * package manager tries again. Nothing that's running or starting is touched.
    */
-  shellEnvArrived() {
+  programsArrived() {
     if (this.disposed) return
     const { setup, devServer } = this.state
     const nodeMissing = setup?.node?.status === 'missing'
@@ -6064,12 +6065,15 @@ export class ProjectTab implements ChatPanelOwner {
     void this.retryStartup()
   }
 
-  /** The login shell's environment is known, and may have Android's tools: a phone to preview on. */
+  /** Android's tools turned up: another phone to preview on, shown if the project was left on it. */
   devicesFound() {
     const devices = availableDevices()
-    if (this.disposed || devices.length === this.state.preview.devices.length) return
+    const { project, remote, preview } = this.state
+    if (this.disposed || devices.length === preview.devices.length) return
+    const saved = project && savedTarget(project)
+    const appeared = saved && saved !== 'web' && !preview.devices.includes(saved)
     this.patchPreview({ devices })
-    if (!this.state.remote) this.showSavedTarget()
+    if (!remote && appeared) this.showSavedTarget()
   }
 
   /** What to install before starting: after a failed install, all of it again. */

@@ -1,0 +1,256 @@
+import { execFile, spawnProcess, writeInput } from './process'
+
+/**
+ * Windows' answers to `ps` and `lsof`, for ports.ts. Windows has no process groups, so
+ * "everything a dev server started" is the processes descended from its shell, found by
+ * parent pid (Windows never re-parents a process whose parent exits).
+ *
+ * Measured on GitHub's windows-latest runner: `netstat -ano` takes about 20 ms; the process
+ * table, from PowerShell's CIM (wmic is gone from current Windows), about 300 ms warm and
+ * 2.5 s the first time. So the table is read again only when a process starts listening
+ * that the last table didn't know, and by a PowerShell that's already running while a dev
+ * server starts (`keepReader`): about 40 ms.
+ */
+
+export interface WindowsListener {
+  pid: number
+  /** As lsof names it: '*' for 0.0.0.0, '127.0.0.1', '[::]', '[::1]' */
+  host: string
+  port: number
+}
+
+const system32 = () => `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32`
+
+function run(file: string, args: string[], timeout: number) {
+  return new Promise<string | null>((resolve) => {
+    execFile(file, args, { timeout, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) =>
+      resolve(error ? null : String(stdout)),
+    )
+  })
+}
+
+/** TCP sockets in the LISTENING state from `netstat -ano` output, IPv4 and IPv6. */
+export function parseNetstat(text: string): WindowsListener[] {
+  const listeners: WindowsListener[] = []
+  for (const line of text.split(/\r?\n/)) {
+    // Proto, local address, foreign address, state, pid. The state is localized on some
+    // Windows; a listening socket is the one whose foreign port is 0.
+    const fields = line.trim().split(/\s+/)
+    if (fields.length !== 5 || fields[0] !== 'TCP') continue
+    const [, local = '', foreign = '', , pidText = ''] = fields
+    if (!/:0$/.test(foreign)) continue
+    const colon = local.lastIndexOf(':')
+    const port = Number(local.slice(colon + 1))
+    const pid = Number(pidText)
+    if (colon <= 0 || !Number.isInteger(port) || port <= 0 || !Number.isInteger(pid)) continue
+    const address = local.slice(0, colon)
+    listeners.push({ pid, port, host: address === '0.0.0.0' ? '*' : address })
+  }
+  return listeners
+}
+
+/** Every listening TCP socket, or null when netstat couldn't run. */
+export async function windowsListeners(): Promise<WindowsListener[] | null> {
+  const netstat = `${system32()}\\netstat.exe`
+  const [v4, v6] = await Promise.all([
+    run(netstat, ['-ano', '-p', 'TCP'], 5000),
+    run(netstat, ['-ano', '-p', 'TCPv6'], 5000),
+  ])
+  if (v4 === null && v6 === null) return null
+  return [...parseNetstat(v4 ?? ''), ...parseNetstat(v6 ?? '')]
+}
+
+/** `pid ppid` lines → each process's parent. */
+export function parseParents(text: string): Map<number, number> {
+  const parents = new Map<number, number>()
+  for (const line of text.split(/\r?\n/)) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+    if (pid && ppid !== undefined && Number.isInteger(ppid)) parents.set(pid, ppid)
+  }
+  return parents
+}
+
+const TABLE_SCRIPT =
+  'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'
+
+const powershell = () => `${system32()}\\WindowsPowerShell\\v1.0\\powershell.exe`
+const PS_FLAGS = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
+/** How long a read of the table gets: seconds, the first time. */
+const READ_MS = 15_000
+
+/**
+ * Reads the table for each line it's sent. Asking about one process first loads what that
+ * takes. `$input`, as a locked-down PowerShell (constrained language) refuses [Console]::In.
+ */
+const READER_SCRIPT = `Get-CimInstance Win32_Process -Filter 'ProcessId=4' | Out-Null; $input | ForEach-Object { ${TABLE_SCRIPT}; 'end' }`
+/** Most servers open their port well within this; a later one waits for a new PowerShell. */
+const IDLE_MS = 30_000
+
+type Answer = Map<number, number> | null | undefined
+interface Reader {
+  /** The table as read after this call; null when it took too long, undefined when it failed. */
+  ask(): Promise<Answer>
+  /** Starts its idle time again. */
+  stay(): void
+}
+let reader: Reader | null = null
+/** One took too long: none is kept again, so whatever holds it up does so only once. */
+let gaveUp = false
+
+/**
+ * Keeps a PowerShell ready to read the process table, until it hasn't been asked for a while.
+ * It ends by itself when Gui does, which closes its input.
+ */
+export function keepReader() {
+  if (gaveUp) return
+  if (reader) return reader.stay()
+  try {
+    reader = startReader()
+  } catch {
+    // PowerShell can't start: `readParents` says so to whoever asks.
+  }
+}
+
+function startReader(): Reader {
+  const child = spawnProcess(powershell(), [...PS_FLAGS, READER_SCRIPT], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+  })
+  // Not one of the children a restart of Gui would cut short.
+  child.unref()
+  /** Who asked, answered in order */
+  const asked: ((answer: Answer) => void)[] = []
+  let partial = ''
+  let rows: string[] = []
+  let timer: NodeJS.Timeout | undefined
+  const close = (answer: null | undefined) => {
+    if (reader === self) reader = null
+    clearTimeout(timer)
+    child.kill()
+    for (const settle of asked.splice(0)) settle(answer)
+  }
+  const self: Reader = {
+    ask: () =>
+      new Promise((resolve) => {
+        const late = setTimeout(() => {
+          gaveUp = true
+          close(null)
+        }, READ_MS)
+        asked.push((answer) => {
+          clearTimeout(late)
+          resolve(answer)
+        })
+        self.stay()
+        if (!writeInput(child, Buffer.from('\n'))) close(undefined)
+      }),
+    stay() {
+      clearTimeout(timer)
+      timer = setTimeout(close, IDLE_MS, undefined)
+      timer.unref()
+    },
+  }
+  child.once('error', () => close(undefined))
+  child.once('exit', () => close(undefined))
+  child.stdout?.on('data', (chunk: Buffer) => {
+    const lines = (partial + chunk.toString()).split(/\r?\n/)
+    partial = lines.pop() ?? ''
+    for (const line of lines) {
+      if (line !== 'end') {
+        rows.push(line)
+        continue
+      }
+      const parents = parseParents(rows.join('\n'))
+      rows = []
+      asked.shift()?.(parents.size > 0 ? parents : undefined)
+    }
+  })
+  self.stay()
+  return self
+}
+
+/** Each running process's parent as of now, or null when PowerShell couldn't say. */
+export async function readParents(): Promise<Map<number, number> | null> {
+  // It began to start before a new one would: when it's too slow, so is a new one.
+  const answer = await reader?.ask()
+  if (answer !== undefined) return answer
+  const out = await run(powershell(), [...PS_FLAGS, TABLE_SCRIPT], READ_MS)
+  return out === null ? null : parseParents(out)
+}
+
+let table: Map<number, number> | null = null
+let listening = new Set<number>()
+let reading: Promise<void> | null = null
+
+/**
+ * The process table, read again only when one of `pids` (listening processes) wasn't
+ * listening the last time: a new server, or a reused pid, which would have stopped
+ * listening (its process exited) before Windows gave the pid out again.
+ */
+async function parentsFor(pids: number[]) {
+  // Two servers starting look at once: the second waits for the table the first is reading,
+  // rather than take the old one, whose numbers may be other processes' now.
+  while (reading) await reading.catch(() => {})
+  const stale = table === null || pids.some((pid) => !listening.has(pid))
+  listening = new Set(pids)
+  if (stale) {
+    reading = readParents()
+      .then((parents) => {
+        table = parents ?? table
+      })
+      .finally(() => {
+        reading = null
+      })
+    await reading
+  }
+  return table
+}
+
+/** `root` and every process descended from it in `parents`. */
+export function descendantsIn(parents: Map<number, number>, root: number): Set<number> {
+  const children = new Map<number, number[]>()
+  for (const [pid, ppid] of parents) children.set(ppid, [...(children.get(ppid) ?? []), pid])
+  const found = new Set([root])
+  const stack = [root]
+  for (let pid = stack.pop(); pid !== undefined; pid = stack.pop()) {
+    for (const child of children.get(pid) ?? []) {
+      if (!found.has(child)) {
+        found.add(child)
+        stack.push(child)
+      }
+    }
+  }
+  return found
+}
+
+/**
+ * Stands in for a process group: the ancestor of `pid` that Gui itself started (whose
+ * parent is `self`), as a dev server's shell is; else `pid`.
+ */
+export function leaderIn(parents: Map<number, number>, pid: number, self: number) {
+  const seen = new Set<number>()
+  for (let current = pid; !seen.has(current); ) {
+    seen.add(current)
+    const parent = parents.get(current)
+    if (parent === undefined || parent === 0) break
+    if (parent === self) return current
+    current = parent
+  }
+  return pid
+}
+
+/** Listeners held by `root` or anything descended from it; null when netstat can't run. */
+export async function windowsListenersOf(root: number): Promise<WindowsListener[] | null> {
+  const all = await windowsListeners()
+  if (all === null) return null
+  const parents = await parentsFor([...new Set(all.map((l) => l.pid))])
+  const tree = parents ? descendantsIn(parents, root) : new Set([root])
+  return all.filter((listener) => tree.has(listener.pid))
+}
+
+/** Each pid's stand-in group (`leaderIn`), as ports.ts `processGroups` gives on a Mac. */
+export async function windowsGroups(pids: number[]): Promise<Map<number, number>> {
+  if (table === null || pids.some((pid) => !table?.has(pid))) table = (await readParents()) ?? table
+  const parents = table
+  const groups = new Map<number, number>()
+  for (const pid of pids) groups.set(pid, parents ? leaderIn(parents, pid, process.pid) : pid)
+  return groups
+}
