@@ -4,7 +4,7 @@
 // although they were deleted meanwhile, and Gui stays closed. .github/workflows/windows.yml and
 // release-windows.yml run it on the Gui they just installed, with the same setup:
 //
-//   bun scripts/check-windows-update.ts release/Gui-<version>-x64-setup.exe <the installed Gui.exe>
+//   bun scripts/check-windows-update.ts release/Gui-<version>-<arch>-setup.exe <the installed Gui.exe>
 //
 // It never starts Gui.
 import { execFile, execFileSync, spawn } from 'node:child_process'

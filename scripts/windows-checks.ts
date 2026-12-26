@@ -9,7 +9,17 @@
 // With an installed Gui.exe, the ACP adapter and node-pty are started from that install,
 // exactly as Gui starts them; without, from this checkout. Gui's data folder is a new
 // temporary one, so a person's own Gui is never read or changed. Exits 1 if any check fails.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -33,7 +43,7 @@ function log(line: string) {
   console.log(line)
   appendFileSync(logFile, `${line}\n`)
 }
-log(`Windows checks: Electron ${process.versions.electron}, data in ${data}`)
+log(`Windows checks: Electron ${process.versions.electron} ${process.arch}, data in ${data}`)
 
 function within<T>(ms: number, what: string, promise: Promise<T>) {
   return Promise.race([
@@ -59,6 +69,16 @@ async function check(name: string, run: () => Promise<string>) {
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
+}
+
+/** Throws unless `exe` is made for this computer's processor: ARM runs x64 programs too, slowly. */
+function assertNative(exe: string) {
+  const header = Buffer.alloc(4096)
+  const file = openSync(exe, 'r')
+  readSync(file, header)
+  closeSync(file)
+  const machine = header.readUInt16LE(header.readUInt32LE(0x3c) + 4)
+  assert(machine === (process.arch === 'arm64' ? 0xaa64 : 0x8664), `${exe} isn't ${process.arch}`)
 }
 
 async function until<T>(what: string, ms: number, attempt: () => T | null | Promise<T | null>) {
@@ -261,6 +281,7 @@ async function main() {
         cliPaths[id] = status.binary.path
         const version = (await run(status.binary.path, ['--version'])).trim()
         assert(version.includes(status.binary.version), `--version said ${version}`)
+        assertNative(status.binary.path)
         return `${status.binary.path} → ${version} (install ${installMs} ms)`
       },
     )
@@ -277,6 +298,7 @@ async function main() {
     const npm = await findExecutable('npm', dir)
     assert(node, 'not found')
     assert(node.endsWith('node.exe'), `node: ${node}`)
+    assertNative(node)
     assert(npm, 'not found')
     assert(npm.endsWith('npm.cmd'), `npm: ${npm}`)
     const env = { ...(await getShellEnv()), PATH: `${dir};${process.env.SystemRoot}\\System32` }
@@ -576,6 +598,7 @@ async function main() {
 
   if (installed) {
     await check("node-pty from the installed Gui starts a PTY on Gui's Electron", async () => {
+      assertNative(installed)
       const pty = join(
         dirname(installed),
         'resources',
