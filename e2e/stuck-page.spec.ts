@@ -10,7 +10,7 @@ import { ask, installToolAgent } from './helpers/tool-agent'
 // is asked for through Electron here.
 
 const html = (heading: string, script = '') =>
-  `<!doctype html><title>Shop</title><meta name="viewport" content="width=device-width"><body style="margin:0;height:4000px"><h1>${heading}</h1><script>${script}</script>`
+  `<!doctype html><meta charset="utf-8"><title>Shop</title><meta name="viewport" content="width=device-width"><body style="margin:0;height:4000px"><h1>${heading}</h1><script>${script}</script>`
 
 /** Runs `code` in the preview's page: null if it doesn't answer within half a second. */
 function inPreview(session: GuiSession, code: string): Promise<unknown> {
@@ -71,8 +71,9 @@ test('Reload and the agent get past a page stuck in an endless loop', async ({ l
     .toEqual({ cart: '3 apples', width: 402, y: 900 })
   const { preview } = await session.state()
   expect(preview).toMatchObject({ visible: true, loading: false, error: null })
-  const { problems } = (await session.chatSnapshot()).meta
-  expect(JSON.stringify(problems)).toContain('the new page’s own')
+  await expect
+    .poll(async () => JSON.stringify((await session.chatSnapshot()).meta.problems))
+    .toContain('the new page’s own')
 
   // Picking works on the new page, at the size it's drawn.
   await inPreview(session, 'scrollTo(0, 0)')
