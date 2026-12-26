@@ -169,9 +169,9 @@ try {
   assert.deepEqual(env, before)
   assert.deepEqual(new Set(tabs.map((tab) => tab.starts)), new Set([0]))
 
-  // Installed into a folder of its own while the shell takes its time; ten returns at once.
+  // Node.js, into a folder of its own, while the shell takes its time; ten returns at once. What
+  // still lacks its package manager stays as it is.
   later()
-  await install(folders.added, 'pnpm')
   await install(folders.added, 'node')
   await writeFile(path, [folders.added, folders.there].join(delimiter))
   await writeFile(slow, '1')
@@ -185,7 +185,7 @@ try {
   assert.equal(await readsDone(), first + 2)
   assert.deepEqual(
     tabs.map((tab) => tab.starts),
-    [1, 1, 1, 1, 1, 1, 1, 0, 0],
+    [1, 0, 1, 0, 1, 0, 1, 0, 0],
   )
   assert.equal((await getShellEnv()).PATH?.split(delimiter)[0], folders.added)
 
