@@ -2896,8 +2896,8 @@ if (!app.requestSingleInstanceLock()) {
     void lookForPhones()
     app.on('browser-window-focus', () => void lookForPhones())
     // The login shell answered late, or again with a program that was missing (shell-env.ts), or
-    // a slow folder on its PATH did (path-folders.ts): agents shown as not installed, git, phones, and projects that couldn't
-    // find Node.js or their package manager look again.
+    // a slow folder on its PATH did (path-folders.ts): agents shown as not installed, git, phones,
+    // and projects that couldn't find Node.js or their package manager look again.
     const programsArrived = () => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
