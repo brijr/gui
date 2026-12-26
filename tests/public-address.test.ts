@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, spyOn, test } from 'bun:test'
 import {
   captureUrl,
   isPrivateIp,
@@ -155,4 +155,63 @@ test('the stand-in website is for tests only: never in a packaged app, and only 
     'shop.test',
   ])
     expect(standInWebsite(value, false)).toBeNull()
+})
+
+test('after a change of network, names are asked of the new name servers', async () => {
+  const real = { ...(await import('node:dns/promises')) }
+  // What the computer is set to now; a Resolver reads it once, when it's made.
+  let computer = ['10.0.0.1', '10.0.0.2']
+  const asked: string[] = []
+  class Resolver {
+    static made = 0
+    servers = computer
+    id = ++Resolver.made
+    getServers() {
+      return [...this.servers]
+    }
+    async resolve4(host: string) {
+      asked.push(`${host} ${this.id} ${this.servers}`)
+      // Like the real one: a server that didn't answer goes to the end of the list.
+      this.servers = [...this.servers.slice(1), ...this.servers.slice(0, 1)]
+      return ['93.184.215.14']
+    }
+    async resolve6(): Promise<string[]> {
+      throw new Error('ENODATA')
+    }
+  }
+  mock.module('node:dns/promises', () => ({ ...real, Resolver }))
+  let now = 5000
+  const clock = spyOn(performance, 'now').mockImplementation(() => now)
+  try {
+    const path = '../src/main/public-address?network-change'
+    const fresh = (await import(path)) as typeof import('../src/main/public-address')
+    const askedFor = async (host: string) => {
+      asked.length = 0
+      expect(await fresh.isPublicHost(host)).toBe(true)
+      const [, id, servers] = asked[0]?.split(' ') ?? []
+      return { id, servers }
+    }
+    const first = await askedFor('one.example.com')
+    expect(first.servers).toBe('10.0.0.1,10.0.0.2')
+    now += 2000
+    // The same network keeps the one that knows which server doesn't answer.
+    expect(await askedFor('two.example.com')).toEqual({
+      id: first.id,
+      servers: '10.0.0.2,10.0.0.1',
+    })
+    computer = ['192.168.1.1']
+    now += 2000
+    const moved = await askedFor('three.example.com')
+    expect(moved.servers).toBe('192.168.1.1')
+    expect(moved.id).not.toBe(first.id)
+    // A page's many names read the computer's setting once.
+    const made = Resolver.made
+    await Promise.all(['a', 'b', 'c'].map((name) => fresh.isPublicHost(`${name}.example.com`)))
+    expect(Resolver.made).toBe(made)
+    now += 2000
+    expect((await askedFor('four.example.com')).id).toBe(moved.id)
+  } finally {
+    clock.mockRestore()
+    mock.module('node:dns/promises', () => real)
+  }
 })
