@@ -147,7 +147,7 @@ export class FixWatch {
     if (now - this.heardAt > CALM_MS) this.starts = 0
     this.heardAt = now
     this.saved = {
-      sure: sure || !!this.saved?.sure,
+      sure,
       startFile: (start && this.dirs.includes(dir)) || !!this.saved?.startFile,
     }
     this.look()

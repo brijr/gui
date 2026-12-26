@@ -68,6 +68,7 @@ async function stoppedApp({
   const from = Date.now()
   const starts: number[] = []
   const shown: string[] = []
+  const said: string[] = []
   const chat = { turnRunning: false, dispose: () => undefined }
   const resources = new ProjectResources({ release() {}, retire() {} })
   /** How many saves came to `startForFix`, and how many of them it's still thinking about */
@@ -84,10 +85,10 @@ async function stoppedApp({
     },
     print(line: string) {
       thinking = 0
+      said.push(line)
       devServer.update({ lastLine: line, errorLine: '' })
     },
     start() {
-      thinking = 0
       const { ms = 500, ends = {}, writes = [] } = run(starts.push(Date.now() - from))
       devServer.update({ ...IDLE, status: 'starting' })
       for (const { at, path } of writes)
@@ -120,6 +121,7 @@ async function stoppedApp({
     endLostSelecting() {},
     countStartFailure() {},
     patchPreview() {},
+    patchSetup() {},
     appPageShown: () => false,
     async loadPreview() {},
     problems: { clearServer() {} },
@@ -139,6 +141,7 @@ async function stoppedApp({
     async setUp() {
       thinking++
       tab.startedSignature = await startSignature(tab.state.project)
+      thinking = Math.max(0, thinking - 1)
       devServer.start()
     },
     startForFix(startFile: boolean) {
@@ -188,6 +191,7 @@ async function stoppedApp({
     chat,
     starts,
     shown,
+    said,
     save,
     writeEnv,
     pass,
@@ -296,6 +300,7 @@ describe('what never does', () => {
     await app.pass(1000)
     app.save('server.js')
     await app.devServer.stopAndWait()
+    expect(Reflect.get(app.resources.fixWatch ?? {}, 'watching')).toBeNull()
     app.save('server.js')
     await app.pass(20_000)
     app.save('server.js')
@@ -323,8 +328,29 @@ describe('what never does', () => {
     jest.advanceTimersByTime(300)
     expect(app.asked()).toBe(1)
     void app.resources.dispose()
+    // The tab has another project by now, whose app stopped too.
+    app.tab.resources = new ProjectResources({ release() {}, retire() {} })
+    app.tab.resources.devServer = app.devServer
     await app.pass(5000)
     expect(app.starts).toEqual([])
+  })
+
+  test('an app that something else started meanwhile, or a monorepo asking which one', async () => {
+    const app = await stoppedApp({ run: () => ({ ms: 5000 }) })
+    await app.pass(QUIET)
+    app.save('.env')
+    jest.advanceTimersByTime(300)
+    app.devServer.start()
+    await app.pass(4000)
+    expect(app.starts).toHaveLength(1)
+    jest.useRealTimers()
+
+    const asking = await stoppedApp()
+    await asking.pass(QUIET)
+    asking.tab.state.setup = { apps: [] }
+    asking.save('server.js')
+    await asking.pass(5000)
+    expect(asking.starts).toEqual([])
   })
 })
 
@@ -384,9 +410,12 @@ describe('how often', () => {
     expect(app.starts).toHaveLength(before + 1)
     // After a calm minute it's all as at the start.
     await app.pass(60_000)
-    app.save('server.js')
-    await app.pass(400)
-    expect(app.starts).toHaveLength(before + 2)
+    for (let i = 2; i < 5; i++) {
+      app.save('server.js')
+      await app.pass(400)
+      expect(app.starts).toHaveLength(before + i)
+      await app.pass(2000)
+    }
   })
 })
 
@@ -425,6 +454,8 @@ describe('with everything else that starts the app', () => {
     app.save('server.js')
     await app.pass(10_000)
     expect(app.starts).toHaveLength(2)
+    expect(app.said.filter((line) => line.includes('setup changed'))).toHaveLength(2)
+    expect(app.said).toHaveLength(2)
     app.save('server.js')
     await app.pass(800)
     app.writeEnv()
@@ -443,7 +474,7 @@ describe('with everything else that starts the app', () => {
   })
 
   test('a start by anyone else sees what was saved: no second one for it', async () => {
-    const app = await stoppedApp()
+    const app = await stoppedApp({ run: () => ({ ms: 2000 }) })
     await app.pass(QUIET)
     app.save('server.js')
     await app.pass(200)
@@ -451,6 +482,14 @@ describe('with everything else that starts the app', () => {
     await app.pass(10_000)
     expect(app.starts).toHaveLength(1)
     expect(app.shown).toEqual(['exited first', 'idle', 'starting', 'exited failed 1'])
+    // One while that start goes on does get its own.
+    app.save('server.js')
+    await app.pass(200)
+    void app.tab.retryStartup()
+    await app.pass(1000)
+    app.save('server.js')
+    await app.pass(10_000)
+    expect(app.starts).toHaveLength(3)
   })
 
   test('Restart while it starts for a save shows that it does', async () => {
@@ -462,6 +501,43 @@ describe('with everything else that starts the app', () => {
     void app.tab.retryStartup()
     await app.pass(200)
     expect(app.shown).toContain('starting')
+    jest.useRealTimers()
+
+    // Also before its command runs.
+    const early = await stoppedApp()
+    await early.pass(QUIET)
+    early.save('server.js')
+    await early.pass(300)
+    expect(early.shown).toEqual(['exited first'])
+    void early.tab.retryStartup()
+    expect(early.shown).toEqual(['exited first', 'idle'])
+    await early.pass(2000)
+    expect(early.starts).toHaveLength(1)
+  })
+
+  test('a package.json half written while it starts holds back the restart for it', async () => {
+    const app = await stoppedApp({ run: () => ({ ms: 5000 }) })
+    app.tab.startedBroken = false
+    await app.pass(QUIET)
+    app.save('server.js')
+    await app.pass(1000)
+    writeFileSync(join(root, 'package.json'), '{"scripts":')
+    app.writeEnv()
+    await app.pass(3000)
+    expect(app.starts).toHaveLength(1)
+  })
+
+  test('an install it needs shows as one, not as the failure before', async () => {
+    const app = await stoppedApp()
+    const install = Reflect.get(ProjectTab.prototype, 'install')
+    app.tab.setUp = async () => {
+      void install.call(app.tab, app.devServer, app.tab.state.project, [])
+      await new Promise(() => undefined)
+    }
+    await app.pass(QUIET)
+    app.save('server.js')
+    await app.pass(400)
+    expect(app.shown).toEqual(['exited first', 'idle'])
   })
 
   test('a slow start is shown as one', async () => {

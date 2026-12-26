@@ -3269,7 +3269,6 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     if (!devServer) return
     this.outsideApp = null
-    this.showStart()
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
