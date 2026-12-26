@@ -250,6 +250,7 @@ Official releases ask for a Gui account before a project opens, until the user s
 `src/main/checkpoints.ts` snapshots the working tree before and after every turn into a shadow git repository inside Gui's app data folder, never touching your `.git`.
 
 - **Undo** restores files changed by that turn (and any later turns for **Undo to here**), leaving files you edited manually untouched.
+- A project's first snapshot takes longest, so most of what it stores is stored early: as the first message is typed (beside the agent's early start), or else while the agent starts (`storeEarly`). That adds file contents and folder lists to the store and nothing else: no index and no ref. The message's snapshot still reads every file and decides what it records.
 - Undo asks before it replaces changes made outside Gui to one of those files: what differs between the end of one undone turn and the start of the next, or since the last (`ownEdits` in `checkpoints.ts`). Changes during a turn count as the turn's. If Gui can't work out whether to ask, nothing is undone and the message shows the error.
 - **Redo** reverses an undo until the next message or direct text edit clears it. `⌘Z` and `⇧⌘Z` operate on the latest turn while chat is visible.
 - Nested git repositories inside a project are recorded only as commit links, left untouched on undo and redo, and noted on the message.
