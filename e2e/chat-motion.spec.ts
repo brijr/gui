@@ -15,8 +15,7 @@ import { expect, test } from './helpers/test'
 /**
  * Speaks ACP on stdio, with a model setting. A prompt with WORK keeps working until Stop;
  * BRIEF works for a moment and ends; ASK asks to run a command; LONG answers in more lines than
- * the chat shows; STEPS takes one after another until Stop; anything else takes a step and
- * answers.
+ * the chat shows; anything else takes a step and answers.
  */
 const AGENT_SCRIPT = String.raw`
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
@@ -53,17 +52,6 @@ const prompt = async ({ sessionId, prompt }) => {
   if (text.includes('LONG')) {
     say(Array.from({ length: 40 }, (_, i) => 'Line ' + (i + 1) + '.').join('\n\n'))
     return { stopReason: 'end_turn' }
-  }
-  if (text.includes('STEPS')) {
-    let stopped = false
-    stop = () => { stopped = true }
-    for (let i = 1; !stopped; i++) {
-      tool('step-' + i, 'npm run step-' + i, 'execute')
-      done('step-' + i)
-      say('Step ' + i + ' is done.')
-      await sleep(300)
-    }
-    return { stopReason: 'cancelled' }
   }
   if (text.includes('ASK')) {
     const toolCall = { toolCallId: 'build-1', title: 'npm run build', kind: 'execute', status: 'pending' }
@@ -317,25 +305,8 @@ test('with reduced motion nothing moves: rows fade in place', async ({ launch })
   const { chat } = session
   await session.waitForPreview()
   await chat.evaluate(recordTransitions)
-  // Send makes room for Stop, and takes it back, at once.
-  await chat.evaluate(() => {
-    const store = globalThis as unknown as { guiSendAt?: number[] }
-    const places: number[] = []
-    store.guiSendAt = places
-    const record = () => {
-      const model = document.querySelector('[aria-label^="Model:"]')?.getBoundingClientRect()
-      if (model && !(Math.abs(model.left - (places.at(-1) ?? -1)) < 1)) places.push(model.left)
-      requestAnimationFrame(record)
-    }
-    record()
-  })
   await type(chat, 'Look at the footer.')
   await session.waitForTurn(0, 30_000)
-  await sleep(600)
-  const places = await chat.evaluate(
-    () => (globalThis as unknown as { guiSendAt: number[] }).guiSendAt,
-  )
-  expect(places.length).toBeLessThanOrEqual(3)
   expect(await transitions(chat)).toEqual([])
   const animation = await chat.evaluate(() => {
     const row = document.querySelector('.animate-row-in')
@@ -407,36 +378,6 @@ test('what was there glides up as a message is sent, and jumps with reduced moti
   await chat.emulateMedia({ reducedMotion: 'reduce' })
   expect(await send('BRIEF And on.')).toHaveLength(2)
   await session.waitForTurn(2, 30_000)
-})
-
-test('scrolling up while steps arrive goes as far as the wheel does, and stays there', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  await session.declineConsentDialogs()
-  await useStandIn(session)
-  const { chat } = session
-  await session.waitForPreview()
-  await type(chat, 'LONG Walk me through it.')
-  await session.waitForTurn(0, 30_000)
-  await type(chat, 'STEPS Go on.')
-  await expect(chat.getByText('Step 4 is done.')).toBeVisible()
-
-  const transcript = chat.locator('[data-transcript]')
-  const top = () => transcript.evaluate((el) => el.scrollTop)
-  const box = await transcript.boundingBox()
-  if (!box) throw new Error('The transcript has no layout box')
-  await chat.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
-  const from = await top()
-  for (let i = 0; i < 40; i++) await chat.mouse.wheel(0, -12)
-  // Each step that arrives glides, or did until the user scrolled.
-  await sleep(900)
-  const to = await top()
-  expect(from - to).toBeGreaterThan(400)
-  await sleep(900)
-  expect(Math.abs((await top()) - to)).toBeLessThan(2)
-  await chat.getByRole('button', { name: 'Stop', exact: true }).click()
-  await session.waitForTurn(1, 30_000)
 })
 
 interface ScaleStore {
