@@ -19,6 +19,7 @@ import { REPO_ROOT, sleep, waitFor } from './helpers/env'
 import { FIXTURES, type FixtureCopy, git } from './helpers/fixtures'
 import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
 import { type GuiSession, launchGui } from './helpers/session'
+import { ask, installToolAgent } from './helpers/tool-agent'
 
 // Opening a project someone just cloned: no node_modules, no env file, and in a monorepo a
 // root dev script that would start every package. Gui sets it up and previews one app.
@@ -111,6 +112,14 @@ async function waitForPreview(session: GuiSession): Promise<WindowState> {
     throw new Error(`Dev server exited (code ${exitCode}): ${lastLine}`)
   }
   return state
+}
+
+/** Waits for an app that had stopped to show in the preview. */
+async function waitForUp(session: GuiSession) {
+  await waitFor(async () => {
+    const { devServer, preview } = await session.state()
+    return devServer.status === 'running' && preview.visible
+  }, 'the app to start again')
 }
 
 /**
@@ -436,10 +445,58 @@ test('an app that quits while its package.json is broken starts again once the f
   await session.shot('unreadable-after-running')
 
   writeFileSync(file, good)
-  await waitFor(async () => {
-    const { devServer, preview } = await session.state()
-    return devServer.status === 'running' && preview.visible
-  }, 'the app to start again')
+  await waitForUp(session)
+})
+
+test('an app stopped by a mistake starts again once the mistake is saved away, by the user or the agent', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    const file = join(root, 'server.js')
+    writeFileSync(file, `import './words.js'\n${readFileSync(file, 'utf8')}`)
+    writeFileSync(join(root, 'words.js'), 'export const word = \n')
+  })
+  const { root } = session.fixture
+  const card = session.chrome.getByText('Your app stopped', { exact: true })
+  const stopped = () => expect(card).toBeVisible({ timeout: 30_000 })
+  await stopped()
+  // What the card says from here on: a try that fails too doesn't take it away.
+  await session.chrome.evaluate(() => {
+    const seen: string[] = []
+    Object.assign(window, { guiSeen: seen })
+    new MutationObserver(() => {
+      const now = document.querySelector('main')?.innerText.split('\n')[0] ?? ''
+      if (now !== seen.at(-1)) seen.push(now)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  const seen = () =>
+    session.chrome.evaluate(() => (window as unknown as { guiSeen: string[] }).guiSeen)
+  const logs = () => session.chrome.evaluate(async () => (await window.gui.getLogs()).data)
+  const tries = async () => (await logs()).split('You saved a change').length - 1
+
+  await sleep(1_200)
+  writeFileSync(join(root, 'words.js'), 'export const word = ;\n')
+  await waitFor(async () => (await tries()) === 1, 'the first try')
+  await sleep(2_500)
+  expect(await tries()).toBe(1)
+  expect((await seen()).filter((text) => text !== 'Your app stopped')).toEqual([])
+
+  writeFileSync(join(root, 'words.js'), 'export const word = 1\n')
+  await waitForUp(session)
+
+  // The agent mends it in the middle of its turn: the app starts once the turn is over.
+  await installToolAgent(session)
+  writeFileSync(join(root, 'words.js'), 'export const word = \n')
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  await stopped()
+  const before = await tries()
+  const mend = { path: 'words.js', text: 'export const word = 2\n' }
+  await ask(session, [{ wait: 1_500 }, { write: mend }, { wait: 1_500 }], async () => {
+    await sleep(3_000)
+    expect(await tries()).toBe(before)
+  })
+  await waitForUp(session)
+  expect(await tries()).toBe(before + 1)
 })
 
 test('a start command of your own restarts for a changed .env though Gui can’t read package.json', async ({

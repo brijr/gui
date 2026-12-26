@@ -6290,6 +6290,8 @@ export class ProjectTab implements ChatPanelOwner {
   private async install(devServer: DevServer, project: ProjectInfo, installs: InstallTarget[]) {
     const current = () => devServer === this.resources.devServer
     this.showStart()
+    // Its thousands of files aren't worth hearing of: the app starts after them.
+    this.resources.fixWatch?.close()
     this.patchSetup({ dependencies: 'installing' })
     const env = await getShellEnv()
     for (const target of installs) {

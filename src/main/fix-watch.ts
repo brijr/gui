@@ -60,7 +60,8 @@ export class FixWatch {
     if (this.watching !== folders) {
       this.close()
       this.watching = folders
-      this.watch(root, dirs)
+      this.dirs = dirs.map((dir) => relative(root, dir))
+      this.watch(root)
     }
     this.look()
   }
@@ -113,11 +114,10 @@ export class FixWatch {
     this.watchers = []
   }
 
-  private watch(root: string, dirs: string[]) {
+  private watch(root: string) {
     // Linux can only watch single folders, each one counted against a limit the user's own tools
     // share: there, only the folders the app starts from.
     const recursive = process.platform !== 'linux'
-    this.dirs = dirs.map((dir) => relative(root, dir))
     for (const dir of recursive ? [''] : this.dirs) {
       try {
         const watcher = watch(join(root, dir), { recursive }, (_event, name) => {

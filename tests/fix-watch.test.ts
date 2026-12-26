@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ const TEN_MINUTES = 600_000
 /** Time passes only as `pass` has it, but the disk takes its own. */
 const disk = setImmediate
 let root = ''
+let watching: { mockRestore(): void } | null = null
 
 beforeEach(() => {
   root = mkdtempSync(join(realpathSync(tmpdir()), 'gui-fix-'))
@@ -23,6 +24,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   jest.useRealTimers()
+  watching?.mockRestore()
+  watching = null
   rmSync(root, { recursive: true, force: true })
 })
 
@@ -65,15 +68,23 @@ async function stoppedApp({
   const project = { root, name: 'app', devCommand: 'npm run dev', appDir: null, ...more }
   const signature = await startSignature(project as ProjectInfo)
   jest.useFakeTimers()
+  // The test tells of changes itself: the system would, late, of the files it wrote before.
+  watching ??= spyOn(FixWatch.prototype, 'watch' as never).mockImplementation((() => {}) as never)
   const from = Date.now()
   const starts: number[] = []
   const shown: string[] = []
   const said: string[] = []
   const chat = { turnRunning: false, dispose: () => undefined }
   const resources = new ProjectResources({ release() {}, retire() {} })
-  /** How many saves came to `startForFix`, and how many of them it's still thinking about */
+  /** How many saves came to `startForFix` */
   let asked = 0
-  let thinking = 0
+  /** Who is still reading the disk: each is out once it's done, or has begun a restart */
+  const reading = new Map<object, 'fix' | 'restart' | 'start'>()
+  const read = <T>(who: 'fix' | 'restart' | 'start', work: () => Promise<T>) => {
+    const key = {}
+    reading.set(key, who)
+    return work().finally(() => reading.delete(key))
+  }
   const timers = new Set<NodeJS.Timeout>()
   const later = (ms: number, act: () => void) => timers.add(setTimeout(act, ms))
   const devServer = {
@@ -84,7 +95,8 @@ async function stoppedApp({
       tab.onDevServer(devServer.state)
     },
     print(line: string) {
-      thinking = 0
+      const teller = line.startsWith('You saved') ? 'fix' : 'restart'
+      for (const [key, who] of reading) if (who === teller) reading.delete(key)
       said.push(line)
       devServer.update({ lastLine: line, errorLine: '' })
     },
@@ -139,18 +151,13 @@ async function stoppedApp({
       await tab.setUp()
     },
     async setUp() {
-      thinking++
-      tab.startedSignature = await startSignature(tab.state.project)
-      thinking = Math.max(0, thinking - 1)
+      tab.startedSignature = await read('start', () => startSignature(tab.state.project))
       devServer.start()
     },
     startForFix(startFile: boolean) {
       const start = Reflect.get(ProjectTab.prototype, 'startForFix')
       asked++
-      thinking++
-      return start.call(tab, startFile).then(() => {
-        thinking = Math.max(0, thinking - 1)
-      })
+      return read('fix', () => start.call(tab, startFile))
     },
   })
   resources.devServer = devServer as never
@@ -160,12 +167,7 @@ async function stoppedApp({
   let due: NodeJS.Timeout | undefined
   const look = (ms = 1000) => {
     clearTimeout(due)
-    due = setTimeout(() => {
-      thinking++
-      void tab.restartForChanges().then(() => {
-        thinking = Math.max(0, thinking - 1)
-      })
-    }, ms)
+    due = setTimeout(() => void read('restart', () => tab.restartForChanges()), ms)
   }
   let written = ''
   const writeEnv = () => {
@@ -179,8 +181,10 @@ async function stoppedApp({
   const pass = async (ms: number, step = 50) => {
     for (let left = ms; left > 0; left -= step) {
       jest.advanceTimersByTime(Math.min(step, left))
-      for (let turn = 0; turn < 12; turn++) await Promise.resolve()
-      while (thinking > 0) await new Promise((resolve) => disk(resolve))
+      // One more after the last has read: it goes on from there first.
+      do await new Promise((resolve) => disk(resolve))
+      while (reading.size > 0)
+      await new Promise((resolve) => disk(resolve))
     }
   }
   devServer.update(first)
@@ -538,6 +542,8 @@ describe('with everything else that starts the app', () => {
     app.save('server.js')
     await app.pass(400)
     expect(app.shown).toEqual(['exited first', 'idle'])
+    // Nor are its files heard of, one by one.
+    expect(Reflect.get(app.resources.fixWatch ?? {}, 'watching')).toBeNull()
   })
 
   test('a slow start is shown as one', async () => {
