@@ -870,6 +870,27 @@ html.transparent body {
   object-position: left top;
 }
 
+/* What it was goes at once, not over the whole way there: seen through each other, neither can
+   be read. */
+::view-transition-old(.reflow) {
+  animation-duration: var(--motion-exit);
+}
+
+::view-transition-new(.reflow) {
+  animation-duration: var(--motion-fade);
+}
+
+/* A message's bubble has its whole shape from the start, corners and all: nothing is collapsing
+   that could spill over. */
+::view-transition-group(chat-message) {
+  overflow: visible;
+}
+
+::view-transition-new(chat-message) {
+  width: auto;
+  height: auto;
+}
+
 .markdown > :not(pre, table) {
   max-width: 72ch;
 }

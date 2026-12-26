@@ -53,9 +53,10 @@ export function forgetSeen() {
   seen.clear()
 }
 
-/** Every row a turn has now: its message, each block of items, and its ending. */
+/** Every row a turn has now: its message, each block of items, its Working line, its ending. */
 export function rowKeys(turn: Turn) {
-  return [`${turn.id}:user`, `${turn.id}:end`, ...turn.items.map((item) => item.id)]
+  const own = ['user', 'working', 'end'].map((part) => `${turn.id}:${part}`)
+  return [...own, ...turn.items.map((item) => item.id)]
 }
 
 let current: ViewTransition | null = null

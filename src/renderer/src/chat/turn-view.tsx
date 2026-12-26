@@ -190,7 +190,11 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
           {/* Between steps only: a running step shows its own spinner and time, and a waiting
               question is its own card. */}
           {running && !waiting && (
-            <Working since={turn.startedAt} shown={!stepRunning(blocks.at(-1))} />
+            <Working
+              since={turn.startedAt}
+              shown={!stepRunning(blocks.at(-1))}
+              rowKey={`${turn.id}:working`}
+            />
           )}
           {turn.status === 'error' && (
             <Row rowKey={end}>
@@ -1599,14 +1603,18 @@ function Elapsed({ since, className }: { since: number; className?: string }) {
 /**
  * Between steps, while the agent thinks or writes. Its line stays, empty, while a step runs
  * (`shown`): the transcript is held at its end, so a line coming and going there would move all
- * of it with every step. It fades late, so a step over in a moment leaves it as it was.
+ * of it with every step. It fades late, so a step over in a moment leaves it as it was, and
+ * the message that starts the turn has flown past it.
  */
-function Working({ since, shown }: { since: number; shown: boolean }) {
+function Working({ since, shown, rowKey }: { since: number; shown: boolean; rowKey: string }) {
   const text = duration(useSeconds(since) * 1000) ?? '0s'
+  const [fresh] = useState(() => isNewRow(rowKey))
+  useEffect(() => markSeen([rowKey]), [rowKey])
   return (
     <p
       className={cn(
         'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] delay-150 duration-(--motion-fade)',
+        fresh && 'starting:opacity-0',
         !shown && 'invisible opacity-0',
       )}
     >
