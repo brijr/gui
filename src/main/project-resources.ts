@@ -30,6 +30,11 @@ export class ProjectResources {
   board: BoardSession | null = null
   /** Watches the files the app starts from, to restart it when they change (start-watch.ts) */
   startWatch: StartWatch | null = null
+  /**
+   * A pull whose files git may be changing (pull.ts). Stopped, it would leave them half changed,
+   * so the opening isn't over until git is done.
+   */
+  pulling: Promise<unknown> | null = null
   historyFile: string | null = null
   historyRoot: string | null = null
   /**
@@ -125,6 +130,7 @@ export class ProjectResources {
       mcp,
       board,
       startWatch,
+      pulling,
       claimedFile,
       historyFile,
       historyRoot,
@@ -132,6 +138,7 @@ export class ProjectResources {
     this.devServer = null
     this.board = null
     this.startWatch = null
+    this.pulling = null
     this.terminals = null
     this.chat = null
     this.recordings = null
@@ -154,6 +161,7 @@ export class ProjectResources {
     const exited = Promise.all([
       safely(() => devServer?.dispose()),
       safely(() => terminals?.dispose()),
+      pulling,
     ]).catch((error: unknown) => console.error('[gui] project process teardown failed', error))
     const saved = safely(() => chat?.dispose())
     safely(() => mcp?.close())

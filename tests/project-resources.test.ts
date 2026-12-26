@@ -186,6 +186,24 @@ describe('project lifetime', () => {
     }
   })
 
+  test('the opening isn’t over while git changes files for a pull', async () => {
+    const { resources } = fixture()
+    let pulled!: () => void
+    resources.pulling = new Promise<void>((resolve) => {
+      pulled = resolve
+    })
+    let finished = false
+    const completion = resources.dispose()
+    void completion.then(() => {
+      finished = true
+    })
+    await new Promise((later) => setTimeout(later, 20))
+    expect(resources.signal.aborted).toBe(true)
+    expect(finished).toBe(false)
+    pulled()
+    await completion
+  })
+
   test('reentrant teardown shares completion and does not dispose twice', async () => {
     const { resources, events } = fixture()
     let reentrant: Promise<void> | null = null

@@ -139,6 +139,8 @@ const queues = new Map<string, Promise<unknown>>()
 const unsettled = new Set<string>()
 /** Per project, the turn that holds it and those waiting; see `turnSlot`. */
 const turnSlots = new Map<string, Promise<void>>()
+/** Checkouts whose files a pull is changing, and when it's done; see `holdCheckout`. */
+const pulls = new Map<string, Promise<void>>()
 
 /** What was there when a snapshot was taken and isn't in it. Files named like secrets aren't said. */
 interface LeftOut {
@@ -332,6 +334,12 @@ export class Checkpoints {
     return this.last
   }
 
+  /** A pull that is changing this folder's files (`holdCheckout`), until it's done. */
+  get pulling(): Promise<void> | null {
+    for (const [top, done] of pulls) if (inCheckout(top, this.key)) return done
+    return null
+  }
+
   /**
    * Runs `write-tree` or `commit-tree`, and again when it fails. A `gc` beside it (`pruneIfDue`)
    * removes folders of the store it has emptied, also just as git goes to write into one, which
@@ -356,8 +364,8 @@ export class Checkpoints {
   /**
    * Waits for any other tab's turn on this folder to end, so each turn's checkpoints hold only
    * its own changes: two agents writing at once would each be credited (and undone) with the
-   * other's. `ready` settles when this turn may go on; call `release` when it's over, whether
-   * it went on or not.
+   * other's. So would an agent with a pull's. `ready` settles when this turn may go on; call
+   * `release` when it's over, whether it went on or not.
    */
   turnSlot(): { ready: Promise<void>; release: () => void } {
     const previous = turnSlots.get(this.key) ?? Promise.resolve()
@@ -370,7 +378,7 @@ export class Checkpoints {
     void tail.then(() => {
       if (turnSlots.get(this.key) === tail) turnSlots.delete(this.key)
     })
-    return { ready: previous, release }
+    return { ready: previous.then(() => this.pulling ?? undefined), release }
   }
 
   diff(from: string, to: string): Promise<FileChange[]> {
@@ -1613,6 +1621,29 @@ export class Checkpoints {
       () => false,
     )
   }
+}
+
+/**
+ * Keeps turns in the checkout `top`, in any tab on it or a folder in it, waiting until the
+ * returned function is called. Null, holding nothing, while a turn or another pull is at it.
+ */
+export function holdCheckout(top: string): (() => void) | null {
+  if (pulls.has(top) || [...turnSlots.keys()].some((key) => inCheckout(top, key))) return null
+  let done = () => {}
+  const over = new Promise<void>((resolve) => {
+    done = resolve
+  })
+  pulls.set(top, over)
+  return () => {
+    pulls.delete(top)
+    done()
+  }
+}
+
+/** Whether `folder` is the checkout `top` or in it, whatever links or letter case lead there. */
+export function inCheckout(top: string, folder: string) {
+  const [around, inner] = [realpathOr(top), realpathOr(folder)]
+  return around === inner || isInside(around, inner)
 }
 
 function realpathOr(path: string) {

@@ -1070,7 +1070,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
    * Writes a text edit from the preview into `file` (`write`, which says whether it could) as
    * a turn of the user's own: no agent runs, but it's checkpointed before and after like any
    * turn, so it shows in the chat with Undo. False, with nothing recorded, when it can't be
-   * done now (a turn, undo or redo is running here or on this folder in another tab) or
+   * done now (a turn, undo, redo or pull is running here or on this folder in another tab) or
    * `write` didn't write; the caller hands the edit to the agent then.
    */
   async writeTextEdit(edit: TextEdit, file: string, write: () => Promise<boolean>) {
@@ -1552,8 +1552,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (text) clipboard.writeText(text)
   }
 
-  async restoreTurn(turnId: string) {
+  /** Nothing else is changing the files that an undo or redo is about to. */
+  private requireRest() {
     if (this.lock) throw new Error('Wait for the agent to finish first.')
+    if (this.checkpoints.pulling) throw new Error('Wait for the new commits to come in first.')
+  }
+
+  async restoreTurn(turnId: string) {
+    this.requireRest()
     const record = this.records.find((r) => r.turn.id === turnId)
     const before = record?.before
     if (!record || !before) throw new Error('This message has no version to restore.')
@@ -1676,7 +1682,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   async redo() {
     const point = this.redoPoint
     if (!point) return
-    if (this.lock) throw new Error('Wait for the agent to finish first.')
+    this.requireRest()
     const token = {}
     const epoch = this.epoch
     this.lock = token
@@ -2021,7 +2027,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
           kind: 'notice',
           id: randomUUID(),
           tone: 'info',
-          text: 'Waiting for the agent in another tab on this folder to finish.',
+          text: this.checkpoints.pulling
+            ? 'Waiting for the new commits to come in.'
+            : 'Waiting for the agent in another tab on this folder to finish.',
         })
         this.waitingForSlot = record
         this.syncKeepAwake()
