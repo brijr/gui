@@ -188,7 +188,9 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
           ))}
           {/* Between steps only: a running step shows its own spinner and time, and a waiting
               question is its own card. */}
-          {running && !waiting && !stepRunning(blocks.at(-1)) && <Working since={turn.startedAt} />}
+          {running && !waiting && (
+            <Working since={turn.startedAt} shown={!stepRunning(blocks.at(-1))} />
+          )}
           {turn.status === 'error' && (
             <Row rowKey={end}>
               <Note
@@ -1581,11 +1583,20 @@ function Elapsed({ since, className }: { since: number; className?: string }) {
   return text && <span className={cn('text-caption tabular-nums', className)}>{text}</span>
 }
 
-/** Between steps, while the agent thinks or writes. */
-function Working({ since }: { since: number }) {
+/**
+ * Between steps, while the agent thinks or writes. Its line stays, empty, while a step runs
+ * (`shown`): the transcript is held at its end, so a line coming and going there would move all
+ * of it with every step. It fades late, so a step over in a moment leaves it as it was.
+ */
+function Working({ since, shown }: { since: number; shown: boolean }) {
   const text = duration(useSeconds(since) * 1000) ?? '0s'
   return (
-    <p className="flex h-6 items-center gap-2 text-small text-subtle">
+    <p
+      className={cn(
+        'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] delay-150 duration-(--motion-fade)',
+        !shown && 'invisible opacity-0',
+      )}
+    >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         <Spinner />
       </span>
