@@ -92,6 +92,16 @@ test('a page that computes on and never answers is ended once, for the one asked
   expect(state.ended).toBe(1)
 })
 
+test('eight seconds of work are finished, and ten are too many', async () => {
+  const second = WAIT * 2
+  const { state, ask, pass } = page()
+  ask('next')
+  await pass(second * 9)
+  expect(state.ended).toBe(0)
+  await pass(second * 1)
+  expect(state.ended).toBe(1)
+})
+
 test('with nothing asked for, nothing is asked or ended', async () => {
   const { state, pass } = page()
   await pass(LIMIT * 3)
@@ -156,7 +166,7 @@ test('one whose computing can’t be read is left alone', async () => {
   state.used = undefined
   ask('next')
   await pass(LIMIT * 5)
-  expect(state.ended).toBe(0)
+  expect([state.reads, state.ended]).toEqual([1, 0])
 })
 
 test('with its DevTools open, it’s left to whoever is looking into it', async () => {

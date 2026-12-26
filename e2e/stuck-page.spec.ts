@@ -1,0 +1,122 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { waitFor } from './helpers/env'
+import type { GuiSession } from './helpers/session'
+import { expect, test } from './helpers/test'
+import { ask, installToolAgent } from './helpers/tool-agent'
+
+// src/main/stuck-page.ts: a page in an endless loop holds back the one asked for, so its process
+// is ended. Playwright gives a page up for good once its process ends, so what's in the preview
+// is asked for through Electron here.
+
+const html = (heading: string, script = '') =>
+  `<!doctype html><title>Shop</title><body style="margin:0;height:4000px"><h1>${heading}</h1><script>${script}</script>`
+
+/** Runs `code` in the preview's page: null if it doesn't answer within half a second. */
+function inPreview(session: GuiSession, code: string): Promise<unknown> {
+  return session.app.evaluate(async ({ webContents }, code) => {
+    const preview = webContents.getAllWebContents().find((wc) => /^https?:/.test(wc.getURL()))
+    if (!preview) return null
+    return Promise.race([
+      preview.mainFrame.executeJavaScript(code).catch(() => null),
+      new Promise((resolve) => setTimeout(resolve, 500, null)),
+    ])
+  }, code)
+}
+
+const previewProcess = (session: GuiSession) =>
+  session.app.evaluate(({ webContents }) =>
+    webContents
+      .getAllWebContents()
+      .find((wc) => /^https?:/.test(wc.getURL()))
+      ?.getOSProcessId(),
+  )
+
+const shows = (session: GuiSession, heading: string) =>
+  waitFor(
+    async () => (await inPreview(session, 'document.querySelector("h1")?.textContent')) === heading,
+    `the page that says ${heading}`,
+    { timeout: 30_000 },
+  )
+
+/** The page there now never answers again. */
+async function getStuck(session: GuiSession) {
+  await inPreview(session, 'setTimeout(() => { for (;;); }, 50)')
+  await waitFor(async () => (await inPreview(session, '1')) === null, 'the page to be stuck')
+}
+
+test('Reload and the agent’s reload get past a page stuck in an endless loop', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const page = join(session.fixture.root, 'index.html')
+  writeFileSync(page, html('Ready'))
+  await shows(session, 'Ready')
+  await session.chrome.evaluate(() => window.gui.setViewport('iphone-17'))
+  await waitFor(async () => (await inPreview(session, 'innerWidth')) === 402, 'the phone’s size')
+  await inPreview(session, `sessionStorage.cart = '3 apples'; scrollTo(0, 900)`)
+  // Chromium keeps where a page is scrolled to a moment after it scrolls.
+  await new Promise((resolve) => setTimeout(resolve, 1500))
+
+  await getStuck(session)
+  const stuck = await previewProcess(session)
+  writeFileSync(page, html('Mended', 'console.error("the new page’s own")'))
+  await session.chrome.evaluate(() => window.gui.reload())
+  await shows(session, 'Mended')
+  expect(await previewProcess(session)).not.toBe(stuck)
+  const left = '({ cart: sessionStorage.cart, width: innerWidth, y: Math.round(scrollY) })'
+  await expect
+    .poll(() => inPreview(session, left))
+    .toEqual({ cart: '3 apples', width: 402, y: 900 })
+  const { preview } = await session.state()
+  expect(preview).toMatchObject({ visible: true, loading: false, error: null })
+  const { problems } = (await session.chatSnapshot()).meta
+  expect(JSON.stringify(problems)).toContain('the new page’s own')
+
+  // Picking works on the new page, at the size it's drawn.
+  await inPreview(session, 'scrollTo(0, 0)')
+  const scale = preview.frame?.scale ?? preview.zoom
+  const picked = await session.pickAt({ x: 40 * scale, y: 40 * scale })
+  expect('tag' in picked && picked.tag).toBe('h1')
+  await session.chrome.evaluate(() => window.gui.stopSelecting())
+
+  // The agent's reload, and what it does next.
+  await installToolAgent(session)
+  await getStuck(session)
+  writeFileSync(page, html('Mended again'))
+  const [reloaded, , snapshot] = await ask(session, [
+    { name: 'preview_reload' },
+    { wait: 2000 },
+    { name: 'preview_snapshot' },
+  ])
+  expect(reloaded.isError, JSON.stringify(reloaded)).toBeFalsy()
+  expect(JSON.stringify(snapshot.content)).toContain('Mended again')
+})
+
+test('a page that takes its time is left to finish, and nothing ends a stuck one unasked', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const before = await previewProcess(session)
+  // Busy for a while, then done: the page asked for meanwhile comes in the same process.
+  await inPreview(
+    session,
+    'setTimeout(() => { const end = performance.now() + 5000; while (performance.now() < end); }, 50)',
+  )
+  await waitFor(async () => (await inPreview(session, '1')) === null, 'the page to be busy')
+  await session.chrome.evaluate(() => window.gui.reload())
+  await waitFor(
+    async () =>
+      (await inPreview(session, 'performance.getEntriesByType("navigation")[0].type')) === 'reload',
+    'the reload',
+    { timeout: 30_000 },
+  )
+  expect(await previewProcess(session)).toBe(before)
+
+  await getStuck(session)
+  await new Promise((resolve) => setTimeout(resolve, 13_000))
+  expect(await previewProcess(session)).toBe(before)
+  expect((await session.state()).preview.error).toBeNull()
+})
