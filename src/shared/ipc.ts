@@ -144,6 +144,7 @@ export const Send = {
   showChatMenu: 'menu:chat',
   showProjectMenu: 'menu:project',
   showWorktreeMenu: 'menu:worktrees',
+  pullBranch: 'branch:pull',
   setAgent: 'agent:set',
   checkAgents: 'agents:check',
   installNode: 'node:install',
@@ -507,6 +508,8 @@ export interface GuiApi {
   showProjectMenu(at?: Point): void
   /** The repository's worktrees, under the branch's name; main lists them and opens the chosen one */
   showWorktreeMenu(at: Point): void
+  /** Moves the branch forward to its upstream; main says why when it can't */
+  pullBranch(): void
 
   /** A new canvas, opened in this tab if it's a start screen, otherwise in a new one */
   newBoard(): void

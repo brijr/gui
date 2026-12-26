@@ -135,11 +135,17 @@ export async function listWorktrees(root: string, env: NodeJS.ProcessEnv): Promi
   )
 }
 
-async function runList(cwd: string, base: NodeJS.ProcessEnv, format: string[]): Promise<string> {
+/** `base` for a git that asks nothing and works on the repo it's run in. */
+export function repoEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
   for (const key of Object.keys(env)) {
     if (STRIPPED_ENV.includes(IS_WINDOWS ? key.toUpperCase() : key)) delete env[key]
   }
+  return env
+}
+
+async function runList(cwd: string, base: NodeJS.ProcessEnv, format: string[]): Promise<string> {
+  const env = repoEnv(base)
   const git = await findGit(env)
   if (!git) throw new Error('git was not found on PATH')
   return new Promise((done, fail) => {

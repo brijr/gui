@@ -33,6 +33,8 @@ test('the branch opens the worktrees, each in its own tab, trusted by the user f
   expect(before.branch).toEqual({
     branch: git(root, 'branch', '--show-current').trim(),
     worktrees: false,
+    behind: 0,
+    pulling: false,
   })
   await expect(project).toHaveAccessibleName(new RegExp(`, branch ${before.branch?.branch}$`))
   await expect(switcher(session)).toHaveCount(0)
@@ -71,7 +73,12 @@ test('the branch opens the worktrees, each in its own tab, trusted by the user f
   expect(existsSync(join(other, 'node_modules'))).toBe(false)
   expect(JSON.parse(readFileSync(join(userData, 'trusted-projects.json'), 'utf8'))).toEqual([root])
   // Not trusted yet: git doesn't run there, so its branch is only read.
-  expect(opened.branch).toEqual({ branch: 'feat/other', worktrees: false })
+  expect(opened.branch).toEqual({
+    branch: 'feat/other',
+    worktrees: false,
+    behind: 0,
+    pulling: false,
+  })
   await expect(switcher(session)).toHaveCount(0)
 
   // The first tab carried on, and choosing the same worktree there goes to its tab.
