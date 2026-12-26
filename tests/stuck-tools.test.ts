@@ -145,7 +145,9 @@ test('at quit, the next tailscale is tried when the first isn’t there, and its
   const gone = join(dir, 'not-there')
   expect(stopTailscaleServeSync(29_417, { commands: [gone] })).toBe(false)
   expect(stopTailscaleServeSync(29_417, { commands: [gone, works] })).toBe(true)
-  expect(readFileSync(log, 'utf8').trim()).toBe('serve --https=29417 --set-path=/ off')
+  // Windows writes down each word in quotes.
+  const asked = readFileSync(log, 'utf8').replaceAll('"', '').trim()
+  expect(asked).toBe('serve --https=29417 --set-path=/ off')
   expect(stopTailscaleServeSync(29_417, { commands: [fails, works] })).toBe(false)
   expect(readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(1)
 })
