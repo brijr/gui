@@ -32,8 +32,8 @@ export function App() {
   const bars = useRef<HTMLDivElement>(null)
   const morphs = useRef<HTMLDivElement>(null)
   // Focus mode slides the tab strip and the toolbar up out of the window as the preview grows
-  // into their room, fading; out of it they come back the same way.
-  const leaving = useLayoutSlide(!focusMode, bars, {
+  // into their room, fading over its own bar; out of it they come back over that the same way.
+  const slide = useLayoutSlide(!focusMode, bars, {
     edge: 'top',
     keep: FOCUS_BAR_HEIGHT,
     fade: true,
@@ -107,14 +107,21 @@ export function App() {
           {(state.project || state.board) && (
             <h1 className="sr-only">{state.project?.name ?? state.board?.name}</h1>
           )}
-          {focusMode && <FocusBar state={state} />}
+          {(focusMode || slide === 'in') && (
+            <div
+              inert={!focusMode}
+              className={cn('z-chrome shrink-0', !focusMode && 'absolute inset-x-0 top-0')}
+            >
+              <FocusBar state={state} leaving={!focusMode} />
+            </div>
+          )}
           {/* Focus mode hides the bars rather than unmounting them, so they come back as they were. */}
           <div
             ref={bars}
             className={cn(
               'z-chrome shrink-0',
-              focusMode && leaving ? 'absolute inset-x-0 top-0' : 'relative',
-              focusMode && !leaving && 'hidden',
+              focusMode && slide === 'out' ? 'absolute inset-x-0 top-0' : 'relative',
+              focusMode && slide !== 'out' && 'hidden',
             )}
           >
             <TabStrip state={state} />
@@ -179,23 +186,29 @@ export function App() {
 
 /**
  * Focus mode's title bar, all that shows above the preview: room for the traffic lights, a
- * place to drag the window by, the project's name, and the way out (also ⌘\ or Esc).
+ * place to drag the window by, the project's name, and the way out (also ⌘\ or Esc). `leaving`,
+ * its words go at once, so they don't show through the toolbar coming back over it.
  */
-function FocusBar({ state }: { state: WindowState }) {
+function FocusBar({ state, leaving }: { state: WindowState; leaving: boolean }) {
   const { agent, frame, target } = state.preview
   const agentEdge = agent !== null && !frame && target === 'web'
   return (
     <header
       data-agent-active={agentEdge ? '' : undefined}
       className={cn(
-        'drag z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar pr-2',
+        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar pr-2',
         state.trafficLights ? 'pl-20' : state.windowControls ? 'pl-1.5' : 'pl-3',
       )}
       style={{ height: FOCUS_BAR_HEIGHT }}
     >
       {state.windowControls && <AppMenuButton size="xs" />}
       {/* After the traffic lights, left-aligned like every other title in Gui */}
-      <p className="pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle">
+      <p
+        className={cn(
+          'pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle transition-opacity duration-(--motion-exit)',
+          leaving && 'opacity-0',
+        )}
+      >
         {state.project?.name}
       </p>
       <PreviewAgentPill agent={agent} />
@@ -204,6 +217,7 @@ function FocusBar({ state }: { state: WindowState }) {
         size="sm"
         shortcut="focusMode"
         keys
+        className={cn(leaving && 'opacity-0 duration-(--motion-exit)')}
         onClick={() => gui.setFocusMode(false)}
       >
         Exit focus mode

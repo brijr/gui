@@ -105,7 +105,7 @@ export function Drawer({ state }: { state: WindowState }) {
   }, [open])
   // It slides up from the window's bottom edge as the preview's edge rises over it, and back
   // down; while it goes it's still drawn open, over the canvas that already has its room.
-  const leaving = useLayoutSlide(open, section, { edge: 'bottom' })
+  const leaving = useLayoutSlide(open, section, { edge: 'bottom' }) === 'out'
   const drawn = open || leaving
   // Keep Ghostty out of the initial load until the drawer is opened (or a shell exists); once
   // mounted, stay mounted so scrollback and selection survive closing and reopening.
