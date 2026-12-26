@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { SAVED_ASSET } from '../shared/board'
 import { MAX_ASSET_BYTES } from '../shared/bounded'
 import type { ImageAsset, ImageAttachment, SentImage } from '../shared/types'
+import { requireOwnFolder } from './board-persistence'
 import { assetName, saveAsset } from './board-tool-workflow'
 
 const JPEG = [0xff, 0xd8, 0xff]
@@ -44,6 +45,7 @@ export async function saveChatImages(
     let saved: string | null = null
     if (asset && current()) {
       try {
+        await requireOwnFolder(root, 'assets')
         await mkdir(dir, { recursive: true })
         if (current()) {
           const data = Buffer.from(asset.bytes.buffer, asset.bytes.byteOffset, asset.bytes.length)

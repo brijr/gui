@@ -21,7 +21,7 @@ import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shar
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
-import { endInput, execFile } from './process'
+import { endInput, execFile, NO_PROTOCOL } from './process'
 import { mayHoldSecrets } from './secret-files'
 
 export interface FileChange {
@@ -1690,8 +1690,15 @@ function parseGitConfig(text: string): Map<string, string> {
 
 function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // No optional locks: to see whether a nested repository changed, git runs `git status` in
-  // it, which would otherwise rewrite that repository's own index.
-  const out: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }
+  // it, which would otherwise rewrite that repository's own index. No protocols: nothing here
+  // needs a remote, but git asks one for a commit a nested repository says it only lacks (as in
+  // a partial clone), with the programs that repository's config names for it.
+  const out: NodeJS.ProcessEnv = {
+    ...env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_ALLOW_PROTOCOL: NO_PROTOCOL,
+  }
   for (const key of Object.keys(out)) {
     const name = IS_WINDOWS ? key.toUpperCase() : key
     if (STRIPPED_ENV.includes(name)) delete out[key]

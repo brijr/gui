@@ -14,7 +14,7 @@ const { installsNeeded, installsToRepair, installTargets, recordInstalled } = aw
   '../src/main/setup'
 )
 const { recordInstall } = await import('../src/main/install-state')
-const { installScriptsOf } = await import('../src/main/start-scripts')
+const { scriptsOf } = await import('../src/main/start-scripts')
 const { isForOtherSystem } = await import('../src/main/installed-packages')
 
 const dirs: string[] = []
@@ -151,7 +151,7 @@ describe('a folder of its own that the start command goes into', () => {
 
   test('its install scripts are on the card that asks first', async () => {
     const root = folder(files)
-    expect(await installScriptsOf(app(root, files['package.json'].scripts.dev))).toEqual({
+    expect((await scriptsOf(app(root, files['package.json'].scripts.dev), true)).installs).toEqual({
       'client: postinstall': 'node setup.js',
     })
   })

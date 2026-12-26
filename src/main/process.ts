@@ -383,6 +383,12 @@ export const execFileSync: typeof nodeExecFileSync = ((
 }) as typeof nodeExecFileSync
 
 /**
+ * `GIT_ALLOW_PROTOCOL` for git to contact no remote: no way to reach one can have this name. Not
+ * an empty value, which on Windows can pass for none at all, and then git allows every one.
+ */
+export const NO_PROTOCOL = '-'
+
+/**
  * Writes a child's whole stdin and closes it. A child that exits without reading it (git
  * failing on its arguments, a missing repo) closes the pipe, and the write's EPIPE would be
  * an uncaught error in main; the child's own exit already says it failed. Input in pieces is

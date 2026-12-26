@@ -140,3 +140,31 @@ test('an app of another folder can be shown, never stopped', async ({ launch }) 
   await session.chrome.evaluate(() => window.gui.replaceRunningApp())
   expect((await fetch(url)).ok).toBe(true)
 })
+
+test('taking back trust asks again, also while the app outside Gui is shown', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { root, open } = await openShop(session)
+  await startOutside(root)
+  await open()
+  await session.chrome.getByRole('button', { name: 'Show it' }).click()
+  await session.waitForPreview()
+
+  await session.chrome.evaluate(() => window.gui.openSettings('projects'))
+  const settings = await waitFor(
+    () =>
+      session.app
+        .context()
+        .pages()
+        .find((page) => page.url().endsWith('/settings.html')),
+    'the settings window',
+  )
+  await settings.getByRole('button', { name: `Revoke trust for ${root}` }).click()
+  await session.consentCard()
+  expect((await session.state()).devServer).toMatchObject({ status: 'idle', url: null })
+
+  await session.agreeOnCard()
+  await session.waitForPreview()
+  await shows(session, 'Started outside Gui')
+})
