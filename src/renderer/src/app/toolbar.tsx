@@ -59,6 +59,7 @@ import {
   Smartphone,
   Tablet,
 } from '../lib/icons'
+import { motionMs, usePresence } from '../lib/motion'
 import { StatusDot } from '../lib/status'
 import {
   Button,
@@ -291,10 +292,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     <header
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
-      className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge && 'preview-agent-bar',
-      )}
+      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar"
       style={{ height: TOOLBAR_HEIGHT }}
     >
       {showControls && <AppMenuButton />}
@@ -583,9 +581,15 @@ function chooseViewport(id: string) {
 
 /**
  * Quiet, steady presence pill shown while the agent is actively using the preview (in the
- * address field, a canvas frame's toolbar, and focus mode's title bar).
+ * address field, a canvas frame's toolbar, and focus mode's title bar). It fades in and out
+ * with the bar's accent; null while no agent is.
  */
-export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
+export function PreviewAgentPill({ agent: using }: { agent: PreviewAgentState | null }) {
+  // As it was last, through its fade out.
+  const [agent, setAgent] = useState(using)
+  if (using && using !== agent) setAgent(using)
+  const shown = usePresence(using !== null, motionMs('--motion-exit'))
+  if (!shown || !agent) return null
   return (
     <span
       data-preview-agent=""
@@ -595,7 +599,10 @@ export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
       title={
         agent.outside ? 'An external agent is using the preview' : 'Your agent is using the preview'
       }
-      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      className={cn(
+        'inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none transition-opacity starting:opacity-0',
+        using ? 'duration-(--motion-pop)' : 'opacity-0 duration-(--motion-exit)',
+      )}
     >
       <Spinner className="size-3 text-accent-text" />
       <span>{agent.label}</span>
@@ -873,10 +880,7 @@ function BoardToolbar({
     <header
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
-      className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge && 'preview-agent-bar',
-      )}
+      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar"
       style={{ height: TOOLBAR_HEIGHT }}
     >
       {showControls && <AppMenuButton />}
@@ -944,7 +948,7 @@ function BoardToolbar({
               {open.name}
             </span>
           </p>
-          {preview.agent && <PreviewAgentPill agent={preview.agent} />}
+          <PreviewAgentPill agent={preview.agent} />
           {shown('reload') && (
             <IconButton
               label="Reload frame"
@@ -1639,7 +1643,7 @@ function AddressBar({ state }: { state: WindowState }) {
           }}
           trailing={
             <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
-              {preview.agent && draft === null && <PreviewAgentPill agent={preview.agent} />}
+              <PreviewAgentPill agent={draft === null ? preview.agent : null} />
               {website ? (
                 <BackToApp />
               ) : (

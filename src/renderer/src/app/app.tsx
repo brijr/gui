@@ -188,8 +188,7 @@ function FocusBar({ state }: { state: WindowState }) {
     <header
       data-agent-active={agentEdge ? '' : undefined}
       className={cn(
-        'drag relative z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface pr-2 transition-colors duration-(--motion-pop)',
-        agentEdge && 'preview-agent-bar',
+        'drag z-chrome flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar pr-2',
         state.trafficLights ? 'pl-20' : state.windowControls ? 'pl-1.5' : 'pl-3',
       )}
       style={{ height: FOCUS_BAR_HEIGHT }}
@@ -199,7 +198,7 @@ function FocusBar({ state }: { state: WindowState }) {
       <p className="pointer-events-none min-w-0 flex-1 truncate text-caption font-medium text-subtle">
         {state.project?.name}
       </p>
-      {agent && <PreviewAgentPill agent={agent} />}
+      <PreviewAgentPill agent={agent} />
       <Button
         variant="ghost"
         size="sm"

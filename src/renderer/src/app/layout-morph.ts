@@ -98,6 +98,8 @@ interface FrameStyle {
 class MorphFrame {
   private readonly el = document.createElement('div')
   private readonly edge = document.createElement('div')
+  /** The glow around the edge while an agent uses the page: a layer over it, as at rest */
+  private readonly aura = document.createElement('div')
   private readonly label = document.createElement('p')
   private style: FrameStyle
   private labelled: { viewport: Viewport; scale: number; text: string; checking: boolean } | null =
@@ -111,8 +113,12 @@ class MorphFrame {
     this.style = { ...style }
     this.el.className = 'pointer-events-none absolute inset-0'
     this.el.dataset.morph = String(id)
+    this.edge.className = 'absolute top-0 left-0 border border-line-strong shadow-raised'
     this.edge.dataset.morphFrame = ''
-    this.applyBorder()
+    this.aura.className =
+      'absolute -inset-px border preview-agent-aura transition-opacity duration-(--motion-pop)'
+    this.showAura()
+    this.edge.append(this.aura)
     this.label.className =
       'absolute top-0 left-0 flex items-center text-caption whitespace-nowrap text-subtle tabular-nums'
     this.label.style.height = `${FRAME_LABEL_HEIGHT}px`
@@ -121,11 +127,11 @@ class MorphFrame {
   }
 
   setStyle(style: FrameStyle) {
-    const borderChanged = style.agentActive !== this.style.agentActive
+    const agentChanged = style.agentActive !== this.style.agentActive
     const labelChanged = style.agentViewport !== this.style.agentViewport
-    if (!borderChanged && !labelChanged) return
+    if (!agentChanged && !labelChanged) return
     this.style = { ...style }
-    if (borderChanged) this.applyBorder()
+    if (agentChanged) this.showAura()
     if (labelChanged && this.labelled) this.setLabel(this.labelled.viewport, this.labelled.scale)
   }
 
@@ -145,10 +151,8 @@ class MorphFrame {
     this.el.remove()
   }
 
-  private applyBorder() {
-    this.edge.className = `absolute top-0 left-0 border ${
-      this.style.agentActive ? 'preview-agent-aura' : 'border-line-strong shadow-raised'
-    }`
+  private showAura() {
+    this.aura.style.opacity = this.style.agentActive ? '1' : '0'
   }
 
   /** The label above a device frame, as canvas.tsx draws it. */

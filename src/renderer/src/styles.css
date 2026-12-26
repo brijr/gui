@@ -477,13 +477,32 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
+/* The bar above the page takes the same accent along its edge (data-agent-active). A gradient
+   can't fade but its opacity can, so it's a layer of its own, under the bar's content. */
 @utility preview-agent-bar {
-  background-image: linear-gradient(
-    to top,
-    color-mix(in srgb, var(--accent) 12%, transparent),
-    transparent 16px
-  );
-  border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  position: relative;
+  isolation: isolate;
+  transition: border-color var(--motion-pop) var(--ease-out);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent 16px
+    );
+    opacity: 0;
+    transition: opacity var(--motion-pop) var(--ease-out);
+  }
+  &[data-agent-active] {
+    border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    &::before {
+      opacity: 1;
+    }
+  }
 }
 
 /* Layers (see the top of this file) */
