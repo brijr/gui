@@ -318,6 +318,15 @@ const scrubbedExecFile: typeof nodeExecFile = ((
 export const execFile: typeof nodeExecFile = ((...args: unknown[]) =>
   track((scrubbedExecFile as (...rest: unknown[]) => ChildProcess)(...args))) as typeof nodeExecFile
 
+/**
+ * `execFile`'s limit for a program that only reads something: it's killed outright, as one that
+ * ignores the usual polite signal would hold Gui for as long as it likes. Whatever it started
+ * can't: at the limit Node stops reading, whoever still has the output open. Never for one that
+ * writes (git's own cleanup, for one, runs on the polite signal). On Windows every signal ends a
+ * program outright.
+ */
+export const readLimit = (timeout: number) => ({ timeout, killSignal: 'SIGKILL' }) as const
+
 export const execFileSync: typeof nodeExecFileSync = ((
   file: string,
   argsOrOptions?: unknown,

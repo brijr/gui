@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
 import { gitDirOf } from './branch'
 import { findGit } from './executables'
-import { execFile } from './process'
+import { execFile, readLimit } from './process'
 
 /*
  * The toolbar's worktree menu: the checkouts of the open project's repository, to open one in
@@ -152,7 +152,7 @@ async function runList(cwd: string, base: NodeJS.ProcessEnv, format: string[]): 
     execFile(
       git,
       [...BASE, 'worktree', 'list', '--porcelain', ...format],
-      { cwd, env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: GIT_TIMEOUT_MS },
+      { cwd, env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, ...readLimit(GIT_TIMEOUT_MS) },
       (error, stdout) => (error ? fail(error) : done(stdout)),
     )
   })

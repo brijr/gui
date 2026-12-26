@@ -1,12 +1,17 @@
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { openPath } from './desktop-open'
 import { findExecutable } from './executables'
-import { execFile } from './process'
+import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
 
-function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
+function run(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  limit: { timeout: number; killSignal?: 'SIGKILL' } = { timeout: 5000 },
+) {
   return new Promise<{ ok: boolean; stdout: string }>((resolve) => {
-    execFile(command, args, { env, timeout: 5000 }, (error, stdout) =>
+    execFile(command, args, { env, ...limit }, (error, stdout) =>
       resolve({ ok: !error, stdout: String(stdout) }),
     )
   })
@@ -15,7 +20,12 @@ function run(command: string, args: string[], env: NodeJS.ProcessEnv) {
 async function defaultTextEditor(env: NodeJS.ProcessEnv) {
   const xdgMime = await findExecutable('xdg-mime', env.PATH)
   if (!xdgMime) return null
-  const { ok, stdout } = await run(xdgMime, ['query', 'default', 'text/plain'], env)
+  const { ok, stdout } = await run(
+    xdgMime,
+    ['query', 'default', 'text/plain'],
+    env,
+    readLimit(5000),
+  )
   const desktop = stdout.trim().split('\n')[0]?.trim()
   return ok && desktop ? desktop : null
 }
