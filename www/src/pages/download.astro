@@ -113,12 +113,28 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
       </div>
 
       <div class="cmd-block">
-        <span class="cmd-label">Recommended · adds Gui to your app launcher and updates itself</span>
+        <h3>Ubuntu</h3>
+        <div class="linux-grid">
+          <a class="file-link" data-primary-action href="/download/Gui-amd64.deb">
+            <span class="file-name">Download .deb</span>
+            <span class="file-note">Intel / AMD</span>
+          </a>
+          <a class="file-link" href="/download/Gui-arm64.deb">
+            <span class="file-name">Download .deb</span>
+            <span class="file-note">ARM</span>
+          </a>
+        </div>
+        <p class="meta">
+          Open the file to install it. Gui tells you when there's a new version to download.
+        </p>
+      </div>
+
+      <div class="cmd-block">
+        <h3>Other Linux</h3>
         <div class="cmd-row">
           <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
           <button
             class="copy-btn"
-            data-primary-action
             type="button"
             data-copy="curl -fsSL https://usegui.com/install.sh | sh"
             aria-label="Copy Linux install command"
@@ -126,39 +142,18 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
             Copy
           </button>
         </div>
-      </div>
-
-      <div class="linux-grid">
-        <div class="arch-col">
-          <h3>Intel / AMD (x86_64)</h3>
-          <div class="file-links">
-            <a class="file-link" href="/download/Gui-x86_64.AppImage">
-              <span class="file-name">AppImage</span>
-              <span class="file-note">Self-updating</span>
-            </a>
-            <a class="file-link" href="/download/Gui-amd64.deb">
-              <span class="file-name">.deb package</span>
-              <span class="file-note">Debian / Ubuntu</span>
-            </a>
-          </div>
-        </div>
-        <div class="arch-col">
-          <h3>ARM (arm64)</h3>
-          <div class="file-links">
-            <a class="file-link" href="/download/Gui-arm64.AppImage">
-              <span class="file-name">AppImage</span>
-              <span class="file-note">Self-updating</span>
-            </a>
-            <a class="file-link" href="/download/Gui-arm64.deb">
-              <span class="file-name">.deb package</span>
-              <span class="file-note">Debian / Ubuntu</span>
-            </a>
-          </div>
-        </div>
+        <p class="meta">
+          Adds Gui to your app launcher, and Gui updates itself. Or download the AppImage for{' '}
+          <a href="/download/Gui-x86_64.AppImage">Intel / AMD</a> or{' '}
+          <a href="/download/Gui-arm64.AppImage">ARM</a> and make it executable with{' '}
+          <code>chmod +x</code>.
+        </p>
       </div>
 
       <p class="meta">
-        Make an AppImage executable with <code>chmod +x Gui-x86_64.AppImage</code> (or <code>Gui-arm64.AppImage</code>). The <code>.deb</code> package does not auto-update.
+        Why the .deb on Ubuntu? Since version 24.04, Ubuntu keeps an AppImage from running web
+        pages in a sandbox, which protects your computer from harmful pages. The .deb keeps that
+        protection. It works on Debian too.
       </p>
     </section>
   </div>
@@ -443,28 +438,17 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
   .linux-grid {
     display: grid;
     grid-template-columns: 1fr;
-    gap: var(--s-3);
-    padding-top: var(--s-1);
+    gap: var(--s-2);
   }
   @media (min-width: 34rem) {
     .linux-grid {
       grid-template-columns: 1fr 1fr;
     }
   }
-  .arch-col {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-  }
   h3 {
     font-size: var(--t-small);
     font-weight: 450;
     color: var(--muted);
-  }
-  .file-links {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
   }
   .file-link {
     display: flex;
@@ -478,9 +462,20 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
     background: light-dark(#fff, rgba(255, 255, 255, 0.03));
     transition: border-color 150ms ease;
   }
+  .file-link[data-primary='true'] {
+    border-color: transparent;
+    background: #0066ff;
+    color: #fff;
+  }
+  .file-link[data-primary='true'] .file-note {
+    color: inherit;
+  }
   @media (hover: hover) and (pointer: fine) {
-    .file-link:hover {
+    .file-link:not([data-primary='true']):hover {
       border-color: var(--muted);
+    }
+    .file-link[data-primary='true']:hover {
+      opacity: 0.88;
     }
   }
   .file-name {

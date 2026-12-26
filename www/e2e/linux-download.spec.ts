@@ -46,7 +46,7 @@ for (const [path, arch, deb, other] of [
   ['/download/linux', 'x86_64', 'amd64', '/download/linux-arm64'],
   ['/download/linux-arm64', 'arm64', 'arm64', '/download/linux'],
 ] as const) {
-  test(`${path} offers the install command, then the ${arch} AppImage and the .deb`, async ({
+  test(`${path} offers the .deb for Ubuntu, then the install command and the ${arch} AppImage`, async ({
     page,
   }) => {
     await page.goto(path)
@@ -103,6 +103,10 @@ test.describe('on Linux', () => {
     await page.goto('/download')
     await expect(page.locator('#linux')).toHaveAttribute('data-current', 'true')
     await expect(page.locator('#linux [data-detected]')).toBeVisible()
+    await expect(page.locator('#linux [data-primary]')).toHaveAttribute(
+      'href',
+      '/download/Gui-amd64.deb',
+    )
   })
 })
 

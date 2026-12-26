@@ -20,9 +20,9 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the codi
 
 - **macOS** (Apple silicon or Intel, macOS 13+): download from [usegui.com/download](https://usegui.com/download) or run `brew install --cask brijr/gui/gui`
 - **Windows** (10/11, x64): download [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe) (installs per-user with no admin prompt)
-- **Linux** (x64 and arm64): run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry, or grab the `.deb` from [usegui.com/download/linux](https://usegui.com/download/linux)
+- **Linux** (x64 and arm64): on Ubuntu, install the `.deb` from [usegui.com/download](https://usegui.com/download#linux). Elsewhere, run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry
 
-Official builds update themselves automatically. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; Voice mode needs macOS 26+, and recordings with your voice need macOS 26+ or Windows.
+Official builds update themselves automatically, except the `.deb`, which tells you when there's a new version. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; Voice mode needs macOS 26+, and recordings with your voice need macOS 26+ or Windows.
 
 ## What it does
 

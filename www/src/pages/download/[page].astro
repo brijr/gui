@@ -20,17 +20,27 @@ const otherProcessor = arch === 'arm64' ? 'Intel or AMD' : 'ARM'
 
 <TextPage
   title="Gui for Linux"
-  description="Install Gui on Linux with one command, or download the AppImage or .deb package."
+  description="Install Gui on Ubuntu with the .deb package, or on any Linux with one command."
   path={`/download/${Astro.params.page}`}
 >
-  <p>To install Gui, run this in a terminal:</p>
-  <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
-  <p>It adds Gui to your app launcher. Gui updates itself.</p>
-  <h2>Install it yourself</h2>
+  <h2>Ubuntu</h2>
   <p>
-    For {processor} processors, download the <a href={`/download/${appImage}`}>AppImage</a> and
-    run <code>chmod +x {appImage} && ./{appImage}</code>. On Debian or Ubuntu, you can install the{' '}
-    <a href={`/download/Gui-${deb}.deb`}>.deb package</a> instead. It does not update itself.
+    For {processor} processors, download the{' '}
+    <a href={`/download/Gui-${deb}.deb`}>.deb package</a> and open it to install Gui. Gui tells you
+    when there's a new version to download.
+  </p>
+  <h2>Other Linux</h2>
+  <p>Run this in a terminal:</p>
+  <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
+  <p>
+    It adds Gui to your app launcher, and Gui updates itself. You can also download the{' '}
+    <a href={`/download/${appImage}`}>AppImage</a> and run{' '}
+    <code>chmod +x {appImage} && ./{appImage}</code>.
+  </p>
+  <p>
+    Since version 24.04, Ubuntu keeps an AppImage from running web pages in a sandbox, which
+    protects your computer from harmful pages. The .deb keeps that protection. It works on Debian
+    too.
   </p>
   <p>
     On an {otherProcessor} computer? <a href={`/download/${other}`}>Download Gui for {otherProcessor}</a>,

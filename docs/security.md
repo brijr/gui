@@ -64,6 +64,10 @@ The Android emulator driver streams H.264 over `adb exec-out`, tunnels loopback 
 
 Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hosts, with no user or project data sent, and are verified for size and format (archive entries and bundle ID on iOS, ZIP header on Android) before installing.
 
+## The browser sandbox on Linux
+
+The preview's pages run in Chromium's sandbox, with one exception: on Ubuntu 24.04 and later, AppArmor keeps an AppImage from setting it up, so the AppImage starts with `--no-sandbox`. The `.deb` installs an AppArmor profile and keeps the sandbox, so the site offers it first on Ubuntu.
+
 ## Permissions: Auto and Ask
 
 Each project keeps its own permission setting, switched with the Auto/Ask button in the chat or `⇧⌘A`. Commands are not sandboxed in either mode.
