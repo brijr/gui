@@ -136,6 +136,11 @@ export class SpeechModel extends EventEmitter<{ change: [] }> {
     return this.options.files.reduce((sum, { bytes }) => sum + bytes, 0)
   }
 
+  /** What `ready` said last, without looking again */
+  get here() {
+    return this.status === 'ready'
+  }
+
   /** Whether all of it is here. Each file was checked as it came, before it got its name. */
   async ready(): Promise<boolean> {
     if (this.getting) return false
