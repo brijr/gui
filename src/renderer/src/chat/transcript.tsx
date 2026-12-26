@@ -363,7 +363,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
             stick.current = false
           }
         }}
-        className="min-h-0 flex-1 select-text overflow-y-auto scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
+        // Opaque, and its bottom padding known to EndGlide: it slides off what arrives below it.
+        className="min-h-0 flex-1 select-text overflow-y-auto bg-raised scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
       >
         <div ref={content} className="flex flex-col gap-6">
           <div className="relative shrink-0" style={{ height: layout.total }}>

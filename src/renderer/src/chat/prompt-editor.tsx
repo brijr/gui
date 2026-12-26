@@ -1,13 +1,21 @@
 import { Fragment, type Node, Slice } from 'prosemirror-model'
 import type { EditorState } from 'prosemirror-state'
 import { Decoration, DecorationSet, EditorView, type NodeView } from 'prosemirror-view'
-import { type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react'
+import {
+  type Ref,
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+} from 'react'
 import { createRoot } from 'react-dom/client'
 import { fileName, isFolder } from '../../../shared/file-links'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { FileText, Folder } from '../lib/icons'
 import { hasLongWord } from '../lib/long-text'
+import { ComposerSettled } from './arrive'
 import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
@@ -302,6 +310,7 @@ export function PromptEditor({
 }: PromptEditorProps) {
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
+  const settled = useContext(ComposerSettled)
   const latest = useRef({ onKeyDown, onPaste })
   latest.current = { onKeyDown, onPaste }
 
@@ -317,6 +326,9 @@ export function PromptEditor({
       // ProseMirror's own stylesheet isn't used: it turns ligatures off. What it needs is here.
       'relative whitespace-break-spaces break-words outline-none focus-visible:outline-none',
       'data-empty:before:pointer-events-none data-empty:before:absolute data-empty:before:text-subtle data-empty:before:content-[attr(data-placeholder)]',
+      // A sent message rises out of the box: the placeholder comes in once it's clear of it.
+      settled &&
+        'motion-safe:data-empty:before:transition-opacity data-empty:before:delay-100 data-empty:before:duration-(--motion-fade) motion-safe:starting:data-empty:before:opacity-0',
       // The box's text is one node, so a font that kerns every pair would stall it (textPieces).
       hasLongWord(draftText(state.doc)) && '[font-kerning:none]',
       className,
