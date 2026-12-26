@@ -55,9 +55,13 @@ test('Reload and the agent get past a page stuck in an endless loop', async ({ l
   await shows(session, 'Ready')
   await session.chrome.evaluate(() => window.gui.setViewport('iphone-17'))
   await waitFor(async () => (await inPreview(session, 'innerWidth')) === 402, 'the phone’s size')
-  await inPreview(session, `sessionStorage.cart = '3 apples'; scrollTo(0, 900)`)
-  // Chromium keeps where a page is scrolled to a moment after it scrolls.
-  await new Promise((resolve) => setTimeout(resolve, 1500))
+  await inPreview(session, `sessionStorage.cart = '3 apples'`)
+  // A new Vite project may load its page once more by itself, back at its top.
+  await expect(async () => {
+    await inPreview(session, 'scrollTo(0, 900)')
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    expect(await inPreview(session, 'Math.round(scrollY)')).toBe(900)
+  }).toPass({ timeout: 15_000 })
 
   await getStuck(session)
   const stuck = await previewProcess(session)
