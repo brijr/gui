@@ -92,8 +92,43 @@ test('only the token Gui gave its agent gets in', async () => {
 
 async function listed(config: McpConfig) {
   const reply = await call(config, 'tools/list')
-  return (await reply.json()).result.tools as { name: string; title: string }[]
+  return (await reply.json()).result.tools as {
+    name: string
+    title: string
+    _meta?: Record<string, unknown>
+  }[]
 }
+
+/** The tools Claude Code is told to have from the start, not look up first (LOADED_FIRST). */
+const loadedFirst = (tools: { name: string; _meta?: Record<string, unknown> }[]) =>
+  tools
+    .filter((tool) => tool._meta?.['anthropic/alwaysLoad'] === true)
+    .map((tool) => tool.name)
+    .sort()
+
+test('what nearly every chat calls is there from the start, and nothing else is', async () => {
+  const project = await start()
+  const tools = await listed(project)
+  expect(loadedFirst(tools)).toEqual([
+    'preview_console',
+    'preview_inspect',
+    'preview_screenshot',
+    'preview_snapshot',
+  ])
+  // Agents other than Claude get the same list, so the rest of it carries no `_meta`.
+  expect(tools.filter((tool) => tool._meta)).toHaveLength(4)
+  // The SDK's own schema of a tool list, which a client checks it against.
+  const { ListToolsResultSchema } = await import('@modelcontextprotocol/sdk/types.js')
+  expect(ListToolsResultSchema.safeParse({ tools }).success).toBe(true)
+
+  // A canvas's chat draws frames and looks at them; the preview is for one it opened.
+  const canvas = await startMcpServer(unused, unused, unused, unused)
+  servers.push(canvas)
+  expect(loadedFirst(await listed(canvas.session().config()))).toEqual([
+    'canvas_create_frame',
+    'canvas_screenshot',
+  ])
+})
 
 test('a canvas lists its own tools and none that need a dev server, rulers or websites', async () => {
   const project = await listed(await start())
