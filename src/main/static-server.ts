@@ -1,11 +1,10 @@
-import { createReadStream, type FSWatcher, watch } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseRange } from './byte-range'
-
-const DEFAULT_CHANGE_DEBOUNCE_MS = 200
+import { SiteWatch } from './site-watch'
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -81,11 +80,6 @@ function hasHiddenOrTraversalSegment(segments: string[]): boolean {
   return segments.some((part) => part === '..' || part.startsWith('.'))
 }
 
-export function isIgnoredWatchPath(name: string): boolean {
-  const parts = name.split(/[/\\]/).filter(Boolean)
-  return parts.some((part) => part.startsWith('.') || part === 'node_modules')
-}
-
 function isAllowedHost(host: string | undefined, port: number): boolean {
   if (!host) return false
   const lower = host.toLowerCase()
@@ -118,8 +112,7 @@ async function resolveContainedFile(
 export class StaticServer {
   readonly port: number
   readonly url: string
-  private watcher: FSWatcher | null = null
-  private changeTimer: NodeJS.Timeout | null = null
+  private readonly watch: SiteWatch | null
   private closing: Promise<void> | null = null
 
   private constructor(
@@ -130,9 +123,9 @@ export class StaticServer {
   ) {
     this.port = port
     this.url = `http://127.0.0.1:${port}/`
-    if (options.onChange) {
-      this.startWatching(options.onChange, options.debounceMs ?? DEFAULT_CHANGE_DEBOUNCE_MS)
-    }
+    this.watch = options.onChange
+      ? new SiteWatch(rootReal, options.onChange, options.debounceMs)
+      : null
   }
 
   static async start(root: string, options: StaticServerOptions = {}): Promise<StaticServer> {
@@ -156,31 +149,6 @@ export class StaticServer {
     const { port } = server.address() as AddressInfo
     instance = new StaticServer(rootReal, server, port, options)
     return instance
-  }
-
-  private startWatching(onChange: () => void, debounceMs: number) {
-    const handle = (_event: string, filename: string | Buffer | null) => {
-      if (this.closing) return
-      if (filename && isIgnoredWatchPath(String(filename))) return
-      if (this.changeTimer) clearTimeout(this.changeTimer)
-      this.changeTimer = setTimeout(() => {
-        this.changeTimer = null
-        if (!this.closing) onChange()
-      }, debounceMs)
-    }
-    try {
-      this.watcher = watch(this.rootReal, { recursive: true }, handle)
-    } catch {
-      try {
-        this.watcher = watch(this.rootReal, handle)
-      } catch {
-        return
-      }
-    }
-    this.watcher.on('error', () => {
-      this.watcher?.close()
-      this.watcher = null
-    })
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -315,12 +283,7 @@ export class StaticServer {
 
   close(): Promise<void> {
     if (this.closing) return this.closing
-    if (this.changeTimer) {
-      clearTimeout(this.changeTimer)
-      this.changeTimer = null
-    }
-    this.watcher?.close()
-    this.watcher = null
+    this.watch?.close()
     this.closing = new Promise<void>((resolveClose) => {
       this.server.close(() => resolveClose())
       this.server.closeAllConnections?.()

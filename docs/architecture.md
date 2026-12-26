@@ -22,7 +22,7 @@ The preview never receives Gui's UI preload (`src/preload/index.ts`). Its own pr
 
 `src/main/dev-server.ts` runs the project's dev script in a PTY through your login shell, detects the printed URL, and marks it ready only once a listener in its own process group owns the port. If another project shadows `localhost` on the other address family, the preview pins to `127.0.0.1` or `[::1]`.
 
-For plain HTML folders (`index.html` at the root with no `package.json` dev script), `src/main/static-server.ts` serves contained non-hidden files over loopback (`127.0.0.1`, strict `Host` check, streaming byte-range support) and watches for edits so the preview reloads in place without needing Node.js.
+For plain HTML folders (`index.html` at the root with no `package.json` dev script), `src/main/static-server.ts` serves contained non-hidden files over loopback (`127.0.0.1`, strict `Host` check, streaming byte-range support) and watches for edits (`site-watch.ts`, not in hidden folders or `node_modules`) so the preview reloads in place without needing Node.js.
 
 ## Terminals
 
