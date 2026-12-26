@@ -203,9 +203,12 @@ export class Recordings {
       if (narrated) draft.early = this.hearing.prepare()
       return id
     } catch (error) {
+      // Closing deletes the clip's folder, so its file may not have opened.
+      const closed = this.disposed
       await closeVideo(draft)
-      await this.discard(id)
-      throw error
+      // Closing may be deleting the folder too; what's left goes with a later sweep.
+      await this.discard(id).catch(console.error)
+      throw closed ? new Error('Project closed.') : error
     }
   }
 
