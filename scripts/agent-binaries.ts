@@ -25,6 +25,7 @@ const PLATFORMS = [
   { key: 'darwin-x64', triple: 'x86_64-apple-darwin', exe: '' },
   { key: 'linux-arm64', triple: 'aarch64-unknown-linux-musl', exe: '' },
   { key: 'linux-x64', triple: 'x86_64-unknown-linux-musl', exe: '' },
+  { key: 'win32-arm64', triple: 'aarch64-pc-windows-msvc', exe: '.exe' },
   { key: 'win32-x64', triple: 'x86_64-pc-windows-msvc', exe: '.exe' },
 ]
 

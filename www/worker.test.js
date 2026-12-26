@@ -458,6 +458,25 @@ test('/download/Gui-x64-setup.exe is the stable installer once a stable release 
   expect(await counted()).toEqual([{ file: 'Gui-x64-setup.exe' }])
 })
 
+test('/download/Gui-arm64-setup.exe is the installer for Windows on ARM, never the one for x64', async () => {
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  expect((await get('/download/Gui-arm64-setup.exe')).status).toBe(404)
+  files['Gui-alpha-arm64-setup.exe'] = 'alpha arm'
+  const response = await get('/download/Gui-arm64-setup.exe', { 'user-agent': WINDOWS })
+  expect(response.headers.get('content-disposition')).toBe(
+    'attachment; filename="Gui-ARM-setup.exe"',
+  )
+  expect(await response.text()).toBe('alpha arm')
+  // ARM is published after x64, and may miss a release: then it's the older one.
+  files['Gui-x64-setup.exe'] = 'stable win'
+  expect(await (await get('/download/Gui-arm64-setup.exe')).text()).toBe('alpha arm')
+  expect((await get('/releases/alpha-arm64.yml')).status).toBe(404)
+  expect(await counted()).toEqual([
+    { file: 'Gui-alpha-arm64-setup.exe' },
+    { file: 'Gui-alpha-arm64-setup.exe' },
+  ])
+})
+
 test('a Linux download is the alpha copy until a stable release uploads its own', async () => {
   files['Gui-alpha-x86_64.AppImage'] = 'alpha appimage'
   const response = await get('/download/Gui-x86_64.AppImage', { 'user-agent': LINUX_CHROME })

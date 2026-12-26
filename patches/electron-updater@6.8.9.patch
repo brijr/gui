@@ -1,0 +1,32 @@
+diff --git a/out/windowsExecutableCodeSignatureVerifier.js b/out/windowsExecutableCodeSignatureVerifier.js
+index c9a579eb3a7a21504ad89e663afc0f97399ac169..07f13dab76d564a9ce43a145c287f08bdba2323d 100644
+--- a/out/windowsExecutableCodeSignatureVerifier.js
++++ b/out/windowsExecutableCodeSignatureVerifier.js
+@@ -5,6 +5,9 @@ const builder_util_runtime_1 = require("builder-util-runtime");
+ const child_process_1 = require("child_process");
+ const os = require("os");
+ const path = require("path");
++// On ARM, Windows PowerShell looks 18 seconds and more for a command whose module isn't named, and
++// this check is skipped when it takes 20.
++const inModule = (name) => (process.arch === "arm64" ? `Microsoft.PowerShell.${name}\\` : "");
+ function preparePowerShellExec(command, timeout) {
+     // https://github.com/electron-userland/electron-builder/issues/2421
+     // https://github.com/electron-userland/electron-builder/issues/2535
+@@ -44,7 +47,7 @@ function verifySignature(publisherNames, unescapedTempUpdateFile, logger) {
+         // https://docs.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+         const tempUpdateFile = unescapedTempUpdateFile.replace(/'/g, "''");
+         logger.info(`Verifying signature ${tempUpdateFile}`);
+-        (0, child_process_1.execFile)(...preparePowerShellExec(`"Get-AuthenticodeSignature -LiteralPath '${tempUpdateFile}' | ConvertTo-Json -Compress"`, 20 * 1000), (error, stdout, stderr) => {
++        (0, child_process_1.execFile)(...preparePowerShellExec(`"${inModule("Security")}Get-AuthenticodeSignature -LiteralPath '${tempUpdateFile}' | ${inModule("Utility")}ConvertTo-Json -Compress"`, 20 * 1000), (error, stdout, stderr) => {
+             var _a;
+             try {
+                 if (error != null || stderr) {
+@@ -122,7 +125,7 @@ function handleError(logger, error, stderr, reject) {
+         return;
+     }
+     try {
+-        (0, child_process_1.execFileSync)(...preparePowerShellExec("ConvertTo-Json test", 10 * 1000));
++        (0, child_process_1.execFileSync)(...preparePowerShellExec(`${inModule("Utility")}ConvertTo-Json test`, 10 * 1000));
+     }
+     catch (testError) {
+         logger.warn(`Cannot execute ConvertTo-Json: ${testError.message}. Ignoring signature validation due to unsupported powershell version. Please upgrade to powershell 3 or higher.`);

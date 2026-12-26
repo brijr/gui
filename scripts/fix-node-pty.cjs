@@ -8,9 +8,10 @@ const { copyFileSync, readFileSync } = require('node:fs')
 const { join } = require('node:path')
 
 const modules = join(__dirname, '..', 'node_modules')
-const LIBRARY = join('prebuilds', 'win32-x64', 'conpty.node')
-const shipped = join(modules, 'node-pty', LIBRARY)
-const fixed = join(modules, 'node-pty-windows-fix', LIBRARY)
+/** The library for one processor, `arm64` or `x64`: as it's packaged, and with the fix */
+const library = (from, arch) => join(modules, from, 'prebuilds', `win32-${arch}`, 'conpty.node')
+const shipped = (arch) => library('node-pty', arch)
+const fixed = (arch) => library('node-pty-windows-fix', arch)
 
 /** Throws once node-pty is another version: then this may no longer fit, or be needed. */
 function checkVersion() {
@@ -21,17 +22,17 @@ function checkVersion() {
   )
 }
 
-/** Throws unless the Windows library that will be packaged is the one with the fix. */
-function checkNodePty() {
+/** Throws unless the Windows library that will be packaged for `arch` is the one with the fix. */
+function checkNodePty(arch) {
   checkVersion()
-  if (!readFileSync(shipped).equals(readFileSync(fixed))) {
+  if (!readFileSync(shipped(arch)).equals(readFileSync(fixed(arch)))) {
     throw new Error("node-pty's Windows library lacks its fix. Run `bun scripts/fix-node-pty.cjs`.")
   }
 }
 
 if (require.main === module && process.platform === 'win32') {
   checkVersion()
-  copyFileSync(fixed, shipped)
+  for (const arch of ['arm64', 'x64']) copyFileSync(fixed(arch), shipped(arch))
 }
 
 module.exports = { checkNodePty }

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { app } from 'electron'
 import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
@@ -10,6 +10,7 @@ import { type AgentBinarySource, type AgentId, agentName } from '../shared/types
 import { replaceFile } from './atomic-file'
 import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
+import { folderFor } from './node-paths'
 import { tarPath } from './os'
 import { execFile } from './process'
 import { getShellEnv } from './shell-env'
@@ -86,7 +87,8 @@ function registry() {
 }
 
 const agentsDir = () => join(app.getPath('userData'), 'agents')
-const installDir = (id: PinnedAgentId, spec: AgentBinary) => join(agentsDir(), id, spec.version)
+const installDir = (id: PinnedAgentId, spec: AgentBinary) =>
+  join(agentsDir(), id, folderFor(spec.version))
 
 function parseVersion(text: string) {
   const match = text.match(/(\d+)\.(\d+)\.(\d+)/)
@@ -323,7 +325,7 @@ export async function installAgentBinary(
     await replaceFile(staging, target)
     // Older versions Gui installed are no longer used.
     for (const entry of await readdir(root)) {
-      if (entry !== spec.version && !entry.startsWith('.')) {
+      if (entry !== basename(target) && !entry.startsWith('.')) {
         await rm(join(root, entry), { recursive: true, force: true })
       }
     }

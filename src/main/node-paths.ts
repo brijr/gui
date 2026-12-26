@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { IS_WINDOWS } from '../shared/platform'
@@ -14,10 +15,24 @@ export const NODE = {
     'darwin-x64': '0ae5a24c24bb7d015cd816c5036b3f90f2945aa872fcf54e58da054753b3a299',
     'linux-arm64': '6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2',
     'linux-x64': 'fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6',
-    // node-v…-win-x64.zip
+    // node-v…-win-arm64.zip and node-v…-win-x64.zip
+    'win32-arm64': '8779b1bde1d39f8d420e3b57aa657b39891af434d3de44a919044cec06785921',
     'win32-x64': '158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541',
   } as Record<string, string>,
 }
+
+/**
+ * The folder for `version` of a program Gui downloads. Windows on ARM also runs programs for x64,
+ * slowly: whoever had the x64 Gui there has those, under the version alone. Gui for ARM gives its
+ * own another name, so it never takes one for the other.
+ */
+export const folderFor = (version: string, platform = process.platform, arch = process.arch) =>
+  platform === 'win32' && arch === 'arm64' && !version.endsWith('-arm64')
+    ? `${version}-arm64`
+    : version
+
+/** The folder of the pinned Node.js in `nodeRoot`. */
+export const nodeFolder = folderFor(NODE.version)
 
 /** Where Gui keeps its Node.js: one folder per version, of which only the pinned one stays. */
 export const nodeRoot = () => join(app.getPath('userData'), 'runtimes', 'node')
@@ -27,7 +42,10 @@ export const nodeRoot = () => join(app.getPath('userData'), 'runtimes', 'node')
  * Linux builds, the top folder in the Windows one (`node.exe`, `npm.cmd`, `npx.cmd`).
  */
 export const nodeBinDir = () =>
-  IS_WINDOWS ? join(nodeRoot(), NODE.version) : join(nodeRoot(), NODE.version, 'bin')
+  IS_WINDOWS ? join(nodeRoot(), nodeFolder) : join(nodeRoot(), nodeFolder, 'bin')
 
 /** Gui's `node`, installed or not. */
 export const nodeExecutable = () => join(nodeBinDir(), IS_WINDOWS ? 'node.exe' : 'node')
+
+/** Windows on ARM: Gui's Node.js for ARM is there, where the x64 Gui's may have been before. */
+export const hasArmNode = () => nodeFolder !== NODE.version && existsSync(nodeExecutable())
