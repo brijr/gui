@@ -5,6 +5,7 @@ export const SYMBOLS = {
   ArrowLeft: 'arrow.left',
   ArrowRight: 'arrow.right',
   ArrowUp: 'arrow.up',
+  ArrowDown: 'arrow.down',
   ArrowDownCircle: 'arrow.down.circle',
   Bot: 'cpu',
   Brain: 'brain',

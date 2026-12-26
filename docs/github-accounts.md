@@ -11,7 +11,7 @@ The project owner has created the GitHub App and D1 database. Worker code, datab
 3. Gui displays the connected GitHub name and handle. Product-update email preferences live in **Settings → Account**.
 4. Click **Choose on GitHub** to install the GitHub App on selected repositories. The **Clone…** list refreshes when Gui regains focus.
 5. Clone any connected repository from **Clone…**, or clone any repository by URL using your local git credentials.
-6. After cloning, Gui leaves git alone: it never commits, pushes, branches, fetches, or opens pull requests for projects. Ask your agent or use the terminal drawer; the toolbar shows the current branch read-only.
+6. After cloning, Gui does one thing with a project's git: when the branch's remote has new commits, a button in the toolbar brings them in (see [Using Gui](using-gui.md#dev-server-logs-and-terminal)). It signs in with your own git credentials, not with the GitHub connection. Gui never commits, pushes, switches branches, or opens pull requests for projects: ask your agent or use the terminal drawer.
 7. Disconnecting GitHub removes GitHub tokens while keeping you signed in to Gui. **Settings → Account → Sign out** ends the device session. Full account deletion is exposed via the authenticated service endpoint.
 
 ## Component ownership

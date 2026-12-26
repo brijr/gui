@@ -245,7 +245,17 @@ Press ⌘J to open the bottom drawer with dev server logs and built-in terminals
 
 The toolbar displays your project's current git branch. Use your agent or the terminal for git commands other than a simple pull. If the repository has more than one worktree, click the branch name to open another one in its own tab, or go to its tab if it's already open.
 
-When the branch is behind its remote, **3 behind** shows next to it. Click it to pull. Gui only moves the branch forward: it never commits, merges diverged work, stashes or pushes, and if the branch has diverged or your own changes are in the way, it leaves your files alone and says why. The button waits while your agent is working. To know how far behind you are, Gui runs `git fetch` in projects you trust, at most every five minutes, when you open the project, come back to the window, or your agent finishes.
+When the branch's remote has new commits, a small button with a down arrow and their number shows after the branch name. Point at it to read **Get 3 commits**, and click it to bring them into your project. Gui only moves the branch forward: it never commits, merges diverged work, stashes or pushes. If the branch has commits of its own or your own changes are in the way, it leaves your files alone and says why. If git stops partway, because a file is locked or the disk is full, Gui doesn't touch your files either: it names the ones that changed, for your agent to put right. The button waits while your agent is working. With an agent at work in another tab on the same files, a click changes nothing and says so.
+
+A click runs none of the repository's git hooks but `post-merge`, once your files are in. Gui doesn't wait for it, and stops it after ten minutes.
+
+In projects you trust, Gui looks for new commits by itself when you open the project, come back to the window, or your agent finishes: at most every five minutes for a repository, and only while you're online and using that window. It does so only where nothing can ask you for a password, a key or your fingerprint. It runs no git hook, and never changes a saved sign-in, even one that no longer works:
+
+- **Public repositories** with an `https://` address, except on your local network.
+- **Private repositories on GitHub, GitLab and Bitbucket over `https://`**, when git has your sign-in from the GitHub CLI (`gh auth setup-git`), the Keychain (with Apple's git), Git Credential Manager (GitHub only), Windows' own store, or git's `store` or `cache`.
+- **The same three over SSH** on macOS and Linux, with a key file that opens without a question, or on a Mac one its own SSH agent has. Not with 1Password's or another app's agent, a security key, or a proxy.
+
+Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. A click always looks for newer commits first, signing in with your own git credentials.
 
 ## Canvases
 

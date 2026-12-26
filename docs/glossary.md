@@ -57,3 +57,4 @@ One word per concept across every user-facing string. Internal code names can di
 | --- | --- | --- |
 | branch | ref, HEAD | Shown read-only in the toolbar (`"Detached HEAD"` renders as `"No branch"`) |
 | repository | repo | In prose and labels (`"GitHub repository"`). Placeholders like `owner/repo` are fine |
+| Get 2 commits | pull, 2 behind | The toolbar's button for new commits on the branch's remote (`pull-button.tsx`). In the "…" menu: `"Get 2 Commits"`. Once they're in: `"Got 2 commits"` |

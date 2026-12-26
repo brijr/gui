@@ -32,7 +32,7 @@ const fullWidth = (text: HTMLElement) => Math.ceil(text.getBoundingClientRect().
  * its first letter's width, all of it a little before it's whole, so no letter is ever seen
  * cut sharply.
  */
-function presence(share: number) {
+export function presence(share: number) {
   const t = Math.min(1, Math.max(0, (share - 0.15) / 0.7))
   return t * t * (3 - 2 * t)
 }
@@ -56,8 +56,8 @@ function syncOpenNames(name: HTMLElement) {
  */
 const EDGE = 12
 
-/** Draws the name `width` px open, of `full`. */
-function draw(name: HTMLElement, width: number, full: number) {
+/** Draws what `name` holds `width` px open, of `full`. */
+export function unfold(name: HTMLElement, width: number, full: number) {
   const open = Math.min(full, Math.max(0, width))
   name.style.width = `${open}px`
   const edge = Math.min(EDGE, full - open)
@@ -66,6 +66,11 @@ function draw(name: HTMLElement, width: number, full: number) {
   const text = name.firstElementChild
   if (text instanceof HTMLElement)
     text.style.opacity = open >= full ? '' : String(presence(full ? open / full : 0))
+}
+
+/** Draws the name `width` px open, of `full`. */
+function draw(name: HTMLElement, width: number, full: number) {
+  unfold(name, width, full)
   syncOpenNames(name)
 }
 

@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type FormEvent, useEffect, useRef, useState } from 'react'
 import { DEVICE_NAMES, DEVICE_NOUNS, isDeviceKind } from '../../../shared/device'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
@@ -72,6 +72,7 @@ import {
 } from '../lib/ui'
 import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
+import { PullButton, pullLabel, usePull } from './pull-button'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus, turnRunning } from './server-status'
 import { ToolToggle } from './tool-toggle'
@@ -120,10 +121,14 @@ const MORE_ID = 'toolbar-more'
 const ADDRESS_MIN = 240
 /**
  * The address field (400px at most, max-w-100) centered in its room as if the toggles' open
- * names (`--open-names`) were still closed: shifted by them while its room has that much to
- * spare beyond 400px, by what it has otherwise, and by none once it's narrower than 400px.
+ * names after it (`--open-names`) and the new commits before it (`--pull-room`) weren't there:
+ * shifted back by the difference while its room has that much to spare beyond 400px, by what it
+ * has otherwise, and by none once it's narrower than 400px.
  */
-const ADDRESS_KEEPS_PLACE = 'clamp(0px, 100% - 400px, var(--open-names, 0px))'
+const ADDRESS_KEEPS_PLACE = {
+  marginLeft: 'clamp(0px, 100% - 400px, var(--open-names, 0px) - var(--pull-room, 0px))',
+  marginRight: 'clamp(0px, 100% - 400px, var(--pull-room, 0px) - var(--open-names, 0px))',
+}
 /** The frame's name on a canvas, and the room before the board's zoom, likewise */
 const FRAME_NAME_MIN = 96
 const BOARD_GAP_MIN = 8
@@ -132,10 +137,10 @@ const BOARD_GAP_MIN = 8
  * The order the project toolbar makes room in (toolbar-fit.ts): first the names of the tools
  * that are on (Rulers', then Voice's, then Design mode's: each stays on, as its icon), then
  * the viewport, Rulers and Screenshot go into the "…" menu, then the update button drops its
- * words, then "3 behind" goes into the menu, then the project button drops the branch, then the
- * project's name, then Voice, then Design mode. Back, Forward and Reload are the address
- * field's own; Record and the chat button always stay. Shortcuts are in the tooltips, never
- * shown as keys here.
+ * words, then the branch's new commits go into the menu, then the project button drops the
+ * branch, then the project's name, then Voice, then Design mode. Back, Forward and Reload are
+ * the address field's own; Record and the chat button always stay. Shortcuts are in the
+ * tooltips, never shown as keys here.
  */
 const PROJECT_STEPS: FitStep[] = [
   { tool: 'rulers', to: 'compact' },
@@ -145,7 +150,7 @@ const PROJECT_STEPS: FitStep[] = [
   { tool: 'rulers', to: 'hidden' },
   { tool: 'screenshot', to: 'hidden' },
   { tool: 'update', to: 'compact' },
-  { tool: 'behind', to: 'hidden' },
+  { tool: 'pull', to: 'hidden' },
   { tool: 'branch', to: 'compact' },
   { tool: 'project', to: 'compact' },
   { tool: 'voice', to: 'hidden' },
@@ -205,11 +210,14 @@ export function Toolbar({ state }: { state: WindowState }) {
   // with the chat sidebar in its header.
   const tabbed = state.tabs.length > 1
   const { header, padding, sliding } = useBar(state, !tabbed && state.trafficLights)
+  const scene = `${state.activeTab}:${project?.root ?? ''}`
+  const pullScene = `${scene}:${state.branch?.branch ?? ''}`
+  const pull = usePull(project && state.branch, pullScene)
   const { fit, overflowing, instant } = useToolbarFit(header, project ? PROJECT_STEPS : [], {
     min: ADDRESS_MIN,
     padding,
     sliding,
-    content: `${toggled(preview)}:${state.branch?.behind ?? 0}`,
+    content: `${toggled(preview)}:${pull ? pull.count : ''}`,
   })
   const uncapturable = captureBlocked(preview, false, appUp(state), state.remote !== null)
   const capturable = uncapturable === null
@@ -264,13 +272,12 @@ export function Toolbar({ state }: { state: WindowState }) {
   if (voiced && !shown('voice')) tools.push(voiceItem(preview, unheard))
   if (tools.length) section(...tools)
 
-  const behind = state.branch?.behind ?? 0
   const agentWorking = turnRunning(state)
-  if (behind > 0 && !shown('behind'))
+  if (pull && !shown('pull'))
     section({
       id: 'pull',
-      label: `Pull ${commits(behind)}`,
-      enabled: !agentWorking && !state.branch?.pulling,
+      label: pullLabel(pull).replace(/commit/, 'Commit'),
+      enabled: !agentWorking && pull.phase === 'ready',
     })
 
   const agentEdge = preview.agent !== null && !preview.frame && preview.target === 'web'
@@ -278,7 +285,7 @@ export function Toolbar({ state }: { state: WindowState }) {
   const rightSidebar = state.sidebarSide === 'right' && state.sidebarWidth > 0
   // How the toggles' names follow: another tab or project shows at once, as does the bar's
   // own resizing.
-  const motion = { instant, scene: `${state.activeTab}:${project?.root ?? ''}` }
+  const motion = { instant, scene }
 
   return (
     <header
@@ -295,10 +302,8 @@ export function Toolbar({ state }: { state: WindowState }) {
         state={state}
         named={!tabbed && fit('project') !== 'compact'}
         branched={fit('branch') !== 'compact'}
+        pull={shown('pull') ? { pull, agentWorking, scene: pullScene } : null}
       />
-      {project && state.branch && behind > 0 && shown('behind') && (
-        <PullButton behind={behind} pulling={state.branch.pulling} agentWorking={agentWorking} />
-      )}
 
       {project ? (
         <>
@@ -1099,19 +1104,48 @@ function BoardToolbar({
  * and the terminal's), so a switch doesn't go unnoticed: "gui · main". Short of room, the
  * branch goes, then the name; long ones end in "…", and the tooltip has them whole. In a
  * repository with more than one worktree, the branch's name is a button of its own
- * (WorktreeButton).
+ * (WorktreeButton), and new commits on its remote are another, after it (PullButton).
  */
 function ProjectMenuButton({
   state,
   named,
   branched,
+  pull,
 }: {
   state: WindowState
   named: boolean
   /** Room for the branch's name */
   branched: boolean
+  /** The branch's new commits, after its name; null while there's no room for them */
+  pull: Pick<ComponentProps<typeof PullButton>, 'pull' | 'agentWorking' | 'scene'> | null
 }) {
   const { project } = state
+  const button = useRef<HTMLButtonElement>(null)
+  const place = useRef<HTMLDivElement>(null)
+  const [near, setNear] = useState(false)
+  const [held, setHeld] = useState(false)
+  // Commits that go at once from under the pointer send no pointerleave: only what's there now
+  // hears of the pointer.
+  useEffect(() => {
+    if (!near) return
+    const over = ({ target }: PointerEvent) => {
+      if (!(target instanceof Node && place.current?.contains(target))) setNear(false)
+    }
+    window.addEventListener('pointerover', over)
+    return () => window.removeEventListener('pointerover', over)
+  }, [near])
+  useEffect(() => {
+    if (!held) return
+    const release = () => setHeld(false)
+    window.addEventListener('pointerup', release)
+    window.addEventListener('pointercancel', release)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('pointerup', release)
+      window.removeEventListener('pointercancel', release)
+      window.removeEventListener('blur', release)
+    }
+  }, [held])
   // The monorepo app being previewed
   const app = project?.appDir?.slice(project.appDir.lastIndexOf('/') + 1)
   const name = project ? `${project.name}${app ? ` / ${app}` : ''}` : 'Gui'
@@ -1122,13 +1156,18 @@ function ProjectMenuButton({
   const worktrees = shown.branch && state.branch?.worktrees === true
   const menu = (
     <Button
+      ref={button}
       variant="ghost"
       icon={state.remote ? Globe : Folder}
       trailingIcon={ChevronDown}
       aria-haspopup="menu"
       aria-label={shown.name || (shown.branch && !worktrees) ? undefined : 'Project menu'}
       title={project ? full : 'Project menu'}
-      className={cn(HIT_AREA, 'max-w-120')}
+      className={cn(
+        HIT_AREA,
+        // The room PullButton takes before the chevron, on top of what the names may.
+        'max-w-[calc(--spacing(120)+var(--pull-room,0px))] *:last:ml-(--pull-room)',
+      )}
       onClick={(event) => {
         const box = event.currentTarget.getBoundingClientRect()
         gui.showProjectMenu({ x: box.left, y: box.bottom + MENU_GAP })
@@ -1163,9 +1202,18 @@ function ProjectMenuButton({
     </Button>
   )
   return (
-    <div className="group/project relative flex">
+    <div
+      ref={place}
+      className="group/project relative flex"
+      onPointerEnter={() => setNear(true)}
+      onPointerLeave={() => setNear(false)}
+      onPointerDown={() => setHeld(true)}
+    >
       {menu}
       {worktrees && <WorktreeButton branch={branch} />}
+      {pull && shown.branch && (
+        <PullButton {...pull} branch={branch} held={held} near={near} project={button} />
+      )}
     </div>
   )
 }
@@ -1193,36 +1241,6 @@ function WorktreeButton({ branch }: { branch: string | null }) {
         gui.showWorktreeMenu({ x: box.left, y: box.bottom + MENU_GAP })
       }}
     />
-  )
-}
-
-const commits = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`
-
-/**
- * How far the branch is behind its upstream, only while it is: a click pulls. It waits while
- * the agent works, so files don't change in the middle of a turn.
- */
-function PullButton({
-  behind,
-  pulling,
-  agentWorking,
-}: {
-  behind: number
-  pulling: boolean
-  agentWorking: boolean
-}) {
-  const pull = `Pull ${commits(behind)}`
-  return (
-    <Button
-      variant="ghost"
-      loading={pulling}
-      disabled={agentWorking}
-      title={agentWorking ? `${pull} once the agent is done` : pull}
-      className={cn(HIT_AREA, 'shrink-0 tabular-nums')}
-      onClick={() => gui.pullBranch()}
-    >
-      {behind} behind
-    </Button>
   )
 }
 
@@ -1594,9 +1612,10 @@ function AddressBar({ state }: { state: WindowState }) {
       <form
         onSubmit={submit}
         className="no-drag w-full max-w-100 min-w-0"
-        // Centered as if the toggles' names (`--open-names`, tool-toggle.tsx) were closed, while
-        // there's room either side of it: a name opening or closing leaves the field where it is.
-        style={{ marginLeft: ADDRESS_KEEPS_PLACE }}
+        // Centered as if the toggles' names (tool-toggle.tsx) were closed and the branch had no
+        // new commits (pull-button.tsx), while there's room either side of it: either of them
+        // opening or closing leaves the field where it is.
+        style={ADDRESS_KEEPS_PLACE}
       >
         <Input
           id={ADDRESS_ID}
