@@ -229,7 +229,10 @@ test('other agents get exactly the allowlisted tools, and nothing that runs comm
   expect(result.instructions).toContain('focused Gui window')
 
   const listed = await post(harness, 'tools/list')
-  const names = ((await listed.json()).result.tools as { name: string }[]).map((t) => t.name)
+  const tools = (await listed.json()).result.tools as { name: string; _meta?: unknown }[]
+  // None is there from the start (LOADED_FIRST): these agents mostly work on something else.
+  expect(tools.filter((tool) => tool._meta)).toEqual([])
+  const names = tools.map((t) => t.name)
   expect(names.sort()).toEqual([...OUTSIDE_TOOL_NAMES].sort())
   // Pinned: a tool added to Gui is never served to other agents until it's added here.
   expect([...OUTSIDE_TOOL_NAMES].sort() as string[]).toEqual(

@@ -7,6 +7,7 @@ import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/se
 import { APP_TOOL_TITLES, type AppTools, registerAppTools } from './mcp-app-tools'
 import { BOARD_TOOL_TITLES, type BoardTools, registerBoardTools } from './mcp-board-tools'
 import { PREVIEW_TOOL_TITLES, previewToolNames, registerPreviewTools } from './mcp-preview-tools'
+import type { ToolServer } from './mcp-results'
 import type { PreviewActivityOptions } from './preview-presence'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
@@ -49,6 +50,43 @@ export const ASK_FIRST_TOOLS: ReadonlySet<string> = new Set<GuiTool>([
   'preview_open_website',
   'canvas_screenshot_url',
 ])
+
+/**
+ * What nearly every chat calls, so Claude Code should have it from the start. It holds other
+ * MCP tools back by name, and spends a whole step looking them up before the first call
+ * (docs/architecture.md, "Preview tools for the agent"). Each one here is in every request of
+ * every chat, used or not, so the rest stay looked up. On a canvas the preview's tools only
+ * matter once a frame is open.
+ */
+export const LOADED_FIRST: Record<'project' | 'canvas', ReadonlySet<GuiTool>> = {
+  project: new Set<GuiTool>([
+    'preview_screenshot',
+    'preview_snapshot',
+    'preview_inspect',
+    'preview_console',
+  ]),
+  canvas: new Set<GuiTool>(['canvas_create_frame', 'canvas_screenshot']),
+}
+
+/** Claude Code's own mark for a tool it shouldn't hold back; other agents ignore `_meta`. */
+const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true }
+
+/** `server`, marking the tools in `first` as they register. */
+function loadingFirst(server: McpServer, first: ReadonlySet<string>): ToolServer {
+  const register = server.registerTool.bind(server) as (
+    name: string,
+    config: object,
+    callback: unknown,
+  ) => unknown
+  return {
+    registerTool: ((name: string, config: object, callback: unknown) =>
+      register(
+        name,
+        first.has(name) ? { ...config, _meta: ALWAYS_LOAD } : config,
+        callback,
+      )) as unknown as McpServer['registerTool'],
+  }
+}
 
 export interface Sdk {
   McpServer: typeof McpServer
@@ -121,16 +159,19 @@ function buildServer(
   websites: boolean,
 ) {
   const server = new McpServer({ name: 'gui', version: '0.2.0' })
+  // Here, not where each tool registers: Gui's server for other agents (outside-mcp.ts)
+  // registers them too, and is there in chats that have nothing to do with Gui.
+  const marked = loadingFirst(server, board ? LOADED_FIRST.canvas : LOADED_FIRST.project)
   registerPreviewTools(
-    server,
+    marked,
     tools,
     recordings,
     board === null,
     websites,
     onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
   )
-  registerAppTools(server, app)
-  if (board) registerBoardTools(server, board)
+  registerAppTools(marked, app)
+  if (board) registerBoardTools(marked, board)
   return server
 }
 
