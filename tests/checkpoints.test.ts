@@ -2699,6 +2699,7 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(existsSync(marker)).toBe(true)
     rmSync(marker)
 
+    await new Checkpoints(root, join(base, 'nested-lacking-store'), env).storeEarly()
     const ran = await turn(points, root, { 'src/app.ts': 'agent\n' })
     await undo(points, [ran])
     expect(existsSync(marker)).toBe(false)
