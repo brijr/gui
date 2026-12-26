@@ -3,7 +3,7 @@ import { ariaShortcut, withShortcut } from '../../../shared/shortcuts'
 import type { ChatMeta } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
-import { HIT_AREA, PRESS } from '../lib/ui'
+import { CONTROL, HIT_AREA } from '../lib/ui'
 
 const HELP =
   'Auto: the agent edits files, runs commands and reads anywhere without asking. It still asks you its own questions.'
@@ -30,8 +30,8 @@ export function AutoToggle({ meta }: { meta: ChatMeta }) {
         // Only from the user's own click (or Agent → Auto Mode): agents never get to turn this on.
         onClick={() => gui.setAutoApprove(!on)}
         className={cn(
-          'no-drag inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-md text-small font-medium transition-[color,background-color,opacity] hover:bg-hover',
-          PRESS,
+          CONTROL,
+          'h-7 shrink-0 justify-center text-small hover:bg-hover',
           HIT_AREA,
           on ? 'gap-1.5 pr-2.5 pl-2 text-warning' : 'px-2 text-subtle hover:text-fg',
         )}

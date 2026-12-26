@@ -18,8 +18,7 @@ import { Keys } from '../lib/ui'
  * ⌘/ again, the close button or a click outside it closes it, through main's state.
  */
 export function ShortcutsSheet({ open }: { open: boolean }) {
-  // Mounted on through the Dialog's fade out: --motion-panel, or --motion-fade when reduced.
-  // A Dialog closes in --motion-pop, with or without reduced motion.
+  // Mounted on through the Dialog's fade out, --motion-pop with or without reduced motion.
   const shown = usePresence(open, motionMs('--motion-pop'))
   if (!shown) return null
   return <Sheet open={open} />
