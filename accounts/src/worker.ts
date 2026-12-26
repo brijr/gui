@@ -71,8 +71,8 @@ interface PendingConnection {
   expiresAt: number
 }
 /**
- * Who signed in, as WorkOS (or GitHub, for Gui's device flow and connecting GitHub) vouches
- * for them. `email` is only ever a verified one.
+ * Who signed in, as WorkOS (or GitHub, for connecting GitHub) vouches for them. `email` is only
+ * ever a verified one.
  */
 interface Identity {
   provider: 'workos' | 'github'
@@ -150,9 +150,7 @@ async function form<T>(url: string, values: Record<string, string>, name: string
   return res.json() as Promise<T>
 }
 function gitHubOAuth(path: string, values: Record<string, string>) {
-  return form<
-    ProviderToken & { device_code: string; user_code: string; interval: number; expires_in: number }
-  >(`https://github.com/${path}`, values, 'GitHub')
+  return form<ProviderToken>(`https://github.com/${path}`, values, 'GitHub')
 }
 async function github<T>(
   token: string,
@@ -667,7 +665,6 @@ async function limited(env: Env, request: Request) {
 async function sweep(env: Env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM auth_attempts WHERE expires_at <= ?').bind(now()),
-    env.DB.prepare('DELETE FROM login_attempts WHERE expires_at <= ?').bind(now()),
     env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now()),
   ])
 }
@@ -812,118 +809,11 @@ async function signInRoute(
   return null
 }
 
-/**
- * GitHub's device flow, which Gui used to sign in with before Gui accounts. Versions out
- * there still use it, so it signs in to the account that has that GitHub user.
- */
-async function deviceRoute(
-  request: Request,
-  env: Env,
-  path: string,
-  diagnostic: { stage: string },
-) {
-  if (request.method === 'POST' && path === '/github/start') {
-    diagnostic.stage = 'sign-in configuration'
-    if (!env.GITHUB_CLIENT_ID || !env.GITHUB_APP_SLUG || !env.GITHUB_CLIENT_SECRET)
-      throw new HttpError(503, 'GitHub connection is not configured yet.')
-    await key(env)
-    diagnostic.stage = 'sign-in rate limit'
-    await limited(env, request)
-    // Bounded cleanup also keeps abandoned sign-ins and expired sessions out of storage.
-    diagnostic.stage = 'sign-in cleanup'
-    await env.DB.batch([
-      env.DB.prepare('DELETE FROM login_attempts WHERE expires_at <= ?').bind(now()),
-      env.DB.prepare('DELETE FROM sessions WHERE expires_at <= ?').bind(now()),
-    ])
-    diagnostic.stage = 'GitHub device authorization'
-    const data = await gitHubOAuth('login/device/code', { client_id: env.GITHUB_CLIENT_ID })
-    if (!data.device_code || !data.user_code)
-      throw new HttpError(502, 'GitHub could not start sign-in.')
-    const attempt = random()
-    const expiresAt = now() + data.expires_in
-    diagnostic.stage = 'sign-in attempt storage'
-    await env.DB.prepare('INSERT INTO login_attempts VALUES (?, ?, ?, ?, ?)')
-      .bind(
-        await hash(attempt),
-        await encrypt(env, data.device_code),
-        expiresAt,
-        data.interval,
-        now() + data.interval,
-      )
-      .run()
-    return json({
-      attempt,
-      code: data.user_code,
-      interval: data.interval,
-      expiresAt: expiresAt * 1000,
-    })
-  }
-  if (request.method === 'POST' && (path === '/github/poll' || path === '/github/cancel')) {
-    const bearer = bearerToken(request)
-    if (!bearer) throw new HttpError(401, 'Sign-in expired. Try again.')
-    const tokenHash = await hash(bearer)
-    if (path === '/github/cancel') {
-      await env.DB.prepare('DELETE FROM login_attempts WHERE token_hash = ?').bind(tokenHash).run()
-      return json({ ok: true })
-    }
-    const attempt = await env.DB.prepare(
-      'SELECT * FROM login_attempts WHERE token_hash = ? AND expires_at > ?',
-    )
-      .bind(tokenHash, now())
-      .first<{ device_code: string; interval_seconds: number }>()
-    if (!attempt) throw new HttpError(401, 'Sign-in expired. Try again.')
-    const claimed = await env.DB.prepare(
-      'UPDATE login_attempts SET next_poll_at = ? WHERE token_hash = ? AND next_poll_at <= ?',
-    )
-      .bind(now() + Math.max(attempt.interval_seconds, 30), tokenHash, now())
-      .run()
-    if (!claimed.meta.changes) return json({ pending: true })
-    const data = await gitHubOAuth('login/oauth/access_token', {
-      client_id: env.GITHUB_CLIENT_ID,
-      device_code: await decrypt(env, attempt.device_code),
-      grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
-    })
-    if (data.error === 'authorization_pending' || data.error === 'slow_down') {
-      const interval = attempt.interval_seconds + (data.error === 'slow_down' ? 5 : 0)
-      await env.DB.prepare(
-        'UPDATE login_attempts SET next_poll_at = ?, interval_seconds = ? WHERE token_hash = ?',
-      )
-        .bind(now() + interval, interval, tokenHash)
-        .run()
-      return json({ pending: true })
-    }
-    if (!data.access_token) {
-      await env.DB.prepare('DELETE FROM login_attempts WHERE token_hash = ?').bind(tokenHash).run()
-      throw new HttpError(401, 'GitHub sign-in was denied or expired. Try again.')
-    }
-    const { user, email, identity } = await gitHubIdentity(data.access_token)
-    // Cancellation and replay cannot create sessions after the attempt was removed.
-    const consumed = await env.DB.prepare(
-      'DELETE FROM login_attempts WHERE token_hash = ? AND expires_at > ?',
-    )
-      .bind(tokenHash, now())
-      .run()
-    if (!consumed.meta.changes) throw new HttpError(401, 'Sign-in cancelled or expired.')
-    const accountId = await accountFor(env, identity)
-    await saveConnection(
-      env,
-      accountId,
-      user,
-      email,
-      data as ProviderToken & { access_token: string },
-    )
-    return json({ pending: false, session: await newSession(env, accountId) })
-  }
-  return null
-}
-
 async function route(request: Request, env: Env, diagnostic: { stage: string }): Promise<Response> {
   const url = new URL(request.url)
   const path = url.pathname
   const signedIn = await signInRoute(request, env, path, diagnostic)
   if (signedIn) return signedIn
-  const device = await deviceRoute(request, env, path, diagnostic)
-  if (device) return device
 
   const { account, tokenHash } = await session(request, env)
   if (path === '/account' && request.method === 'GET') {

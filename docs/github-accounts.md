@@ -2,7 +2,7 @@
 
 Gui works without a Gui account, but connecting GitHub needs one, made on WorkOS AuthKit with Google, GitHub or email (see [the account service](../accounts/README.md)). GitHub is also a connection on that account, used only to pick a repository to clone. Local projects, and cloning by address, need neither.
 
-The project owner has created the GitHub App and D1 database. Worker code, database binding, rate limiter, public GitHub identifiers, and encrypted server secrets are deployed at `https://accounts.usegui.com` (and `https://gui-accounts.brijr.workers.dev` for earlier builds). Gui defaults to `accounts.usegui.com`. Live device authorization, attempt storage, cancellation, sign-in from the installed Gui app, and connected repository listing have been verified; live private cloning remains unverified.
+The project owner has created the GitHub App and D1 database. Worker code, database binding, rate limiter, public GitHub identifiers, and encrypted server secrets are deployed at `https://accounts.usegui.com` (and `https://gui-accounts.brijr.workers.dev` for earlier builds). Gui defaults to `accounts.usegui.com`. Sign-in from the installed Gui app and connected repository listing have been verified; live private cloning remains unverified.
 
 ## User journey
 
@@ -16,7 +16,7 @@ The project owner has created the GitHub App and D1 database. Worker code, datab
 
 ## Component ownership
 
-- **`accounts/` Cloudflare Worker:** owns sign-in (WorkOS AuthKit and legacy device flow), identities, sessions, token refresh, contact preferences, and per-clone repository credentials. D1 stores encrypted provider tokens and pending device codes alongside hashed Gui session and attempt tokens. Server secrets stay in Cloudflare.
+- **`accounts/` Cloudflare Worker:** owns sign-in (WorkOS AuthKit), identities, sessions, token refresh, contact preferences, and per-clone repository credentials. D1 stores encrypted provider tokens and pending GitHub connections alongside hashed Gui session and attempt tokens. Server secrets stay in Cloudflare.
 - **Electron main process:** stores the device session in secure storage, validates canonical repository names, requests a fresh credential per clone, and passes git credentials via a temporary askpass script. Failed clones delete only the newly created destination folder, never an existing folder or remote repository.
 - **Renderer and previews:** the renderer receives display state and triggers project actions. Untrusted previews cannot invoke account IPC.
 

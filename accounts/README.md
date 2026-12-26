@@ -11,7 +11,7 @@ Gui asks for an account before it opens a project, but people can continue witho
 
 Opening someone else's sign-in link cannot sign in their Gui: the browser redirects back to localhost on the opener's machine, and only the originating Gui holds the attempt token.
 
-Connecting GitHub in Settings follows the same flow using the active session via `/signin/github` and `/callback/github`. It attaches GitHub to the signed-in account without creating a new session, so browser GitHub auth cannot initiate sign-in. Legacy device-flow routes (`/github/start`, `/github/poll`) remain for older Gui builds.
+Connecting GitHub in Settings follows the same flow using the active session via `/signin/github` and `/callback/github`. It attaches GitHub to the signed-in account without creating a new session, so browser GitHub auth cannot initiate sign-in. Signing in with a code typed on GitHub is gone: no released version used it. Sessions made that way before still work.
 
 ## Setup
 
@@ -28,12 +28,14 @@ Apply D1 migrations in order before deploying:
 - `0003_workos.sql`: switches sign-in to WorkOS, keeps device-flow GitHub identities, and clears in-progress sign-ins.
 - `0004_pending_connection.sql`: stores encrypted pending GitHub connections until the initiating Gui exchanges its one-time code (apply before deploying the worker that uses it).
 
+The `login_attempts` table from `0001_accounts.sql` is no longer used.
+
 A worker cron sweeps expired sign-ins every 10 minutes.
 
 ## Local development
 
 1. Install root dependencies, then run `bun install` in `accounts/`.
-2. Register a development GitHub App with device flow enabled, expiring user access tokens enabled, and read-only permissions for:
+2. Register a development GitHub App with `http://127.0.0.1:8787/callback/github` as a callback URL, device flow off, expiring user access tokens enabled, and read-only permissions for:
    - Account email addresses
    - Repository contents (Gui only clones)
    - Repository metadata
@@ -51,7 +53,7 @@ bun run dev
 GUI_ACCOUNTS_URL=http://127.0.0.1:8787 bun run dev
 ```
 
-Unpackaged builds started with `GUI_ACCOUNT_REQUIRED=0` skip sign-in (used by e2e tests other than `e2e/account.spec.ts`). Users authorize via browser device flow and install the app on chosen repositories; organization approval or SSO can delay listing until refreshed. Gui lists only repositories accessible to both the user and the app.
+Unpackaged builds started with `GUI_ACCOUNT_REQUIRED=0` skip sign-in (used by e2e tests other than `e2e/account.spec.ts`). Users authorize in the browser and install the app on chosen repositories; organization approval or SSO can delay listing until refreshed. Gui lists only repositories accessible to both the user and the app.
 
 ## Production deployment
 
@@ -64,7 +66,7 @@ Unpackaged builds started with `GUI_ACCOUNT_REQUIRED=0` skip sign-in (used by e2
 
 - **Contact export:** there is no public export endpoint. Authorized operators can query opted-in recipients directly: `SELECT name, email, preference_changed_at FROM accounts WHERE updates = 1 AND email IS NOT NULL`. Never export provider tokens or Gui sessions.
 - **Profile and sessions:** new accounts start with updates off until opted in via **Settings → Account** (preserved across sign-ins). First saved name and email are kept unless missing. Sessions last 180 days (extended on active use). Signing out ends that device's session; disconnecting GitHub removes GitHub tokens; `DELETE /account` deletes the account, identities, GitHub connection, and all sessions (GitHub authorization must be revoked on GitHub separately).
-- **Credential handling:** provider tokens and pending device codes are AES-GCM encrypted in D1; Gui session and attempt tokens are hashed. Only the Electron main process sees clone credentials, passing them to git via a temporary askpass script with credential helpers disabled, no token in arguments or script body, git stderr stripped from errors, and the script deleted right after. Failed clones delete only the new destination folder.
+- **Credential handling:** provider tokens and pending GitHub connections are AES-GCM encrypted in D1; Gui session and attempt tokens are hashed. Only the Electron main process sees clone credentials, passing them to git via a temporary askpass script with credential helpers disabled, no token in arguments or script body, git stderr stripped from errors, and the script deleted right after. Failed clones delete only the new destination folder.
 
 ## Checks
 
