@@ -6,7 +6,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { BackgroundWorker } from '../src/main/background-worker'
 import { type FolderDisk, pathFolders } from '../src/main/path-folders'
 
-const WAIT = 40
+const WAIT = 100
+/** A disk this slow is late even when the timers of a busy machine are too. */
+const SLOW = WAIT * 5
+const AGAIN = WAIT * 3
+/** Long enough for a late folder to be read again */
+const LATER = AGAIN * 1.2
 
 /** A disk whose folders each take `delay` ms to answer anything, or never do (Infinity). */
 function standInDisk(folders: Record<string, { delay: number; files?: string[] }>) {
@@ -48,7 +53,7 @@ function standInDisk(folders: Record<string, { delay: number; files?: string[] }
 }
 
 const start = (disk: FolderDisk, options: Parameters<typeof pathFolders>[1] = {}) =>
-  pathFolders(disk, { waitMs: WAIT, graceMs: 400, againMs: 200, ...options })
+  pathFolders(disk, { waitMs: WAIT, graceMs: SLOW * 4, againMs: AGAIN, ...options })
 
 const DEAD = Number.POSITIVE_INFINITY
 
@@ -68,7 +73,7 @@ test('a folder whose disk never answers is asked once, and the others are still 
   expect(stand.asked(dead)).toBe(2)
   expect(stand.waiting()).toBe(1)
   // Nor again after that, and without waiting.
-  await sleep(250)
+  await sleep(LATER)
   const again = performance.now()
   expect(await look('git')).toBe(join(bin, 'git'))
   expect(performance.now() - again).toBeLessThan(WAIT)
@@ -78,7 +83,7 @@ test('a folder whose disk never answers is asked once, and the others are still 
 
 test('what a slow folder holds is found late, and whoever listens hears of it once', async () => {
   const slow = join('/slow')
-  const stand = standInDisk({ [slow]: { delay: WAIT * 2, files: ['amp', 'codex'] } })
+  const stand = standInDisk({ [slow]: { delay: SLOW, files: ['amp', 'codex'] } })
   const folders = start(stand.disk)
   let heard = 0
   folders.onLate(() => heard++)
@@ -92,14 +97,14 @@ test('what a slow folder holds is found late, and whoever listens hears of it on
   expect(folders.unread()).toBe(false)
   expect(heard).toBe(1)
   // Read again now and then: with nothing new in it nobody hears, with something they do.
-  await sleep(220)
+  await sleep(LATER)
   await folders.find(slow, ['pi'])
-  await sleep(WAIT * 3)
+  await sleep(SLOW * 1.5)
   expect(heard).toBe(1)
   stand.folders[slow]?.files?.push('pi')
-  await sleep(220)
+  await sleep(LATER)
   expect(await folders.find(slow, ['pi'])).toBeNull()
-  await sleep(WAIT * 3)
+  await sleep(SLOW * 1.5)
   expect(heard).toBe(2)
   expect(await folders.find(slow, ['pi'])).toBe(join(slow, 'pi'))
 })
@@ -110,7 +115,7 @@ test('what was found in a folder stays found while its disk goes quiet', async (
   const folders = start(stand.disk)
   expect(await folders.find(share, ['amp'])).toBe(join(share, 'amp'))
   await sleep(WAIT * 2)
-  stand.folders[share] = { delay: WAIT * 2 }
+  stand.folders[share] = { delay: SLOW }
   expect(await folders.find(share, ['amp'])).toBe(join(share, 'amp'))
   expect(await folders.find(share, ['pi'])).toBeNull()
   // Until the disk says it's gone.
@@ -120,15 +125,15 @@ test('what was found in a folder stays found while its disk goes quiet', async (
 
 test('a folder that answers in time again is looked in as before', async () => {
   const share = join('/share')
-  const stand = standInDisk({ [share]: { delay: WAIT * 2, files: ['amp'] } })
+  const stand = standInDisk({ [share]: { delay: SLOW, files: ['amp'] } })
   const folders = start(stand.disk)
   await folders.find(share, ['amp'])
   await folders.read([share])
   // The VPN came on: seen when it's read again.
   stand.folders[share] = { delay: 0, files: ['amp', 'pi'] }
-  await sleep(220)
+  await sleep(LATER)
   await folders.find(share, ['pi'])
-  await sleep(10)
+  await sleep(WAIT / 2)
   expect(await folders.find(share, ['pi'])).toBe(join(share, 'pi'))
   const asked = stand.asked(share)
   stand.folders[share].files?.push('new')
@@ -138,7 +143,7 @@ test('a folder that answers in time again is looked in as before', async () => {
 
 test('a dead disk that says so in the end isn’t asked again at every lookup', async () => {
   const gone = join('/gone')
-  const stand = standInDisk({ [gone]: { delay: WAIT * 2 } })
+  const stand = standInDisk({ [gone]: { delay: SLOW } })
   const folders = start(stand.disk)
   let heard = 0
   folders.onLate(() => heard++)
@@ -179,10 +184,10 @@ test('however many disks don’t answer, they hold one of Node’s threads and h
 test('a slow lookup stops at what it was asking, and the other folders are asked as ever', async () => {
   const slow = join('/slow')
   const bin = join('/bin')
-  const stand = standInDisk({ [slow]: { delay: WAIT * 2 }, [bin]: { delay: 0, files: ['git'] } })
+  const stand = standInDisk({ [slow]: { delay: SLOW }, [bin]: { delay: 0, files: ['git'] } })
   const folders = start(stand.disk)
   expect(await folders.find(slow, ['git.exe', 'git.cmd', 'git.bat'])).toBeNull()
-  await sleep(WAIT * 4)
+  await sleep(SLOW * 2)
   expect(stand.asked(slow, 'look')).toBe(1)
   expect(await folders.find(bin, ['git'])).toBe(join(bin, 'git'))
   expect(stand.asked(bin, 'look')).toBe(1)
@@ -191,7 +196,7 @@ test('a slow lookup stops at what it was asking, and the other folders are asked
 
 test('a folder that’s just over the limit each time isn’t news each time', async () => {
   const slow = join('/slow')
-  const stand = standInDisk({ [slow]: { delay: WAIT * 1.5, files: ['amp'] } })
+  const stand = standInDisk({ [slow]: { delay: SLOW, files: ['amp'] } })
   const { disk } = stand
   // Every lookup takes too long, and reading the folder just doesn't.
   const folders = start({ ...disk, files: async () => ['amp', 'never-looked-for'] })

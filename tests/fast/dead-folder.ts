@@ -3,7 +3,7 @@ import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as promises from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import * as os from 'node:os'
 import { delimiter, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
@@ -11,7 +11,7 @@ import { ELECTRON_EXPORTS } from '../electron-stand-in'
 const native = { ...promises }
 const nativeSync = { ...fs }
 const windows = process.platform === 'win32'
-const root = await native.mkdtemp(join(tmpdir(), 'gui-dead-folder-'))
+const root = await native.mkdtemp(join(os.tmpdir(), 'gui-dead-folder-'))
 const dead = join(root, 'share', 'bin')
 const bin = join(root, 'bin')
 /** On a disk that takes 1.3 s for everything */
@@ -58,6 +58,9 @@ mock.module('node:fs', () => ({
     return nativeSync.existsSync(path)
   },
 }))
+// The computer it runs on may have Android Studio in its own home folder.
+const nativeOs = { ...os }
+mock.module('node:os', () => ({ ...nativeOs, homedir: () => root }))
 mock.module('electron', () => ({
   ...ELECTRON_EXPORTS,
   app: { ...ELECTRON_EXPORTS.app, getPath: () => root },
