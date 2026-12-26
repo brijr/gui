@@ -635,7 +635,7 @@ function trimTrailingSlashes(path: string) {
  * `*` and `?` wildcards against a name. Not a regex: workspace globs come from the project,
  * and `*a*a*a…` would backtrack exponentially. This only ever returns to the last `*`.
  */
-function matchesGlob(pattern: string, name: string): boolean {
+export function matchesGlob(pattern: string, name: string): boolean {
   let p = 0
   let n = 0
   let star = -1

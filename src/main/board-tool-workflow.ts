@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { NativeImage } from 'electron'
 import { cleanName, frameId } from '../shared/board'
 import { encodeWithin, MAX_AGENT_IMAGE_BYTES } from './agent-image'
+import { requireOwnFolder } from './board-persistence'
 import type { BoardSession, IgnoredPage } from './board-session'
 import type { BoardTools } from './mcp-board-tools'
 import { describeBoard, type PromptBoard } from './prompt'
@@ -218,6 +219,7 @@ function boardTools(
       let saved: string | null = null
       if (saveAs) {
         const assets = join(board.root, 'assets')
+        await requireOwnFolder(board.root, 'assets')
         await mkdir(assets, { recursive: true })
         saved = `assets/${await saveAsset(assets, assetName(saveAs), shot.image.toJPEG(SHOT_QUALITY))}`
       }

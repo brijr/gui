@@ -55,7 +55,13 @@ import { thumbsDir, thumbsUrl, writeManifest } from './board'
 import { isBoardAsset } from './board-assets'
 import { BoardCaptures } from './board-capture'
 import { OffscreenBoardRenderer } from './board-capture-renderer'
-import { BoardManifestWriter, BoardMutations, openManifest } from './board-persistence'
+import {
+  BoardManifestWriter,
+  BoardMutations,
+  leadsOutside,
+  openManifest,
+  requireOwnFolder,
+} from './board-persistence'
 import { manifestText } from './canvas-conflict'
 
 /** Changes to a frame's file come in bursts as it's written; look once they've settled. */
@@ -277,6 +283,22 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     return join(this.root, FRAMES_DIR, `${id}.html`)
   }
 
+  /** A frame's page to read for the user; refused when a link there leads out of the canvas. */
+  async ownPage(id: string) {
+    if (await leadsOutside(this.root, FRAMES_DIR, `${id}.html`))
+      throw new Error(
+        'The frame’s page is behind a link that leads out of the canvas, so Gui doesn’t read it.',
+      )
+    return this.framePath(id)
+  }
+
+  /** A frame's page as text; null when there's none of the canvas's own. */
+  private page(id: string) {
+    return this.ownPage(id)
+      .then((path) => readFile(path, 'utf8'))
+      .catch(() => null)
+  }
+
   has(id: string) {
     return this.manifest.frames.some((frame) => frame.id === id)
   }
@@ -430,6 +452,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   ): Promise<BoardFrameLayout> {
     if (this.manifest.frames.length >= frameLimit())
       throw new Error(`A canvas holds up to ${frameLimit()} frames. Delete some first.`)
+    await requireOwnFolder(this.root, FRAMES_DIR)
     const name = cleanName(spec.name) ?? 'Frame'
     const taken = new Set(this.manifest.frames.map((frame) => frame.id))
     // A file left behind (deleted from the board, not the disk) keeps its name.
@@ -486,15 +509,13 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   duplicate(ids: string[], user = true): Promise<BoardFrameLayout[]> {
     return this.mutations.run(async () => {
       const sources = [...new Set(ids)].flatMap((id) => this.frame(id) ?? [])
-      const pages = await Promise.all(
-        sources.map((source) => readFile(this.framePath(source.id), 'utf8').catch(() => undefined)),
-      )
+      const pages = await Promise.all(sources.map((source) => this.page(source.id)))
       return this.addFrames(
         sources.map((source, i) => (made) => ({
           name: `${source.name} copy`,
           width: source.width,
           height: source.height,
-          html: pages[i],
+          html: pages[i] ?? undefined,
           after: [source.id, ...made.map((frame) => frame.id)],
         })),
         user,
@@ -508,7 +529,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       const frames = [...new Set(ids)].flatMap((id) => this.frame(id) ?? [])
       const copied = await Promise.all(
         frames.map(async ({ id, name, x, y, width, height }) => {
-          const html = await readFile(this.framePath(id), 'utf8').catch(() => null)
+          const html = await this.page(id)
           return html === null ? [] : [{ id, name, x, y, width, height, html }]
         }),
       )
@@ -550,6 +571,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   /** The files under `from` (another canvas's assets/) that pages use, where this canvas has none. */
   private async bringAssets(frames: readonly CopiedFrame[], from: string) {
+    if (await leadsOutside(dirname(from), basename(from))) return
     const source = await realpath(from).catch(() => null)
     const rootReal = await realpath(this.root).catch(() => null)
     if (!source || !rootReal) return
@@ -642,9 +664,10 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   private async removeFrames(ids: string[], user: boolean) {
     const gone = new Set(ids.filter((id) => this.has(id)))
     if (!gone.size) return
+    await requireOwnFolder(this.root, FRAMES_DIR)
     const files: Record<string, string> = {}
     for (const id of gone) {
-      const html = await readFile(this.framePath(id), 'utf8').catch(() => null)
+      const html = await this.page(id)
       if (html !== null) files[id] = html
     }
     this.beginEdit(user, files)
@@ -773,7 +796,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     })
     trimHistory(to)
     for (const [id, html] of Object.entries(entry.files)) {
-      await writeFile(this.framePath(id), html)
+      // A new file, never written through a link put there since.
+      await rm(this.framePath(id), { force: true })
+      await writeFile(this.framePath(id), html, { flag: 'wx' })
       this.written.set(id, html)
     }
     const sizes = new Map(this.manifest.frames.map((frame) => [frame.id, frame]))
@@ -806,6 +831,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
    * delete is as this session wrote it, and nothing has been written where one goes back.
    */
   private async untouched(added: readonly BoardFrameLayout[], restoring: Record<string, string>) {
+    if (!added.length && !Object.keys(restoring).length) return true
+    if (await leadsOutside(this.root, FRAMES_DIR)) return false
     const read = (id: string) => readFile(this.framePath(id), 'utf8').catch(() => null)
     for (const frame of added) {
       const html = await read(frame.id)
@@ -839,6 +866,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
    * (`Hero.html`), or past MAX_FRAMES on a full canvas.
    */
   async ignoredPages(): Promise<IgnoredPage[]> {
+    if (await leadsOutside(this.root, FRAMES_DIR)) return []
     const names = await readdir(join(this.root, FRAMES_DIR)).catch(() => [] as string[])
     const full = this.manifest.frames.length >= frameLimit()
     return names
@@ -888,9 +916,11 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   /**
    * Frames whose page is gone leave the board; pages without a frame join it. A frames folder
-   * that's gone is a board with no pages; one that can't be read leaves the board as it is.
+   * that's gone is a board with no pages; one that can't be read, or is a link out of the
+   * canvas, leaves the board as it is.
    */
   private async syncFrames() {
+    if (await leadsOutside(this.root, FRAMES_DIR)) return false
     let names: string[]
     try {
       names = await readdir(join(this.root, FRAMES_DIR))

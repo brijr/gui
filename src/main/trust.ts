@@ -40,16 +40,27 @@ export interface TrustedScripts {
    */
   starts: Record<string, string>
   /**
-   * Install lifecycle scripts (preinstall, install, postinstall, prepare) of the root and
-   * the app's folder, by "name" or "folder: name"; null until an install prompt showed them
+   * The scripts that run before and after each app's own ("predev"), as JSON by name, under the
+   * same keys as `starts`. A record without any was kept before alpha.56, which didn't look at
+   * them, nor at install scripts beyond the usual ones of the root and the app
+   * (start-scripts.ts `broughtUpToDate`)
+   */
+  hooks?: Record<string, string>
+  /**
+   * Every script an install runs, by "name" for the root's or "folder: name" for a package's;
+   * null until an install prompt showed them
    */
   installs: Record<string, string> | null
 }
 
 const isScripts = (value: unknown): value is TrustedScripts => {
   if (!value || typeof value !== 'object') return false
-  const { starts, installs } = value as Record<string, unknown>
-  return isStrings(starts) && (installs === null || isStrings(installs))
+  const { starts, hooks, installs } = value as Record<string, unknown>
+  return (
+    isStrings(starts) &&
+    (hooks === undefined || isStrings(hooks)) &&
+    (installs === null || isStrings(installs))
+  )
 }
 
 const { load: loadScripts, update: updateScripts } = rootStore('trusted-scripts.json', isScripts)

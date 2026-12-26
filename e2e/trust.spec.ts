@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import { sleep } from './helpers/env'
 import { devServerPids } from './helpers/processes'
 import { expect, test } from './helpers/test'
@@ -55,4 +55,55 @@ test('an untrusted project runs nothing until its card agrees', async ({ launch 
   expect(saved[root].starts['.']).toContain('vite')
   // No native dialog asked, at any point.
   expect(await session.consentPrompts()).toEqual([])
+})
+
+// Which Node.js a project gets is asked in its folder, and a version manager may answer with one
+// that the project brings.
+test('an untrusted project’s own Node.js doesn’t run before its card agrees', async ({
+  launch,
+}) => {
+  const bin = test.info().outputPath('bin')
+  const program = (path: string, lines: string[]) =>
+    writeFileSync(path, `#!/bin/sh\n${lines.join('\n')}\n`, { mode: 0o755 })
+  mkdirSync(bin, { recursive: true })
+  program(join(bin, 'node'), [
+    '[ -x tools/node ] && exec tools/node "$@"',
+    `exec "${process.execPath}" "$@"`,
+  ])
+  const session = await launch({
+    fixture: 'vite',
+    trusted: false,
+    open: 'recent',
+    env: { GUI_PATH: [bin, process.env.PATH].join(delimiter) },
+  })
+  const { root } = session.fixture
+  mkdirSync(join(root, 'tools'))
+  program(join(root, 'tools', 'node'), ['echo "$@" >> ran', `exec "${process.execPath}" "$@"`])
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({
+      name: 'shop',
+      packageManager: 'npm@11.0.0',
+      engines: { node: '>=20' },
+      scripts: { dev: 'node server.mjs' },
+    }),
+  )
+  writeFileSync(
+    join(root, 'server.mjs'),
+    `import { createServer } from 'node:http'
+const page = (_req, res) => res.setHeader('content-type', 'text/html').end('<h1>Shop</h1>')
+const server = createServer(page).listen(0, '127.0.0.1', () =>
+  console.log('Local: http://127.0.0.1:' + server.address().port),
+)
+`,
+  )
+
+  await session.chrome.evaluate((path) => window.gui.openRecent(path), root)
+  await session.consentCard()
+  await sleep(3_000)
+  expect(existsSync(join(root, 'ran'))).toBe(false)
+
+  await session.agreeOnCard()
+  await session.waitForPreview()
+  expect(readFileSync(join(root, 'ran'), 'utf8')).toContain('--version')
 })
