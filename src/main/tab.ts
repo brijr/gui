@@ -237,7 +237,14 @@ import {
   scriptsOf,
   startChanged,
 } from './start-scripts'
-import { RestartLimit, reloadsItself, StartWatch, startDirs, startSignature } from './start-watch'
+import {
+  RestartLimit,
+  reloadsItself,
+  StartWatch,
+  startDirs,
+  startFilesBroken,
+  startSignature,
+} from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
@@ -3032,7 +3039,12 @@ export class ProjectTab implements ChatPanelOwner {
       lookupProjectSetting(getPrefs().apps, root) ?? null,
       defaultPm,
     )
-    if (!project.devCommand && !project.staticSite && !choosing) return
+    if (!project.devCommand && !project.staticSite && !choosing) {
+      // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
+      // card and the agent hear the one that's true now.
+      if (devServer === this.resources.devServer && this.appWatcher) this.patch({ project })
+      return
+    }
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer || !this.appWatcher) return
     this.stopWatchingForApp()
@@ -6256,7 +6268,12 @@ export class ProjectTab implements ChatPanelOwner {
     }
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
     const signature = await startSignature(project)
-    if (signature === this.startedSignature || !resources.stillCurrent(generation)) return
+    if (signature === this.startedSignature) return
+    // A package.json that can't be read just now (half an edit, a merge conflict) doesn't say how
+    // the app starts: what's running goes on, and the save that mends the file looks again.
+    const up = devServer.status === 'running' || devServer.status === 'starting'
+    if (up && (await startFilesBroken(project))) return
+    if (!resources.stillCurrent(generation)) return
     const next = this.restartLimit.next()
     if (next.do === 'wait') this.resources.startWatch?.schedule(next.ms)
     if (next.do === 'restart' || !next.again) this.resources.devServer?.print(RESTARTS[next.do])

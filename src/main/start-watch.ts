@@ -3,7 +3,14 @@ import { type FSWatcher, watch } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProjectInfo } from '../shared/types'
-import { appRoot, dependencyNames, LOCKFILES, type PackageJson, readPackageJson } from './project'
+import {
+  appRoot,
+  dependencyNames,
+  hasPackageJson,
+  LOCKFILES,
+  type PackageJson,
+  readPackageJson,
+} from './project'
 import { ENV_EXAMPLES, fileStamp } from './setup'
 
 /** Changes come in bursts (an install, a save that writes twice): one restart after them. */
@@ -55,6 +62,16 @@ function isSelfReloading(pkg: PackageJson | null): boolean {
 /** Whether the app's dev server picks up its own config and env changes. */
 export async function reloadsItself(project: ProjectInfo): Promise<boolean> {
   return isSelfReloading(await readPackageJson(appRoot(project)))
+}
+
+/** Whether a package.json the app starts from can't be read just now: half an edit, a merge conflict. */
+export async function startFilesBroken(project: ProjectInfo): Promise<boolean> {
+  const broken = await Promise.all(
+    startDirs(project).map(
+      async (dir) => (await hasPackageJson(dir)) && (await readPackageJson(dir)) === null,
+    ),
+  )
+  return broken.includes(true)
 }
 
 /** Whether a change to the file `name` can need the app restarted. */

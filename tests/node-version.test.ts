@@ -49,6 +49,15 @@ describe('what Node.js a project needs', () => {
     }
   })
 
+  test('reads a package.json saved with a byte order mark', async () => {
+    const root = await scratch({ 'package.json': `\uFEFF${pkg({ node: VITE })}` })
+    try {
+      expect(await nodeRanges(root, null)).toEqual([VITE])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('no package.json, no engines, broken JSON or a range that is not one say nothing', async () => {
     const root = await scratch({
       'a/package.json': pkg(),

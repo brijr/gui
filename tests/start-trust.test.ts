@@ -10,7 +10,7 @@ const { installsNeeded, packageManagerOf, recordInstalled } = await import('../s
 const { agreedScripts, changedInstalls, scriptsOf, startChanged } = await import(
   '../src/main/start-scripts'
 )
-const { startSignature, isStartFile } = await import('../src/main/start-watch')
+const { startFilesBroken, startSignature, isStartFile } = await import('../src/main/start-watch')
 
 const dirs: string[] = []
 const scratch = () => {
@@ -176,6 +176,19 @@ describe('restarting when what the app starts from changes', () => {
     expect(await startSignature(project)).toBe(first)
     write(root, { 'package.json': { scripts: { dev: 'node --watch server.js' } } })
     expect(await startSignature(project)).not.toBe(first)
+  })
+
+  test("a package.json that can't be read is broken, the app's own too; a missing one isn't", async () => {
+    const root = scratch()
+    const project = info(root, { appDir: 'apps/web' })
+    write(root, { 'apps/web/package.json': { scripts: { dev: 'vite' } } })
+    expect(await startFilesBroken(project)).toBe(false)
+    write(root, { 'package.json': '{ "workspaces": ["apps/*"], }' })
+    expect(await startFilesBroken(project)).toBe(true)
+    write(root, { 'package.json': { workspaces: ['apps/*'] } })
+    expect(await startFilesBroken(project)).toBe(false)
+    write(root, { 'apps/web/package.json': '' })
+    expect(await startFilesBroken(project)).toBe(true)
   })
 
   test('env and config files count unless the dev server reloads them itself', async () => {

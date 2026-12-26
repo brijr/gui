@@ -1,10 +1,10 @@
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import semver from 'semver'
 import { IS_WINDOWS } from '../shared/platform'
 import { findExecutable } from './executables'
 import { type CommandLaunch, loginShell } from './os'
 import { execFile } from './process'
+import { readPackageJson } from './project'
 import { loginShellPath } from './shell-env'
 
 /** A login shell with a slow profile still answers in this long; a start would wait as long. */
@@ -25,13 +25,9 @@ export async function nodeRanges(root: string, appDir: string | null): Promise<s
 }
 
 async function engineRange(dir: string) {
-  try {
-    const pkg: unknown = JSON.parse(await readFile(join(dir, 'package.json'), 'utf8'))
-    const range = (pkg as { engines?: { node?: unknown } } | null)?.engines?.node
-    return typeof range === 'string' && semver.validRange(range) ? range.trim() : null
-  } catch {
-    return null
-  }
+  const pkg = (await readPackageJson(dir)) as { engines?: { node?: unknown } | null } | null
+  const range = pkg?.engines?.node
+  return typeof range === 'string' && semver.validRange(range) ? range.trim() : null
 }
 
 const meets = (version: string, ranges: string[]) =>

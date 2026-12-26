@@ -534,6 +534,25 @@ describe('detecting a project', () => {
     }
   })
 
+  test('nor is a folder of that name, a link leading nowhere, UTF-16 or a huge file', async () => {
+    const utf16 = Buffer.from('\uFEFF{ "scripts": { "dev": "vite" } }', 'utf16le')
+    const huge = JSON.stringify({ scripts: { dev: 'vite' }, padding: 'x'.repeat(256 * 1024) })
+    const writes: ((path: string) => void)[] = [
+      (path) => mkdirSync(path),
+      (path) => writeFileSync(path, utf16),
+      (path) => writeFileSync(path, huge),
+      ...(CAN_SYMLINK_FILES ? [(path: string) => symlinkSync('nowhere.json', path)] : []),
+    ]
+    for (const write of writes) {
+      const root = project({ 'index.html': '<div id="root"></div>' })
+      write(join(root, 'package.json'))
+      const { project: info } = await detectProject(root)
+      expect(info.staticSite).toBeUndefined()
+      expect(info.unreadablePackageJson).toBe(true)
+      expect(info.noPackageJson).toBeUndefined()
+    }
+  })
+
   test('reads a package.json saved with a byte order mark', async () => {
     const root = project({
       'package.json': `\uFEFF${JSON.stringify({ scripts: { dev: 'vite' } })}`,

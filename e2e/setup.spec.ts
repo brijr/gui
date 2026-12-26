@@ -384,6 +384,37 @@ test('a dev script changed outside Gui asks again before it runs', async ({ open
   expect((await session.state()).setup?.consent ?? null).toBeNull()
 })
 
+test('a package.json broken while the app runs leaves it running, and counts again once mended', async ({
+  open,
+}) => {
+  const session = await open('fresh')
+  const { root } = session.fixture
+  const { url } = (await waitForPreview(session)).devServer
+  const file = join(root, 'package.json')
+  const good = readFileSync(file, 'utf8')
+  const pids = devServerPids(root)
+  expect(pids.length).toBeGreaterThan(0)
+
+  // As a merge conflict, or an edit saved halfway, would leave it for a while; then as it was.
+  for (const text of [`<<<<<<< HEAD\n${good}=======\n${good}>>>>>>> main\n`, good]) {
+    writeFileSync(file, text)
+    // Past the second Gui waits for changes to settle.
+    await sleep(2_500)
+    const { project, devServer, preview } = await session.state()
+    expect(devServer).toMatchObject({ status: 'running', url })
+    expect(project?.devCommand).toBe('bun run dev')
+    expect(preview.visible).toBe(true)
+    expect(devServerPids(root)).toEqual(pids)
+  }
+
+  // Broken, then mended into something else: Gui restarts the app for it, asking first.
+  writeFileSync(file, good.slice(0, -5))
+  await sleep(1_500)
+  const pkg = JSON.parse(good)
+  writeFileSync(file, JSON.stringify({ ...pkg, scripts: { dev: 'bun server.js --changed' } }))
+  expect((await session.consentCard()).changed).toBe(true)
+})
+
 test('a new dependency in package.json installs before the app restarts', async ({ open }) => {
   const session = await open('fresh', (root) => {
     mkdirSync(join(root, 'vendor', 'farewell'))

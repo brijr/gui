@@ -181,6 +181,13 @@ export async function readPackageJson(dir: string): Promise<PackageJson | null> 
   }
 }
 
+/** Whether `dir` has a package.json at all, readable or not (a link leading nowhere is one too). */
+export const hasPackageJson = (dir: string) =>
+  lstat(join(dir, 'package.json')).then(
+    () => true,
+    () => false,
+  )
+
 /**
  * The package manager of a project that names none, or how to find it: a function is only
  * called for such a project, so no other one waits for the answer (the login shell's PATH).
@@ -743,7 +750,7 @@ export async function detectProject(
   const pkg = await readPackageJson(root)
   // One that's there but can't be read (a merge conflict, a stray comma) may well name a dev
   // script: serving its index.html as a plain page would only hide what's wrong.
-  const unreadable = !pkg && (await exists(join(root, 'package.json')))
+  const unreadable = !pkg && (await hasPackageJson(root))
   const packageManager = await detectPackageManager(root, pkg, fallback)
   const base = {
     root,

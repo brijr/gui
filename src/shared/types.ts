@@ -193,7 +193,7 @@ export interface ProjectInfo {
    */
   staticSite?: boolean
   noPackageJson?: boolean
-  /** The root's package.json is there but couldn't be read (invalid JSON, or too big) */
+  /** The root's package.json is there but couldn't be read (invalid JSON, too big, a dead link) */
   unreadablePackageJson?: boolean
 }
 

@@ -168,6 +168,21 @@ test('a folder with no package.json and its index.html only in docs/ says why no
   )
 })
 
+test('the card about an unreadable package.json goes once the file is mended, app or no app', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({ 'package.json': '{ "scripts": { "start": ' })
+  const card = session.chrome.getByText('Gui couldn’t read package.json', { exact: true })
+  await expect(card).toBeVisible({ timeout: 30_000 })
+  await session.shot('unreadable-package-json')
+
+  // Mended, but with nothing Gui can run: the card says that instead.
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { start: 'next start' } }))
+  const production = session.chrome.getByText('Your app has no dev script', { exact: true })
+  await expect(production).toBeVisible({ timeout: 15_000 })
+  await expect(card).toBeHidden()
+})
+
 test('a package.json with a syntax error is not served as plain HTML, and the app starts once it is fixed', async ({
   openStatic,
 }) => {
