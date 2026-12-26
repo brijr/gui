@@ -396,7 +396,8 @@ test.skipIf(process.platform === 'win32')(
       rmSync(home, { recursive: true, force: true })
     })
     const { httpExecutor } = new MacUpdater() as unknown as { httpExecutor: UpdateExecutor }
-    resumeUpdates(httpExecutor, { silence: 50, waits: [1] })
+    // Longer than a busy computer may hold this test up: it would pass for a silent server.
+    resumeUpdates(httpExecutor, { silence: 500, waits: [1] })
     // A pipe takes nothing until someone reads it.
     const pipe = join(home, 'pipe')
     execFileSync('mkfifo', [pipe])
@@ -405,7 +406,7 @@ test.skipIf(process.platform === 'win32')(
       sha512,
       cancellationToken: new CancellationToken(),
     } as Parameters<UpdateExecutor['download']>[2])
-    await sleep(300)
+    await sleep(1200)
     const reader = spawn('cat', [pipe], { stdio: 'ignore' })
     await done
     await once(reader, 'exit')
