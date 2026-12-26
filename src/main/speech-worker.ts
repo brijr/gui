@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { availableParallelism, constants, setPriority } from 'node:os'
+import { availableParallelism } from 'node:os'
 import { hearSpeech, type SpeechEngine } from './speech-engine'
 import type { TranscriptSegment } from './transcribe'
 
@@ -27,7 +27,8 @@ function answer(message: SpeechAnswer) {
 const [engine = '', model = '', clip = ''] = process.argv.slice(2)
 let native: SpeechEngine | null = null
 try {
-  setPriority(constants.priority.PRIORITY_BELOW_NORMAL)
+  // At the priority it starts with: with a lower one Windows gives it no time while a build uses
+  // every core, and the clip is given up on. Fewer threads leave the others room enough.
   native = createRequire(import.meta.url)(engine) as SpeechEngine
   const threads = Math.min(MAX_THREADS, Math.max(1, Math.floor(availableParallelism() / 2)))
   answer({ segments: await hearSpeech(native, model, clip, threads) })

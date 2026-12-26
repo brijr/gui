@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
+import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { MayFetch } from '../src/main/download'
@@ -495,6 +495,18 @@ describe('a clip’s transcript', () => {
     expect(segments).toHaveLength(1)
     expect(segments[0].text).toBe('Make this bigger.')
     expect(segments[0].words.map(({ start }) => start)).toEqual([500, 800, 1200])
+  })
+
+  test('is heard at the priority Gui has, so a build on every core doesn’t stop it', async () => {
+    const priority = join(dir, 'priority')
+    const { options } = await worker(
+      'busy',
+      engine(
+        `require('node:fs').writeFileSync(${JSON.stringify(priority)}, String(require('node:os').getPriority()))`,
+      ),
+    )
+    await transcribeSpeech(clip, signal(), options)
+    expect(Number(await readFile(priority, 'utf8'))).toBe(getPriority())
   })
 
   test('fails alone when its native code crashes', async () => {
