@@ -11,6 +11,21 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.55',
+    date: '2026-12-25',
+    changes: [
+      'When your branch has new commits, a small button after its name shows how many. Click it to bring them into your project. Gui never commits or pushes for this, and if your branch has commits of its own, or changes you made are in the way, it leaves your files alone and says why. In projects you trust, Gui looks for new commits by itself, every five minutes at most, where it can do that without asking you to sign in.',
+      'On Windows, Gui no longer disappears, or stops with a “Microsoft Visual C++ Runtime Library” message, when several terminals or commands end at the same moment, for example as you close a project. Every earlier version could.',
+      'Undo to here warns you when it would replace changes you made yourself between two messages, in your editor for example, and names the files. Before, it replaced them without saying so.',
+      'When the connection drops briefly during an update of Gui, the download goes on from where it stopped. Before, the update could fail, or download all of Gui instead of only what changed. On Windows, a second update before you restart downloads about 10 MB instead of the whole app. Both start with the next update: the one to this version still downloads as before.',
+      'Gui keeps your computer less busy while your agent works and while an open terminal prints. The small spinner alone made it draw the whole window 60 times a second; now it’s 24.',
+      'The outline around what you picked goes away 4 seconds after you leave Design mode; point at the pick’s marker in your message to see it again. The outline around what your agent just changed goes after 4 seconds, too. Before, both stayed, which kept your computer busy on pages with a lot of movement.',
+      'Click a ruler guide and press Delete to remove it, or right-click it and choose Delete Guide. With the rulers on, a website your agent opens now fills the preview, and the Rulers button says that rulers are only for your own app.',
+      'When a chat doesn’t answer while your computer is completely busy, such as during a big build, Gui waits about half a minute before it reloads the chat, instead of 5 to 11 seconds. It may only be waiting its turn.',
+      'On Linux, dragging a canvas with the middle mouse button no longer pastes frames you copied, or beeps.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.54',
     date: '2026-12-25',
     changes: [
@@ -19,7 +34,7 @@ export const releases: Release[] = [
       'The first message in a project reaches your agent sooner: with 5,000 files on Windows, after about 3 seconds instead of 30. Claude Code and Codex now start while you type a chat’s first message, so their hooks and MCP servers can start even if you never send it. New OpenCode and Antigravity CLI chats can start sooner on Mac and Linux, too.',
       'On Windows, your app stops and restarts about a second sooner, and starts sooner, too. Gui also no longer keeps 10 MB or more of memory for every install, dev server and terminal that has ended.',
       'On Windows, Gui stays in place until its update is ready, and updates take about half as long. Before, one that was cut off could leave you without Gui. An update needs about 600 MB of free space: with less, you see “Failed to decompress files” and keep your version until you make room.',
-      'When the connection drops briefly while Gui installs Claude Code, Codex or Node.js, the download goes on from where it stopped instead of starting over. Gui’s own updates do the same, from the next one on.',
+      'When the connection drops briefly while Gui installs Claude Code, Codex or Node.js, the download goes on from where it stopped instead of starting over.',
       'An image, font or embed that never loads no longer holds up your agent: it usually opens the page in about 6 seconds, instead of failing after 30. Its pictures of the page can miss a part that takes over 5 seconds. Edits to a plain HTML page show up even while an image on it is stuck, and a canvas page that takes a few seconds to load gets its picture.',
       'On Mac and Linux, a slow or stuck login shell holds up your agent and your app for 8 seconds at most. Until it answers, tools that only it knows, such as Node.js from nvm, can show as missing. A recent project on a network drive that doesn’t answer no longer leaves the start screen blank.',
       'Your agent can scroll in a page you can’t see, behind another tab or in a hidden window, where it used to fail after 15 seconds. It also clicks and types there at once, instead of waiting 0.8 seconds for each click.',
