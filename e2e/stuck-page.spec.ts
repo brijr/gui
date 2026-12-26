@@ -10,7 +10,7 @@ import { ask, installToolAgent } from './helpers/tool-agent'
 // is asked for through Electron here.
 
 const html = (heading: string, script = '') =>
-  `<!doctype html><title>Shop</title><body style="margin:0;height:4000px"><h1>${heading}</h1><script>${script}</script>`
+  `<!doctype html><title>Shop</title><meta name="viewport" content="width=device-width"><body style="margin:0;height:4000px"><h1>${heading}</h1><script>${script}</script>`
 
 /** Runs `code` in the preview's page: null if it doesn't answer within half a second. */
 function inPreview(session: GuiSession, code: string): Promise<unknown> {
