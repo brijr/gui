@@ -1,4 +1,6 @@
 import { writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
@@ -102,13 +104,24 @@ test('Reload and the agent get past a page stuck in an endless loop', async ({ l
   expect(reloaded.isError, JSON.stringify(reloaded)).toBeFalsy()
   expect(JSON.stringify(snapshot.content)).toContain('Mended again')
 
-  await getStuck(session)
-  const [opened, there] = await ask(session, [
-    { name: 'preview_navigate', args: { path: '/?sale' } },
-    { name: 'preview_snapshot' },
-  ])
-  expect(opened.isError, JSON.stringify(opened)).toBeFalsy()
-  expect(JSON.stringify(there.content)).toContain('?sale')
+  // This one's heading comes two seconds after the page does.
+  const slow = createServer((_request, response) => void setTimeout(() => response.end(), 2000))
+  await new Promise<void>((resolve) => slow.listen(0, '127.0.0.1', resolve))
+  try {
+    const { port } = slow.address() as AddressInfo
+    await getStuck(session)
+    writeFileSync(page, `<script src="http://127.0.0.1:${port}/"></script>${html('On sale')}`)
+    const [opened, there] = await ask(session, [
+      { name: 'preview_navigate', args: { path: '/?sale' } },
+      { name: 'preview_snapshot' },
+    ])
+    expect(opened.isError, JSON.stringify(opened)).toBeFalsy()
+    expect(JSON.stringify(there.content)).toContain('?sale')
+    expect(JSON.stringify(there.content)).toContain('On sale')
+  } finally {
+    slow.closeAllConnections()
+    slow.close()
+  }
 })
 
 test('a page that takes its time is left to finish, and nothing ends a stuck one unasked', async ({
