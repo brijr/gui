@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import {
   cpSync,
   existsSync,
@@ -9,10 +9,11 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { test as base, expect } from '@playwright/test'
 import type { WindowState } from '../src/shared/types'
 import { REPO_ROOT, sleep, waitFor } from './helpers/env'
@@ -35,7 +36,11 @@ interface Fixtures {
    * Copies a setup fixture as a fresh clone (own git repo, no node_modules), lets `prepare`
    * add files to it, launches Gui on it (trusted), and cleans up after the test.
    */
-  open: (name: SetupFixture, prepare?: (root: string) => void) => Promise<GuiSession>
+  open: (
+    name: SetupFixture,
+    prepare?: (root: string) => void,
+    env?: Record<string, string>,
+  ) => Promise<GuiSession>
   /** Keep the temp directories after the test (GUI_E2E_KEEP=1) to inspect a failure. */
   keepTemp: boolean
 }
@@ -67,10 +72,10 @@ const test = base.extend<Fixtures>({
     const copies: FixtureCopy[] = []
     const sessions: GuiSession[] = []
 
-    await use(async (name, prepare) => {
+    await use(async (name, prepare, env) => {
       const copy = copyFixture(name, prepare)
       copies.push(copy)
-      const session = await launchGui(copy, { fixture: copy.spec.name }, testInfo)
+      const session = await launchGui(copy, { fixture: copy.spec.name, env }, testInfo)
       sessions.push(session)
       return session
     })
@@ -168,6 +173,39 @@ test('a fresh clone installs its dependencies, then starts and shows the app', a
   const preview = await session.previewPage()
   await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
   await session.shot('fresh-preview')
+})
+
+test('a package manager installed while Gui is open is found on coming back to Gui', async ({
+  open,
+}) => {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), 'gui-e2e-bin-')))
+  try {
+    const session = await open('fresh', undefined, {
+      GUI_PATH: [bin, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(delimiter),
+    })
+    const comeBack = () =>
+      session.app.evaluate(({ app, BrowserWindow }) => {
+        app.emit('browser-window-focus', {}, BrowserWindow.getAllWindows()[0])
+      })
+    const failed = async () => (await session.state()).setup?.dependencies === 'failed'
+    await waitFor(failed, 'the install to stop without bun')
+    const logs = async () => (await session.chrome.evaluate(() => window.gui.getLogs())).data
+    expect(await logs()).toContain('bun isn’t installed')
+    // Still not there: nothing is tried, or said again.
+    const before = await logs()
+    await comeBack()
+    await sleep(1000)
+    expect(await failed()).toBe(true)
+    expect(await logs()).toBe(before)
+
+    const bun = execFileSync('/usr/bin/which', ['bun'], { encoding: 'utf8' }).trim()
+    symlinkSync(realpathSync(bun), join(bin, 'bun'))
+    await comeBack()
+    await waitFor(async () => !(await failed()), 'the install to start by itself')
+    await waitForPreview(session)
+  } finally {
+    rmSync(bin, { recursive: true, force: true })
+  }
 })
 
 test('a project with nothing to start yet starts once its package.json appears', async ({
