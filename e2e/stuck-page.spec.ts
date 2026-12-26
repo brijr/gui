@@ -45,13 +45,13 @@ async function getStuck(session: GuiSession) {
   await waitFor(async () => (await inPreview(session, '1')) === null, 'the page to be stuck')
 }
 
-test('Reload and the agent’s reload get past a page stuck in an endless loop', async ({
-  launch,
-}) => {
+test('Reload and the agent get past a page stuck in an endless loop', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()
   const page = join(session.fixture.root, 'index.html')
   writeFileSync(page, html('Ready'))
+  // Vite doesn't reload the page for this file in this fixture.
+  await session.chrome.evaluate(() => window.gui.reload())
   await shows(session, 'Ready')
   await session.chrome.evaluate(() => window.gui.setViewport('iphone-17'))
   await waitFor(async () => (await inPreview(session, 'innerWidth')) === 402, 'the phone’s size')
@@ -81,7 +81,7 @@ test('Reload and the agent’s reload get past a page stuck in an endless loop',
   expect('tag' in picked && picked.tag).toBe('h1')
   await session.chrome.evaluate(() => window.gui.stopSelecting())
 
-  // The agent's reload, and what it does next.
+  // The agent's reload, then an address: each answers once the page asked for is there.
   await installToolAgent(session)
   await getStuck(session)
   writeFileSync(page, html('Mended again'))
@@ -92,6 +92,14 @@ test('Reload and the agent’s reload get past a page stuck in an endless loop',
   ])
   expect(reloaded.isError, JSON.stringify(reloaded)).toBeFalsy()
   expect(JSON.stringify(snapshot.content)).toContain('Mended again')
+
+  await getStuck(session)
+  const [opened, there] = await ask(session, [
+    { name: 'preview_navigate', args: { path: '/?sale' } },
+    { name: 'preview_snapshot' },
+  ])
+  expect(opened.isError, JSON.stringify(opened)).toBeFalsy()
+  expect(JSON.stringify(there.content)).toContain('?sale')
 })
 
 test('a page that takes its time is left to finish, and nothing ends a stuck one unasked', async ({
