@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { branchStatus } from './branch'
@@ -90,6 +90,8 @@ const NOT_SIGNED_IN = /could not read (?:Username|Password)|Authentication faile
 const MAX_DETAIL = 600
 /** Files named one by one. */
 const MAX_LISTED = 8
+/** Files up to here are compared byte by byte. */
+const MAX_COMPARED = 32 * 1024 * 1024
 /** Room for the name of every file in a very large repository. */
 const MAX_OUTPUT = 128 * 1024 * 1024
 
@@ -106,7 +108,7 @@ interface GitOptions {
   timeout?: number
   signal?: AbortSignal
   input?: string
-  /** Another index file than the repository's own */
+  /** Another index file than the repository's own, for which nothing is downloaded */
   index?: string
 }
 
@@ -126,7 +128,7 @@ async function gitIn(root: string, base: NodeJS.ProcessEnv, how: Quiet): Promise
         [...config, ...args],
         {
           cwd: root,
-          env: index ? { ...env, GIT_INDEX_FILE: index } : env,
+          env: index ? { ...env, GIT_INDEX_FILE: index, GIT_LFS_SKIP_SMUDGE: '1' } : env,
           encoding: 'utf8',
           maxBuffer: MAX_OUTPUT,
           ...options,
@@ -560,15 +562,23 @@ async function onlyTheirs(
   const dir = await mkdtemp(join(tmpdir(), 'gui-pull-'))
   try {
     const options = { index: join(dir, 'index'), timeout: FETCH_TIMEOUT_MS }
-    const input = [...known].map(([path, entry]) => `${entry}\t${path}\0`).join('')
+    // And of the rules for those, which git takes from the index where a sparse checkout left
+    // their files out.
+    const rules = await git(['ls-files', '--stage', '-z', '--', ':(glob)**/.gitattributes'])
+    if (!rules.ok) return rules.stderr
+    const entries = [...known].map(([path, entry]) => `${entry}\t${path}\0`)
+    const input = rules.stdout + entries.join('')
     const add = ['update-index', '-z', '--index-info']
     const added = await git([...COMPARE, ...add], { ...options, input })
-    const names = ['--name-only', '--no-renames', '--no-ext-diff', '--diff-filter=d', '-z']
-    const differ = await git([...COMPARE, 'diff', ...names], options)
+    const raw = ['--raw', '--no-renames', '--no-ext-diff', '--diff-filter=d', '-z']
+    const differ = await git([...COMPARE, 'diff', ...raw], options)
     if (!added.ok || !differ.ok) return added.stderr || differ.stderr || 'nothing about why'
-    for (const path of differ.stdout.split('\0')) if (path) own.add(path)
+    const changed = [...changesIn(differ.stdout)].filter(([path]) => known.has(path))
+    const written = await asWritten(git, top, changed, dir, options)
+    for (const [path] of changed) if (!written.has(path)) own.add(path)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    // On Windows a virus scanner can hold on to a new file for a moment.
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 
   // The rest is what no commit has anything of. A file renamed only from `a` to `A` is there by
@@ -590,6 +600,42 @@ async function onlyTheirs(
     }
   }
   return [...own].sort()
+}
+
+/**
+ * Which of the `changed` files are, byte for byte, what git writes there for the index in
+ * `options`. It finds changes in a file it has just written where what's committed goes against
+ * the repository's own rules: line endings nobody converted, say, or a picture that belongs in LFS.
+ */
+async function asWritten(
+  git: Git,
+  top: string,
+  changed: [path: string, Change][],
+  dir: string,
+  options: GitOptions,
+) {
+  const sizeOf = (file: string) =>
+    lstat(file).then(
+      ({ size }) => size,
+      () => NaN,
+    )
+  const same = new Set<string>()
+  const paths: string[] = []
+  for (const [path, { from, to }] of changed) {
+    const mode = /^100\d+ /.exec(from)?.[0]
+    if (mode && to.startsWith(mode) && (await sizeOf(join(top, path))) <= MAX_COMPARED)
+      paths.push(path)
+  }
+  if (paths.length === 0) return same
+  const copies = join(dir, 'files')
+  const write = ['checkout-index', '-z', '--stdin', `--prefix=${copies}/`]
+  const { ok } = await git([...COMPARE, ...write], { ...options, input: paths.join('\0') })
+  for (const path of ok ? paths : []) {
+    const [file, copy] = [join(top, path), join(copies, path)]
+    if ((await sizeOf(file)) !== (await sizeOf(copy))) continue
+    if ((await readFile(file)).equals(await readFile(copy))) same.add(path)
+  }
+  return same
 }
 
 /** What a path is in one version and the next: its mode and blob, or '' where there's none. */

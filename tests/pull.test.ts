@@ -29,7 +29,7 @@ import {
 import { createServer } from 'node:http'
 import { type AddressInfo, connect } from 'node:net'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer as createTlsServer } from 'node:tls'
@@ -149,7 +149,8 @@ function files(root: string) {
     kept.sort().map((path) => {
       const info = lstatSync(path)
       const text = info.isFile() ? readFileSync(path, 'utf8') : 'folder'
-      return [path.slice(root.length + 1), info.isSymbolicLink() ? readlinkSync(path) : text]
+      const name = relative(root, path).split(sep).join('/')
+      return [name, info.isSymbolicLink() ? readlinkSync(path) : text]
     }),
   )
 }
@@ -1097,6 +1098,71 @@ describe('pullFastForward', () => {
       'lines.txt': 'two\r\n',
       nw2: 'mine',
     })
+  })
+
+  test('goes by the rules for line endings where a sparse checkout left them out', async () => {
+    const rules = { '.gitattributes': '*.txt text eol=crlf\n' }
+    const { mine, push } = makeClones({ ...ONE, ...rules, 'lib/a.txt': 'one\n' })
+    push({ 'lib/deep/.gitattributes': '*.md text eol=crlf\n', 'lib/deep/b.md': 'one\n' })
+    git(mine, 'pull', '--quiet', '--ff-only')
+    git(mine, 'sparse-checkout', 'init', '--no-cone')
+    git(mine, 'sparse-checkout', 'set', '/lib/', '!.gitattributes')
+    // Written anew, by the rules.
+    rmSync(join(mine, 'lib'), { recursive: true })
+    git(mine, 'checkout', '--quiet', 'lib')
+    const one = { 'lib/a.txt': 'one\r\n', 'lib/deep/b.md': 'one\r\n', 'lib/z.js': 'one' }
+    expect(files(mine)).toEqual({ lib: 'folder', 'lib/deep': 'folder', ...one })
+    expect(git(mine, 'status', '--porcelain')).toBe('')
+
+    push({ 'lib/a.txt': 'two\n', 'lib/deep/b.md': 'two\n' })
+    write(mine, 'lib/a.txt', 'own\r\n')
+    expect(detail(await pullFastForward(mine, env))).toContain('\n\n  lib/a.txt\n\n')
+    write(mine, 'lib/a.txt', 'one\r\n')
+    expect(await pullFastForward(mine, env)).toEqual(GOT)
+    expect(files(mine)).toMatchObject({ 'lib/a.txt': 'two\r\n', 'lib/deep/b.md': 'two\r\n' })
+  })
+
+  test('takes a file for the last commit’s that is just as git wrote it, against the rules', async () => {
+    const { base, remote, theirs, push } = makeClones()
+    // Committed as they are, before there were rules or by someone without them.
+    writeFileSync(join(theirs, '.git/info/attributes'), '* -text -ident -filter\n')
+    const against: Record<string, string> = {
+      'crlf.bat': 'one\r\n',
+      'mixed.bat': 'one\r\none\n',
+      'id.c': '$Id: one $\n',
+    }
+    const rules = ['*.bat text eol=crlf', '*.c ident', '*.png filter=lfs', '*.ipynb filter=strip']
+    const filters = ['filter.lfs.clean=echo pointer', 'filter.lfs.smudge=cat']
+    filters.push('filter.strip.clean=grep -v output', 'filter.strip.smudge=cat')
+    if (!WINDOWS) Object.assign(against, { 'a.png': 'one', 'a.ipynb': 'cell\noutput one\n' })
+    push({ ...against, '.gitattributes': `${rules.join('\n')}\n` })
+    const clone = (name: string) => {
+      const config = filters.flatMap((filter) => ['--config', filter])
+      git(base, 'clone', '--quiet', ...config, remote, name)
+      const root = join(base, name)
+      // As after a longer checkout: git doesn’t look into files older than its index.
+      const later = new Date(Date.now() + 60_000)
+      utimesSync(join(root, '.git/index'), later, later)
+      expect(git(root, 'status', '--porcelain')).toBe('')
+      return root
+    }
+    const [clean, edited] = [clone('clean'), clone('edited')]
+    const names = Object.keys(against)
+    push(Object.fromEntries(names.map((name) => [name, `${against[name]}two`])))
+
+    // The user's own, down to its size or only its mode.
+    write(edited, 'crlf.bat', 'own\r\n')
+    if (!WINDOWS) chmodSync(join(edited, 'a.png'), 0o755)
+    const before = files(edited)
+    const outcome = await pullFastForward(edited, env)
+    expect(outcome).toMatchObject({ message: 'Your own changes are in the way' })
+    const own = WINDOWS ? ['crlf.bat'] : ['a.png', 'crlf.bat']
+    expect(detail(outcome)).toContain(`\n\n${own.map((name) => `  ${name}\n`).join('')}\n`)
+    expect(files(edited)).toEqual(before)
+
+    expect(await pullFastForward(clean, env)).toEqual(GOT)
+    expect(head(clean)).toBe(head(theirs))
+    for (const name of names) expect(read(clean, name)).toContain('two')
   })
 
   unixTest('gets no commits it hasn’t looked at, fetched in a terminal meanwhile', async () => {
