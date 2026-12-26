@@ -442,26 +442,27 @@ describe.skipIf(!gitRuns)('undoing a turn and the ones after it', () => {
     expect(state(root, all)).toEqual(redone)
   })
 
-  // Which changes count is in tests/fast/chat-undo.ts. These are about finding them.
+  // Which changes count is in tests/fast/chat-undo. These are about finding them.
   describe('the warning lists what the user did between them that Undo would take', () => {
     test('between any two of very many turns', async () => {
       const root = project('between-many', { 'a.ts': 'start\n', 'b.ts': 'start\n' })
       const points = new Checkpoints(root, store, env)
-      const turns = [await turn(points, root, { 'a.ts': 'first\n', 'b.ts': 'first\n' })]
+      const first = await turn(points, root, { 'a.ts': 'first\n', 'b.ts': 'first\n' })
       put(root, 'a.ts', 'mine\n')
-      while (turns.length < 28) {
-        turns.push(await turn(points, root, { 'c.ts': `${turns.length}\n` }))
-      }
+      put(root, 'c.ts', 'generated\n')
+      // Between each of these turns and the next, something generates the file again: always the
+      // same two versions, so one turn is recorded and stands for all of them.
+      const again = await turn(points, root, { 'c.ts': 'agent\n' })
       put(root, 'b.ts', 'mine\n')
-      turns.push(await turn(points, root, { 'c.ts': 'last\n' }))
-      const undone = await undo(points, turns)
+      const last = await turn(points, root, { 'c.ts': 'last\n' })
+      const undone = await undo(points, [first, ...Array(60).fill(again), last])
       expect(undone.warned).toEqual(['a.ts', 'b.ts'])
       expect(state(root, ['a.ts', 'b.ts', 'c.ts'])).toEqual({
         'a.ts': 'start\n',
         'b.ts': 'start\n',
-        'c.ts': null,
+        'c.ts': 'generated\n',
       })
-    }, 60_000)
+    })
 
     test('also to a file too large to record for a while, unless it’s as the turn left it', async () => {
       for (const [name, last, warned] of [
