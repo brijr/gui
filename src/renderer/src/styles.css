@@ -825,8 +825,8 @@ html.transparent body {
 }
 
 /* Moves between chat states (chat/transitions.ts): what moves rides the default spring. The
-   rest of the panel is in its new state at once: cross-fading it would show anything that
-   shifted (the transcript scrolling up for a new message) twice. */
+   rest of the panel is live, in its new state: cross-fading it would show anything that shifted
+   twice. (The transcript glides up for a new message by itself: chat/end-glide.ts.) */
 ::view-transition-group(*) {
   animation-duration: var(--motion-spring);
   animation-timing-function: var(--ease-spring);
