@@ -193,6 +193,8 @@ export interface ProjectInfo {
    */
   staticSite?: boolean
   noPackageJson?: boolean
+  /** The root's package.json is there but couldn't be read (invalid JSON, or too big) */
+  unreadablePackageJson?: boolean
 }
 
 export interface ExpoStart {

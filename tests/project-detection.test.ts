@@ -521,6 +521,29 @@ describe('detecting a project', () => {
     expect((await detectProject(withPackage)).project.noPackageJson).toBeUndefined()
   })
 
+  test('an unreadable package.json is not taken for a missing one', async () => {
+    const conflict =
+      '{\n<<<<<<< HEAD\n  "scripts": { "dev": "vite" }\n=======\n  "scripts": {}\n>>>>>>> main\n}'
+    for (const contents of [conflict, '{ "scripts": { "dev": "vite" }, }', '', 'null']) {
+      const root = project({ 'package.json': contents, 'index.html': '<div id="root"></div>' })
+      const { project: info } = await detectProject(root)
+      expect(info.devCommand).toBeNull()
+      expect(info.staticSite).toBeUndefined()
+      expect(info.unreadablePackageJson).toBe(true)
+      expect(info.noPackageJson).toBeUndefined()
+    }
+  })
+
+  test('reads a package.json saved with a byte order mark', async () => {
+    const root = project({
+      'package.json': `\uFEFF${JSON.stringify({ scripts: { dev: 'vite' } })}`,
+      'index.html': '<div id="root"></div>',
+    })
+    const { project: info } = await detectProject(root)
+    expect(info.devCommand).toBe('npm run dev')
+    expect(info.staticSite).toBeUndefined()
+  })
+
   test('does not mark as staticSite when a dev script or production start exists', async () => {
     const withDev = project({
       'package.json': { scripts: { dev: 'vite' } },

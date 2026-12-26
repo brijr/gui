@@ -541,11 +541,19 @@ function CanvasMessage({ state }: { state: WindowState }) {
     return (
       <SetupCard
         icon={Info}
-        heading={production ? 'Your app has no dev script' : 'Start building your app'}
+        heading={
+          production
+            ? 'Your app has no dev script'
+            : project.unreadablePackageJson
+              ? 'Gui couldn’t read package.json'
+              : 'Start building your app'
+        }
         detail={
           production
             ? `Its “${production}” script runs a production build, which doesn’t update as you edit. Ask your agent to add a “dev” script, or set a dev server command.`
-            : 'Describe your app in chat. Gui will preview it when it’s ready.'
+            : project.unreadablePackageJson
+              ? 'Look for a merge conflict or a stray comma, or ask your agent to fix it. Gui will preview your app when it’s fixed.'
+              : 'Describe your app in chat. Gui will preview it when it’s ready.'
         }
         actions={
           <>

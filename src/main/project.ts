@@ -172,7 +172,9 @@ export async function realRelative(root: string, path: string): Promise<string |
 
 export async function readPackageJson(dir: string): Promise<PackageJson | null> {
   try {
-    const parsed: unknown = JSON.parse(await readProjectFile(join(dir, 'package.json')))
+    const text = await readProjectFile(join(dir, 'package.json'))
+    // Some Windows editors save a byte order mark, which npm and Bun skip and JSON.parse doesn't.
+    const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
     return parsed && typeof parsed === 'object' ? (parsed as PackageJson) : null
   } catch {
     return null
@@ -739,12 +741,15 @@ export async function detectProject(
   fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
+  // One that's there but can't be read (a merge conflict, a stray comma) may well name a dev
+  // script: serving its index.html as a plain page would only hide what's wrong.
+  const unreadable = !pkg && (await exists(join(root, 'package.json')))
   const packageManager = await detectPackageManager(root, pkg, fallback)
   const base = {
     root,
     name: pkg?.name || basename(root),
     packageManager,
-    ...(pkg ? {} : { noPackageJson: true }),
+    ...(pkg ? {} : unreadable ? { unreadablePackageJson: true } : { noPackageJson: true }),
   }
   const rootChoice = chooseDevScript(pkg)
   const run = (
@@ -782,7 +787,11 @@ export async function detectProject(
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
     const staticSite =
-      !rootScript && !rootExpo && !rootChoice.production && (await hasStaticIndex(root))
+      !unreadable &&
+      !rootScript &&
+      !rootExpo &&
+      !rootChoice.production &&
+      (await hasStaticIndex(root))
     return { project: run(rootScript, null, rootExpo, null, staticSite), apps: [], choosing: false }
   }
 
