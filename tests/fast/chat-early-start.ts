@@ -118,10 +118,17 @@ async function open({
   await writeFile(log, '')
   await writeFile(planFile, JSON.stringify(plan))
   const file = await history.claimHistoryFile(root)
+  /** How often the chat had the project's files stored early */
+  const early = { count: 0 }
   const checkpoints = {
     snapshot: async () => 'a'.repeat(40),
     diff: async () => [],
     turnSlot: () => ({ ready: Promise.resolve(), release: noop }),
+    // It may take long, and nothing waits for it.
+    storeEarly: () => {
+      early.count++
+      return new Promise(noop)
+    },
   }
   const chat = new ChatController(root, checkpoints as never, {
     agentId,
@@ -146,6 +153,7 @@ async function open({
     (await steps()).filter((line) => line.startsWith(`${step} `)).length
   return {
     chat,
+    early,
     statuses,
     steps,
     count,
@@ -193,6 +201,8 @@ const notices = (chat: Awaited<ReturnType<typeof open>>) =>
   assert.equal(await chat.count('start'), 1)
   assert.equal(await chat.count('new'), 1)
   assert.equal(await chat.count('prompt'), 0)
+  // Undo gets ready beside it.
+  assert.equal(chat.early.count, 1)
   assert.equal((await chat.send())?.status, 'done')
   assert.equal((await chat.send('And bigger'))?.status, 'done')
   assert.equal(await chat.count('start'), 1)
@@ -205,6 +215,16 @@ const notices = (chat: Awaited<ReturnType<typeof open>>) =>
   assert.equal(await chat.count('start'), 1)
   assert.equal(chat.chat.meta.status, 'ready')
   assert.deepEqual(notices(chat), [])
+  await chat.close()
+}
+
+/** Sent without typing: undo gets ready while the agent starts, not after. */
+{
+  const chat = await open({ plan: { startMs: 300 } })
+  const sent = chat.send()
+  await until('undo gets ready', () => chat.early.count === 1)
+  assert.equal(chat.chat.meta.status, 'starting')
+  assert.equal((await sent)?.status, 'done')
   await chat.close()
 }
 
@@ -234,6 +254,8 @@ const notices = (chat: Awaited<ReturnType<typeof open>>) =>
   chat.chat.draftTyped()
   assert.equal(await chat.warmed(), false)
   assert.equal(await chat.count('start'), 0)
+  await chat.send()
+  assert.equal(chat.early.count, 0)
   await chat.close()
 }
 for (const status of [
@@ -249,6 +271,7 @@ for (const status of [
   chat.chat.draftTyped()
   assert.equal(chat.warming(), null, status)
   assert.equal(await chat.count('start'), 0, status)
+  assert.equal(chat.early.count, 0, status)
   store.set(FAKE, { status: 'ready' })
   await chat.close()
 }

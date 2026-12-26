@@ -296,7 +296,7 @@ async function open() {
   mkdirSync(root)
   await trust(root)
   const file = await claimHistoryFile(root)
-  const chat = new ChatController(root, {} as never, {
+  const chat = new ChatController(root, { storeEarly: noop } as never, {
     agentId: 'opencode',
     docked: false,
     saved: null,

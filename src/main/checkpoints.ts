@@ -142,6 +142,8 @@ const queues = new Map<string, Promise<unknown>>()
 const unsettled = new Set<string>()
 /** Per project, the turn that holds it and those waiting; see `turnSlot`. */
 const turnSlots = new Map<string, Promise<void>>()
+/** Projects whose files `storeEarly` stored and no snapshot has recorded since, and when it began. */
+const stored = new Map<string, number>()
 /** Checkouts whose files a pull is changing, and when it's done; see `holdCheckout`. */
 const pulls = new Map<string, Promise<void>>()
 
@@ -291,6 +293,25 @@ export class Checkpoints {
     })
   }
 
+  /**
+   * Makes the shadow repo and stores the project's files in it while the first message is typed
+   * or its agent starts, which is most of the work of that message's snapshot. It only adds
+   * contents nothing refers to: the snapshot still reads every file and decides by itself what
+   * it records, and finds that git has most of it. Nothing depends on this, so failing is quiet,
+   * and a project that has had a snapshot is left alone.
+   */
+  storeEarly(): Promise<void> {
+    return this.enqueue(async () => {
+      if (stored.has(this.key) || this.pulling) return
+      const index = join(this.storeDir, shadowRepoName(this.key), 'index')
+      if (await stat(index).catch(() => null)) return
+      const repo = await this.setup(true)
+      const began = Date.now()
+      const { small } = await this.leftOut(repo, { files: [], links: new Map() }, null)
+      if (await this.pack(repo, small, true)) stored.set(this.key, began)
+    }).catch(() => {})
+  }
+
   snapshot(message: string): Promise<string> {
     return this.enqueue(async () => (await this.take(message)).sha)
   }
@@ -300,9 +321,10 @@ export class Checkpoints {
     const began = Date.now()
     // First, because `leftOut` can't list a project with a link behind a symlink.
     const index = await this.index(repo)
-    const leftOut = await this.leftOut(repo, index)
+    const leftOut = await this.leftOut(repo, index, stored.get(this.key))
     const { secrets, large, small, noCommit, linkedDirs, closed, ignored } = leftOut
     const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
+    stored.delete(this.key)
     await this.pack(repo, small)
     const unreadable = [
       ...closed,
@@ -1026,9 +1048,13 @@ export class Checkpoints {
    *
    * Nothing depends on this. `add` still reads every file and decides what is recorded, and a
    * file missing here, or stored here other than git records it, is one more that `add` writes.
+   *
+   * `early` (`storeEarly`) takes any number of files, and stores the lists of the folders they
+   * are in too, or `write-tree` makes a new file for each. Returns whether all went well.
    */
-  private async pack(repo: Repo, files: string[]): Promise<void> {
-    if (files.length < PACK_FROM_FILES) return
+  private async pack(repo: Repo, files: string[], early = false): Promise<boolean> {
+    const enough = early ? 1 : PACK_FROM_FILES
+    if (files.length < enough) return false
     const began = Date.now()
     try {
       // `-a` lists only the attributes a file has.
@@ -1042,13 +1068,21 @@ export class Checkpoints {
       // Only git can say what these hold; a filter may be there to keep something out.
       const others = ['filter', 'ident', 'working-tree-encoding']
       const plain = files.filter((file) => !others.some((name) => attributes.get(file)?.has(name)))
-      if (plain.length < PACK_FROM_FILES) return
+      if (plain.length < enough) return false
       const settings = ['pack.compression=1', 'fastimport.unpackLimit=0']
       await this.git(
         repo,
-        [...settings.flatMap((each) => ['-c', each]), 'fast-import', '--quiet', '--depth=0'],
-        { workTree: false, input: blobs(repo.root, plain, attributes) },
+        [
+          ...settings.flatMap((each) => ['-c', each]),
+          'fast-import',
+          '--quiet',
+          '--depth=0',
+          // Cut short, as when Gui is killed, it fails: a commit is never given its branch.
+          ...(early ? ['--done'] : []),
+        ],
+        { workTree: false, input: blobs(repo.root, plain, attributes, early) },
       )
+      return true
     } catch (error) {
       console.error('[gui] failed to store files in one pack', error)
       // What it wrote so far is of no use, and may be what filled the disk. A `gc` beside this
@@ -1063,6 +1097,7 @@ export class Checkpoints {
         }
       }
       await this.releasePacks(repo, (marked) => marked >= began)
+      return false
     }
   }
 
@@ -1219,11 +1254,13 @@ export class Checkpoints {
    * directory junctions/symlinks that Git for Windows would otherwise walk into. Then folders it
    * can't look into (`closed`), which git skips by itself, with a warning. It only warns of an
    * ignore file it can't read, too, and goes on without its rules: this fails instead. Of the
-   * new and changed files that are left, `small` has the ones to `pack`.
+   * new and changed files that are left, `small` has the ones to `pack`: those that changed since
+   * `storeEarly` began (`since`), or all. For `storeEarly` itself it's null.
    */
   private async leftOut(
     repo: Repo,
     { files, links }: { files: string[]; links: Map<string, string> },
+    since: number | null = 0,
   ): Promise<{
     secrets: string[]
     large: string[]
@@ -1270,17 +1307,14 @@ export class Checkpoints {
     )
     for (let i = 0; i < candidates.length; i += 64) {
       const batch = candidates.slice(i, i + 64)
-      const sizes = await Promise.all(
-        batch.map((path) =>
-          lstat(join(repo.root, path)).then(
-            (info) => (info.isFile() ? info.size : 0),
-            () => 0,
-          ),
-        ),
+      const infos = await Promise.all(
+        batch.map((path) => lstat(join(repo.root, path)).catch(() => null)),
       )
       batch.forEach((path, j) => {
-        if (sizes[j] > MAX_FILE_BYTES) large.push(path)
-        else if (sizes[j] > 0 && sizes[j] <= PACK_FILE_BYTES) small.push(path)
+        const info = infos[j]
+        if (!info?.isFile()) return
+        if (info.size > MAX_FILE_BYTES) large.push(path)
+        else if (info.size <= PACK_FILE_BYTES && info.ctimeMs >= (since ?? 0)) small.push(path)
       })
     }
     // Git lists a new folder with a repository of its own as one entry, "name/", and records
@@ -1289,7 +1323,8 @@ export class Checkpoints {
     // project: git itself says which it can't add.
     const noCommit: string[] = []
     for (const path of candidates) {
-      if (!path.endsWith('/')) continue
+      // `storeEarly` asks for `small` alone, and even a dry run writes an index.
+      if (since === null || !path.endsWith('/')) continue
       const dir = path.slice(0, -1)
       const addable = await this.git(repo, ['add', '--dry-run', '--', dir]).then(
         () => true,
@@ -1420,6 +1455,10 @@ export class Checkpoints {
       const repo = await this.ready()
       // From when Gui was killed too, say. A pack being written now has a newer mark.
       await this.releasePacks(repo, (marked) => Date.now() - marked > PRUNE_GRACE_S * 1000)
+      // What a `fast-import` says of itself when Gui is killed beside it.
+      for (const name of await readdir(repo.gitDir)) {
+        if (name.startsWith('fast_import_crash_')) await rm(join(repo.gitDir, name))
+      }
       await this.clearLocks(repo)
       const refs = await this.git(
         repo,
@@ -1493,7 +1532,8 @@ export class Checkpoints {
     return this.repo ?? this.setup()
   }
 
-  private async setup(): Promise<Repo> {
+  /** Makes the shadow repo, or what is missing of it; an `early` one leaves pruning to the snapshot. */
+  private async setup(early = false): Promise<Repo> {
     const root = await realpath(this.projectRoot)
     const repo: Repo = { root, gitDir: join(this.storeDir, shadowRepoName(root)) }
 
@@ -1517,7 +1557,11 @@ export class Checkpoints {
       readFile(join(repo.gitDir, 'info', 'exclude'), 'utf8').catch(() => null),
     ])
     const initialized = headOk && objectsOk
-    if (!initialized) await this.git(repo, ['init', '--quiet'], { workTree: false })
+    if (!initialized) {
+      // Cleared in Settings, it has nothing any more.
+      stored.delete(this.key)
+      await this.git(repo, ['init', '--quiet'], { workTree: false })
+    }
     const parsedConfig = initialized && configText !== null ? parseGitConfig(configText) : null
     const config: Array<[string, string]> = [
       ['core.quotepath', 'false'],
@@ -1537,6 +1581,7 @@ export class Checkpoints {
       await writeFile(join(repo.gitDir, 'info', 'exclude'), expectedExclude)
     }
 
+    if (early) return repo
     this.repo = repo
     // Queued behind whatever asked for the repo, so the turn that did isn't held up.
     void this.pruneIfDue().catch((error: unknown) => {
@@ -1876,24 +1921,42 @@ async function accessTo(path: string): Promise<'file' | 'other' | 'closed' | 'go
   }
 }
 
-/** The contents of `files` as `git fast-import` reads them, a few at a time. */
+/**
+ * The contents of `files` as `git fast-import` reads them, a few at a time. With `folders`, then
+ * the files' names and modes in a commit, because it stores the lists of a commit's folders. The
+ * `reset` takes the commit off its branch again, before git has made either's file.
+ */
 async function* blobs(
   root: string,
   files: string[],
   attributes: Map<string, Map<string, string>>,
+  folders: boolean,
 ): AsyncGenerator<Buffer> {
+  const listed: string[] = []
   for (let i = 0; i < files.length; i += 64) {
     const parts = await Promise.all(
-      files.slice(i, i + 64).map(async (file) => {
+      files.slice(i, i + 64).map(async (file, j) => {
+        const info = folders ? await lstat(join(root, file)).catch(() => null) : null
+        // Another file by now, perhaps one no snapshot would take.
+        if (folders && !(info?.isFile() && info.size <= PACK_FILE_BYTES)) return []
         const contents = await readFile(join(root, file)).catch(() => null)
         if (!contents) return []
         const its = attributes.get(file)
         const stored = asRecorded(contents, its?.get('text'), its?.get('eol'))
-        return [Buffer.from(`blob\ndata ${stored.length}\n`), stored, Buffer.from('\n')]
+        const mark = info ? `mark :${i + j + 1}\n` : ''
+        if (info) {
+          const mode = !IS_WINDOWS && info.mode & 0o100 ? '100755' : '100644'
+          const name = file.replace(/["\\]/g, '\\$&').replaceAll('\n', '\\n')
+          listed.push(`M ${mode} :${i + j + 1} "${name}"\n`)
+        }
+        return [Buffer.from(`blob\n${mark}data ${stored.length}\n`), stored, Buffer.from('\n')]
       }),
     )
     yield Buffer.concat(parts.flat())
   }
+  if (!folders) return
+  yield Buffer.from(`commit refs/heads/early\ncommitter gui <gui> 0 +0000\ndata 0\n`)
+  yield Buffer.from(`${listed.join('')}\nreset refs/heads/early\n\ndone\n`)
 }
 
 /** A file's contents with line ends as git records them, by its `text` and `eol` attributes. */

@@ -58,7 +58,7 @@ const { ChatController } = await import('../../src/main/chat')
 const root = join(userData, 'project')
 await mkdir(root, { recursive: true })
 const file = await history.claimHistoryFile(root)
-const chat = new ChatController(root, {} as never, {
+const chat = new ChatController(root, { storeEarly: noop } as never, {
   agentId: 'codex',
   docked: false,
   saved: null,

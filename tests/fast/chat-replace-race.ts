@@ -129,7 +129,7 @@ async function open(chat: SavedChat, store: object = {}) {
   const root = join(userData, `project-${++projects}`)
   await mkdir(root, { recursive: true })
   const file = await history.claimHistoryFile(root)
-  const controller = new ChatController(root, store as never, {
+  const controller = new ChatController(root, { storeEarly: noop, ...store } as never, {
     agentId: 'claude',
     docked: false,
     saved: chat,

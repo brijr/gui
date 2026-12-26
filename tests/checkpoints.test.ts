@@ -57,7 +57,7 @@ mock.module('../src/main/shell-env', () => ({
   getShellEnv: async () => ({ PATH: process.env.PATH }),
   addToPath: async () => {},
 }))
-const { Checkpoints, shadowRepoName } = await import('../src/main/checkpoints')
+const { Checkpoints, holdCheckout, shadowRepoName } = await import('../src/main/checkpoints')
 const { developerTools } = await import('../src/main/developer-tools')
 /** False on a Mac without Apple's developer tools, where running git would offer to install them. */
 const gitRuns = await developerTools.gitAvailable()
@@ -3085,4 +3085,298 @@ describe.skipIf(!gitRuns)('atomic canvas manifest temps', () => {
     expect(recorded(root, after)).toEqual(['canvas.json'])
     expect(await points.diff(before, after)).toEqual([])
   })
+})
+
+describe.skipIf(!gitRuns)('what is stored while the first message is typed', () => {
+  const files = (count: number) =>
+    Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/f${i}.ts`, `file ${i}\n`]))
+  const gitDir = (root: string) => join(store, shadowRepoName(root))
+  const inStore = (root: string, ...args: string[]) =>
+    git(root, `--git-dir=${gitDir(root)}`, ...args)
+  /** Every object the store has, whether or not anything refers to it: its type and contents. */
+  const objects = (root: string) =>
+    inStore(root, 'cat-file', '--batch-all-objects', '--batch-check=%(objecttype) %(objectname)')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split(' '))
+      .map(([type, sha]) => ({ type, text: inStore(root, 'cat-file', '-p', sha) }))
+  const loose = (root: string) => Number(inStore(root, 'count-objects').split(' ')[0])
+  const early = (root: string) => new Checkpoints(root, store, env).storeEarly()
+
+  /** The first snapshot says the same as one in a store where nothing was done early. */
+  async function sameAsWithout(points: Checkpoints, root: string) {
+    const without = join(base, 'without-early')
+    const said = async (some: Checkpoints, dir: string) => {
+      const sha = await some.snapshot('first')
+      const at = `--git-dir=${join(dir, shadowRepoName(root))}`
+      return git(root, at, 'log', '-1', '--format=%T %B', sha)
+    }
+    const expected = await said(new Checkpoints(root, without, env), without)
+    expect(await said(points, store)).toBe(expected)
+  }
+
+  const COUNT = `for each in init config ls-files status check-attr fast-import add write-tree commit-tree update-ref for-each-ref gc; do
+    case " $* " in *" $each "*) echo "$each" >> "$here/calls"; break;; esac; done`
+  /** What git was asked to do, a word for each call, since the last time. */
+  const calls = (bin: string) => {
+    const log = (get(bin, 'calls') ?? '').split('\n').filter(Boolean)
+    rmSync(join(bin, 'calls'), { force: true })
+    return log
+  }
+
+  test('is contents alone: no index, no version, nothing a snapshot leaves out', async () => {
+    const root = project('early', { ...files(3), '.gitignore': 'mine.txt\nprivate/\n' })
+    put(root, 'mine.txt', 'ignored-text')
+    put(root, 'private/a.txt', 'ignored-text')
+    for (const name of ['.env', 'src/.env.local', 'key.pem', 'sub/id_rsa'])
+      put(root, name, 'secret-text')
+    put(root, 'src/big.txt', 'large-text')
+    truncateSync(join(root, 'src/big.txt'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    ownRepo(project('early/own', { 'x.ts': 'nested-text' }))
+    ownRepo(root)
+    git(project('early/no-commit', { 'y.ts': 'nested-text' }), 'init', '--quiet')
+    const before = fingerprint(root)
+    const points = new Checkpoints(root, store, env)
+    await points.storeEarly()
+    expect(fingerprint(root)).toBe(before)
+    expect(existsSync(join(gitDir(root), 'index'))).toBe(false)
+    expect(inStore(root, 'for-each-ref')).toBe('')
+    expect(readdirSync(join(gitDir(root), 'refs/heads'))).toEqual([])
+    const all = objects(root)
+    expect(all.some(({ text }) => text === 'file 1')).toBe(true)
+    // Their names are in no folder's list either.
+    const left =
+      /(ignored|secret|large|nested)-text|mine\.txt|private|\.env|key\.pem|id_rsa|big\.txt/
+    expect(
+      all.filter(({ type, text }) => text !== 'mine.txt\nprivate/' && left.test(`${type} ${text}`)),
+    ).toEqual([])
+    await sameAsWithout(points, root)
+  })
+
+  test('is what git records, lists of folders and all', async () => {
+    const root = project('early-same', {
+      ...files(3),
+      'deep/er/empty.ts': '',
+      "deep/it's ü.ts": 'q\n',
+    })
+    if (process.platform !== 'win32') {
+      put(root, 'deep/a "b"\\c.ts', 'q\n')
+      put(root, 'deep/new\nline', 'n\n')
+      put(root, 'deep/run.sh', '#!/bin/sh\n')
+      chmodSync(join(root, 'deep/run.sh'), 0o755)
+    }
+    put(root, '.gitattributes', '* text=auto\n')
+    put(root, 'deep/dos.txt', 'one\r\ntwo\r\n')
+    const points = new Checkpoints(root, store, env)
+    await points.storeEarly()
+    expect(loose(root)).toBe(0)
+    const sha = await points.snapshot('first')
+    // The commit alone: `add` and `write-tree` had nothing to write.
+    expect(loose(root)).toBe(1)
+    expect(await points.read(sha, 'deep/dos.txt')).toBe('one\ntwo\n')
+  })
+
+  test('decides nothing: whatever changes before the message is recorded as it is then', async () => {
+    const root = project('early-since', { ...files(5), 'lib/a.md': 'a\r\n', 'lib/b.md': 'b\n' })
+    put(root, 'lib/.gitignore', 'b.md\n')
+    ownRepo(join(root, 'lib'))
+    const points = new Checkpoints(root, store, env)
+    await points.storeEarly()
+    put(root, 'src/f0.ts', 'edited\n')
+    put(root, 'src/f1.ts', null)
+    renameSync(join(root, 'src/f2.ts'), join(root, 'moved.ts'))
+    truncateSync(join(root, 'src/f3.ts'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    put(root, '.gitignore', 'f4.ts\n')
+    put(root, '.gitattributes', '* text=auto\n')
+    put(root, 'lib/.gitignore', null)
+    rmSync(join(root, 'lib/.git'), { recursive: true })
+    ownRepo(join(root, 'src'))
+    await sameAsWithout(points, root)
+  })
+
+  test.skipIf(process.platform === 'win32')('leaves its own snapshot little to do', async () => {
+    const root = project('early-calls', files(3))
+    const { points, bin } = scripted('early-calls', root, COUNT)
+    await points.storeEarly()
+    const first = ['init', ...Array(5).fill('config'), 'status', 'check-attr', 'fast-import']
+    expect(calls(bin)).toEqual(first)
+    const rest = ['ls-files', 'status', 'add', 'write-tree', 'commit-tree', 'update-ref']
+    // Sent before it's over, a message has its turn after.
+    const many = project('early-queue', files(120))
+    const queued = scripted('early-queue', many, COUNT)
+    void queued.points.storeEarly()
+    await queued.points.snapshot('first')
+    expect(calls(queued.bin)).toEqual([...first, ...rest])
+    // Unless many files change meanwhile, here just after they were read: those are packed again.
+    const switched = project('early-switched', files(120))
+    const again = scripted(
+      'early-switched',
+      switched,
+      `${COUNT}; case " $* " in *" fast-import "*) cat > "$here/in"
+        [ -e "$here/did" ] || for each in "${switched}"/src/*; do echo more >> "$each"; done
+        : > "$here/did"; exec "$real" "$@" < "$here/in";; esac`,
+    )
+    await again.points.storeEarly()
+    calls(again.bin)
+    await again.points.snapshot('first')
+    expect(calls(again.bin)).toContain('fast-import')
+    // From then on many new files are packed as ever.
+    for (let i = 0; i < 120; i++) put(many, `new/${i}`, `new ${i}\n`)
+    await queued.points.snapshot('second')
+    expect(calls(queued.bin)).toContain('fast-import')
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'is stored once for many chats, and not in a project that has versions',
+    async () => {
+      const root = project('early-once', files(3))
+      const { points, bin } = scripted('early-once', root, COUNT)
+      const chat = () => new Checkpoints(root, store, { ...env, PATH: `${bin}:${env.PATH}` })
+      await Promise.all(Array.from({ length: 10 }, () => chat().storeEarly()))
+      expect(calls(bin).filter((each) => each === 'status')).toHaveLength(1)
+      await points.snapshot('first')
+      calls(bin)
+      await Promise.all([points.storeEarly(), chat().storeEarly()])
+      expect(calls(bin)).toEqual([])
+    },
+  )
+
+  // What of git's input arrives before Gui is killed: a file's contents, the folders' names, all
+  // but the last word.
+  for (const [where, bytes] of [
+    ['a file', '100'],
+    ['the lists', '$(($(wc -c < "$here/in") - 60))'],
+    ['the last word', '$(($(wc -c < "$here/in") - 5))'],
+  ]) {
+    test.skipIf(process.platform === 'win32')(
+      `cut short at ${where}, it leaves no harm`,
+      async () => {
+        const root = project(`early-cut-${bytes.length}`, files(120))
+        const { bin } = scripted(
+          `early-cut-${bytes.length}`,
+          root,
+          `case " $* " in *" fast-import "*) cat > "$here/in"
+          head -c ${bytes} "$here/in" | "$real" "$@"; exit 0;; esac`,
+        )
+        const cut = { ...env, PATH: `${bin}:${env.PATH}` }
+        await new Checkpoints(root, store, cut).storeEarly()
+        expect(inStore(root, 'for-each-ref')).toBe('')
+        const crashes = () => readdirSync(gitDir(root)).filter((name) => name.includes('crash'))
+        expect(crashes()).toHaveLength(1)
+        const points = new Checkpoints(root, store, env, { referenced: async () => new Set() })
+        await sameAsWithout(points, root)
+        for (let i = 0; i < 400 && crashes().length > 0; i++) await sleep(25)
+        expect(crashes()).toEqual([])
+      },
+    )
+  }
+
+  test.skipIf(process.platform === 'win32')(
+    'when it fails nobody hears of it, and the snapshot stores them itself',
+    async () => {
+      const root = project('early-failing', files(120))
+      const { points, bin } = scripted(
+        'early-failing',
+        root,
+        `${COUNT}; case " $* " in *" fast-import "*) [ -e "$here/works" ] || exit 128;; esac`,
+      )
+      const said = spyOn(console, 'error').mockImplementation(() => {})
+      await points.storeEarly()
+      said.mockRestore()
+      writeFileSync(join(bin, 'works'), '')
+      calls(bin)
+      await points.snapshot('first')
+      expect(calls(bin)).toContain('fast-import')
+      // Nor when there's no project any more.
+      await early(join(base, 'early-nowhere'))
+    },
+  )
+
+  test('cleared or tidied away before the message, it is not missed', async () => {
+    const root = project('early-gone', files(120))
+    const points = new Checkpoints(root, store, env)
+    await points.storeEarly()
+    inStore(root, 'gc', '--quiet', '--prune=now')
+    expect(objects(root)).toEqual([])
+    await sameAsWithout(points, root)
+    const other = project('early-cleared', files(120))
+    await early(other)
+    rmSync(gitDir(other), { recursive: true })
+    // It's packed again, not stored file by file.
+    await new Checkpoints(other, store, env).snapshot('first')
+    expect(loose(other)).toBeLessThan(10)
+    // Cleared after it, the next message's files are stored early again.
+    rmSync(gitDir(other), { recursive: true })
+    await early(other)
+    expect(objects(other).some(({ text }) => text === 'file 1')).toBe(true)
+  })
+
+  test('undo, redo and tidying up queued behind it do as ever', async () => {
+    const root = project('early-undo', { ...files(3), 'a.ts': 'old\n' })
+    const kept = new Set<string>()
+    let asked = 0
+    const referenced = async () => {
+      asked++
+      return kept
+    }
+    const points = new Checkpoints(root, store, env, { referenced })
+    await points.storeEarly()
+    await sleep(100)
+    // Tidying up is left to the first snapshot.
+    expect(asked).toBe(0)
+    void points.storeEarly()
+    const before = await points.snapshot('before')
+    put(root, 'a.ts', 'new\n')
+    const after = await points.snapshot('after')
+    kept.add(before).add(after)
+    void points.storeEarly()
+    await points.restore(before, ['a.ts'], { since: after })
+    expect(get(root, 'a.ts')).toBe('old\n')
+    void points.storeEarly()
+    await points.restore(after, ['a.ts'], { since: before })
+    expect(get(root, 'a.ts')).toBe('new\n')
+    const pruned = join(store, `${shadowRepoName(root)}.pruned`)
+    for (let i = 0; i < 400 && !existsSync(pruned); i++) await sleep(25)
+    // Only versions, each with what it was taken for: never the commit that listed the folders.
+    const refs = inStore(root, 'for-each-ref', '--format=%(refname) %(subject)').split('\n')
+    expect(refs).toContain(`refs/gui/checkpoints/${before} before`)
+    expect(refs).toContain(`refs/gui/checkpoints/${after} after`)
+    expect(refs.filter((ref) => !/^refs\/gui\/checkpoints\/\w+ \w/.test(ref))).toEqual([])
+  })
+
+  test('it does not start while a pull is at work, nor stop one from starting', async () => {
+    const root = project('early-pull/app', files(3))
+    const release = holdCheckout(join(base, 'early-pull'))
+    await early(root)
+    expect(existsSync(gitDir(root))).toBe(false)
+    release?.()
+    const storing = early(root)
+    while (!existsSync(gitDir(root))) await sleep(1)
+    const pull = holdCheckout(join(base, 'early-pull'))
+    expect(pull).not.toBeNull()
+    await storing
+    pull?.()
+    expect(objects(root).some(({ text }) => text === 'file 1')).toBe(true)
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'takes nothing from a file that became another since it was listed',
+    async () => {
+      const root = project('early-swapped', { ...files(3), '.env': 'secret-text\n' })
+      const { points } = scripted(
+        'early-swapped',
+        root,
+        `case " $* " in *" check-attr "*)
+          ln -sf ../.env src/f0.ts; dd if=/dev/zero of=src/f1.ts bs=1024 count=40 2>/dev/null;;
+        esac`,
+      )
+      await points.storeEarly()
+      const all = objects(root)
+      expect(all.some(({ text }) => text === 'file 2')).toBe(true)
+      expect(
+        all.filter(({ text }) => /secret-text|f[01]\.ts/.test(text) || text.length > 9000),
+      ).toEqual([])
+      await sameAsWithout(points, root)
+    },
+  )
 })

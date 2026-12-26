@@ -149,7 +149,7 @@ async function reopen(saved = closedMidReply()) {
   const file = await history.claimHistoryFile(root)
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, serializeHistory(saved))
-  const controller = new ChatController(root, {} as never, {
+  const controller = new ChatController(root, { storeEarly: noop } as never, {
     agentId: 'claude',
     docked: false,
     saved: await history.loadHistory(file),
