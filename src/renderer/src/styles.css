@@ -563,6 +563,33 @@
     calc(100% - 24px) 100%;
 }
 
+/*
+ * The same picture for the chat's transcript, which glides to its end each time a piece arrives
+ * (chat/end-glide.ts): a mask that changes is painted again in full, every frame. So only its
+ * top is masked, and its bottom fades under a strip of its own color (`scroll-veil`, beside it),
+ * which the scroll position scales: nothing is painted. Not while it reaches over the composer
+ * (`data-over`): what shows through its edge then isn't that color, so the mask does it.
+ */
+@utility scroll-fade-top {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top));
+  animation: fade-top linear both;
+  animation-timeline: scroll(self);
+  animation-range: 0 24px;
+}
+@keyframes veil {
+  from {
+    transform: none;
+  }
+}
+@utility scroll-veil {
+  transform: scaleY(0);
+  transform-origin: bottom;
+  mask-image: linear-gradient(to top, #000, transparent);
+  animation: veil linear both;
+  animation-timeline: --transcript;
+  animation-range: calc(100% - 24px) 100%;
+}
+
 /* The bottom edge alone, for a list whose group labels stick to its top (the model picker's):
    fading the top would fade them too. */
 @utility scroll-fade-bottom {

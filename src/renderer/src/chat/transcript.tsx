@@ -362,53 +362,63 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const indices = layout.window(top, viewport.height, pinned)
   return (
     <TurnPresentationProvider state={presentation}>
-      <div
-        ref={scroller}
-        data-transcript
-        data-clip
-        // Virtual rows use an explicit turn/offset anchor; browser anchoring against an
-        // unmounted row would apply a second compensation.
-        style={{ overflowAnchor: 'none' }}
-        onScroll={(event) => {
-          const el = event.currentTarget
-          anchor.current = null
-          const own = held.current || performance.now() - intentAt.current < INTENT_WINDOW
-          // By touch, a key or the scrollbar.
-          if (own && el.scrollTop < glide.shown - 1) glide.letGo()
-          glide.shown = el.scrollTop
-          const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
-          if (left < STICK_SLOP) stick.current = true
-          else if (own) stick.current = false
-          if (scrollFrame.current !== null) return
-          scrollFrame.current = requestAnimationFrame(() => {
-            scrollFrame.current = null
-            readViewport()
-          })
-        }}
-        onClickCapture={(event) => {
-          if ((event.target as Element).closest('[aria-expanded]')) {
-            toggledAt.current = performance.now()
-            stick.current = false
-          }
-        }}
-        // Opaque, and its bottom padding known to EndGlide: it slides off what arrives below it.
-        className="min-h-0 flex-1 select-text overflow-y-auto bg-raised scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
-      >
-        <div ref={content} className="flex flex-col gap-6">
-          <div className="relative shrink-0" style={{ height: layout.total }}>
-            {indices.map((index) => (
-              <TurnRow
-                key={turnIds[index]}
-                id={turnIds[index]}
-                top={layout.offsets[index]}
-                sizes={sizes}
-                showRedo={meta.redoTurnIds[0] === turnIds[index]}
-              />
-            ))}
+      {/* Clipped, or the message box is taken to lie over the strip, and gets a layer too. */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-clip [timeline-scope:--transcript]">
+        <div
+          ref={scroller}
+          data-transcript
+          data-clip
+          // Virtual rows use an explicit turn/offset anchor; browser anchoring against an
+          // unmounted row would apply a second compensation.
+          style={{ overflowAnchor: 'none' }}
+          onScroll={(event) => {
+            const own = held.current || performance.now() - intentAt.current < INTENT_WINDOW
+            // The glide's own scrolling: it knows where it is, and at the end the layout says which
+            // rows are mounted. Measured and rendered again each frame, it cost more than moving.
+            if (stick.current && glide.gliding && !own) return
+            const el = event.currentTarget
+            anchor.current = null
+            // By touch, a key or the scrollbar.
+            if (own && el.scrollTop < glide.shown - 1) glide.letGo()
+            glide.shown = el.scrollTop
+            const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
+            if (left < STICK_SLOP) stick.current = true
+            else if (own) stick.current = false
+            if (scrollFrame.current !== null) return
+            scrollFrame.current = requestAnimationFrame(() => {
+              scrollFrame.current = null
+              readViewport()
+            })
+          }}
+          onClickCapture={(event) => {
+            if ((event.target as Element).closest('[aria-expanded]')) {
+              toggledAt.current = performance.now()
+              stick.current = false
+            }
+          }}
+          // Opaque, and its bottom padding known to EndGlide: it slides off what arrives below it.
+          className="peer min-h-0 flex-1 select-text overflow-y-auto bg-raised scroll-fade-top data-over:scroll-fade [scroll-timeline:--transcript] pt-4 pb-7 pl-3 scroll-stable-3"
+        >
+          <div ref={content} className="flex flex-col gap-6">
+            <div className="relative shrink-0" style={{ height: layout.total }}>
+              {indices.map((index) => (
+                <TurnRow
+                  key={turnIds[index]}
+                  id={turnIds[index]}
+                  top={layout.offsets[index]}
+                  sizes={sizes}
+                  showRedo={meta.redoTurnIds[0] === turnIds[index]}
+                />
+              ))}
+            </div>
+            {meta.canvasCommit && <CanvasCommitLine offer={meta.canvasCommit} />}
+            {hint && <LongChatHint />}
           </div>
-          {meta.canvasCommit && <CanvasCommitLine offer={meta.canvasCommit} />}
-          {hint && <LongChatHint />}
         </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-raised scroll-veil peer-data-over:hidden"
+        />
       </div>
       <Announcer />
     </TurnPresentationProvider>

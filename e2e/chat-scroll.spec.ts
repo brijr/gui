@@ -135,6 +135,85 @@ test('scrolling up while steps arrive goes as far as the wheel does, and stays t
   await session.waitForTurn(1, 30_000)
 })
 
+/** One frame of the chat as steps glide in. */
+interface GlideFrame {
+  top: number
+  /** The transcript was measured to render its rows again */
+  measured: boolean
+  mask: string
+  /** How far the strip its last lines fade under reaches, of its whole height */
+  veil: number
+}
+
+/** Runs in the chat page: what each frame of the next second did. */
+async function recordGlide(): Promise<GlideFrame[]> {
+  const el = document.querySelector<HTMLElement>('[data-transcript]')
+  const veil = el?.nextElementSibling
+  if (!el || !veil) throw new Error('There is no transcript')
+  const width = el.clientWidth
+  let measured = false
+  Object.defineProperty(el, 'clientWidth', {
+    configurable: true,
+    get: () => {
+      measured = true
+      return width
+    },
+  })
+  const frames: GlideFrame[] = []
+  const until = performance.now() + 1000
+  while (performance.now() < until) {
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const scale = new DOMMatrixReadOnly(getComputedStyle(veil).transform).d
+    frames.push({ top: el.scrollTop, measured, mask: getComputedStyle(el).maskImage, veil: scale })
+    measured = false
+  }
+  Reflect.deleteProperty(el, 'clientWidth')
+  return frames
+}
+
+test('gliding as steps arrive only scrolls: the chat isn’t rendered again, nor its edge painted, each frame', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session)
+  const { chat } = session
+  await session.waitForPreview()
+  const edge = () =>
+    chat.locator('[data-transcript]').evaluate((el) => {
+      const strip = el.nextElementSibling
+      if (!strip) throw new Error('The transcript has no strip')
+      const { transform, display } = getComputedStyle(strip)
+      const scrolls = el.scrollHeight > el.clientHeight
+      return { scrolls, veil: new DOMMatrixReadOnly(transform).d, display }
+    })
+  await type(chat, 'Look at the header.')
+  await session.waitForTurn(0, 30_000)
+  // Everything fits: nothing covers its end.
+  expect(await edge()).toEqual({ scrolls: false, veil: 0, display: 'block' })
+  await type(chat, 'LONG Walk me through it.')
+  await session.waitForTurn(1, 30_000)
+  await type(chat, 'STEPS Go on.')
+  await expect(chat.getByText('Step 2 is done.')).toBeVisible()
+
+  const frames = await chat.evaluate(recordGlide)
+  const moved = frames.filter((frame, i) => i > 0 && frame.top !== frames[i - 1]?.top)
+  expect(moved.length).toBeGreaterThan(10)
+  // As a step arrives, not on the way.
+  expect(moved.filter((frame) => frame.measured).length).toBeLessThan(moved.length / 2)
+  // Its last lines still fade out below its edge on the way, under a strip that only scales.
+  expect(new Set(frames.map((frame) => frame.mask)).size).toBe(1)
+  expect(new Set(moved.map((frame) => frame.veil.toFixed(2))).size).toBeGreaterThan(3)
+  await chat.getByRole('button', { name: 'Stop', exact: true }).click()
+  await session.waitForTurn(2, 30_000)
+  // At rest at its end, nothing covers it.
+  await sleep(600)
+  expect(await edge()).toEqual({ scrolls: true, veil: 0, display: 'block' })
+  // Reaching over the composer, what's under it shows through its edge instead.
+  await chat.locator('[data-transcript]').evaluate((el) => el.toggleAttribute('data-over', true))
+  expect((await edge()).display).toBe('none')
+})
+
 interface PlacesStore {
   guiPlaces?: number[]
 }

@@ -60,7 +60,7 @@ const merge = extendTailwindMerge<'scroll-stable' | 'scroll-fade'>({
       // scroll-stable-3: the right padding a scroller keeps beside its scrollbar (styles.css)
       'scroll-stable': [{ 'scroll-stable': [isNumber] }],
       // Which of a scroller's edges fade: both, or the bottom alone
-      'scroll-fade': ['scroll-fade', 'scroll-fade-bottom'],
+      'scroll-fade': ['scroll-fade', 'scroll-fade-top', 'scroll-fade-bottom'],
     },
     conflictingClassGroups: {
       p: ['scroll-stable'],
