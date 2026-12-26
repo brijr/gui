@@ -31,6 +31,7 @@ import {
   type PermissionRequest,
   parseModelSettings,
   questionRequest,
+  refusesWindowsFolder,
   resumeMethods,
   selectSetting,
 } from './agent-protocol'
@@ -40,7 +41,13 @@ import {
   type PermissionPolicy,
   resolveAgent,
 } from './agents'
-import { AgentError, AgentTooOldError, DetailedError, TimeoutError } from './errors'
+import {
+  AgentError,
+  AgentInWslError,
+  AgentTooOldError,
+  DetailedError,
+  TimeoutError,
+} from './errors'
 import { type CommandFallback, findAgentCommand } from './executables'
 import {
   type DeclaredControls,
@@ -670,6 +677,9 @@ export class AgentSession {
       }),
     ).catch((error: unknown) => {
       if (isAuthError(error)) throw this.signInError?.(error) ?? error
+      if (refusesWindowsFolder(error, this.cwd)) {
+        throw new AgentInWslError(definition.name, errorDetail(error))
+      }
       // Agents reach their servers here (Codex reads its account) and find their models
       // (OpenCode): a known failure, such as being offline, reads as it does in a turn.
       throw knownFailure(error) ?? new Error(errorDetail(error))

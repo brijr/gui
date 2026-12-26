@@ -44,7 +44,13 @@ const fold = (name: string) => (IS_WINDOWS ? name.toLowerCase() : name)
  */
 export function pathFolders(
   disk: FolderDisk,
-  { waitMs = WAIT_MS, graceMs = GRACE_MS, againMs = AGAIN_MS } = {},
+  {
+    waitMs = WAIT_MS,
+    graceMs = GRACE_MS,
+    againMs = AGAIN_MS,
+    /** A timer this late means Gui was busy itself. */
+    busyMs = WAIT_MS / 10,
+  } = {},
 ) {
   const late = new Map<string, LateFolder>()
   /** What each folder was seen to hold: there still, for all Gui knows, when its disk is quiet. */
@@ -110,7 +116,7 @@ export function pathFolders(
         const due = performance.now() + waitMs
         timer = setTimeout(() => {
           // Gui was busy itself, and the answer may be there already.
-          if (performance.now() - due > waitMs / 10) wait()
+          if (performance.now() - due > busyMs) wait()
           else resolve(false)
         }, waitMs)
       }

@@ -35,6 +35,16 @@ export class AgentTooOldError extends AgentError {
   }
 }
 
+/** The agent runs in WSL: a Linux program, which can't work in Windows folders. */
+export class AgentInWslError extends DetailedError {
+  constructor(name: string, detail: string) {
+    super(
+      `This ${name} runs in WSL and can’t open Windows folders. Install ${name} on Windows to use it in Gui.`,
+      detail,
+    )
+  }
+}
+
 /** Something Gui waited on ran out of time: an agent's check, or reading its version. */
 export class TimeoutError extends DetailedError {}
 

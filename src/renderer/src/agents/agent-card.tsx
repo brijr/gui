@@ -183,6 +183,16 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
         </div>
       )
     case 'error':
+      if (health.inWsl && health.installUrl) {
+        return (
+          <Step tone="warning" text={health.message ?? ''} error={error}>
+            <Button variant="primary" trailingIcon={ExternalLink} onClick={install}>
+              Install from website
+            </Button>
+            {checkAgain}
+          </Step>
+        )
+      }
       return (
         <Step
           tone="danger"

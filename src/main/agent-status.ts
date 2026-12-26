@@ -34,7 +34,7 @@ import { track } from './analytics'
 import { type AgentUnavailable, agentUnavailable, usageAgent } from './analytics-queue'
 import { diskFile } from './coalesced-file'
 import { openExternal } from './desktop-open'
-import { AgentTooOldError, describeError, TimeoutError } from './errors'
+import { AgentInWslError, AgentTooOldError, describeError, TimeoutError } from './errors'
 import { ModelCache } from './model-cache'
 import { getPrefs, isAgentEnabled, prefsEvents, savedAgentSettings } from './prefs'
 import type { ChildProcess } from './process'
@@ -364,7 +364,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (status()?.status === 'unknown' || status()?.status === 'checking') await this.check(id)
     const agent = status()
     if (!agent) return
-    if (agent.status === 'not-installed' || (agent.status === 'error' && agent.install)) {
+    const installs = agent.install || (agent.inWsl && agent.installUrl)
+    if (agent.status === 'not-installed' || (agent.status === 'error' && installs)) {
       await this.install(id)
     } else if (agent.status === 'error' || (agent.status === 'signed-out' && !agent.signIn)) {
       await this.check(id)
@@ -613,6 +614,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       status: authenticate ? 'signing-in' : 'checking',
       message: authenticate ? 'Continue in your browser to sign in…' : null,
       detail: null,
+      inWsl: false,
       update: null,
     })
     if (pinned) {
@@ -695,6 +697,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
           status: 'error',
           message,
           detail,
+          inWsl: error instanceof AgentInWslError,
           signIn: this.health.get(id)?.signIn ?? null,
           models: null,
         })

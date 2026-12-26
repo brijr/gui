@@ -3,6 +3,7 @@ import type { ChatController } from './chat'
 import type { DevServer } from './dev-server'
 import type { ExpoViews } from './device/expo-views'
 import type { DeviceSession } from './device/session'
+import type { FixWatch } from './fix-watch'
 import type { RunningMcpServer } from './mcp-server'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
@@ -30,6 +31,8 @@ export class ProjectResources {
   board: BoardSession | null = null
   /** Watches the files the app starts from, to restart it when they change (start-watch.ts) */
   startWatch: StartWatch | null = null
+  /** Once the app stopped by itself: watches for the save that mends it (fix-watch.ts) */
+  fixWatch: FixWatch | null = null
   /**
    * A pull whose files git may be changing (pull.ts). Stopped, it would leave them half changed,
    * so the opening isn't over until git is done.
@@ -132,6 +135,7 @@ export class ProjectResources {
       mcp,
       board,
       startWatch,
+      fixWatch,
       pulling,
       claimedFile,
       historyFile,
@@ -140,6 +144,7 @@ export class ProjectResources {
     this.devServer = null
     this.board = null
     this.startWatch = null
+    this.fixWatch = null
     this.pulling = null
     this.terminals = null
     this.chat = null
@@ -168,6 +173,7 @@ export class ProjectResources {
     const saved = safely(() => chat?.dispose())
     safely(() => mcp?.close())
     safely(() => startWatch?.close())
+    safely(() => fixWatch?.close())
     const boardSaved = safely(() => board?.dispose())
     // History must remain claimed until the last save completes. Recordings also remain
     // available until chat persistence has captured its references.

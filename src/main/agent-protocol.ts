@@ -1,4 +1,6 @@
+import { win32 } from 'node:path'
 import * as acp from '@agentclientprotocol/sdk'
+import { IS_WINDOWS } from '../shared/platform'
 import { type AgentSetting, FAST_MODE, type ModelSettings } from '../shared/types'
 import type { AgentFailure } from './analytics-queue'
 
@@ -61,6 +63,15 @@ export function errorDetail(error: unknown): string {
     if (detail) return detail.trim()
   }
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * An agent that takes `C:\\Users\\…` for no full path at all is a Linux one, reached through WSL:
+ * OpenCode 2 there says so as a session starts. Its other errors say nothing about where it runs.
+ */
+export function refusesWindowsFolder(error: unknown, cwd: string, windows = IS_WINDOWS) {
+  if (!windows || !(error instanceof acp.RequestError) || !win32.isAbsolute(cwd)) return false
+  return !cwd.startsWith('/') && /\bcwd must be an absolute path\b/i.test(error.message)
 }
 
 /**

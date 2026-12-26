@@ -111,6 +111,10 @@ export class CauseReader {
   }
 }
 
+/** Why Gui starts nothing in a project inside WSL, and what the agent does instead. */
+export const WSL_START =
+  "This project is inside WSL, and Gui can't install or start apps there yet, so it ran nothing. Don't install or start it from Windows either: that puts Windows packages in a Linux project. Ask the user to start the app in WSL, then call set_start_command with mode: 'attach' and the address it prints."
+
 /** Where getting the app running stopped; null while it's on its way or running. */
 export function startupFailure({ project, setup, devServer, preview }: StartupState) {
   if (!project) return null
@@ -129,6 +133,8 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
     if (preview.error) return `The preview couldn't load the app: ${oneLine(preview.error.detail)}`
     return null
   }
+  if (setup?.wsl)
+    return `${WSL_START} The command to run in ${oneLine(setup.wsl.distro)}: ${oneLine(setup.wsl.command)}`
   if (setup?.node && setup.node.status === 'failed') return "Gui couldn't set up Node.js."
   if (setup?.dependencies === 'failed') return 'Installing dependencies failed.'
   if (devServer.alreadyRunning) {
@@ -188,6 +194,7 @@ export function describeServer(state: StartupState) {
   }
   const lines: string[] = []
   if (setup?.apps) lines.push('Status: waiting for the user to pick which app to run')
+  else if (setup?.wsl) lines.push('Status: not started (the project is inside WSL)')
   else if (setup?.dependencies === 'installing') lines.push('Status: installing dependencies')
   else if (setup?.dependencies === 'failed') lines.push('Status: installing dependencies failed')
   else if (devServer.status === 'running') lines.push(`Status: running at ${devServer.url}`)

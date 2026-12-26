@@ -176,17 +176,28 @@ describe('StaticServer', () => {
     })
     servers.push(server)
 
-    // macOS FSEvents can deliver the `makeSite` creation event asynchronously right after watch().
-    await new Promise((resolve) => setTimeout(resolve, 120))
-    changes = 0
+    const heard = async (before: number) => {
+      for (const end = Date.now() + 5000; changes === before && Date.now() < end; )
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      return changes > before
+    }
 
+    // macOS can say that `makeSite` made the files after the watching began, and on a busy Mac
+    // late. It keeps their order: once this change is heard, and nothing more comes, that was it.
+    await writeFile(join(root, 'index.html'), '<h1>v2</h1>')
+    expect(await heard(0)).toBe(true)
+    for (let last = 0; last !== changes; ) {
+      last = changes
+      await new Promise((resolve) => setTimeout(resolve, 400))
+    }
+
+    const before = changes
     await writeFile(join(root, '.env'), 'IGNORE=1')
     await new Promise((resolve) => setTimeout(resolve, 120))
-    expect(changes).toBe(0)
+    expect(changes).toBe(before)
 
-    await writeFile(join(root, 'index.html'), '<h1>v2</h1>')
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(changes).toBeGreaterThanOrEqual(1)
+    await writeFile(join(root, 'index.html'), '<h1>v3</h1>')
+    expect(await heard(before)).toBe(true)
   })
 
   test('supports single byte-range requests, streaming, 416 out of bounds, and empty files', async () => {

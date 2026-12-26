@@ -24,6 +24,10 @@ test('/download lists Mac, Windows, and Linux download options cleanly with zero
     'href',
     '/download/Gui-x64-setup.exe',
   )
+  await expect(page.getByRole('link', { name: 'Download for ARM' })).toHaveAttribute(
+    'href',
+    '/download/Gui-arm64-setup.exe',
+  )
   await expect(page.locator('#mac pre code')).toHaveText('brew install --cask brijr/gui/gui')
   await expect(page.locator('#linux pre code')).toHaveText(
     'curl -fsSL https://usegui.com/install.sh | sh',
@@ -46,7 +50,7 @@ for (const [path, arch, deb, other] of [
   ['/download/linux', 'x86_64', 'amd64', '/download/linux-arm64'],
   ['/download/linux-arm64', 'arm64', 'arm64', '/download/linux'],
 ] as const) {
-  test(`${path} offers the install command, then the ${arch} AppImage and the .deb`, async ({
+  test(`${path} offers the .deb for Ubuntu, then the install command and the ${arch} AppImage`, async ({
     page,
   }) => {
     await page.goto(path)
@@ -103,6 +107,8 @@ test.describe('on Linux', () => {
     await page.goto('/download')
     await expect(page.locator('#linux')).toHaveAttribute('data-current', 'true')
     await expect(page.locator('#linux [data-detected]')).toBeVisible()
+    // The .deb is no use on Fedora, nor the one for Intel on ARM: none is marked as the main one.
+    await expect(page.locator('[data-primary]')).toHaveCount(0)
   })
 })
 
@@ -129,6 +135,7 @@ test.describe('on a Mac', () => {
     await page.goto('/download')
     await expect(page.locator('#mac')).toHaveAttribute('data-current', 'true')
     await expect(page.locator('#mac [data-detected]')).toBeVisible()
+    await expect(page.locator('[data-primary]')).toHaveAttribute('href', '/download/Gui-arm64.dmg')
   })
 })
 
@@ -148,5 +155,9 @@ test.describe('on Windows', () => {
     await page.goto('/download')
     await expect(page.locator('#windows')).toHaveAttribute('data-current', 'true')
     await expect(page.locator('#windows [data-detected]')).toBeVisible()
+    await expect(page.locator('[data-primary]')).toHaveAttribute(
+      'href',
+      '/download/Gui-x64-setup.exe',
+    )
   })
 })

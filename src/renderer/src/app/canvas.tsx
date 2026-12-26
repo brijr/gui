@@ -40,6 +40,7 @@ import { ConnectAgent, checkingAgents } from '../agents/connect-agent'
 import { Board } from '../board/board'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
+import { CommandToCopy } from '../lib/command'
 import { Disclosure, TechnicalDetails, useReveal } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { Field, InlineError, Input } from '../lib/field'
@@ -60,6 +61,7 @@ import {
   Play,
   Shapes,
   Smartphone,
+  SquareTerminal,
   TriangleAlert,
   Wrench,
   X,
@@ -351,6 +353,8 @@ function CanvasMessage({ state }: { state: WindowState }) {
   const env = setup?.env ?? null
 
   if (setup?.consent) return <ConsentCard consent={setup.consent} name={project.name} env={env} />
+
+  if (setup?.wsl) return <WslCard wsl={setup.wsl} project={project} env={env} />
 
   if (setup?.dependencies === 'installing') {
     return (
@@ -763,6 +767,51 @@ function RunningCard({
 }
 
 /**
+ * A project inside WSL (main/wsl.ts), where Gui starts nothing: the user runs this one command
+ * there, then Gui connects to the app like to any that already runs.
+ */
+function WslCard({
+  wsl,
+  project,
+  env,
+}: {
+  wsl: NonNullable<ProjectSetup['wsl']>
+  project: ProjectInfo
+  env: EnvSetup | null
+}) {
+  return (
+    <SetupCard
+      icon={SquareTerminal}
+      heading="Start your app in WSL"
+      detail={
+        <>
+          <p>
+            This project is inside WSL, and Gui can’t start apps there yet. Run this in your{' '}
+            {wsl.distro} terminal, then connect Gui to the address it prints.
+          </p>
+          {/* With the words, not under the button: running it comes first */}
+          <div className="pt-2 text-fg">
+            <CommandToCopy
+              command={wsl.command}
+              label="Copy the command"
+              onCopy={() => gui.copyWslCommand()}
+            />
+          </div>
+        </>
+      }
+      actions={(change) => (
+        <Button {...change} variant="primary">
+          Connect
+        </Button>
+      )}
+      env={env}
+      start={project}
+      running
+    />
+  )
+}
+
+/**
  * The project needs Node.js and the Mac has none, or only one older than the project needs
  * (`node.newer`, downloaded without asking): Gui downloads its own, then installs and starts
  * the project as usual. Nothing outside Gui changes.
@@ -865,6 +914,8 @@ interface SetupCardProps {
   env?: EnvSetup | null
   /** The project whose start command to show, with a way to change it, as a line of its own */
   start?: ProjectInfo
+  /** Changing it opens on the address of an app the user starts themselves */
+  running?: boolean
   /** Announces the message as the card appears (`Message`'s role) */
   role?: 'status' | 'alert'
 }
@@ -886,6 +937,7 @@ function SetupCard({
   children,
   env,
   start,
+  running = false,
   role,
 }: SetupCardProps) {
   const [editing, setEditing] = useState(false)
@@ -907,6 +959,7 @@ function SetupCard({
       <SetupLines
         env={env ?? null}
         start={start ?? null}
+        running={running}
         line={!inActions}
         change={change}
         editing={editing}
@@ -982,6 +1035,7 @@ function WhatRuns({ lines }: { lines: ConsentLine[] }) {
 function SetupLines({
   env,
   start,
+  running,
   line,
   change,
   editing,
@@ -989,6 +1043,7 @@ function SetupLines({
 }: {
   env: EnvSetup | null
   start: ProjectInfo | null
+  running: boolean
   /** The start command has a line here, rather than a button among the card's own */
   line: boolean
   change: ChangeButton
@@ -996,7 +1051,8 @@ function SetupLines({
   editing: boolean
   onDone: () => void
 }) {
-  if (editing && start) return <StartCommandForm project={start} onDone={onDone} />
+  if (editing && start)
+    return <StartCommandForm project={start} running={running} onDone={onDone} />
   if (!env && !(start && line)) return null
   return (
     <div className="flex flex-col">
@@ -1065,8 +1121,16 @@ const START_FIELDS = {
  * How Gui starts the app, when what it found isn't right: a command (any, not only a
  * package.json script), or the address of a dev server the user already runs.
  */
-function StartCommandForm({ project, onDone }: { project: ProjectInfo; onDone: () => void }) {
-  const initialMode = isAttachedProject(project) ? 'attach' : 'spawn'
+function StartCommandForm({
+  project,
+  running,
+  onDone,
+}: {
+  project: ProjectInfo
+  running: boolean
+  onDone: () => void
+}) {
+  const initialMode = isAttachedProject(project) || running ? 'attach' : 'spawn'
   const [mode, setMode] = useState<'spawn' | 'attach'>(initialMode)
   // Connected to a running server: the command set before it, to go back to.
   const own = isAttachedProject(project) ? project.custom.previous : project.custom

@@ -8,6 +8,7 @@ import { gui } from '../lib/api'
 import { TechnicalDetails } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
+import { ExternalLink } from '../lib/icons'
 import { ListItem } from '../lib/surface'
 import { Code } from '../lib/ui'
 import { AgentOffLabel, AgentStatusLabel } from './agent-status'
@@ -93,6 +94,16 @@ export function AgentRow({ agentId, name, health, detail, actions, error }: Agen
             </Button>
           )}
           {live?.status === 'too-old' && <UpdateButton health={live} action={retry} />}
+          {live?.status === 'error' && live.inWsl && live.installUrl && (
+            <Button
+              variant="ghost"
+              trailingIcon={ExternalLink}
+              aria-label={`Install ${name} from its website`}
+              onClick={() => void retry.run(() => gui.installAgent(live.id))}
+            >
+              Install
+            </Button>
+          )}
           {live?.status === 'error' && (
             <Button loading={retry.pending} onClick={() => tryAgain(live)}>
               Try again

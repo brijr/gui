@@ -16,11 +16,15 @@ The preview is a native `WebContentsView`, so HTML cannot overlay it. The chat p
 
 Each tab owns its own views, dev server, agent, and preview tools. Switching tabs swaps which tab's views sit in the window and whose state the chrome renders. Because Chromium keeps painting views that are hidden or offscreen, main tells a chat view when nobody can see it (`syncSeen` in `src/main/tab-chat-panel.ts`: background tab, hidden chat, or minimized/hidden window). The chat keeps accepting updates, but pauses spinners and its Working count until visible, and draws streamed text once a second (`receiveTurnUpdate` in `src/renderer/src/chat/store.ts`). The preview stays active because background agents still need its frames.
 
+A page stuck in an endless loop never leaves its process to the next one. So once the user, the agent or Gui asks the preview for a page (`ask` in `src/main/tab.ts`), `src/main/stuck-page.ts` asks the one that's there whether it answers. If it has computed for 9 seconds (of its process's CPU time, so a page waiting on a dialog, a breakpoint or a server never counts) and nothing has come, Gui ends its process and asks for the page again, once. A canvas has its own check (`checkFrame`).
+
 The preview never receives Gui's UI preload (`src/preload/index.ts`). Its own preload (`src/preload/preview.ts`) runs in an isolated world and exposes nothing to the page: no `contextBridge` API and no globals. It listens to page events and sends main messages (`src/shared/preview-text.ts`, `preview-guides.ts`, `preview-view.ts`) for **Text edit**, **Rulers and guides**, and the preview camera below. Main (`src/main/index.ts`, `previewTab`) accepts them only from the top frame of a view a tab owns as its preview (`ProjectTab.ownsPreview`), and validates every argument (finite numbers, and text of at most 4,000 characters). [security.md](security.md) has the rest.
 
 ## Dev server
 
 `src/main/dev-server.ts` runs the project's dev script in a PTY through your login shell, detects the printed URL, and marks it ready only once a listener in its own process group owns the port. If another project shadows `localhost` on the other address family, the preview pins to `127.0.0.1` or `[::1]`.
+
+When the app Gui started stops by itself with an error, `src/main/fix-watch.ts` watches the project for the save that mends it and starts it again by the same path as Restart, so a start command that needs your yes still asks. It waits for an agent's turn to end, and its error stays on screen until the app runs. An app that writes files of its own at every start gets at most two starts for those. On Linux only the project's root and the app's folder are watched.
 
 For plain HTML folders (`index.html` at the root with no `package.json` dev script), `src/main/static-server.ts` serves contained non-hidden files over loopback (`127.0.0.1`, strict `Host` check, streaming byte-range support) and watches for edits (`site-watch.ts`, not in hidden folders or `node_modules`) so the preview reloads in place without needing Node.js.
 

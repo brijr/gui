@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { type FSWatcher, watch } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
@@ -96,6 +97,7 @@ import {
   isTerminalId,
   type MorphKind,
   type NodeSetup,
+  type PackageManager,
   type PageCommentOptions,
   type PanelEdge,
   type PhonePicks,
@@ -158,7 +160,9 @@ import { ExpoViews } from './device/expo-views'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
+import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
+import { FixWatch } from './fix-watch'
 import { Guides } from './guides'
 import { CloneStopped } from './half-copy'
 import {
@@ -224,9 +228,10 @@ import {
   packageManagerOf,
   recordInstalled,
   settleSetup,
+  wslStart,
 } from './setup'
 import type { StillView } from './sheet-stills'
-import { getShellEnv } from './shell-env'
+import { getShellEnv, refreshShellEnv } from './shell-env'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -251,11 +256,12 @@ import {
   reloadsItself,
   StartWatch,
   startDirs,
-  startFilesBroken,
+  startFiles,
   startSignature,
 } from './start-watch'
-import { describeServer, logTail, startupFailure, startupReport } from './startup'
+import { describeServer, logTail, startupFailure, startupReport, WSL_START } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
+import { StuckPage } from './stuck-page'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
   appRoot,
@@ -311,6 +317,7 @@ import { Website, type WebsiteHooks } from './website'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
+import { runsInWsl, wslFolder } from './wsl'
 
 export type { TabHost, TabState } from './tab-host'
 
@@ -911,9 +918,17 @@ export class ProjectTab implements ChatPanelOwner {
   private frameCheck: NodeJS.Timeout | null = null
   /**
    * Gui is ending the preview's process: `hung`, a frame that stopped responding, which then
-   * shows HUNG_FRAME; otherwise a hung page the open frame was stuck behind, which loads again.
+   * shows HUNG_FRAME; otherwise a hung page the open frame was stuck behind, which loads again,
+   * or the project's page that held back the one asked for, which `again` asks for.
    */
-  private stopping: { hung: boolean } | null = null
+  private stopping: {
+    hung: boolean
+    again?: () => void
+    /** The view of Gui's own with the keyboard, which the page's view takes as it starts over */
+    keyboard?: WebContents | null
+  } | null = null
+  /** Watches for that in a project, once a page was asked for (`ask`) */
+  private stuckPage: StuckPage | null = null
   /** The open frame loading again after that (`stopping`): its cancelled first load isn't a failure */
   private reloadingFrame: string | null = null
   /**
@@ -946,10 +961,10 @@ export class ProjectTab implements ChatPanelOwner {
   /** Getting the app going again from the top (`retryStartup`), so it runs once at a time */
   private retrying: Promise<void> | null = null
   /**
-   * The last start stopped because its package manager wasn't on the PATH: tried again when
-   * the login shell's PATH arrives (`programsArrived`).
+   * The package manager the last start stopped for, as it wasn't on the PATH: tried again once
+   * it's there (`lookForPrograms`).
    */
-  private missingCommand = false
+  private missingTool: PackageManager | null = null
   /**
    * The agent's dev_server_restart (or set_start_command) is getting the app going: its
    * trust prompt doesn't agree on Return.
@@ -966,7 +981,7 @@ export class ProjectTab implements ChatPanelOwner {
   private declinedStart: string | null = null
   /** What the app last started from (`startSignature`), to restart it only on a real change */
   private startedSignature: string | null = null
-  /** Whether a package.json it starts from couldn't be read then either (`startFilesBroken`) */
+  /** Whether a package.json it starts from couldn't be read then either (`startFiles`) */
   private startedBroken = false
   /** Its start files changed mid-turn: restart once the turn is over. */
   private restartAfterTurn = false
@@ -979,6 +994,11 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingCliReattach = false
   /** How often Gui restarts the app by itself (`restartForChanges`) */
   private restartLimit = new RestartLimit()
+  /**
+   * Gui starts the stopped app again for a save (`startForFix`): what stopped it stays on screen
+   * until it runs, or stops anew. 'asked' until its command runs.
+   */
+  private mending: 'asked' | 'starting' | null = null
   /**
    * The app running outside Gui that the user chose to see (`showRunningApp`), and the start
    * (`startKey`) it stands in for. Kept nowhere: the next opening starts the project as usual.
@@ -2362,10 +2382,45 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Ends the preview's process, which a page has stopped from answering (see `stopping`). */
-  private stopPreview(hung: boolean) {
+  private stopPreview(hung: boolean, again?: () => void) {
     if (this.stopping) return
-    this.stopping = { hung }
+    // On Windows and Linux the page has had it since it was asked for (`keyboardBeforeLoad`).
+    const keyboard = this.keyboardOwner() ?? this.keyboardBeforeLoad
+    this.stopping = { hung, again, keyboard }
     this.preview.webContents.forcefullyCrashRenderer()
+  }
+
+  /**
+   * Asks the preview for a page, with `load`: with `again`, in a new process, if the page that's
+   * there is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
+   */
+  private ask(load: () => void, again = load) {
+    load()
+    if (this.resources.board) return
+    if (this.stopping?.again) this.stopping.again = again
+    else this.stuckPage?.asked(again)
+  }
+
+  /**
+   * Loads the preview's page again. In a new process it would be back at its top: Chromium
+   * keeps where a page is scrolled to in the page itself.
+   */
+  private reloadPage(how: 'reload' | 'reloadIgnoringCache' = 'reload') {
+    const wc = this.preview.webContents
+    this.ask(
+      () => wc[how](),
+      () => {
+        const url = wc.getURL()
+        const { x, y } = this.guides.scrolled
+        wc[how]()
+        // As a reload does: not over where the page went itself, nor in one that sees to it.
+        const putBack = `if (history.scrollRestoration === 'auto' && !scrollX && !scrollY)
+          scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' })`
+        wc.once('did-stop-loading', () => {
+          if ((x || y) && wc.getURL() === url) void inPage(wc, putBack)
+        })
+      },
+    )
   }
 
   /**
@@ -2427,6 +2482,7 @@ export class ProjectTab implements ChatPanelOwner {
       devOrigin: () => this.devOrigin(),
       currentUrl: () => this.state.preview.url,
       navigate: (url) => this.loadPreview(url),
+      reload: () => this.reloadPage(),
       loaded: () => this.pageFailure(),
       openFrame: board ? (url) => this.navigateToFrame(board, url) : undefined,
       logs: () => this.getLogs(),
@@ -2805,6 +2861,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.restartAfterTurn = false
         void this.restartForChanges()
       }
+      this.resources.fixWatch?.look()
       // The agent may have switched branches itself.
       void this.refreshBranch()
       if (!this.presence.outsideActive) {
@@ -3121,16 +3178,21 @@ export class ProjectTab implements ChatPanelOwner {
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.appWait.stop()
+    this.stuckPage?.over()
+    // Its process is going already: nothing of this project's loads after it.
+    if (this.stopping?.again) this.stopping.again = () => undefined
     this.declinedStart = null
     this.consent = null
     this.startedSignature = null
     this.startedBroken = false
+    this.missingTool = null
     this.restartAfterTurn = false
     this.staticReload = null
     this.staticReloadQueued = false
     this.pendingAttachUrl = null
     this.pendingCliReattach = false
     this.restartLimit = new RestartLimit()
+    this.mending = null
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
     this.rehighlightTimer = null
@@ -3207,7 +3269,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** From the UI; an untrusted project still shows its scripts on the card and waits. */
   startDevServer() {
-    void this.setUpAndStart()
+    void this.setUpAndStart().then(() => this.lookForPrograms('now'))
   }
 
   /**
@@ -3242,10 +3304,17 @@ export class ProjectTab implements ChatPanelOwner {
     void this.retryStartup()
   }
 
+  /** The WSL card's Copy: exactly what it shows. */
+  copyWslCommand() {
+    const command = this.state.setup?.wsl?.command
+    if (command) clipboard.writeText(command)
+  }
+
   stopDevServer() {
     const devServer = this.resources.devServer
     if (!devServer) return
     this.outsideApp = null
+    this.missingTool = null
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3302,7 +3371,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Restart, from the UI: from the top, so changed scripts, packages and settings are used. */
   restartDevServer() {
-    void this.retryStartup()
+    void this.retryStartup().then(() => this.lookForPrograms('now'))
   }
 
   resizeLogs(cols: number, rows: number) {
@@ -3422,9 +3491,51 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ drawer: { ...this.state.drawer, ...patch } })
   }
 
+  /** The app stopped with an error, by itself: a save may mend it (fix-watch.ts). */
+  private savesMayMend() {
+    const { devServer } = this.resources
+    const { project } = this.state
+    if (!devServer || !project?.devCommand || project.expo) return false
+    const { status, attached, alreadyRunning, exitCode } = devServer.state
+    // Not one that couldn't be run at all, nor one ended by a signal, which is from outside.
+    if (status !== 'exited' || attached || alreadyRunning || !exitCode || exitCode >= 128)
+      return false
+    return devServer.failureCause() !== 'tool_missing'
+  }
+
+  private watchForFix({ status }: DevServerState) {
+    const { resources } = this
+    const { project } = this.state
+    if (status === 'starting') resources.fixWatch?.started()
+    else if (status === 'exited' && project && this.savesMayMend()) {
+      const generation = resources.generation
+      resources.fixWatch ??= new FixWatch((startFile) => {
+        if (resources.stillCurrent(generation)) void this.startForFix(startFile)
+      })
+      resources.fixWatch.stopped(project.root, startDirs(project))
+      // A restart is no longer stopped, and nothing runs yet (`clearExit`): it's watched still.
+    } else if (status !== 'idle' || (resources.fixWatch?.isStarting && !this.retrying))
+      resources.fixWatch?.close()
+  }
+
+  /** Shows the start there is as it is, no longer as the failure before it (`mending`). */
+  private showStart() {
+    if (!this.mending) return
+    this.mending = null
+    const { devServer } = this.resources
+    if (devServer) this.onDevServer(devServer.state)
+  }
+
   private onDevServer(state: DevServerState) {
+    this.watchForFix(state)
     this.sendPhoneUrl(state)
     if (state.status !== 'running') this.dropAppLoad()
+    if (this.mending) {
+      const starting = state.status === 'starting'
+      const trying = starting ? !state.slow : this.mending === 'asked' && state.status !== 'running'
+      this.mending = !trying ? null : starting ? 'starting' : this.mending
+      if (trying) return
+    }
     const held = this.heldExit
     const hadHeldStarting =
       held?.generation === this.resources.generation && held.state.status === 'starting'
@@ -3510,13 +3621,13 @@ export class ProjectTab implements ChatPanelOwner {
   back() {
     if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
-    if (this.canNavigateHistory(-1)) history.goBack()
+    if (this.canNavigateHistory(-1)) this.ask(() => history.goBack())
   }
 
   forward() {
     if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
-    if (this.canNavigateHistory(1)) history.goForward()
+    if (this.canNavigateHistory(1)) this.ask(() => history.goForward())
   }
 
   private canNavigateHistory(offset: -1 | 1) {
@@ -3532,7 +3643,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.preview.webContents.reload()
+    } else this.reloadPage()
     this.showReloading()
   }
 
@@ -3543,7 +3654,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.preview.webContents.reloadIgnoringCache()
+    } else this.reloadPage('reloadIgnoringCache')
     this.showReloading()
   }
 
@@ -4012,10 +4123,16 @@ export class ProjectTab implements ChatPanelOwner {
     // behind it.
     this.appWait.stop()
     this.patchPreview({ url, error: null })
-    try {
-      await this.preview.webContents.loadURL(url)
-    } catch {
+    let loading: Promise<void> | undefined
+    this.ask(() => {
       // did-fail-load reports the error state
+      loading = this.preview.webContents.loadURL(url).catch(() => undefined)
+    })
+    // Stuck behind a page that hung, that one ends with its process, and the page loads again.
+    for (let last: typeof loading; last !== loading; ) {
+      last = loading
+      await last
+      if (this.stopping?.again) await once(this.preview.webContents, 'render-process-gone')
     }
   }
 
@@ -4085,6 +4202,12 @@ export class ProjectTab implements ChatPanelOwner {
 
   private bindPreview() {
     const wc = this.preview.webContents
+    this.stuckPage?.over()
+    this.stuckPage = new StuckPage(
+      wc,
+      (pid) => app.getAppMetrics().find((it) => it.pid === pid)?.cpu.cumulativeCPUUsage,
+      (again) => this.stopPreview(false, again),
+    )
     const activeWc = () => !this.disposed && wc === this.preview.webContents
     // Edit → Find's matches, for the find bar to count.
     wc.on('found-in-page', (_event, { activeMatchOrdinal, matches }) => {
@@ -4159,6 +4282,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc()) return
       this.committedUrl = url
       this.scriptFailure = null
+      this.stuckPage?.over()
       // A page committed: the process Gui was ending, if it was, is a new one by now.
       this.stopping = null
       this.reloadingFrame = null
@@ -4177,6 +4301,7 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED, which fires for superseded navigations.
       if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
+      this.stuckPage?.over()
       this.loadFailed = true
       // Its server was stopped, or started over, meanwhile: the canvas says so.
       if (this.loadDropped) return
@@ -4197,6 +4322,7 @@ export class ProjectTab implements ChatPanelOwner {
       const stopping = this.stopping
       this.stopping = null
       this.committedUrl = null
+      this.stuckPage?.over()
       const board = this.resources.board
       const open = board?.openId
       if (board && open && stopping && !stopping.hung) {
@@ -4206,6 +4332,13 @@ export class ProjectTab implements ChatPanelOwner {
         this.frameLoading = url
         this.watchFrame(open)
         void this.loadPreview(url)
+        return
+      }
+      if (stopping?.again) {
+        // The page asked for was stuck behind one that hung: it loads in a new process.
+        stopping.again()
+        this.keyboardBeforeLoad = stopping.keyboard ?? null
+        this.keepKeyboard()
         return
       }
       this.clearFrameCheck()
@@ -6005,7 +6138,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The canvas's button for a project that isn't set up yet, and "Try again" after a failure. */
   installDependencies() {
-    void this.setUpAndStart()
+    void this.setUpAndStart().then(() => this.lookForPrograms('now'))
   }
 
   async createEnvFile() {
@@ -6054,7 +6187,7 @@ export class ProjectTab implements ChatPanelOwner {
     void developerTools.gitAvailable()
     if (this.settingUp === devServer || setup?.dependencies === 'installing') return
     this.settingUp = devServer
-    this.missingCommand = false
+    this.missingTool = null
     try {
       if (isAttachedProject(project)) {
         if (this.state.setup?.node) this.patchSetup({ node: null })
@@ -6075,6 +6208,16 @@ export class ProjectTab implements ChatPanelOwner {
         }
       }
       this.outsideApp = null
+      // In WSL Gui installs and starts nothing: the card says what to run there. The user still
+      // agrees to the folder first, as their agent works in it all the same. Read with the project
+      // already, as it opened: a second look would show this card before the one that asks.
+      const wsl = setup?.wsl ?? (await wslStart(project, defaultPm))
+      if (devServer !== this.resources.devServer) return
+      if (wsl) {
+        if (!(await this.confirmFolder(project, agreed))) return
+        if (devServer === this.resources.devServer) this.patchSetup({ wsl })
+        return
+      }
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -6104,8 +6247,7 @@ export class ProjectTab implements ChatPanelOwner {
         if (!(await this.confirmFolder(project, agreed))) return
         if (!project.staticSite || devServer !== this.resources.devServer) return
         this.watchStartFiles(project)
-        const signature = await startSignature(project)
-        const broken = await startFilesBroken(project)
+        const { signature, broken } = await startFiles(project)
         if (devServer !== this.resources.devServer) return
         this.startedSignature = signature
         this.startedBroken = broken
@@ -6125,8 +6267,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (installed && installs.length > 0 && !onGuis && !(await pickNode())) return
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
-      const signature = await startSignature(project)
-      const broken = await startFilesBroken(project)
+      const { signature, broken } = await startFiles(project)
       if (!installed || devServer !== this.resources.devServer) return
       this.startedSignature = signature
       this.startedBroken = broken
@@ -6135,7 +6276,7 @@ export class ProjectTab implements ChatPanelOwner {
       const missing = tool && (await missingPackageManager(tool, await getShellEnv()))
       if (devServer !== this.resources.devServer) return
       if (missing) {
-        this.missingCommand = true
+        this.missingTool = tool
         this.countStartFailure('command_missing', 'tool_missing')
         return devServer.fail(missing)
       }
@@ -6173,19 +6314,47 @@ export class ProjectTab implements ChatPanelOwner {
     return 'installing'
   }
 
+  /** Whether the project is stopped for want of Node.js or its package manager. */
+  private get needsProgram() {
+    const { project, setup, devServer } = this.state
+    if (this.disposed || !project || setup?.apps) return false
+    if (devServer.status === 'running' || devServer.status === 'starting') return false
+    const node = setup?.node
+    // Gui's own failed to download: the card says to install one. Not when there's one already,
+    // too old for the project (`newer`).
+    const nodeMissing = node?.status === 'missing' || (node?.status === 'failed' && !node.newer)
+    return nodeMissing || this.missingTool !== null
+  }
+
+  /** Whether the program it's stopped for is on the PATH of `env`, for the project as it is now. */
+  private async hasProgram(env: NodeJS.ProcessEnv) {
+    if (this.missingTool) return (await missingPackageManager(this.missingTool, env)) === null
+    const root = this.state.project?.root
+    if (!root) return false
+    const app = lookupProjectSetting(getPrefs().apps, root) ?? null
+    const fallback = () => defaultPackageManagerForPath(env.PATH)
+    const { project } = await resolveProject(root, app, fallback)
+    return !(await nodeRuntime.missingFor(project.packageManager, env))
+  }
+
   /**
-   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts), or a
-   * slow folder on it answered (path-folders.ts): a start that stopped for want of Node.js or its
-   * package manager tries again. Nothing that's running or starting is touched.
+   * A project that's stopped for want of Node.js or its package manager tries again once the
+   * program is there: the user came back to Gui, the login shell's environment changed
+   * (shell-env.ts) or a slow folder on its PATH answered (path-folders.ts). When it isn't on the
+   * PATH, `read` has the environment read again, as an installer may have added a folder: 'soon'
+   * unless it just was. Nothing that's running or starting is touched.
    */
-  programsArrived() {
-    if (this.disposed) return
-    const { setup, devServer } = this.state
-    const nodeMissing = setup?.node?.status === 'missing'
-    if (!nodeMissing && !this.missingCommand) return
-    if (devServer.status === 'running' || devServer.status === 'starting') return
-    this.missingCommand = false
-    void this.retryStartup()
+  async lookForPrograms(read?: 'soon' | 'now') {
+    if (!this.needsProgram) return
+    const { resources } = this
+    const { generation } = resources
+    const has = async (env: NodeJS.ProcessEnv) =>
+      resources.stillCurrent(generation) && this.needsProgram && (await this.hasProgram(env))
+    const found = await has(await getShellEnv()).catch(() => false)
+    if (!resources.stillCurrent(generation) || !this.needsProgram) return
+    if (found) void this.retryStartup()
+    // Once it's found that way, this runs again (index.ts).
+    else if (read) await refreshShellEnv(has, read === 'soon')
   }
 
   /** Android's tools turned up: another phone to preview on, shown if the project was left on it. */
@@ -6199,8 +6368,9 @@ export class ProjectTab implements ChatPanelOwner {
     if (!remote && appeared) this.showSavedTarget()
   }
 
-  /** What to install before starting: after a failed install, all of it again. */
+  /** What to install before starting: after a failed install, all of it again. Nothing in WSL. */
   private async installsFor(project: ProjectInfo) {
+    if (wslFolder(project.root)) return []
     if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
     return installsNeeded(project, defaultPm)
   }
@@ -6213,6 +6383,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async packagesToRepair(devServer: DevServer, otherSystem: boolean) {
     const { project } = this.state
     if (!project?.devCommand || devServer !== this.resources.devServer) return null
+    if (wslFolder(project.root)) return null
     const { repaired } = this.resources
     const broken = (await installsToRepair(project, otherSystem, defaultPm)).filter(
       ({ dir, stamp }) => !repaired.has(`${dir}\0${stamp}`),
@@ -6236,6 +6407,9 @@ export class ProjectTab implements ChatPanelOwner {
    */
   private async install(devServer: DevServer, project: ProjectInfo, installs: InstallTarget[]) {
     const current = () => devServer === this.resources.devServer
+    this.showStart()
+    // Its thousands of files aren't worth hearing of: the app starts after them.
+    this.resources.fixWatch?.close()
     this.patchSetup({ dependencies: 'installing' })
     const env = await getShellEnv()
     for (const target of installs) {
@@ -6244,7 +6418,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (missing) {
         devServer.print(missing)
         this.patchSetup({ dependencies: 'failed' })
-        this.missingCommand = true
+        this.missingTool = target.packageManager
         this.countStartFailure('command_missing', 'tool_missing')
         return false
       }
@@ -6376,7 +6550,7 @@ export class ProjectTab implements ChatPanelOwner {
       wc.once('did-fail-load', onFail)
       wc.once('destroyed', onFail)
     })
-    wc.reloadIgnoringCache()
+    this.reloadPage('reloadIgnoringCache')
     const ok = await loaded
     if (
       !ok ||
@@ -6416,7 +6590,9 @@ export class ProjectTab implements ChatPanelOwner {
   private async restartForChanges() {
     const resources = this.resources
     const generation = resources.generation
-    const { project, devServer, setup } = this.state
+    const { project, setup } = this.state
+    // While Gui starts it for a save, the failure before that is what's shown.
+    const devServer = (this.mending && resources.devServer?.state) || this.state.devServer
     const runnable = !!(project?.devCommand || project?.staticSite)
     if (!runnable || this.resources.chat?.turnRunning) {
       if (runnable) this.restartAfterTurn = true
@@ -6431,14 +6607,14 @@ export class ProjectTab implements ChatPanelOwner {
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
     // Shown from outside Gui: whoever runs it restarts it.
     if (devServer.attached) return
-    const signature = await startSignature(project)
+    const { signature, broken } = await startFiles(project)
     if (signature === this.startedSignature) return
     // A package.json broken since the app started (half an edit, a merge conflict) doesn't say how
     // it starts: what's running goes on, and Gui looks again until the file can be read or the app
     // quits. One Gui couldn't read at the start either (a start command of the user's own runs
     // without it) holds nothing back.
     const up = devServer.status === 'running' || devServer.status === 'starting'
-    const held = up && !this.startedBroken && (await startFilesBroken(project))
+    const held = up && !this.startedBroken && broken
     if (!resources.stillCurrent(generation)) return
     if (held) {
       resources.startWatch?.schedule()
@@ -6451,6 +6627,30 @@ export class ProjectTab implements ChatPanelOwner {
     await this.retryStartup()
   }
 
+  /**
+   * Something was saved while the app was stopped by an error: starts it again, by the same path
+   * as any restart, once any turn in progress is over (`turnEnd` looks again).
+   */
+  private async startForFix(startFile: boolean) {
+    const { resources } = this
+    const { generation, fixWatch, devServer } = resources
+    const { project } = this.state
+    if (!fixWatch || !devServer || !project) return
+    // Changes to what it starts from restart it already, with a limit of their own; but for the
+    // ones a running dev server would have picked up itself.
+    const restarts = startFile && (await startSignature(project)) !== this.startedSignature
+    if (!resources.stillCurrent(generation) || resources.chat?.turnRunning) return
+    if (this.settingUp || this.retrying || this.switchingApp) return fixWatch.look()
+    if (!this.savesMayMend()) return fixWatch.close()
+    if (restarts || this.state.setup?.apps) return fixWatch.forget()
+    fixWatch.begin()
+    this.mending = 'asked'
+    devServer.print('You saved a change, so Gui is starting your app again.')
+    await this.retryStartup(true)
+    // It isn't starting: it waits on the user, or something it needs is gone.
+    if (resources.stillCurrent(generation) && this.mending === 'asked') this.showStart()
+  }
+
   /** Switches the dev server to another monorepo app, then sets it up and starts it. */
   private async runApp(dir: string) {
     const devServer = this.resources.devServer
@@ -6460,10 +6660,13 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       await devServer.stopAndWait()
       const { project } = await detectProject(root, dir, defaultPm)
-      const env = await detectEnv(root, project.appDir)
+      const [env, wsl] = await Promise.all([
+        detectEnv(root, project.appDir),
+        wslStart(project, defaultPm),
+      ])
       if (devServer !== this.resources.devServer) return
       devServer.setCwd(appRoot(project))
-      this.patch({ project, setup: this.nextSetup({ apps: null, env }) })
+      this.patch({ project, setup: this.nextSetup({ apps: null, env, wsl }) })
       this.showSavedTarget()
     } finally {
       if (this.switchingApp === devServer) this.switchingApp = null
@@ -6513,10 +6716,14 @@ export class ProjectTab implements ChatPanelOwner {
    * Gets the app going again from the top, as the project is now: the agent (or the user)
    * may have changed its scripts, installed its packages or set a start command since. Stops
    * what's running, reads the project again, then installs if needed and starts it.
+   * `mending`: for a save (`startForFix`), so what stopped it stays on screen meanwhile.
    */
-  retryStartup(): Promise<void> {
+  retryStartup(mending = false): Promise<void> {
+    if (!mending) this.showStart()
     this.retrying ??= this.restartFromTop().finally(() => {
       this.retrying = null
+      const { devServer, fixWatch } = this.resources
+      if (devServer?.state.status === 'idle') fixWatch?.close()
       if (this.pendingCliReattach && !this.disposed && this.resources.devServer) {
         this.pendingCliReattach = false
         void this.retryStartup()
@@ -6689,6 +6896,7 @@ export class ProjectTab implements ChatPanelOwner {
       await saveStartCommand(project.root, start)
       return this.restartForAgent()
     }
+    if (wslFolder(project.root) && !runsInWsl(start.command)) return WSL_START
     const where = start.dir ? ` in the ${promptName(start.dir)} folder` : ''
     const address = start.url ? `, at ${promptName(start.url)}` : ''
     const agreed = await this.askToTrust(
@@ -7963,7 +8171,8 @@ export class ProjectTab implements ChatPanelOwner {
               : {
                   label: 'Start Dev Server',
                   enabled:
-                    hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite,
+                    !this.state.setup?.wsl &&
+                    (hasDevServerConfig(this.state.project) || !!this.state.project?.staticSite),
                   click: () => this.startDevServer(),
                 },
             { label: 'Stop Dev Server', enabled: running, click: () => this.stopDevServer() },

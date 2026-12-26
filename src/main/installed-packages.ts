@@ -2,16 +2,18 @@ import { join } from 'node:path'
 import { IS_WINDOWS } from '../shared/platform'
 import { exists, type PackageJson } from './project'
 import { modulesFolders } from './start-programs'
+import { wslFolder } from './wsl'
 
 /** What `npm run` finds a package's program as, in a `node_modules/.bin`. */
-const BIN_FILES = IS_WINDOWS ? ['.cmd', '.exe'] : ['']
+const binFiles = (dir: string) => (IS_WINDOWS && !wslFolder(dir) ? ['.cmd', '.exe'] : [''])
 /** A real app has a few hundred at most; the project writes the list. */
 const MAX_PACKAGES = 1000
 
 /** Whether `npm run` in `dir` finds the program: in its node_modules/.bin, or one further up. */
 export async function hasProgram(dir: string, bin: string): Promise<boolean> {
   for (const modules of modulesFolders(dir)) {
-    for (const file of BIN_FILES) if (await exists(join(modules, '.bin', bin + file))) return true
+    for (const file of binFiles(dir))
+      if (await exists(join(modules, '.bin', bin + file))) return true
   }
   return false
 }

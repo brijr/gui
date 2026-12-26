@@ -1436,6 +1436,7 @@ function registerIpc() {
       if (win?.win.webContents === event.sender) await win.activeTab.replaceRunningApp()
     }),
   )
+  handleLegacy(Invoke.copyWslCommand, (event) => requireTab(event).copyWslCommand())
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
@@ -2296,6 +2297,7 @@ function syncedItemStates(): Record<string, SyncedItem> {
       visible: !isAttached && !serverRunning,
       enabled:
         localProject &&
+        !tab?.state.setup?.wsl &&
         (hasDevServerConfig(tab?.state.project) || !!tab?.state.project?.staticSite),
     },
     [STOP_SERVER_ITEM]: { visible: !isAttached, enabled: serverRunning },
@@ -2905,14 +2907,14 @@ if (!app.requestSingleInstanceLock()) {
     }
     void lookForPhones()
     app.on('browser-window-focus', () => void lookForPhones())
-    // The login shell answered late (shell-env.ts), or a slow folder on its PATH did
-    // (path-folders.ts): agents shown as not installed, git, phones, and projects that couldn't
-    // find Node.js or their package manager look again.
+    // The login shell answered late, or again with a program that was missing (shell-env.ts), or
+    // a slow folder on its PATH did (path-folders.ts): agents shown as not installed, git, phones,
+    // and projects that couldn't find Node.js or their package manager look again.
     const programsArrived = () => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
       void lookForPhones()
-      for (const tab of allTabs()) tab.programsArrived()
+      for (const tab of allTabs()) void tab.lookForPrograms()
     }
     onShellEnvArrived(programsArrived)
     folders.onLate(programsArrived)
@@ -2921,6 +2923,11 @@ if (!app.requestSingleInstanceLock()) {
       for (const tab of allTabs()) tab.setRecent(recent)
     })
     app.on('browser-window-focus', () => void developerTools.recheck())
+    // A project stopped for want of Node.js or its package manager: the user may have just
+    // installed it.
+    app.on('browser-window-focus', () => {
+      for (const tab of allTabs()) void tab.lookForPrograms('soon')
+    })
     // Auto Mode and Move Tab follow the window and project the menu acts on.
     app.on('browser-window-focus', syncMenuItems)
     app.on('browser-window-blur', syncMenuItems)

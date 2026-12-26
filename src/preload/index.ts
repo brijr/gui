@@ -78,6 +78,7 @@ const api: GuiApi = {
   restartDevServer: send(Send.devServerRestart),
   showRunningApp: send(Send.showRunningApp),
   replaceRunningApp: () => invokeOrThrow(Invoke.replaceRunningApp),
+  copyWslCommand: () => legacyInvoke(Invoke.copyWslCommand),
   showDevServerMenu: send(Send.showDevServerMenu),
   showTooltip: send(Send.showTooltip),
   hideTooltip: send(Send.hideTooltip),

@@ -4,6 +4,7 @@ import { TRAFFIC_LIGHTS } from '../shared/layout'
 import { IS_LINUX, IS_MAC, IS_WINDOWS } from '../shared/platform'
 import { findExecutable } from './executables'
 import { comSpec } from './windows-cmd'
+import { runsInWsl } from './wsl'
 
 export const DEFAULT_SHELL = IS_MAC ? '/bin/zsh' : '/bin/bash'
 
@@ -108,6 +109,17 @@ export function commandShell(
   const { dir } = first
   const path = dir ? { PATH: env.PATH ? `${dir}${delimiter}${env.PATH}` : dir } : {}
   return { file: comSpec(env), args: `/d /s /c "${command}"`, env: path }
+}
+
+/**
+ * For a project inside WSL, where cmd.exe can't work (it takes C:\\Windows instead): wsl.exe
+ * itself, which starts in the project's folder and hands all that follows to Linux. Only for a
+ * command that is WSL's own; throws for any other, so that none runs on Windows.
+ */
+export function wslShell(command: string): CommandLaunch {
+  if (!runsInWsl(command)) throw new Error('Gui can’t start apps in WSL yet.')
+  const file = join(systemRoot(), 'System32', 'wsl.exe')
+  return { file, args: command.trim().replace(/^\S+\s+/, ''), env: {} }
 }
 
 export function windowChrome(

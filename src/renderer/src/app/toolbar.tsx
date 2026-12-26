@@ -1580,7 +1580,7 @@ function AddressBar({ state }: { state: WindowState }) {
       : 'Connect, logs'
     : running
       ? 'Restart, stop, logs'
-      : hasDevServerConfig(project) || project?.staticSite
+      : !setup?.wsl && (hasDevServerConfig(project) || project?.staticSite)
         ? 'Start, logs'
         : 'Show logs'
   const tooltip = state.remote

@@ -92,6 +92,7 @@ export const Invoke = {
   fixStartup: 'chat:fix-startup',
   setStartCommand: 'project:set-start-command',
   replaceRunningApp: 'devserver:replace-running',
+  copyWslCommand: 'devserver:copy-wsl-command',
   chatSetUpAgent: 'chat:set-up-agent',
   loadCommands: 'chat:load-commands',
   setProvider: 'chat:set-provider',
@@ -507,6 +508,8 @@ export interface GuiApi {
   showRunningApp(): void
   /** Stops that one and starts the project in Gui. Rejects with a message to show. */
   replaceRunningApp(): Promise<void>
+  /** Puts the command that starts the project in WSL (`ProjectSetup.wsl`) on the clipboard */
+  copyWslCommand(): Promise<void>
   showDevServerMenu(at?: Point): void
   /** Shows a floating tooltip overlay in the window above child views (preview, chat). */
   showTooltip(request: TooltipRequest): void

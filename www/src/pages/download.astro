@@ -8,7 +8,7 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
 
 <Base
   title="Download — Gui"
-  description="Download Gui for Mac (Apple silicon and Intel), Windows (x64), or Linux (x86_64 and arm64)."
+  description="Download Gui for Mac (Apple silicon and Intel), Windows (x64 and ARM), or Linux (x86_64 and arm64)."
   path="/download"
 >
   <div class="top">
@@ -82,7 +82,7 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
       <div class="platform-head">
         <div>
           <h2>Windows</h2>
-          <p class="req">Windows 10 or 11 (x64)</p>
+          <p class="req">Windows 10 or 11 (x64), or Windows 11 on ARM</p>
         </div>
         <span class="detected-pill" data-detected hidden>This computer</span>
       </div>
@@ -98,9 +98,18 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
           </svg>
           <span>Download Gui-setup.exe</span>
         </a>
+        <a
+          class="dl-button"
+          href="/download/Gui-arm64-setup.exe"
+        >
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5" />
+          </svg>
+          <span>Download for ARM</span>
+        </a>
       </div>
 
-      <p class="meta">Signed per-user installer — installs with no admin prompt and updates automatically in the background.</p>
+      <p class="meta">Signed per-user installer — installs with no admin prompt and updates automatically in the background. If your PC has an ARM processor, such as a Snapdragon, the ARM version is faster. If you already have Gui, install the ARM version over it, and your chats and settings stay.</p>
     </section>
 
     <section class="platform" id="linux" data-platform="linux">
@@ -113,12 +122,29 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
       </div>
 
       <div class="cmd-block">
-        <span class="cmd-label">Recommended · adds Gui to your app launcher and updates itself</span>
+        <h3>Ubuntu</h3>
+        <div class="linux-grid">
+          <a class="file-link" href="/download/Gui-amd64.deb">
+            <span class="file-name">Download .deb</span>
+            <span class="file-note">Intel / AMD</span>
+          </a>
+          <a class="file-link" href="/download/Gui-arm64.deb">
+            <span class="file-name">Download .deb</span>
+            <span class="file-note">ARM</span>
+          </a>
+        </div>
+        <p class="meta">
+          Open the file to install it. Unlike the AppImage below, it doesn't update itself: Gui tells
+          you when to download a new one.
+        </p>
+      </div>
+
+      <div class="cmd-block">
+        <h3>Other Linux</h3>
         <div class="cmd-row">
           <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
           <button
             class="copy-btn"
-            data-primary-action
             type="button"
             data-copy="curl -fsSL https://usegui.com/install.sh | sh"
             aria-label="Copy Linux install command"
@@ -126,39 +152,18 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
             Copy
           </button>
         </div>
-      </div>
-
-      <div class="linux-grid">
-        <div class="arch-col">
-          <h3>Intel / AMD (x86_64)</h3>
-          <div class="file-links">
-            <a class="file-link" href="/download/Gui-x86_64.AppImage">
-              <span class="file-name">AppImage</span>
-              <span class="file-note">Self-updating</span>
-            </a>
-            <a class="file-link" href="/download/Gui-amd64.deb">
-              <span class="file-name">.deb package</span>
-              <span class="file-note">Debian / Ubuntu</span>
-            </a>
-          </div>
-        </div>
-        <div class="arch-col">
-          <h3>ARM (arm64)</h3>
-          <div class="file-links">
-            <a class="file-link" href="/download/Gui-arm64.AppImage">
-              <span class="file-name">AppImage</span>
-              <span class="file-note">Self-updating</span>
-            </a>
-            <a class="file-link" href="/download/Gui-arm64.deb">
-              <span class="file-name">.deb package</span>
-              <span class="file-note">Debian / Ubuntu</span>
-            </a>
-          </div>
-        </div>
+        <p class="meta">
+          Adds Gui to your app launcher, and Gui updates itself. Or download the AppImage for{' '}
+          <a href="/download/Gui-x86_64.AppImage">Intel / AMD</a> or{' '}
+          <a href="/download/Gui-arm64.AppImage">ARM</a> and make it executable with{' '}
+          <code>chmod +x</code>.
+        </p>
       </div>
 
       <p class="meta">
-        Make an AppImage executable with <code>chmod +x Gui-x86_64.AppImage</code> (or <code>Gui-arm64.AppImage</code>). The <code>.deb</code> package does not auto-update.
+        Why the .deb on Ubuntu? Since version 24.04, Ubuntu keeps an AppImage from running web
+        pages in a sandbox, which protects your computer from harmful pages. The .deb keeps that
+        protection. It works on Debian too.
       </p>
     </section>
   </div>
@@ -198,6 +203,7 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
       const pill = section.querySelector<HTMLElement>('[data-detected]')
       if (pill) pill.hidden = false
     }
+    // Linux has none: browsers don't reliably say which Linux, or which processor, it is.
     const primary = section.querySelector<HTMLElement>('[data-primary-action]')
     if (primary) primary.dataset.primary = 'true'
   }
@@ -425,22 +431,12 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
     cursor: pointer;
     min-width: 4.25rem;
     transition:
-      opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
       border-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
       transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  .copy-btn[data-primary='true'] {
-    border-color: transparent;
-    background: #0066ff;
-    color: #fff;
   }
   @media (hover: hover) and (pointer: fine) {
     .copy-btn:hover {
       border-color: var(--muted);
-    }
-    .copy-btn[data-primary='true']:hover {
-      opacity: 0.88;
-      border-color: transparent;
     }
   }
   .copy-btn:active {
@@ -455,28 +451,17 @@ const githubReleases = 'https://github.com/brijr/gui/releases'
   .linux-grid {
     display: grid;
     grid-template-columns: 1fr;
-    gap: var(--s-3);
-    padding-top: var(--s-1);
+    gap: var(--s-2);
   }
   @media (min-width: 34rem) {
     .linux-grid {
       grid-template-columns: 1fr 1fr;
     }
   }
-  .arch-col {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
-  }
   h3 {
     font-size: var(--t-small);
     font-weight: 450;
     color: var(--muted);
-  }
-  .file-links {
-    display: flex;
-    flex-direction: column;
-    gap: var(--s-2);
   }
   .file-link {
     display: flex;

@@ -83,7 +83,13 @@ import {
 } from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
 import type { Checkpoints, LeftAlone, RestoreOptions, UndoneTurn } from './checkpoints'
-import { AgentTooOldError, type DetailedError, describeError, TimeoutError } from './errors'
+import {
+  AgentInWslError,
+  AgentTooOldError,
+  type DetailedError,
+  describeError,
+  TimeoutError,
+} from './errors'
 import {
   archiveChat,
   HistoryWriter,
@@ -2532,7 +2538,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     this.patchMeta({ status: 'error', error: message, errorDetail: detail })
     // Gui thought the agent was there. Look again, so the chat's setup step (install,
     // update) shows in place of this error from now on.
-    if (error instanceof AgentMissingError || error instanceof AgentTooOldError)
+    if (
+      error instanceof AgentMissingError ||
+      error instanceof AgentTooOldError ||
+      error instanceof AgentInWslError
+    )
       void agentHealth.check(this.meta.agentId)
     else void agentHealth.rescan()
   }

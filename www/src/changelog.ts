@@ -25,6 +25,7 @@ export const releases: Release[] = [
       'A package.json with a mistake in it no longer opens your app as a blank page: Gui says it couldn’t read the file, and starts the app once it’s fixed. Thanks to @yobazy.',
       'A disk that doesn’t answer, such as a network drive with the VPN off, no longer keeps Gui’s window or your other projects from opening.',
       'In Ask mode, your agent now asks before it changes instructions for agents, such as AGENTS.md. On a canvas, Amp, fx, Kiro, OpenCode and Pi can no longer take screenshots of websites with Gui, because Gui can’t make them ask you first. Gui no longer changes a canvas’s frames or assets folder if it’s a link out of the canvas, and no longer looks for new commits by itself in a project with its own proxy or certificate settings for git.',
+      'Gui now has a version for Windows PCs with an ARM processor, such as a Snapdragon, which opens about twice as fast there. A Gui you already have doesn’t switch by itself: download the ARM version from usegui.com/download and install it over the old one. Your chats and settings stay. What Gui set up for you (Node.js, Claude Code, Codex) is downloaded again, and with Gui’s own Node.js, each project’s packages are installed once more.',
       'On Linux, other accounts on the computer can no longer change the files of a Gui installed from the .deb. That Gui doesn’t update itself, so download the new .deb from usegui.com/download and install it.',
     ],
   },

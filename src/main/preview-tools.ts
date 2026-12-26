@@ -173,6 +173,8 @@ export interface PageDeps {
   guide: (node: number | null, caption: string | null) => boolean
   /** The agent's pointer the user watches: each input's target first, at a pace they can follow */
   pointer: AgentPointer
+  /** The user's app: reloads it past a page that's stuck, too (stuck-page.ts) */
+  reload?: () => void
   /** Something that happened on the page since the last tool, to tell the agent once */
   notice?: () => string | null
   /**
@@ -666,7 +668,8 @@ export class PageTools {
     const { wc } = this.page
     await this.page.inspector.arrival.next(() => {
       const loaded = stoppedLoading(wc, RELOAD_TIMEOUT_MS)
-      wc.reload()
+      if (this.page.reload) this.page.reload()
+      else wc.reload()
       return loaded
     }, RELOAD_TIMEOUT_MS)
     this.assertLive()

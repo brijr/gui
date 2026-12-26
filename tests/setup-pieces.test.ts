@@ -9,7 +9,7 @@ afterAll(() => {
   globalThis.window = realWindow
 })
 
-const { setupPieces } = await import('../src/renderer/src/settings/outside-agents-section')
+const { setupPieces } = await import('../src/renderer/src/lib/command')
 
 // Settings → Connect shows the setup for other agents in a box that wraps only between these
 // pieces: never inside an address, between a flag and its value, or before a quoted value.

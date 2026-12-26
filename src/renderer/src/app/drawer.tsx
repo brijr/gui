@@ -134,6 +134,7 @@ export function Drawer({ state }: { state: WindowState }) {
     !state.remote &&
     !serverRunning &&
     !failed &&
+    !state.setup?.wsl &&
     (hasDevServerConfig(project) || !!project.staticSite)
   const serverCommandLabel = attached
     ? (attachedUrl ?? undefined)

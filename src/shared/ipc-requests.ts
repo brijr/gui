@@ -39,6 +39,7 @@ export interface AllIpcRequests {
   [Invoke.fixStartup]: Contract<'fixStartup'>
   [Invoke.setStartCommand]: Contract<'setStartCommand'>
   [Invoke.replaceRunningApp]: Contract<'replaceRunningApp'>
+  [Invoke.copyWslCommand]: Contract<'copyWslCommand'>
   [Invoke.chatSetUpAgent]: Contract<'setUpChatAgent'>
   [Invoke.loadCommands]: Contract<'loadCommands'>
   [Invoke.setProvider]: Contract<'setProvider'>

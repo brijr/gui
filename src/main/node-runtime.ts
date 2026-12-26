@@ -48,9 +48,9 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
    * Whether a project needs Node.js that this Mac doesn't have: anything but Bun, which
    * stands in for `node` itself, needs `node` on the PATH (the user's, or Gui's once installed).
    */
-  async missingFor(packageManager: PackageManager) {
+  async missingFor(packageManager: PackageManager, given?: NodeJS.ProcessEnv) {
     if (packageManager === 'bun') return false
-    const env = await getShellEnv()
+    const env = given ?? (await getShellEnv())
     return (await findExecutable('node', env.PATH)) === null
   }
 

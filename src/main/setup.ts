@@ -19,6 +19,7 @@ import {
   workspacePatterns,
 } from './project'
 import { packageOf, startPrograms } from './start-programs'
+import { runsInWsl, startInWsl, wslFolder } from './wsl'
 
 export const ENV_EXAMPLES = ['.env.example', '.env.sample', '.env.template']
 /** Any of these means the env is already set up. */
@@ -64,18 +65,36 @@ export async function detectSetup(
   apps: WorkspaceApp[] | null,
   fallback: PackageManagerFallback = 'npm',
 ): Promise<ProjectSetup | null> {
-  const [installs, env] = await Promise.all([
-    apps ? [] : installsNeeded(project, fallback),
+  const inWsl = wslFolder(project.root) !== null
+  const [installs, wsl, env] = await Promise.all([
+    apps || inWsl ? [] : installsNeeded(project, fallback),
+    apps ? null : wslStart(project, fallback),
     detectEnv(project.root, project.appDir),
   ])
-  return settleSetup({ apps, dependencies: installs.length ? 'missing' : 'ok', env })
+  return settleSetup({ apps, dependencies: installs.length ? 'missing' : 'ok', wsl, env })
+}
+
+/**
+ * How to start a project inside WSL, which Gui can't; null for any other, or with nothing to
+ * start. A start command that runs in WSL by itself is Gui's to run, like any project's.
+ */
+export async function wslStart(
+  project: ProjectInfo,
+  fallback: PackageManagerFallback = 'npm',
+): Promise<ProjectSetup['wsl']> {
+  const folder = wslFolder(project.root)
+  if (!folder || !project.devCommand || runsInWsl(project.devCommand)) return null
+  const installs = (await installsNeeded(project, fallback)).map(({ dir, packageManager }) => ({
+    dir,
+    command: installCommand(packageManager),
+  }))
+  return { distro: folder.distro, command: startInWsl(folder.path, project, installs) }
 }
 
 /** Null once there's nothing left to do or show. */
 export function settleSetup(setup: ProjectSetup): ProjectSetup | null {
-  return setup.apps || setup.dependencies !== 'ok' || setup.env || setup.node || setup.consent
-    ? setup
-    : null
+  const { apps, dependencies, env, node, consent, wsl } = setup
+  return apps || dependencies !== 'ok' || env || node || consent || wsl ? setup : null
 }
 
 function declaresDependencies(pkg: PackageJson) {
@@ -207,15 +226,16 @@ const isPlugAndPlay = (project: ProjectInfo, target: InstallTarget) =>
  * (a fresh clone) or without the program the app starts with, or whose dependencies or lockfile
  * changed since Gui last installed them (a `git pull`, the agent adding a package). One Gui
  * never installed is taken as installed when every package is there, and its stamp recorded from
- * then on.
+ * then on. In WSL Gui never installs, so only what's there counts.
  */
 export async function installsNeeded(
   project: ProjectInfo,
   fallback: PackageManagerFallback = 'npm',
 ): Promise<InstallTarget[]> {
+  const inWsl = wslFolder(project.root) !== null
   const [targets, recorded] = await Promise.all([
     installTargets(project, fallback),
-    installedStamps(project.root),
+    inWsl ? ({} as Record<string, string>) : installedStamps(project.root),
   ])
   const without = await withoutProgram(project, targets)
   const needed: InstallTarget[] = []
@@ -228,7 +248,7 @@ export async function installsNeeded(
       if (saved === undefined) installed &&= await packagesThere(project, target, targets)
     }
     if (!installed || (saved !== undefined && !same)) needed.push(target)
-    else if (saved === undefined) {
+    else if (saved === undefined && !inWsl) {
       await recordInstall(project.root, target.dir, target.stamp).catch(() => undefined)
     }
   }

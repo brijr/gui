@@ -274,6 +274,39 @@ export async function windowsCommandLine(pid: number): Promise<string | null> {
   return out === null ? null : parseCharacters(out) || null
 }
 
+const ENVIRONMENT_SCRIPT = String.raw`'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment', 'HKCU:\Environment' | ForEach-Object { (Get-ItemProperty $_).PSObject.Properties | ForEach-Object { [int[]][char[]]"$($_.Name)=$($_.Value)" -join ' ' } }`
+
+/**
+ * The PATH a program started now would get, from the registry, where installers add to it: the
+ * computer's folders, then the user's. Null when PowerShell can't say.
+ */
+export async function readRegistryPath(timeout: number): Promise<string | null> {
+  const out = await run(powershell(), [...PS_FLAGS, ENVIRONMENT_SCRIPT], timeout)
+  return out === null ? null : registryPath(out, process.env)
+}
+
+/**
+ * That PATH in the script's lines, each a `name=value` as `parseCharacters` reads it. PowerShell
+ * fills in the `%NAMES%` it was started with; those that came with the installer too
+ * (`%NVM_SYMLINK%`) are in the registry beside it.
+ */
+export function registryPath(lines: string, env: NodeJS.ProcessEnv): string | null {
+  const values = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
+  const paths: string[] = []
+  for (const line of lines.split(/\r?\n/)) {
+    const text = parseCharacters(line)
+    const eq = text.indexOf('=')
+    if (eq <= 0) continue
+    const name = text.slice(0, eq).toUpperCase()
+    if (name === 'PATH') paths.push(text.slice(eq + 1))
+    else values.set(name, text.slice(eq + 1))
+  }
+  const path = paths.join(';')
+  return path
+    ? path.replace(/%([^%;]+)%/g, (all, name) => values.get(name.toUpperCase()) ?? all)
+    : null
+}
+
 /** The text whose characters (UTF-16 units, as Windows and JavaScript both keep it) are listed. */
 export function parseCharacters(numbers: string) {
   const units = numbers.match(/\d+/g) ?? []

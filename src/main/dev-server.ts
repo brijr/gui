@@ -21,7 +21,7 @@ import {
 } from './app-address'
 import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { isForOtherSystem } from './installed-packages'
-import { commandShell } from './os'
+import { commandShell, wslShell } from './os'
 import { Output } from './output'
 import {
   expectListeners,
@@ -42,6 +42,7 @@ import { causeOfExit, causeOfLine } from './start-cause'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
 import { CauseReader } from './startup'
 import { StaticServer } from './static-server'
+import { wslFolder } from './wsl'
 
 const PROBE_TIMEOUT_MS = 120_000
 /** A port that isn't a web page yet is asked again after this long. */
@@ -759,7 +760,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       task && IS_WINDOWS && PLAIN_COMMAND.test(command)
         ? `call ${command} && title ${DONE_TITLE}`
         : command
-    const shell = commandShell(env, line, { dir: this.pathFirst, path: loginShellPath(env) })
+    const shell = wslFolder(cwd)
+      ? wslShell(command)
+      : commandShell(env, line, { dir: this.pathFirst, path: loginShellPath(env) })
     const proc = spawnPty(shell.file, shell.args, {
       name: 'xterm-256color',
       cols: this.size.cols,

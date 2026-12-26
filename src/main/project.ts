@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path'
 import type { PackageManager, ProjectInfo, WorkspaceApp } from '../shared/types'
 import type { Framework } from './analytics-queue'
+import { wslFolder } from './wsl'
 
 export const LOCKFILES: [string, PackageManager][] = [
   ['bun.lock', 'bun'],
@@ -207,6 +208,8 @@ export async function detectPackageManager(
   for (const [file, pm] of LOCKFILES) {
     if (await exists(join(root, file))) return pm
   }
+  // What's installed on Windows says nothing about WSL, whose Node.js comes with npm.
+  if (wslFolder(root)) return 'npm'
   return typeof fallback === 'function' ? fallback() : fallback
 }
 

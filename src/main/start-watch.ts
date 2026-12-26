@@ -64,16 +64,6 @@ export async function reloadsItself(project: ProjectInfo): Promise<boolean> {
   return isSelfReloading(await readPackageJson(appRoot(project)))
 }
 
-/** Whether a package.json the app starts from can't be read just now: half an edit, a merge conflict. */
-export async function startFilesBroken(project: ProjectInfo): Promise<boolean> {
-  const broken = await Promise.all(
-    startDirs(project).map(
-      async (dir) => (await hasPackageJson(dir)) && (await readPackageJson(dir)) === null,
-    ),
-  )
-  return broken.includes(true)
-}
-
 /** Whether a change to the file `name` can need the app restarted. */
 export function isStartFile(name: string, selfReloading: boolean): boolean {
   if (name === 'package.json' || LOCKFILES.some(([file]) => file === name)) return true
@@ -83,12 +73,16 @@ export function isStartFile(name: string, selfReloading: boolean): boolean {
 }
 
 /**
- * What the app started from, as one hash: package.json's scripts and dependencies, the
- * lockfiles, and (for a dev server that doesn't reload them itself) env and config files.
- * A change event whose files still hash the same (a save with no change, an install that
- * rewrote the lockfile as it was) doesn't restart anything.
+ * What the app starts from. `signature` is one hash of package.json's scripts and dependencies,
+ * the lockfiles, and (for a dev server that doesn't reload them itself) env and config files:
+ * a change event whose files still hash the same (a save with no change, an install that rewrote
+ * the lockfile as it was) doesn't restart anything. `broken` is whether a package.json couldn't be
+ * read: half an edit, a merge conflict. Both come from the same read, or a file mended between two
+ * would look changed but whole.
  */
-export async function startSignature(project: ProjectInfo): Promise<string> {
+export async function startFiles(
+  project: ProjectInfo,
+): Promise<{ signature: string; broken: boolean }> {
   const dirs = startDirs(project)
   const dirData = await Promise.all(
     dirs.map(async (dir) => {
@@ -117,7 +111,13 @@ export async function startSignature(project: ProjectInfo): Promise<string> {
       hash.update(`\0${dir}/${files[i]}\0${stamps[i]}`)
     }
   }
-  return hash.digest('hex')
+  const broken = await Promise.all(dirData.map(({ dir, pkg }) => !pkg && hasPackageJson(dir)))
+  return { signature: hash.digest('hex'), broken: broken.includes(true) }
+}
+
+/** What the app starts from as one hash (`startFiles`). */
+export async function startSignature(project: ProjectInfo): Promise<string> {
+  return (await startFiles(project)).signature
 }
 
 /**
