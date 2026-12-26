@@ -2688,6 +2688,75 @@ describe.skipIf(!gitRuns)('dropping the versions no chat needs', () => {
     expect(refs()).toEqual([first, third].map((sha) => `${PREFIX}${sha} ${sha}`).sort())
   })
 
+  describe('after a gc that was killed left its locks', () => {
+    const WEEK = 7 * 24 * 60 * 60 * 1000
+    const NOBODY = '99999999 this-mac'
+    const LOCKS = [
+      ['packed-refs.lock'],
+      ['packed-refs.lock', 'packed-refs.new'],
+      [`${PREFIX}DROPPED.lock`],
+      ['gc.pid.lock'],
+      ['objects/info/commit-graph.lock'],
+    ]
+
+    /** A store with a version to drop and one to keep, and `locks` made `ago` ms ago. */
+    async function stuck(name: string, locks: readonly string[], ago: number, gc: string | null) {
+      const made = await aged(name)
+      const needed = made.version('needed')
+      const dropped = made.version('dropped')
+      for (const sha of [needed, dropped]) made.run('update-ref', `${PREFIX}${sha}`, sha)
+      const dir = join(store, shadowRepoName(made.root))
+      const paths = locks.map((lock) => join(dir, lock.replace('DROPPED', dropped)))
+      const left = (path: string, text: string) => {
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, text)
+        utimesSync(path, new Date(Date.now() - ago), new Date(Date.now() - ago))
+      }
+      for (const path of paths) left(path, '')
+      if (gc !== null) left(join(dir, 'gc.pid'), gc)
+      return { ...made, needed, paths, kept: () => paths.filter((path) => existsSync(path)) }
+    }
+
+    const cases = LOCKS.map((locks) => [locks, 'its process is over', NOBODY] as const)
+    for (const [locks, who, gc] of [
+      ...cases,
+      [['packed-refs.lock'], 'a power cut emptied gc.pid', ''],
+      [['packed-refs.lock'], 'there is no gc.pid', null],
+    ] as const) {
+      test(`${locks.join(' and ')}: the next prune works (${who})`, async () => {
+        const id = `stuck-${`${locks.at(-1)} ${who}`.replace(/[^a-z]+/gi, '-')}`
+        const { root, needed, refs, kept } = await stuck(id, locks, WEEK, gc)
+        expect(await prune(root, [needed])).toBeNull()
+        expect(refs()).toEqual([`${PREFIX}${needed} ${needed}`])
+        expect(kept()).toEqual([])
+      })
+    }
+
+    for (const [who, ago, gc] of [
+      ['from half a day ago', WEEK / 14, NOBODY],
+      ['whose gc is still there', WEEK, `${process.pid} this-mac`],
+    ] as const) {
+      test(`locks ${who} stay`, async () => {
+        const id = `held-${who.replaceAll(' ', '-')}`
+        const { root, needed, refs, paths, kept } = await stuck(id, LOCKS.flat(), ago, gc)
+        const before = refs()
+        expect(await prune(root, [needed])).toContain('git update-ref failed')
+        expect(kept()).toEqual(paths)
+        expect(refs()).toEqual(before)
+      })
+    }
+
+    test('one that a git lets go of as the computer wakes, and another takes, stays', async () => {
+      const { root, needed, paths, kept } = await stuck('woken', ['packed-refs.lock'], WEEK, null)
+      const pruned = prune(root, [needed])
+      await sleep(400)
+      rmSync(paths[0])
+      writeFileSync(paths[0], 'theirs')
+      expect(await pruned).toContain('git update-ref failed')
+      expect(kept()).toEqual(paths)
+    })
+  })
+
   for (const [format, length] of [
     ['sha1', 40],
     ['sha256', 64],
@@ -2898,6 +2967,30 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
       expect(await points.read(sha, 'a.ts')).toBe('old\n')
       // Nothing touched the lock, or the index, while the first was at work.
       expect(get(bin, 'log')?.split('\n')[0]).toBe('held')
+    })
+
+    // As when the weekly `gc` beside it removes the folder git is about to write to.
+    test('a snapshot whose tree or commit can’t be stored at first is still taken', async () => {
+      const root = project('stored', { 'a.ts': 'old\n' })
+      const { points, bin } = scripted(
+        'stored',
+        root,
+        `for each in write-tree commit-tree; do case " $* " in *" $each "*)
+          echo "$each" >> "$here/log"
+          if [ "$(grep -c "$each" "$here/log")" -lt 3 ] || [ -e "$here/full" ]; then
+            echo 'error: unable to create temporary file: Invalid argument' >&2; exit 128
+          fi;; esac; done`,
+      )
+      const sha = await points.snapshot('the message')
+      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      const dir = `--git-dir=${join(store, shadowRepoName(root))}`
+      expect(git(root, dir, 'log', '-1', '--format=%s', sha)).toBe('the message')
+      expect(git(root, dir, 'for-each-ref', '--format=%(objectname)')).toBe(sha)
+      // One that lasts is reported, not tried forever.
+      writeFileSync(join(bin, 'full'), '')
+      writeFileSync(join(bin, 'log'), '')
+      await expect(points.snapshot('later')).rejects.toThrow('git write-tree failed: error: unable')
+      expect(get(bin, 'log')?.trim().split('\n')).toHaveLength(3)
     })
 
     test('that Gui itself ended may still be at work: its lock stays', async () => {
