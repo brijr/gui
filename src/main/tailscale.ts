@@ -2,7 +2,7 @@ import { isIP } from 'node:net'
 import { join } from 'node:path'
 import { tailscaleServeOffArgs } from '../shared/outside-setup'
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
-import { execFile, execFileSync } from './process'
+import { execFile, execFileSync, readLimit } from './process'
 
 /**
  * Tailscale detection and Serve management for "Allow over Tailscale" (outside-agents.ts).
@@ -15,8 +15,10 @@ const TAILSCALE_HOST =
   /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.ts\.net$/i
 const MAX_HOST_LENGTH = 253
 const MAX_USER_LOGIN_LENGTH = 256
-const DEFAULT_TIMEOUT_MS = 3000
-const SERVE_TIMEOUT_MS = 10_000
+/** Turning Serve on or off changes Tailscale's settings: past its limit it's only asked to stop. */
+type Limit = { timeout: number; killSignal?: 'SIGKILL' }
+const READ: Limit = readLimit(3000)
+const SERVE: Limit = { timeout: 10_000 }
 
 /** macOS app bundle CLI fallback when `tailscale` isn't on PATH. */
 const MAC_TAILSCALE_CLI = '/Applications/Tailscale.app/Contents/MacOS/Tailscale'
@@ -245,7 +247,7 @@ function defaultCommands(options: DetectTailscaleOptions): readonly string[] {
 function execTailscaleOnce(
   command: string,
   args: readonly string[],
-  timeoutMs: number,
+  limit: Limit,
   env?: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<ExecTailscaleResult> {
@@ -255,7 +257,7 @@ function execTailscaleOnce(
         command,
         args,
         {
-          timeout: timeoutMs,
+          ...limit,
           maxBuffer: 1024 * 1024,
           ...(env ? { env } : {}),
           ...(signal ? { signal } : {}),
@@ -296,9 +298,9 @@ function execTailscaleOnce(
 async function runTailscale(
   args: readonly string[],
   options: DetectTailscaleOptions,
-  defaultTimeoutMs: number,
+  defaults: Limit,
 ): Promise<ExecTailscaleResult> {
-  const timeoutMs = options.timeoutMs ?? defaultTimeoutMs
+  const limit = { ...defaults, timeout: options.timeoutMs ?? defaults.timeout }
   const commands = defaultCommands(options)
   let last: ExecTailscaleResult = {
     ok: false,
@@ -308,7 +310,7 @@ async function runTailscale(
     errorMessage: 'Tailscale CLI was not found.',
   }
   for (const command of commands) {
-    last = await execTailscaleOnce(command, args, timeoutMs, options.env, options.signal)
+    last = await execTailscaleOnce(command, args, limit, options.env, options.signal)
     if (last.ok || !last.missing || options.signal?.aborted) return last
   }
   return last
@@ -348,7 +350,7 @@ function formatServeStartError(result: ExecTailscaleResult, secret: string): str
 export async function detectTailscaleInfo(
   options: DetectTailscaleOptions = {},
 ): Promise<TailscaleInfo> {
-  const result = await runTailscale(['status', '--json'], options, DEFAULT_TIMEOUT_MS)
+  const result = await runTailscale(['status', '--json'], options, READ)
   if (!result.ok) return { host: null, ips: [], userLogin: null }
   return parseTailscaleInfo(result.stdout)
 }
@@ -378,7 +380,7 @@ export async function startTailscaleServe(
   const result = await runTailscale(
     ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}/ts/${secret}`],
     options,
-    SERVE_TIMEOUT_MS,
+    SERVE,
   )
   if (result.ok) return { ok: true, error: null }
   return { ok: false, error: formatServeStartError(result, secret) }
@@ -394,7 +396,7 @@ export async function stopTailscaleServe(
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
     return { ok: false, error: 'Invalid port.' }
   }
-  const result = await runTailscale(tailscaleServeOffArgs(port), options, SERVE_TIMEOUT_MS)
+  const result = await runTailscale(tailscaleServeOffArgs(port), options, SERVE)
   if (result.ok) return { ok: true, error: null }
   if (result.missing) return { ok: false, error: 'Tailscale CLI was not found.' }
   const detail = (result.stderr || result.stdout || result.errorMessage || '').trim()
@@ -402,8 +404,15 @@ export async function stopTailscaleServe(
 }
 
 /**
+ * Runs the command given after it, and at SIGTERM passes that on and ends without waiting for
+ * the command to. The status is the command's, 127 when there's no such command.
+ */
+const WAIT_FOR = `trap 'kill "$p" 2>/dev/null; exit 1' TERM; "$@" & p=$!; wait "$p"`
+
+/**
  * Best-effort synchronous teardown on app quit so the Serve route isn't left exposing the port
- * after Gui closes. Never throws.
+ * after Gui closes. Never throws. One that ignores its limit can't hold up quitting, and as it
+ * changes settings it isn't killed outright either: it's left to finish by itself.
  */
 export function stopTailscaleServeSync(
   port: number,
@@ -413,16 +422,20 @@ export function stopTailscaleServeSync(
   const timeout = options.timeoutMs ?? 1500
   const commands = defaultCommands(options)
   for (const command of commands) {
+    // Windows has no signal to ignore.
+    const [file, args] = IS_WINDOWS
+      ? [command, tailscaleServeOffArgs(port)]
+      : ['/bin/sh', ['-c', WAIT_FOR, 'gui-tailscale', command, ...tailscaleServeOffArgs(port)]]
     try {
-      execFileSync(command, tailscaleServeOffArgs(port), {
+      execFileSync(file, args, {
         timeout,
         stdio: 'ignore',
         ...(options.env ? { env: options.env } : {}),
       })
       return true
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT') return false
+      const { code, status } = error as NodeJS.ErrnoException & { status?: number | null }
+      if (code !== 'ENOENT' && status !== 127) return false
     }
   }
   return false
@@ -436,7 +449,7 @@ export async function checkTailscaleServe(
   options: DetectTailscaleOptions = {},
 ): Promise<TailscaleServeRoute | null> {
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null
-  const result = await runTailscale(['serve', 'status', '--json'], options, DEFAULT_TIMEOUT_MS)
+  const result = await runTailscale(['serve', 'status', '--json'], options, READ)
   if (!result.ok) return null
   return parseTailscaleServeStatus(result.stdout, port)
 }
