@@ -19,6 +19,7 @@ import { runningChildren, stoppingAgents } from './process'
 import { endingProcesses } from './process-groups'
 import { projectsClosing } from './project-handoff'
 import { resumeUpdates, type UpdateExecutor } from './resume-update'
+import { forgetBlockList } from './update-block-list'
 import { updateButton } from './update-button'
 import { updatePrompts } from './update-prompts'
 import { updateSchedule } from './update-schedule'
@@ -358,6 +359,8 @@ async function check() {
     failed(reason)
     throw reason
   }
+  // No download is under way: a check waits for it (update-schedule.ts), one by hand too.
+  if (IS_WINDOWS) await forgetBlockList(autoUpdater)
   // Fails through the 'error' event too (AppUpdater.js:271). The download it starts
   // (`autoDownload`) is the schedule's to wait for.
   const result = await autoUpdater.checkForUpdates()
