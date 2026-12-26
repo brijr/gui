@@ -2370,7 +2370,9 @@ export class ProjectTab implements ChatPanelOwner {
   /** Ends the preview's process, which a page has stopped from answering (see `stopping`). */
   private stopPreview(hung: boolean, again?: () => void) {
     if (this.stopping) return
-    this.stopping = { hung, again, keyboard: this.keyboardOwner() }
+    // On Windows and Linux the page has had it since it was asked for (`keyboardBeforeLoad`).
+    const keyboard = this.keyboardOwner() ?? this.keyboardBeforeLoad
+    this.stopping = { hung, again, keyboard }
     this.preview.webContents.forcefullyCrashRenderer()
   }
 
