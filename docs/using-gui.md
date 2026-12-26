@@ -68,7 +68,7 @@ Add any other agent that uses the Agent Client Protocol in **Settings → Agents
 
 Press ⌘O or click **Open project…** to choose a folder. Gui detects your package manager and `dev` script automatically.
 
-Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the exact scripts. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever a start script changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
+Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the project's own scripts: the `dev` script, any that run before or after it (`predev`, `postdev`), and, when it installs, the install scripts of every package in a workspace. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever one of them changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
 
 - For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`. It also installs when packages are missing from `node_modules` or were installed on another system, and in a folder your start script goes into (`cd client && npm run dev`).
 - What Gui installs and starts can't wait for a typed answer, so Gui answers three questions for it: no usage data for Nuxt or Angular, and yes to Corepack downloading your package manager. If you set `NUXT_TELEMETRY_DISABLED`, `NG_CLI_ANALYTICS`, or `COREPACK_ENABLE_DOWNLOAD_PROMPT` yourself, your value stays. Your own terminals still ask.
@@ -177,7 +177,7 @@ With Claude Code and Codex, you can also steer an active reply mid-turn:
 Use the Auto/Ask button in the composer (or press ⇧⌘A) to switch how Gui handles agent permission requests. Each project keeps its own setting.
 
 - **Auto** (default) approves each agent request once, never "always allow", covering edits, commands, reads, and opening websites. Your agent still asks its own questions, Claude Code still asks for plan approval, and Gui asks before changing start scripts.
-- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files, or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
+- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files or the instructions agents go by (such as `AGENTS.md`), or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
 
 Amp, fx, Kiro, OpenCode, and Pi use their own settings to decide when to ask, so the composer shows their name instead of Auto/Ask. When they do ask, Auto approves and Ask prompts you.
 
@@ -261,7 +261,9 @@ In projects you trust, Gui looks for new commits by itself when you open the pro
 - **Private repositories on GitHub, GitLab and Bitbucket over `https://`**, when git has your sign-in from the GitHub CLI (`gh auth setup-git`), the Keychain (with Apple's git), Git Credential Manager (GitHub only), Windows' own store, or git's `store` or `cache`.
 - **The same three over SSH** on macOS and Linux, with a key file that opens without a question, or on a Mac one its own SSH agent has. Not with 1Password's or another app's agent, a security key, or a proxy.
 
-Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. A click always looks for newer commits first, signing in with your own git credentials.
+Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. The same goes for a project whose own git config names a proxy or certificates, and where git is told not to check certificates: your own settings for all projects are fine. A click always looks for newer commits first, signing in with your own git credentials.
+
+A click stops in one case, and says so: the branch is on GitHub, GitLab or Bitbucket over HTTPS, and the project's own git config changes how certificates are checked (`http.sslVerify`, `http.sslCAInfo` and the like). In such a project, git also gets none of the sign-ins your credential helpers have for those three. A proxy in the project's config is fine, and so is anything in your own settings.
 
 ## Canvases
 
@@ -277,7 +279,7 @@ A canvas is a freeform workspace for designing pages without a project folder or
 
 Double-click a frame (or press Return) to open it live in the preview at its exact size, where design mode (⌘D), viewports, screenshots, and agent preview tools work just like in a project. Click **Canvas** or press Esc to go back.
 
-You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder.
+You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder. Amp, fx, Kiro, OpenCode, and Pi can't do this, because Gui can't make them ask you first.
 
 ### Exporting, git, and turning into a project
 

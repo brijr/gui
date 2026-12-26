@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { branchStatus } from './branch'
 import { findGit } from './executables'
-import { endInput, execFile, killProcessGroup, spawnProcess } from './process'
-import { type Quiet, quietRemote, withoutHooks } from './quiet-remote'
+import { endInput, execFile, killProcessGroup, NO_PROTOCOL, spawnProcess } from './process'
+import { clickedRemote, type Quiet, quietRemote, withoutHooks } from './quiet-remote'
 import { listWorktrees, repoEnv } from './worktrees'
 
 /*
@@ -66,7 +66,7 @@ const HOOK_TIMEOUT_MS = 10 * 60_000
 /** No fsmonitor hook, and no housekeeping afterwards: git's next run in the terminal does it. */
 const BASE = ['-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false']
 /** For what's on this computer: git contacts no remote, not even for objects it's missing. */
-const LOCAL: Quiet = { config: [], env: { GIT_ALLOW_PROTOCOL: '' } }
+const LOCAL: Quiet = { config: [], env: { GIT_ALLOW_PROTOCOL: NO_PROTOCOL } }
 
 /** Only the commits: nothing else of the repository moves, whatever its config says. */
 const FETCH = [
@@ -348,10 +348,13 @@ async function check(
 }
 
 /** Fetches the branch's own upstream, for a click: git's `origin/main` moves, and nothing else. */
-async function fetchUpstream(git: Git, at: Upstream, repo: Repository, signal?: AbortSignal) {
-  const format = '--format=%(upstream:remotename)%00%(upstream:remoteref)'
-  const { stdout } = await git(['for-each-ref', format, at.branch], { timeout: READ_TIMEOUT_MS })
-  const [remote = '', ref = ''] = stdout.trim().split('\0')
+async function fetchUpstream(
+  git: Git,
+  { tracking }: Upstream,
+  [remote = '', ref = '']: string[],
+  repo: Repository,
+  signal?: AbortSignal,
+) {
   const fetch = () => git([...FETCH, '--', remote, ref], { timeout: FETCH_TIMEOUT_MS, signal })
   let fetched = await fetch()
   // Someone's own `git fetch` got there at the same moment; there's nothing wrong with the remote.
@@ -359,7 +362,7 @@ async function fetchUpstream(git: Git, at: Upstream, repo: Repository, signal?: 
   if (fetched.ok) {
     repo.checkedAt = Date.now()
     repo.failed.delete(remote)
-    repo.tips.delete(at.tracking)
+    repo.tips.delete(tracking)
   }
   return fetched
 }
@@ -372,9 +375,8 @@ export async function pullFastForward(
 ): Promise<PullOutcome> {
   const none = { ok: true, got: false } as const
   if (branch !== undefined && (await branchStatus(root))?.branch !== branch) return none
-  const own = { config: await withoutHooks(await gitIn(root, env, LOCAL)), env: {} }
-  const git = await gitIn(root, env, own)
-  const before = await readUpstream(git, root)
+  const local = await gitIn(root, env, LOCAL)
+  const before = await readUpstream(local, root)
   if (!before) {
     return failed(
       'There’s nothing to get',
@@ -382,9 +384,24 @@ export async function pullFastForward(
       'Ask your agent to connect it to the online branch you want new commits from.',
     )
   }
+  const format = '--format=%(upstream:remotename)%00%(upstream:remoteref)'
+  const { stdout } = await local(['for-each-ref', format, before.branch], {
+    timeout: READ_TIMEOUT_MS,
+  })
+  const upstream = stdout.trim().split('\0')
+  const { config, site } = await clickedRemote(local, upstream[0] ?? '')
+  if (site) {
+    return failed(
+      NOT_GOT,
+      `This project’s git settings change how Gui checks that it’s really talking to ${site}, so Gui didn’t sign in. ${UNCHANGED}`,
+      'Pull in a terminal if you trust those settings.',
+    )
+  }
+  const own = { config: [...(await withoutHooks(local)), ...config], env: {} }
+  const git = await gitIn(root, env, own)
   const repo = repositoryOf(before)
   while (repo.running) await repo.running
-  const fetched = await occupy(repo, fetchUpstream(git, before, repo, signal))
+  const fetched = await occupy(repo, fetchUpstream(git, before, upstream, repo, signal))
   if (!fetched.ok) {
     return /couldn't find remote ref/.test(fetched.stderr)
       ? failed(

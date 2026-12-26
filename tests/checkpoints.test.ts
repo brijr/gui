@@ -32,6 +32,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { pathToFileURL } from 'node:url'
 import { execFileSync, spawnProcess } from '../src/main/process'
 import { MAX_CHECKPOINT_FILE_BYTES } from '../src/shared/bounded'
 import { CAN_SYMLINK_FILES, linkDirSync, unlinkDirSync } from './symlinks'
@@ -2671,6 +2672,66 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     git(lib, 'hash-object', 'x.ts')
     expect(readFileSync(marker, 'utf8')).toContain('fsmonitor.sh')
     expect(readFileSync(marker, 'utf8')).toContain('clean.sh')
+  })
+
+  // Git asks the remote for a commit that isn't there when the repository says it's a partial
+  // clone, and the repository's config says how to reach it.
+  test('one that lacks its commit starts nothing to get it, and undo still works', async () => {
+    const root = project('nested-lacking', { 'src/app.ts': 'old\n' })
+    nested(root)
+    const points = new Checkpoints(root, store, env)
+    await turn(points, root, { 'src/app.ts': 'first\n' })
+
+    const lib = join(root, 'vendor/lib')
+    const marker = join(base, 'nested-lacking-ran').replaceAll('\\', '/')
+    const config = {
+      'core.repositoryformatversion': '1',
+      'extensions.partialClone': 'origin',
+      'remote.origin.promisor': 'true',
+      'remote.origin.url': 'ssh://nowhere.invalid/x',
+      'core.sshCommand': `echo ran >> '${marker}'; false`,
+      'protocol.allow': 'always',
+    }
+    for (const [key, value] of Object.entries(config)) git(lib, 'config', key, value)
+    put(lib, `.git/${git(lib, 'symbolic-ref', 'HEAD')}`, `${'1'.repeat(40)}\n`)
+    // Git alone does run it.
+    expect(() => git(lib, 'rev-parse', '--verify', 'HEAD^{commit}')).toThrow()
+    expect(existsSync(marker)).toBe(true)
+    rmSync(marker)
+
+    const ran = await turn(points, root, { 'src/app.ts': 'agent\n' })
+    await undo(points, [ran])
+    expect(existsSync(marker)).toBe(false)
+    expect(get(root, 'src/app.ts')).toBe('first\n')
+  })
+
+  // The user's own partial clones have every commit, and checkpoints read only files on disk.
+  test('a clone without its older files, as the project or in it, is undone as any other', async () => {
+    const source = project('partial-source', { 'a.ts': 'one\n', 'b.ts': 'b\n' })
+    ownRepo(source)
+    git(source, 'config', 'uploadpack.allowFilter', 'true')
+    put(source, 'a.ts', 'two\n')
+    commit(source)
+    const url = pathToFileURL(source).href
+    const root = join(base, 'partial')
+    const clone = ['clone', '--quiet', '--filter=blob:none', url]
+    git(base, ...clone, root)
+    git(root, ...clone, 'vendor/lib')
+    const lacks = (dir: string) => git(dir, 'rev-list', '--all', '--objects', '--missing=print')
+    for (const dir of [root, join(root, 'vendor/lib')]) expect(lacks(dir)).toMatch(/^\?/m)
+    // What it lacks can't be had any more: undo doesn't need it.
+    renameSync(source, `${source}-gone`)
+
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'a.ts': 'agent\n', 'b.ts': null, 'c.ts': 'agent\n' })
+    expect(await undo(points, [ran])).toMatchObject({ alone: [] })
+    expect(['a.ts', 'b.ts', 'c.ts'].map((file) => get(root, file))).toEqual(['two\n', 'b\n', null])
+    expect(get(root, 'vendor/lib/a.ts')).toBe('two\n')
+    const sha = await points.snapshot('after')
+    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
+    expect(git(root, shadow, 'rev-parse', `${sha}:vendor/lib`)).toBe(
+      git(join(root, 'vendor/lib'), 'rev-parse', 'HEAD'),
+    )
   })
 })
 

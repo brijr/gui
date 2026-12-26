@@ -477,6 +477,7 @@ describe('P3 & P4: canvas_create_frame presets, partial unknown frame reporting,
           return 'ok'
         },
       } as never,
+      true,
     )
     const create = calls.get('canvas_create_frame')
     if (!create) throw new Error('missing canvas_create_frame')

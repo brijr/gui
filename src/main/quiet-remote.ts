@@ -11,6 +11,10 @@ import { isPublicHost } from './public-address'
  *
  * On GitHub, GitLab and Bitbucket git signs in with what the user has saved. Everywhere else it
  * asks as anyone could.
+ *
+ * A project can come with a git config of its own, which says how git connects. By itself Gui goes
+ * through no proxy, and trusts no certificate, that only the project's config names: whoever wrote
+ * that could read the sign-in on its way. The user's own settings, or their company's, are fine.
  */
 
 /** Git's extra config and environment for one remote. */
@@ -22,13 +26,22 @@ export interface Quiet {
 /** Git in the project, for what's on this computer only. */
 type LocalGit = (args: string[]) => Promise<{ ok: boolean; stdout: string }>
 
-const HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org'])
+const HOSTS = new Map([
+  ['github.com', 'GitHub'],
+  ['gitlab.com', 'GitLab'],
+  ['bitbucket.org', 'Bitbucket'],
+])
 
 /**
  * Signing in with a certificate (from the Keychain, a smart card) or Kerberos, and an address for
  * a name that DNS has another for.
  */
 const LEFT_TO_A_CLICK = ['sslcert', 'proxysslcert', 'emptyauth', 'curloptresolve']
+/** How git gets to a remote, and how it makes sure that it's the right one */
+const CONNECTION = /^(?:http\.(?:.*\.)?|remote\..*\.)(?:proxy|ssl|schannel|pinnedpubkey)[^.]*$/
+/** Those for a proxy, which can't read or change what git and a remote it has checked say. */
+const PROXY = /\.proxy[^.]*$/
+const ON = /^(?:true|yes|on|1)$/i
 const PROXIES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']
 const HELPER_CONFIG = '^credential\\.(.*\\.)?(helper|credentialstore)$'
 const HOOK_CONFIG = '^hook\\..*\\.(command|event)$'
@@ -87,8 +100,7 @@ export async function quietRemote(
   remote: string,
   env: NodeJS.ProcessEnv,
 ): Promise<Quiet | null> {
-  // As the user's `insteadOf` rewrites it.
-  const url = (await git(['ls-remote', '--get-url', '--', remote])).stdout.trim()
+  const url = await addressOf(git, remote)
   const ssh =
     /^ssh:\/\/((?:\w[\w.-]*@)?\w[\w.-]*)(?::(\d+))?\//.exec(url) ??
     /^((?:\w[\w.-]*@)?\w[\w.-]*):(?!\/\/)/.exec(url)
@@ -107,6 +119,10 @@ export async function quietRemote(
   // Turned off, unless the user has it on for this address.
   if (settings.get('savecookies') !== 'false') return null
   if (LEFT_TO_A_CLICK.some((name) => settings.get(name))) return null
+  // Without a look at its certificate, any server can say it's this one.
+  if (!ON.test(settings.get('sslverify') ?? 'true') || env.GIT_SSL_NO_VERIFY !== undefined)
+    return null
+  if (await projectConnects(git)) return null
   const own = await git(['config', '--get', `remote.${remote}.proxy`])
   const proxy = own.ok ? own.stdout.trim() : settings.get('proxy')
   for (const each of proxy === undefined ? PROXIES.map((name) => env[name]) : [proxy]) {
@@ -124,6 +140,33 @@ export async function quietRemote(
   )
 }
 
+/**
+ * How a click asks `remote`: as git would in a terminal, but for a project whose own config has a
+ * say in how git makes sure who it's talking to. Anyone could be answering there, so git gets
+ * none of the sign-ins saved for HOSTS, whichever server sends it on to one. `site` is the name of
+ * the one `remote` is on, if any: a click stops there.
+ */
+export async function clickedRemote(
+  git: LocalGit,
+  remote: string,
+): Promise<{ config: string[]; site?: string }> {
+  if (!(await projectConnects(git, PROXY))) return { config: [] }
+  const url = await addressOf(git, remote)
+  const { protocol, hostname } = URL.canParse(url) ? new URL(url) : { protocol: '', hostname: '' }
+  const at = [...HOSTS].find(([host]) => `.${hostname}`.endsWith(`.${host}`))
+  return {
+    config: [...HOSTS.keys()].flatMap((host) =>
+      [host, `*.${host}`].flatMap((name) => ['-c', `credential.https://${name}.helper=`]),
+    ),
+    site: /^https?:$/.test(protocol) ? at?.[1] : undefined,
+  }
+}
+
+/** Where `remote` is, as the user's `insteadOf` rewrites it. */
+async function addressOf(git: LocalGit, remote: string) {
+  return (await git(['ls-remote', '--get-url', '--', remote])).stdout.trim()
+}
+
 /** For git to run no hook, from a file or its config. */
 export async function withoutHooks(git: LocalGit): Promise<string[]> {
   const { stdout } = await git(['config', '--null', '--name-only', '--get-regexp', HOOK_CONFIG])
@@ -137,6 +180,26 @@ async function httpSettings(git: LocalGit, url: string) {
   const { stdout } = await git([...ALONE, 'config', '--null', '--get-urlmatch', 'http', url])
   const entries = stdout.split('\0').map((entry) => entry.split('\n'))
   return new Map(entries.map(([key = '', value = '']) => [key.replace('http.', ''), value]))
+}
+
+/**
+ * Whether the project's own config has a say in how git connects, other than by settings that
+ * `except` matches; true when there's no telling.
+ */
+async function projectConnects(git: LocalGit, except?: RegExp) {
+  const read = (whose: string) => git(['config', whose, '--includes', '--null', '--list'])
+  // Most have no config for one worktree, and git says so by failing.
+  const [shared, worktree] = await Promise.all([read('--local'), read('--worktree')])
+  const entries = `${shared.stdout}\0${worktree.stdout}`.split('\0')
+  return (
+    !shared.ok ||
+    entries.some((entry) => {
+      const [key = '', value = 'true'] = entry.split('\n')
+      // Looking at certificates is what git does anyway.
+      if (key.endsWith('.sslverify') && ON.test(value)) return false
+      return CONNECTION.test(key) && !except?.test(key)
+    })
+  )
 }
 
 /** This computer or an address on the internet: for any other, macOS asks about the network. */
