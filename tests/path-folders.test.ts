@@ -52,8 +52,18 @@ function standInDisk(folders: Record<string, { delay: number; files?: string[] }
   }
 }
 
+/**
+ * Never `busy`, but for the test about that: a busy machine's timers all come late, but in their
+ * order, so a slow disk stays slower than the wait for it.
+ */
 const start = (disk: FolderDisk, options: Parameters<typeof pathFolders>[1] = {}) =>
-  pathFolders(disk, { waitMs: WAIT, graceMs: SLOW * 4, againMs: AGAIN, ...options })
+  pathFolders(disk, {
+    waitMs: WAIT,
+    graceMs: SLOW * 4,
+    againMs: AGAIN,
+    busyMs: Number.POSITIVE_INFINITY,
+    ...options,
+  })
 
 const DEAD = Number.POSITIVE_INFINITY
 
@@ -214,7 +224,7 @@ test('Gui being busy itself doesn’t make a folder late', async () => {
   const bin = join('/bin')
   let asked = 0
   // Two steps (stat, then access), the second of which starts only once Gui is free again.
-  const folders = start({
+  const disk = {
     isExecutable: async () => {
       asked++
       await sleep(5)
@@ -222,7 +232,8 @@ test('Gui being busy itself doesn’t make a folder late', async () => {
       return true
     },
     files: () => Promise.reject(new Error('read as a late folder')),
-  })
+  }
+  const folders = start(disk, { busyMs: WAIT / 10 })
   const found = folders.find(bin, ['git'])
   const until = performance.now() + WAIT * 3
   while (performance.now() < until);
