@@ -730,6 +730,8 @@ describe('a model loaded while the clip records', () => {
       const { options, running } = await failing('early-hangs', { load: 'for (;;) {}' })
       const quick = { ...patience, load: 200, react: 50 }
       const early = prepareSpeech({ ...options, ...enough, patience: quick })
+      // On a busy computer it can take longer to start than it's given here to load the model.
+      await until(() => existsSync(join(dir, 'early-hangs.first')))
       expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
       await until(() => running.over === 2)
       expect(running.started).toBe(2)
