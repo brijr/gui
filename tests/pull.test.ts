@@ -35,6 +35,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer as createTlsServer } from 'node:tls'
 import { pathToFileURL } from 'node:url'
 import { type GitRemote, serveRepository } from '../e2e/helpers/git-remote'
+import { holdCheckout } from '../src/main/checkpoints'
 import { findGit } from '../src/main/executables'
 import { CHECK_EVERY_MS, checkRemote, pullFastForward, upstreamStatus } from '../src/main/pull'
 import { helperUse, quietRemote } from '../src/main/quiet-remote'
@@ -89,6 +90,7 @@ function commit(root: string, files: Record<string, string>) {
 const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8')
 const head = (root: string) => git(root, 'rev-parse', 'HEAD')
 const NOT_GOT = 'Couldn’t get the new commits'
+const BUSY = 'Your files are being changed right now'
 const GOT = { ok: true, got: true } as const
 const NONE = { ok: true, got: false } as const
 const ONE = { 'page.html': 'one', 'a.css': 'one', 'lib/z.js': 'one', 'old.js': 'one' }
@@ -1268,20 +1270,32 @@ describe('pullFastForward', () => {
   test('waits for the check that is running, 20 times out of 20', async () => {
     const { mine, push, serve } = makeClones()
     await serve()
+    // As the app does (`pullBranch`): only one pull at a time changes a checkout's files. Two
+    // that both get to git's merge can find its index locked by the other.
+    const click = (root: string) =>
+      pullFastForward(root, env, {
+        branch: 'main',
+        signal: new AbortController().signal,
+        alone: (top, work) => {
+          const release = holdCheckout(top)
+          return release && work().finally(release)
+        },
+      })
     for (let i = 0; i < 20; i++) {
       setSystemTime(new Date(Date.now() + 2 * CHECK_EVERY_MS))
       push({ 'page.html': `version ${i}` })
       const checking = checkRemote(mine, env)
       const [, outcome, again] = await Promise.all([
         checking,
-        pullFastForward(mine, env),
+        click(mine),
         // The same click in another window.
-        pullFastForward(join(mine, 'lib'), env),
+        click(join(mine, 'lib')),
       ])
-      expect([outcome.ok, again.ok]).toContain(true)
       for (const each of [outcome, again]) {
-        if (!each.ok) expect(each.message).not.toBe(NOT_GOT)
+        // All it says, so that a failure shows git's own words.
+        if (!each.ok) expect(`${each.message}\n${each.detail}`).toStartWith(BUSY)
       }
+      expect([outcome.ok, again.ok]).toContain(true)
       expect(read(mine, 'page.html')).toBe(`version ${i}`)
     }
   }, 60_000)
@@ -1324,7 +1338,7 @@ describe('pullFastForward', () => {
         return null
       },
     })
-    expect(outcome).toMatchObject({ message: 'Your files are being changed right now' })
+    expect(outcome).toMatchObject({ message: BUSY })
     expect(tops.map((top) => resolve(top))).toEqual([mine])
     expect(read(mine, 'page.html')).toBe('one')
     expect(refs(mine)).toContain('refs/heads/main')

@@ -548,7 +548,7 @@ function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
     <span
       inert={leaving}
       className={cn(
-        'shrink-0 ease-spring motion-safe:transition-[margin-left]',
+        'shrink-0 ease-spring motion-safe:transition-[margin-left] motion-reduce:transition-none',
         leaving ? '-ml-8 duration-(--motion-panel)' : 'duration-(--motion-spring)',
         arrives && 'starting:-ml-8',
       )}

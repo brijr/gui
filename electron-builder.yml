@@ -37,16 +37,15 @@ files:
   - "!**/node_modules/**/*.{ts,mts,cts,tsx}"
   # node-pty: only its JS and one native build are used at runtime: the matching darwin prebuild
   # on macOS (picked per architecture by scripts/before-pack.cjs), on Linux the build/Release
-  # that `bun install` compiles (it has no prebuild), and the win32-x64 prebuild on Windows.
-  # mac drops win32-x64 (and scripts/before-pack.cjs drops the other darwin arch + arm64-only
-  # @expo/serve-sim on x64); linux and win drop darwin-* below. Exclusions there can only take
-  # files away from node_modules, never add them back.
+  # that `bun install` compiles (it has no prebuild), and the matching win32 prebuild on Windows.
+  # mac and linux drop win32-*, linux and win drop darwin-* below, and scripts/before-pack.cjs
+  # drops the same system's other architecture (and arm64-only @expo/serve-sim on x64). Exclusions
+  # there can only take files away from node_modules, never add them back.
   #
   # Each platform's `files` starts with package.json, already packaged, because electron-builder
   # adds "**/*" (the whole repo, src/ e2e/ www/…) to a platform `files` list of exclusions alone
   # (getMainFileMatchers in app-builder-lib/out/fileMatcher.js). windows.yml checks app.asar.
   - "!**/node_modules/node-pty/{src,deps,third_party,scripts,typings,binding.gyp}"
-  - "!**/node_modules/node-pty/prebuilds/win32-arm64"
   # The Claude Code and Codex CLIs (~530 MB) aren't shipped: Gui uses the user's own
   # install, or downloads the exact version its adapters need (src/main/agent-binaries.ts).
   - "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**"
@@ -98,15 +97,16 @@ asarUnpack:
 # into node_modules/node-pty/build/Release, which node-pty prefers over the prebuilds.
 npmRebuild: false
 
-# Drops the non-matching darwin node-pty prebuild for each Mac arch, and drops arm64-only
-# @expo/serve-sim from the Intel (x64) Mac package before ASAR creation.
+# Drops what is for the other processor before ASAR creation: node-pty's other prebuild on Mac and
+# Windows, arm64-only @expo/serve-sim from the Intel (x64) Mac package, and the other processor's
+# speech engine on Windows.
 beforePack: ./scripts/before-pack.cjs
 
 mac:
   category: public.app-category.developer-tools
   files:
     - package.json
-    - "!**/node_modules/node-pty/prebuilds/win32-x64{,/**}"
+    - "!**/node_modules/node-pty/prebuilds/win32-*{,/**}"
   # On-device transcription for narrated preview recordings (scripts/build-native.sh, universal
   # arm64 + x86_64 Mach-O). osx-sign signs it like every other Mach-O in the bundle, with the
   # hardened runtime.
@@ -175,7 +175,7 @@ linux:
   category: Development
   files:
     - package.json
-    - "!**/node_modules/node-pty/prebuilds/win32-x64{,/**}"
+    - "!**/node_modules/node-pty/prebuilds/win32-*{,/**}"
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     # It's for Macs only, but installs on any arm64.
     - "!**/node_modules/@expo/serve-sim/**"
@@ -192,12 +192,16 @@ linux:
     - target: AppImage
     - target: deb
 
-# Windows (x64): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
+# Windows (x64 and ARM): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
 # administrator prompt and updates itself (src/main/updates.ts). build/installer.nsh says what an
 # update shows and which shortcuts it leaves. .github/workflows/windows.yml
 # builds an unsigned copy to test; .github/workflows/release-windows.yml signs with Azure Artifact
 # Signing (passed via CLI -c.win.azureSignOptions.* so unsigned test builds don't require Azure
-# credentials) and publishes Gui-<version>-x64-setup.exe, its .blockmap and <channel>.yml.
+# credentials) and publishes Gui-<version>-x64-setup.exe, its .blockmap and <channel>.yml, and the
+# same for ARM: Gui-<version>-arm64-setup.exe and <channel>-arm64.yml.
+#
+# Build one of them at a time, with --x64 or --arm64. Asked for both at once, electron-builder also
+# makes an installer that holds both, which build/installer.nsh refuses.
 win:
   # build/linux-icon.png at 16 to 256 px. electron-builder can make it from the PNG, but takes
   # most of an hour to on a CI runner.
@@ -208,11 +212,10 @@ win:
   verifyUpdateCodeSignature: true
   target:
     - target: nsis
-      arch: x64
   # node-pty: its Windows build (the top-level `files` keep it, and mac and linux drop it).
   # electron-builder leaves its .pdb debug symbols out of node_modules by itself.
-  # sherpa-onnx-win-x64, which turns narration into text (src/main/speech-worker.ts), is here
-  # because `bun install` on Windows x64, and nowhere else, installs it. windows.yml checks it.
+  # sherpa-onnx-win-x64 or -arm64, which turns narration into text (src/main/speech-worker.ts), is
+  # here because `bun install` on Windows, and nowhere else, installs it. windows.yml checks it.
   files:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"

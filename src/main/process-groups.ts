@@ -1,7 +1,7 @@
 import { basename } from 'node:path'
 import type { IPty } from 'node-pty'
 import { IS_WINDOWS } from '../shared/platform'
-import { execFile, execFileSync, killProcessTree, killProcessTreeSync } from './process'
+import { execFile, execFileSync, killProcessTree, killProcessTreeSync, readLimit } from './process'
 
 interface ProcessRow {
   pid: number
@@ -51,7 +51,7 @@ function ttyOf(proc: IPty): string | null {
 }
 
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=,tty=']
-const PS_OPTIONS = { encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024 } as const
+const PS_OPTIONS = { encoding: 'utf8', ...readLimit(5000), maxBuffer: 16 * 1024 * 1024 } as const
 
 function processTable(): ProcessRow[] {
   try {

@@ -25,6 +25,7 @@ const DIRECT_DOWNLOADS = new Map([
   ['Gui-arm64.dmg', 'Gui.dmg'],
   ['Gui-x64.dmg', 'Gui-Intel.dmg'],
   ['Gui-x64-setup.exe', 'Gui-setup.exe'],
+  ['Gui-arm64-setup.exe', 'Gui-ARM-setup.exe'],
   ['Gui-x86_64.AppImage', 'Gui-x86_64.AppImage'],
   ['Gui-arm64.AppImage', 'Gui-arm64.AppImage'],
   ['Gui-amd64.deb', 'Gui-amd64.deb'],
@@ -420,6 +421,16 @@ const VERSION = /^[\w.+-]{1,40}$/
 const NAME = /^[a-z][\w-]{0,39}$/i
 const YES_NO = ['yes', 'no']
 /** The same lists as the app's (src/main/analytics-queue.ts) */
+const APP_START_CAUSES = [
+  'already_running',
+  'port_taken',
+  'old_node',
+  'packages_missing',
+  'tool_missing',
+  'ended_normally',
+  'stopped_outside',
+  'other',
+]
 const TURN_FAILURES = [
   'signed_out',
   'too_old',
@@ -508,7 +519,10 @@ const EVENTS = {
   project_opened: { framework: FRAMEWORKS },
   canvas_created: {},
   preview_opened: {},
-  app_start_failed: { reason: ['install_failed', 'command_missing', 'exited', 'other'] },
+  app_start_failed: {
+    reason: ['install_failed', 'command_missing', 'exited', 'other'],
+    cause: APP_START_CAUSES,
+  },
   phone_preview_started: { kind: DEVICE_KINDS },
   phone_preview_failed: { kind: DEVICE_KINDS, reason: DEVICE_REASONS },
   agent_connected: { agent: NAME },

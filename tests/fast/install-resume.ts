@@ -75,7 +75,7 @@ afterAll(() => {
 // Built into Gui at build time; the manifest above is used in its place.
 Object.assign(globalThis, { __GUI_AGENT_BINARIES__: {} })
 const { installAgentBinary } = await import('../../src/main/agent-binaries')
-const { NODE } = await import('../../src/main/node-paths')
+const { NODE, folderFor, nodeFolder } = await import('../../src/main/node-paths')
 const { nodeRuntime } = await import('../../src/main/node-runtime')
 
 const platform = `${process.platform}-${process.arch}`
@@ -104,8 +104,8 @@ test('an agent’s CLI is installed in one go', async () => {
   served = cli
   await installCodex()
   expect(asked).toEqual(twoParts())
-  expect(readdirSync(agents)).toEqual(['9.9.9'])
-  const installed = readFileSync(join(agents, '9.9.9', 'package', 'codex'))
+  expect(readdirSync(agents)).toEqual([folderFor('9.9.9')])
+  const installed = readFileSync(join(agents, folderFor('9.9.9'), 'package', 'codex'))
   expect(installed).toEqual(readFileSync(join(dir, 'cli', 'package', 'codex')))
 })
 
@@ -124,5 +124,5 @@ test('Node.js is installed in one go', async () => {
   }
   expect(nodeRuntime.state).toEqual({ status: 'ready', progress: null, error: null })
   expect(asked).toEqual(twoParts())
-  expect(readdirSync(join(data, 'runtimes', 'node'))).toEqual([NODE.version])
+  expect(readdirSync(join(data, 'runtimes', 'node'))).toEqual([nodeFolder])
 })

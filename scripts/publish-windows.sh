@@ -3,11 +3,15 @@
 # scripts/release.sh does for the Mac build and scripts/publish-linux.sh does for Linux.
 # .github/workflows/release-windows.yml runs it once the signed installer is built and checked:
 #
-#   sh scripts/publish-windows.sh <folder> <version>
+#   sh scripts/publish-windows.sh <folder> <version> [arm64]
 #
 # <folder> holds what electron-builder wrote for Windows x64: Gui-<version>-x64-setup.exe,
 # Gui-<version>-x64-setup.exe.blockmap and the update feeds (<channel>.yml; a stable release also
 # writes alpha.yml and beta.yml).
+#
+# With arm64, it publishes Gui for ARM (release-windows-arm.yml), from a folder that holds the same
+# for that. electron-builder names the feeds alike, but every installed copy for x64 reads
+# <channel>.yml, so ARM's are uploaded as <channel>-arm64.yml.
 #
 # It uploads to the gui-releases R2 bucket through R2's S3 API, with curl. CLOUDFLARE_ACCOUNT_ID
 # names the account; R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY come from the same Cloudflare
@@ -20,9 +24,19 @@ fail() {
   exit 1
 }
 
-usage="usage: publish-windows.sh <folder> <version>"
+usage="usage: publish-windows.sh <folder> <version> [arm64]"
 dir=$(cd "${1:?$usage}" && pwd)
 version=${2:?$usage}
+arch=${3:-x64}
+case "$arch" in
+  x64) suffix= ;;
+  arm64) suffix=-arm64 ;;
+  *) fail "$usage" ;;
+esac
+# The name a feed is uploaded under
+feed_name() {
+  echo "$(basename "$1" .yml)$suffix.yml"
+}
 for name in CLOUDFLARE_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   eval "[ -n \"\${$name:-}\" ]" || fail "$name isn't set. It's needed to upload to R2."
 done
@@ -34,7 +48,7 @@ case "$version" in
   *) channel=latest ;;
 esac
 
-installer="Gui-$version-x64-setup.exe"
+installer="Gui-$version-$arch-setup.exe"
 blockmap="$installer.blockmap"
 for file in "$installer" "$blockmap"; do
   [ -f "$dir/$file" ] || fail "$dir has no $file."
@@ -63,6 +77,13 @@ newest_mac() {
   curl -fsS --max-time 60 "$site/$channel-mac.yml" | grep -qxF "version: $version" ||
     fail "$site/$channel-mac.yml doesn't name $version, so the Windows build of $version isn't published. Windows follows the newest Mac release on its channel."
 }
+# And ARM follows x64 the same way, so it's never the newer one.
+if [ "$arch" = arm64 ]; then
+  newest_mac() {
+    curl -fsS --max-time 60 "$site/$channel.yml" | grep -qxF "version: $version" ||
+      fail "$site/$channel.yml doesn't name $version, so $version for ARM isn't published. ARM follows the newest Windows release for x64 on its channel."
+  }
+fi
 newest_mac
 
 # One PUT per file (R2 takes up to 5 GiB that way), signed with SigV4. curl can't hash a body it
@@ -89,19 +110,19 @@ ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max
 newest_mac
 # The copies usegui.com/download serves: each channel's newest, and for a stable release the
 # newest of all (Gui-x64-setup.exe), which /download prefers once it exists.
-put "Gui-$channel-x64-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+put "Gui-$channel-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
 if [ "$channel" = latest ]; then
-  put "Gui-x64-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+  put "Gui-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
 fi
 
 # Last, so installed copies only see the version once its files are there.
 newest_mac
 for feed in $feeds; do
-  put "$(basename "$feed")" "$feed" text/yaml
+  put "$(feed_name "$feed")" "$feed" text/yaml
 done
 # Read each feed back the way an installed copy does.
 for feed in $feeds; do
-  curl -fsS --max-time 60 "$site/$(basename "$feed")" | grep -qxF "version: $version" ||
-    fail "$site/$(basename "$feed") doesn't name $version after the upload. The files are in the bucket. Find out why before running this again."
+  curl -fsS --max-time 60 "$site/$(feed_name "$feed")" | grep -qxF "version: $version" ||
+    fail "$site/$(feed_name "$feed") doesn't name $version after the upload. The files are in the bucket. Find out why before running this again."
 done
-echo "Published Gui $version for Windows: https://usegui.com/download"
+echo "Published Gui $version for Windows$suffix: https://usegui.com/download"

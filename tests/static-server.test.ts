@@ -4,7 +4,8 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DevServer } from '../src/main/dev-server'
-import { isIgnoredWatchPath, StaticServer } from '../src/main/static-server'
+import { isIgnoredWatchPath } from '../src/main/site-watch'
+import { StaticServer } from '../src/main/static-server'
 import { CAN_SYMLINK_FILES } from './symlinks'
 
 const dirs: string[] = []

@@ -292,3 +292,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" attach/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Gui for ARM has a workflow of its own, so whatever goes wrong there, this one is done: Gui for
+  # x64 is out, and the next release doesn't wait.
+  arm:
+    name: Start the release for ARM
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # gh workflow run
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-windows-arm.yml -f tag="$TAG" --repo "$GITHUB_REPOSITORY"

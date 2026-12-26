@@ -70,13 +70,16 @@ Press ⌘O or click **Open project…** to choose a folder. Gui detects your pac
 
 Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the exact scripts. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever a start script changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
 
-- For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`.
+- For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`. It also installs when packages are missing from `node_modules` or were installed on another system, and in a folder your start script goes into (`cd client && npm run dev`).
+- What Gui installs and starts can't wait for a typed answer, so Gui answers three questions for it: no usage data for Nuxt or Angular, and yes to Corepack downloading your package manager. If you set `NUXT_TELEMETRY_DISABLED`, `NG_CLI_ANALYTICS`, or `COREPACK_ENABLE_DOWNLOAD_PROMPT` yourself, your value stays. Your own terminals still ask.
 - Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js.
+- If your app needs a newer Node.js than yours (its framework, `engines`, `.nvmrc`, or `.node-version` says so), Gui runs that app on its own copy of Node.js and leaves yours as it is.
 - If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your computer has Bun and no Node.js.
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.
 - Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
 - Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
+- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
 

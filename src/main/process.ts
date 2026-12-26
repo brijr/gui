@@ -92,22 +92,57 @@ function scrubAppImage(env: NodeJS.ProcessEnv) {
   }
 }
 
+/** What a project's install reads, not Electron itself: where to get it, and where it's kept. */
+const ELECTRON_INSTALL_VARS = new Set([
+  'ELECTRON_MIRROR',
+  'ELECTRON_NIGHTLY_MIRROR',
+  'ELECTRON_CUSTOM_DIR',
+  'ELECTRON_CUSTOM_FILENAME',
+  'ELECTRON_CACHE',
+  'ELECTRON_GET_USE_PROXY',
+  'ELECTRON_SKIP_BINARY_DOWNLOAD',
+  'ELECTRON_BUILDER_BINARIES_MIRROR',
+  'ELECTRON_BUILDER_CACHE',
+])
+
+/** A flag for a running Electron (ELECTRON_RUN_AS_NODE), which would reach the user's own. */
+export const isElectronFlag = (key: string, windows = IS_WINDOWS) => {
+  const name = envName(key, windows)
+  return name.startsWith('ELECTRON_') && !ELECTRON_INSTALL_VARS.has(name)
+}
+
 /**
- * Drops leftover session markers, Electron and Node flags, and the AppImage's runtime env from
- * `env`. Keys in `extra` are applied after, so an adapter can set CODEX_PATH /
- * CLAUDE_CODE_EXECUTABLE.
+ * Questions tools ask before they do anything, switched off for what Gui runs in its log, where
+ * no one can type an answer: Nuxt's and Angular's about usage data (off, as nobody said yes),
+ * and Corepack's before it downloads the package manager the project names.
+ */
+const NO_QUESTIONS = {
+  NUXT_TELEMETRY_DISABLED: '1',
+  NG_CLI_ANALYTICS: 'false',
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+}
+
+/**
+ * Drops leftover session markers, Electron flags, and the AppImage's runtime env from `env`.
+ * NODE_OPTIONS stays when the user's profile set it (their project may need its memory limit),
+ * but not Gui's own, nor for a Node that is Electron: that one ends at once on an option it
+ * doesn't have (`--openssl-legacy-provider`). Keys in `extra` are applied after, so an adapter
+ * can set CODEX_PATH / CLAUDE_CODE_EXECUTABLE. `questions: 'none'` never replaces an answer the
+ * user has set.
  */
 export function childEnv(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string | undefined> = {},
-  options: { browser?: 'none' | false; windows?: boolean } = {},
+  options: { browser?: 'none' | false; questions?: 'none'; windows?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const { windows = IS_WINDOWS } = options
+  const nodeOptions = base !== process.env && !extra.ELECTRON_RUN_AS_NODE
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue
     const name = envName(key, windows)
-    if (AGENT_MARKERS.has(name) || name.startsWith('ELECTRON_') || name === 'NODE_OPTIONS') continue
+    if (AGENT_MARKERS.has(name) || isElectronFlag(key, windows)) continue
+    if (name === 'NODE_OPTIONS' && !nodeOptions) continue
     env[key] = value
   }
   scrubAppImage(env)
@@ -123,18 +158,26 @@ export function childEnv(
   }
   for (const [key, value] of Object.entries(extra)) set(key, value)
   if (options.browser === 'none') set('BROWSER', 'none')
+  if (options.questions === 'none') {
+    const answered = new Set(Object.keys(env).map((key) => envName(key, windows)))
+    for (const [key, value] of Object.entries(NO_QUESTIONS)) {
+      if (!answered.has(key)) set(key, value)
+    }
+  }
   // Windows: keep cmd.exe and libuv from resolving bare commands out of the project's cwd.
   if (windows) set('NoDefaultCurrentDirectoryInExePath', '1')
   return env
 }
 
 /**
- * Inherited process.env before the login shell runs: parent-agent session vars and the
- * AppImage's runtime env don't leak in, nor into what the shell env falls back to.
+ * Inherited process.env before the login shell runs: parent-agent session vars, the
+ * AppImage's runtime env and the NODE_OPTIONS Gui was started with don't leak in, nor into what
+ * the shell env falls back to. On Windows no shell runs, and NODE_OPTIONS is the user's own.
  */
 export function scrubInheritedEnv(env: NodeJS.ProcessEnv, windows = IS_WINDOWS): NodeJS.ProcessEnv {
   const next = { ...env }
   for (const key of Object.keys(next)) if (isInheritedAgentMarker(key, windows)) delete next[key]
+  if (!windows) delete next.NODE_OPTIONS
   scrubAppImage(next)
   return next
 }
@@ -212,6 +255,7 @@ export function spawnProcess(
 export interface SpawnPtyOptions extends IPtyForkOptions {
   extra?: Record<string, string | undefined>
   browser?: 'none' | false
+  questions?: 'none'
 }
 
 /**
@@ -233,11 +277,11 @@ function withWorkers<T>(start: () => T): { made: T; workers: Worker[] } {
 
 /** Starts `file` on a fresh PTY (terminals, dev servers) with the same env scrub as spawn. */
 export function spawnPty(file: string, args: string[] | string, options: SpawnPtyOptions): IPty {
-  const { extra = {}, browser, env, ...rest } = options
+  const { extra = {}, browser, questions, env, ...rest } = options
   const start = () =>
     nodeSpawnPty(file, args, {
       ...rest,
-      env: childEnv(env ?? process.env, extra, { browser }),
+      env: childEnv(env ?? process.env, extra, { browser, questions }),
     })
   const { made: pty, workers } = IS_WINDOWS ? withWorkers(start) : { made: start(), workers: [] }
   running.add(pty)
@@ -317,6 +361,15 @@ const scrubbedExecFile: typeof nodeExecFile = ((
 /** One-shot `execFile`, with the same env scrub as spawn when `env` is omitted or passed. */
 export const execFile: typeof nodeExecFile = ((...args: unknown[]) =>
   track((scrubbedExecFile as (...rest: unknown[]) => ChildProcess)(...args))) as typeof nodeExecFile
+
+/**
+ * `execFile`'s limit for a program that only reads something: it's killed outright, as one that
+ * ignores the usual polite signal would hold Gui for as long as it likes. Whatever it started
+ * can't: at the limit Node stops reading, whoever still has the output open. Never for one that
+ * writes (git's own cleanup, for one, runs on the polite signal). On Windows every signal ends a
+ * program outright.
+ */
+export const readLimit = (timeout: number) => ({ timeout, killSignal: 'SIGKILL' }) as const
 
 export const execFileSync: typeof nodeExecFileSync = ((
   file: string,

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
+import { clampMiddle, MAX_NARRATED_RECORDING_MS, MAX_RECORDING_FRAMES } from '../shared/bounded'
 import { shotPoint } from '../shared/coords'
 import { DEVICE_NAMES } from '../shared/device'
 import { viewportSpec } from '../shared/types'
@@ -84,6 +84,38 @@ const NOT_SENT_ON_WEBSITES =
 
 /** Max total characters of console warnings returned by preview_console. */
 const MAX_CONSOLE_WARNING_CHARS = 4000
+
+/** Errors a screenshot's text gives in full words; preview_console has the rest. */
+const SHOT_ERRORS = 3
+/** Characters of each, its start and its end (where it says which file). */
+const SHOT_ERROR_CHARS = 500
+/**
+ * The app's current errors, for a screenshot's own text, so that looking needs no second step
+ * for them. The page writes them, so they're fenced just as preview_console fences them; that
+ * there are none, or more, is Gui's to say and stays outside. One that comes after the picture
+ * is in the next one's, above the message box, or in preview_console, as the agent is told.
+ */
+async function errorsNow(tools: PreviewTools) {
+  // What the page logged while its picture was encoded, which holds this process, is queued.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  let problems: ReturnType<PreviewTools['console']>['problems']
+  try {
+    problems = tools.console().problems
+  } catch {
+    // A phone took the page's place, or the project closed, since: the picture still stands.
+    return []
+  }
+  if (!problems.length) return text('No current errors.').content
+  const first = problems.slice(0, SHOT_ERRORS)
+  const lines = [`Current errors (${problems.length}):`]
+  for (const { source, message } of first)
+    lines.push(`- [${source}] ${clampMiddle(message, SHOT_ERROR_CHARS)}`)
+  const more = problems.length - first.length
+  return [
+    ...untrusted('preview_console', lines.join('\n')).content,
+    ...(more ? text(`${more} more: call preview_console.`).content : []),
+  ]
+}
 
 /** Deduplicates repeated warnings (preserving last-seen order) and caps total output length. */
 export function formatConsoleWarnings(
@@ -653,7 +685,7 @@ export function registerPreviewTools(
     'preview_screenshot',
     {
       title: T.preview_screenshot,
-      description: `Screenshot ${shownPage} (max 1600×1960 px). Pass \`selector\` for crisp element detail, \`width\` (e.g. 390, 768, 1440) for responsive checks, \`fullPage: true\` for overview (capped at 8000px), or \`colorScheme\` ('light'|'dark').${onPhone(' On iPhone: captures whole screen (no options).')}`,
+      description: `Screenshot ${shownPage} (max 1600×1960 px). Pass \`selector\` for crisp element detail, \`width\` (e.g. 390, 768, 1440) for responsive checks, \`fullPage: true\` for overview (capped at 8000px), or \`colorScheme\` ('light'|'dark'). Also lists the app's current errors.${onPhone(' On iPhone: captures whole screen (no options).')}`,
       inputSchema: {
         selector: z.string().max(500).optional().describe('CSS selector of an element to capture'),
         width: z.number().int().min(240).max(3840).optional().describe('Viewport width in CSS px'),
@@ -715,6 +747,8 @@ export function registerPreviewTools(
                   type: 'text' as const,
                   text: `${what} at viewport width ${shot.viewportWidth}px${scheme} (${shot.width}×${shot.height} image${cut})${website}${shot.unfinished ? `\n${UNFINISHED.trim()}` : ''}`,
                 },
+                // The errors are the app's, not a website's shown over it.
+                ...(page.kind === 'website' ? [] : await errorsNow(tools)),
               ],
             }
           },

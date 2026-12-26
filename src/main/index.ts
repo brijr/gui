@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs'
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   app,
@@ -128,6 +128,7 @@ import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
+import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
 import { flushHistorySync } from './history'
 import {
@@ -311,14 +312,6 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   }
 }
 
-async function isDirectory(path: string) {
-  try {
-    return (await stat(path)).isDirectory()
-  } catch {
-    return false
-  }
-}
-
 /** Projects on their way into a tab, by real path, so a double-click can't open one twice. */
 const opening = new Map<string, ProjectTab>()
 
@@ -334,6 +327,37 @@ const isOpening = (key: string) => {
 
 const canonical = (path: string) => realpath(path).catch(() => path)
 
+/** Asked again for a folder while they still look at it, these don't look a second time. */
+const canvasIn = shared(canvasAt)
+/** Where a project opens: at its monorepo's root when it's an app of one, by its real path. */
+const projectAt = shared(async (folder) => {
+  const member = await findWorkspaceRoot(folder)
+  return { member, real: member?.root ?? (await canonical(folder)) }
+})
+
+/** Disks the user is being told about: one box each, however many clicks waited. */
+const telling = new Set<string>()
+
+/** The drive `root` is on doesn't answer (`lookAtFolder`): says so, rather than wait for good. */
+async function tellDriveSilent(target: ProjectWindow | undefined, root: string) {
+  const disk = diskOf(root)
+  if (telling.has(disk)) return
+  telling.add(disk)
+  const options = {
+    type: 'warning' as const,
+    message: `The drive with ${basename(root)} isn’t answering`,
+    detail: `Gui couldn’t open ${root}. Check that the drive is connected, then try again.`,
+  }
+  // It may have been closed during the wait.
+  const parent = target && allWindows().includes(target) ? target.win : undefined
+  try {
+    if (parent) await dialog.showMessageBox(parent, options)
+    else await dialog.showMessageBox(options)
+  } finally {
+    telling.delete(disk)
+  }
+}
+
 /**
  * Opens in the window's active tab if it's a start screen, otherwise in a new tab there. With
  * no window given, the focused one (or the one focused last) is used. A folder already open
@@ -348,11 +372,13 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
     if (win) focusWindow(win.win, { steal: true })
     return
   }
+  const look = await lookAtFolder(root)
+  if (look === 'silent') return tellDriveSilent(target, root)
   // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too),
   // and so is the canvas.json itself.
-  const canvas = await canvasAt(root)
+  const canvas = await canvasIn(root)
   if (canvas) return openCanvasAt(target, canvas, into)
-  if (!(await isDirectory(root))) {
+  if (look === 'none') {
     if (isManifestPath(root)) notACanvas(root)
     else dialog.showErrorBox('Project not found', `${root} is not a folder.`)
     return
@@ -366,8 +392,7 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
  * agent and checkpoints work from the root.
  */
 async function openProjectInTab(root: string, place: () => ProjectTab, options?: OpeningOptions) {
-  const member = await findWorkspaceRoot(root)
-  const real = member?.root ?? (await canonical(root))
+  const { member, real } = await projectAt(root)
   if (isOpening(real)) return
   const tab = place()
   opening.set(real, tab)
@@ -435,11 +460,14 @@ const outsideOpener: OutsideOpener = {
       newWindow: () => new ProjectWindow(undefined, { inactive: true }),
       reveal: (win) => showWindowInactive(win.win),
       closeTab: (win, tab) => win.closeTab(tab.id),
-      isDirectory,
+      isDirectory: async (path) => {
+        const look = await lookAtFolder(path)
+        if (look === 'silent') throw new Error(driveSilent(path))
+        return look === 'folder'
+      },
       canvasRoot,
-      canvasAt,
-      projectRoot: async (folder) =>
-        (await findWorkspaceRoot(folder))?.root ?? (await canonical(folder)),
+      canvasAt: canvasIn,
+      projectRoot: async (folder) => (await projectAt(folder)).real,
       known: async (root) =>
         (await loadRecent()).some((project) => project.root === root) || (await isTrusted(root)),
       opening: isOpening,
@@ -562,7 +590,8 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
     bringForward(shown)
     return
   }
-  if (!(await canvasAt(root))) {
+  if ((await lookAtFolder(root)) === 'silent') return tellDriveSilent(target, root)
+  if (!(await canvasIn(root))) {
     const boards = await listBoards()
     shareBoards(boards)
     // One of the user's folders: say so, as for a project. (Gui's own just leaves the list.)
@@ -654,7 +683,7 @@ async function newBoard(target: ProjectWindow | undefined) {
   try {
     await mkdir(boardsDir(), { recursive: true, mode: 0o700 })
     const last = getPrefs().canvasFolder
-    const folder = last && (await isDirectory(last)) ? last : boardsDir()
+    const folder = last && (await lookAtFolder(last)) === 'folder' ? last : boardsDir()
     const options = {
       title: 'New Canvas',
       buttonLabel: 'Create',
@@ -776,14 +805,15 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
 async function openOrShow(root: string, target = focusedWindow()) {
   // It opens once Gui has an account or goes without.
   if (mustSignIn()) return openSafely(windowInFront(target), root)
-  const canvas = await canvasAt(root)
+  const look = await lookAtFolder(root)
+  if (look === 'silent') return tellDriveSilent(windowInFront(target), root)
+  const canvas = await canvasIn(root)
   if (canvas) {
     const open = allTabs().some((tab) => tab.projectRoot === canvas)
     return openCanvasAt(open ? target : windowInFront(target), canvas)
   }
-  if (!(await isDirectory(root))) return openSafely(windowInFront(target), root)
-  const member = await findWorkspaceRoot(root)
-  const real = member?.root ?? (await canonical(root))
+  if (look === 'none') return openSafely(windowInFront(target), root)
+  const { member, real } = await projectAt(root)
   const tab = allTabs().find((tab) => {
     if (tab.projectRoot !== real) return false
     const appDir = tab.getState().project?.appDir ?? null
@@ -839,8 +869,7 @@ async function connectFromArgs(
   if (error) return refuse(error)
   if (!attach || !folder) return refuse('Pass a project folder with --gui-url.')
   if (await canvasAt(folder)) return refuse('Canvases don’t have a dev server to connect to.')
-  const member = await findWorkspaceRoot(folder)
-  const root = member?.root ?? (await canonical(folder))
+  const { real: root } = await projectAt(folder)
   let start: Awaited<ReturnType<typeof validateStartCommand>>
   try {
     start = await validateStartCommand(root, { mode: 'attach', ...attach })
@@ -1360,6 +1389,13 @@ function registerIpc() {
       await requireTab(event).setStartCommand(start)
     }),
   )
+  handleLegacy(Invoke.replaceRunningApp, (event) =>
+    reportError(async () => {
+      // It ends a process Gui didn't start: only the window's own card asks for it.
+      const win = windowFor(event)
+      if (win?.win.webContents === event.sender) await win.activeTab.replaceRunningApp()
+    }),
+  )
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
@@ -1419,6 +1455,7 @@ function registerIpc() {
   onWindow(Send.devServerStart, (win) => win.activeTab.startDevServer())
   on(Send.devServerStop, (tab) => tab.stopDevServer())
   onWindow(Send.devServerRestart, (win) => win.activeTab.restartDevServer())
+  onWindow(Send.showRunningApp, (win) => win.activeTab.showRunningApp())
   on(Send.showDevServerMenu, (tab, at) => tab.showDevServerMenu(isPoint(at) ? at : undefined))
   ipcMain.on(Send.showTooltip, (event, req: unknown) => {
     if (isTooltipRequest(req)) tabFor(event)?.showTooltip(event.sender, req)
@@ -2319,7 +2356,7 @@ async function reopenClosedTab() {
     const reopened = win.reopenTab()
     if (!reopened) break
     const { closed, tab } = reopened
-    if (!(await isDirectory(closed.root))) {
+    if ((await lookAtFolder(closed.root)) === 'none') {
       if (win.tabs.includes(tab)) win.closeTab(tab.id)
       continue
     }

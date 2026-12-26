@@ -26,6 +26,8 @@ What `bun run release` automates:
 
 Official builds check `usegui.com/releases` at launch and every 4 hours, download updates in the background, and surface them quietly via **Gui → Restart to Update** and a button next to the address bar (never a modal dialog). Otherwise the update installs on quit (on Windows with a small progress window). **Gui → Check for Updates…** checks immediately.
 
+On Windows, copies for x64 read `<channel>.yml` and copies for ARM `<channel>-arm64.yml` (`src/main/windows-arm-updates.ts`). `<channel>.yml` must never name an ARM installer: every x64 copy ever installed reads it. ARM has a workflow of its own (`release-windows-arm.yml`), which starts once x64 is published, so ARM is never newer and can't hold x64 back. An x64 copy on an ARM PC stays x64 until someone installs the ARM one over it: same folder, chats and settings, but Gui sets up its own Node.js, Claude Code and Codex for ARM once, and runs each project's install once more.
+
 - Installed builds follow their version's channel: `0.1.0-alpha.N` reads `alpha-mac.yml`; stable versions read `latest-mac.yml`. The `arm64` and `x64` builds share each feed; `electron-updater` picks the zip that matches the Mac's chip.
 - An alpha release updates only `alpha-mac.yml`.
 - A stable release updates `latest-mac.yml`, `alpha-mac.yml`, and `beta-mac.yml` so alpha users upgrade cleanly onto stable.

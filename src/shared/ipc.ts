@@ -91,6 +91,7 @@ export const Invoke = {
   fixProblems: 'chat:fix-problems',
   fixStartup: 'chat:fix-startup',
   setStartCommand: 'project:set-start-command',
+  replaceRunningApp: 'devserver:replace-running',
   chatSetUpAgent: 'chat:set-up-agent',
   loadCommands: 'chat:load-commands',
   setProvider: 'chat:set-provider',
@@ -137,6 +138,7 @@ export const Send = {
   devServerStart: 'devserver:start',
   devServerStop: 'devserver:stop',
   devServerRestart: 'devserver:restart',
+  showRunningApp: 'devserver:show-running',
   showDevServerMenu: 'menu:devserver',
   showTooltip: 'tooltip:show',
   hideTooltip: 'tooltip:hide',
@@ -493,6 +495,10 @@ export interface GuiApi {
   startDevServer(): void
   stopDevServer(): void
   restartDevServer(): void
+  /** The app already runs outside Gui (`DevServerState.alreadyRunning`): shows that one. */
+  showRunningApp(): void
+  /** Stops that one and starts the project in Gui. Rejects with a message to show. */
+  replaceRunningApp(): Promise<void>
   showDevServerMenu(at?: Point): void
   /** Shows a floating tooltip overlay in the window above child views (preview, chat). */
   showTooltip(request: TooltipRequest): void

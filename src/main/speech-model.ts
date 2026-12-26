@@ -45,7 +45,7 @@ const FILES: ModelFile[] = [
     sha256: '269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8',
   },
 ]
-const ENGINE = 'sherpa-onnx-win-x64'
+const ENGINE = process.arch === 'arm64' ? 'sherpa-onnx-win-arm64' : 'sherpa-onnx-win-x64'
 
 /** Hugging Face, and where it keeps its large files */
 export const mayFetchModel: MayFetch = ({ protocol, hostname, port, username, password }) =>
@@ -300,7 +300,7 @@ const test = testModel()
 export const SPEECH_ENGINE = test?.engine ?? ENGINE
 
 export const speechModel = new SpeechModel({
-  supported: test !== null || (process.platform === 'win32' && process.arch === 'x64'),
+  supported: test !== null || process.platform === 'win32',
   folder: () => join(app.getPath('userData'), 'speech', 'parakeet-tdt-0.6b-v3'),
   source: test?.source ?? SOURCE,
   files: test?.files ?? FILES,

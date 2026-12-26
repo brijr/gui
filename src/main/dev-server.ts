@@ -6,6 +6,7 @@ import type { IPty } from 'node-pty'
 import type { OutputChunk } from '../shared/ipc'
 import { IS_WINDOWS } from '../shared/platform'
 import type { DevServerState, ExpoStart } from '../shared/types'
+import type { AppStartCause } from './analytics-queue'
 import {
   type AddressCandidate,
   findInterval,
@@ -18,23 +19,28 @@ import {
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
 } from './app-address'
-import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
+import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
+import { isForOtherSystem } from './installed-packages'
 import { commandShell } from './os'
 import { Output } from './output'
 import {
   expectListeners,
   listenersOf,
   listenersOn,
+  loopbackBeside,
   loopbackFor,
+  type PortListener,
   portOpen,
   processGroups,
 } from './ports'
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
+import { isOwnApp, RefusalReader } from './running-app'
 import { getShellEnv, loginShellPath } from './shell-env'
+import { causeOfExit, causeOfLine } from './start-cause'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
-import { isRunnerLine, looksLikeError } from './startup'
+import { CauseReader } from './startup'
 import { StaticServer } from './static-server'
 
 const PROBE_TIMEOUT_MS = 120_000
@@ -54,7 +60,10 @@ const ATTACH_LOG_TAIL_BYTES = 64 * 1024
 /** Polling cadence for an attached server's optional log file (ms). */
 const ATTACH_LOG_POLL_MS = 500
 const ESC = '\u001b'
-const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
+const ANSI = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007${ESC}]*(?:\u0007|${ESC}\\\\)`,
+  'g',
+)
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)(?::\d{2,5})?[^\s'"]*/g
 /** What comes before the address in a dev server's banner: `➜  Local:   `, `┃ Local    `. */
@@ -76,6 +85,9 @@ const DONE = new RegExp(`${DONE_TITLE}(?:\u0007|${ESC}\\\\)`)
  * to cmd.exe, so `call` can't read it differently. (`call if` isn't a thing.)
  */
 const PLAIN_COMMAND = /^(?!if )[\w@.:\\/-]+( [\w@.:\\/-]+)*$/i
+
+/** The frames of npm's progress spinner, which it leaves in front of the next line. */
+const SPINNER = /^[\s\u2800-\u28ff]+/
 
 const stripAnsi = (text: string) => text.replace(ANSI, '')
 
@@ -118,9 +130,21 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     slow: false,
     cameUp: false,
     attached: false,
+    alreadyRunning: null,
   }
-  /** This run's first line that reads like an error, and its last that isn't the runner's */
-  private cause = { first: '', last: '' }
+  /** This run's output, read for the app being up already outside Gui */
+  private refusal = new RefusalReader()
+  /** The first cause of a failure this run's or install's output named, for usage data */
+  private sign: AppStartCause | null = null
+  /** Whether this run's output says a package is installed for another system */
+  private otherSystem = false
+  /**
+   * Asked when a start failed on its own, before anyone sees that it did: what to do about it
+   * (install what's missing, and start again), or null when there's nothing Gui can do.
+   */
+  repair: ((otherSystem: boolean) => Promise<(() => void) | null>) | null = null
+  /** This run's output, read for the line that says why it failed */
+  private cause = new CauseReader()
   private proc: IPty | null = null
   /** Built-in loopback server for plain HTML folders without a package.json dev script. */
   private staticServer: StaticServer | null = null
@@ -250,7 +274,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
+    this.refusal = new RefusalReader()
+    this.otherSystem = false
     this.lastOutput = Date.now()
     this.update({
       status: 'starting',
@@ -271,7 +297,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     expectListeners()
     let proc: IPty
     try {
-      proc = this.spawn(command, this.cwd, env, run, false, expo ? EXPO_ENV : {})
+      proc = this.spawn(command, this.cwd, env, run, false, expo ? expoEnv(env) : {})
     } catch (error) {
       taken?.release()
       const message = error instanceof Error ? error.message : String(error)
@@ -297,18 +323,48 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       // shell reports it. node-pty says exit code 0 then.
       const exitCode = signal ? 128 + signal : code
       this.write(this.stopping ? STOPPED : exitedLine(exitCode))
-      this.update(
-        this.stopping
-          ? { status: 'idle', url: null, exitCode: null }
-          : {
-              status: 'exited',
-              url: null,
-              exitCode,
-              // Before the app came up, a clean exit is a failed start too: say why.
-              errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
-            },
-      )
+      if (this.stopping) return this.update({ status: 'idle', url: null, exitCode: null })
+      const ended: Partial<DevServerState> = {
+        status: 'exited',
+        url: null,
+        exitCode,
+        // Before the app came up, a clean exit is a failed start too: say why.
+        errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
+      }
+      const { url: other } = this.refusal
+      // Ended by a signal is something outside, and by itself is what its command does.
+      const repair = exitCode > 0 && exitCode < 128 ? this.repair : null
+      if (this.state.cameUp || (!other && !repair)) return this.update(ended)
+      // Still starting as far as anyone sees, for the moment it takes to look at why: the card
+      // then says it all at once.
+      this.wakeFind()
+      void this.afterFailedStart(run, exitCode, ended, repair)
     })
+  }
+
+  private async afterFailedStart(
+    run: number,
+    exitCode: number,
+    ended: Partial<DevServerState>,
+    repair: DevServer['repair'],
+  ) {
+    const current = () => run === this.run && !this.disposed
+    const { url: other } = this.refusal
+    const alreadyRunning = other ? await this.runningAt(other, exitCode) : null
+    if (!current()) return
+    const again = alreadyRunning ? null : await repair?.(this.otherSystem).catch(() => null)
+    if (!current()) return
+    if (!again) return this.update({ ...ended, alreadyRunning })
+    this.update({ status: 'idle', url: null, exitCode: null })
+    again()
+  }
+
+  /** The app that was in this run's way, if it still answers at `url`. */
+  private async runningAt(url: string, exitCode: number) {
+    if (!(await anyLoopbackOpen(portOf(url)))) return null
+    // A command that ended well put its server in the background itself (`astro dev
+    // --background`), and would again: stopping that one to start here changes nothing.
+    return { url, canStop: exitCode !== 0 && (await isOwnApp(url, this.cwd)) }
   }
 
   /**
@@ -325,7 +381,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     this.lastOutput = Date.now()
     this.update({
       status: 'starting',
@@ -376,8 +432,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /**
    * Attaches to an already-running loopback dev server without spawning or owning a process.
    * Continuously health-polls the exact loopback host/port and optionally tails a log file.
+   * `found`: one that was in the way of a start (`alreadyRunning`), not one the user set up.
    */
-  async attach(url: string, logFile: string | null = null) {
+  async attach(url: string, logFile: string | null = null, found = false) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
     const checked = validateStartCommandUrl(url)
     if ('error' in checked) {
@@ -393,7 +450,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     this.attachLogState = { ino: null, offset: 0, notice: null }
     this.update({
       status: 'starting',
@@ -414,9 +471,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }, SLOW_START_MS).unref()
 
     if (!logFile) {
-      this.write(
-        `\r\n${ESC}[2mYou run this dev server yourself. Set its log file to see its output here.${ESC}[0m\r\n`,
-      )
+      const note = found
+        ? 'This app was started outside Gui, so its output shows where it was started.'
+        : 'You run this dev server yourself. Set its log file to see its output here.'
+      this.write(`\r\n${ESC}[2m${note}${ESC}[0m\r\n`)
     } else {
       const relative = !isAbsolute(logFile)
       const logPath = relative ? join(this.cwd, logFile) : logFile
@@ -447,7 +505,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const run = ++this.run
     const env = await getShellEnv()
     if (run !== this.run) return null
-    this.cause = { first: '', last: '' }
+    this.cause = new CauseReader()
     if (this.state.errorLine) this.update({ errorLine: '' })
 
     let proc: IPty
@@ -481,12 +539,18 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     })
   }
 
+  /** Why the last start or install failed, as usage data names it: nothing of what it printed. */
+  failureCause(exitCode = this.state.exitCode): AppStartCause {
+    return causeOfExit(exitCode, this.state.alreadyRunning ? 'already_running' : this.sign)
+  }
+
   /** The server can't start (`message` says why): stopped, with the reason as its last line. */
   fail(message: string) {
     if (this.proc || this.staticServer || this.staticPending || this.disposed) return
     this.stopAttachTimers()
     this.run++
     this.write(`${ESC}[31m${message}${ESC}[0m\r\n`)
+    this.sign = causeOfLine(message)
     this.pendingLastLine = null
     this.update({
       status: 'exited',
@@ -552,6 +616,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const proc = this.proc
     if (!proc) {
       if (this.state.attached) this.detach()
+      // Its command has ended, and what was in its way is still being looked at.
+      else if (this.state.status === 'starting') {
+        this.run++
+        this.update({ status: 'idle', url: null, exitCode: null })
+      }
       return Promise.resolve()
     }
     this.stopping = true
@@ -682,6 +751,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.stopping = false
     this.task = task
     this.partial = ''
+    this.sign = null
     this.write(`\r\n${ESC}[2m$ ${command}${ESC}[0m\r\n`)
     // `call`, since without it a launcher with a line after its program (`@endlocal`, `echo`,
     // `goto :eof`) ends with 0 even when the program failed.
@@ -706,6 +776,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         ...extra,
       },
       browser: 'none',
+      questions: 'none',
     })
     this.proc = proc
     // Registered before the caller's exit handler, which has run by the time this settles.
@@ -723,14 +794,19 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.write(chunk)
     const parts = (this.partial + chunk).split(/\r\n|\n|\r/)
     this.partial = (parts.pop() ?? '').slice(-8000)
-    const lines = parts.map((line) => stripAnsi(line).trim()).filter(Boolean)
+    const lines = parts.map((line) => stripAnsi(line).replace(SPINNER, '').trim()).filter(Boolean)
     for (const line of lines) {
-      if (isRunnerLine(line)) continue
-      this.cause.last = line
-      if (!this.cause.first && looksLikeError(line)) this.cause.first = line
+      this.sign ??= causeOfLine(line)
+      this.cause.read(line)
     }
     // Install output isn't a problem with the app.
-    if (!this.task) for (const line of lines) this.emit('line', line)
+    if (!this.task) {
+      for (const line of lines) {
+        this.refusal.read(line)
+        this.otherSystem ||= isForOtherSystem(line)
+        this.emit('line', line)
+      }
+    }
     const last = lines.at(-1)
     if (last) this.setLastLine(last)
 
@@ -756,6 +832,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }
   }
 
+  /** Whether `run` is still starting: its command runs, and its app hasn't been found. */
+  private looking(run: number) {
+    return run === this.run && this.state.status === 'starting' && this.proc !== null
+  }
+
   /**
    * Finds the app while the server starts: the addresses it printed, and every port it (or
    * anything it started) listens on, so a server that only says "listening on port 3000",
@@ -764,7 +845,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
    */
   private async findApp(run: number) {
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     const candidates = new Map<number, AddressCandidate>()
     /** How and when each port was last asked what it serves, and whether that's still in flight */
     const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
@@ -787,11 +868,30 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         this.wakeFind()
       })
     }
+    /** The processes of this server's that have listened on a port */
+    const ours = new Set<number>()
+    /** Where to ask what listens on each port that more than one program can have on a Mac */
+    const hosts = new Map<number, string>()
+    const hostOf = (own: PortListener) => {
+      if (!own.six) return loopbackFor(own.host)
+      const host = hosts.get(own.port) ?? loopbackFor(own.host)
+      if (!hosts.has(own.port)) {
+        hosts.set(own.port, host)
+        // Asked meanwhile where it usually is: hardly ever is anyone else there.
+        void listenersOn(own.port).then((all) => {
+          const others = all?.filter((l) => !ours.has(l.pid)) ?? []
+          hosts.set(own.port, loopbackBeside(own, others))
+          if (hosts.get(own.port) !== host) this.wakeFind()
+        })
+      }
+      return host
+    }
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
       const listeners = pid ? await listenersOf(pid) : null
       if (!live()) return
+      for (const listener of listeners ?? []) ours.add(listener.pid)
       const now = Date.now()
       const elapsed = now - started
       const seen = new Map<number, { url: string; printed: number | null; host: string }>()
@@ -801,7 +901,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         const own = listeners?.find((l) => l.port === port)
         // Ours, or (after a while, or without lsof) anything answering there.
         const trusted = listeners === null || elapsed > OWNERSHIP_GRACE_MS
-        if (own) seen.set(port, { url, printed: index, host: loopbackFor(own.host) })
+        if (own) seen.set(port, { url, printed: index, host: hostOf(own) })
         else if (trusted && (await anyLoopbackOpen(port))) {
           seen.set(port, { url, printed: index, host: '127.0.0.1' })
         }
@@ -809,7 +909,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       for (const listener of listeners ?? []) {
         if (seen.has(listener.port)) continue
         const url = `http://localhost:${listener.port}/`
-        seen.set(listener.port, { url, printed: null, host: loopbackFor(listener.host) })
+        seen.set(listener.port, { url, printed: null, host: hostOf(listener) })
       }
       if (!live()) return
 
@@ -873,7 +973,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /**
    * Another project's server can hold the same port on the other address family
    * (e.g. [::1]:3000 vs 0.0.0.0:3000), and `localhost` may resolve to it: then the
-   * address names our listener's loopback host instead.
+   * address names the loopback host our listener answers at instead.
    */
   private async pinnedUrl(url: string, port: number, pid: number | undefined) {
     const parsed = new URL(url)
@@ -882,14 +982,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (!listeners) return url
     const groups = await processGroups([...new Set(listeners.map((l) => l.pid))])
     const ours = listeners.find((l) => groups.get(l.pid) === pid)
-    if (!ours || !listeners.some((l) => groups.get(l.pid) !== pid)) return url
-    parsed.hostname = loopbackFor(ours.host)
+    const others = listeners.filter((l) => groups.get(l.pid) !== pid)
+    if (!ours || others.length === 0) return url
+    parsed.hostname = loopbackBeside(ours, others)
     return parsed.toString()
   }
 
   /** What a failed run says went wrong (`DevServerState.errorLine`), cut short. */
   private causeLine() {
-    return (this.cause.first || this.cause.last).slice(0, 300)
+    return this.cause.line.slice(0, 300)
   }
 
   /** Chatty servers print constantly; coalesce status-line updates. */
@@ -907,7 +1008,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /** For an Expo server whose port is known: running once it says so, and for this project. */
   private async waitForExpo(url: string, port: number, run: number) {
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     while (live()) {
       // One of ours there that names the project some other way is this project's too.
       const late = Date.now() - started > OWNERSHIP_GRACE_MS
@@ -925,7 +1026,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const parsed = new URL(url)
     const port = portOf(url)
     const started = Date.now()
-    const live = () => run === this.run && this.state.status === 'starting'
+    const live = () => this.looking(run)
     while (live() && Date.now() - started < PROBE_TIMEOUT_MS) {
       let ready = await this.ownListenerUrl(parsed, port)
       if (!ready && Date.now() - started > OWNERSHIP_GRACE_MS && (await anyLoopbackOpen(port))) {
@@ -955,10 +1056,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const groups = await processGroups([...new Set(listeners.map((l) => l.pid))])
     const ours = listeners.find((l) => groups.get(l.pid) === pid)
     if (!ours) return null
-    const shadowed = listeners.some((l) => groups.get(l.pid) !== pid)
-    if (url.hostname !== 'localhost' || !shadowed) return url.toString()
+    const others = listeners.filter((l) => groups.get(l.pid) !== pid)
+    if (url.hostname !== 'localhost' || others.length === 0) return url.toString()
     const pinned = new URL(url)
-    pinned.hostname = loopbackFor(ours.host)
+    pinned.hostname = loopbackBeside(ours, others)
     return pinned.toString()
   }
 
@@ -972,7 +1073,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       (patch.status ?? this.state.status) === 'starting' && (patch.slow ?? this.state.slow)
     const wasStarting = this.state.status === 'starting'
     const cameUp = patch.status === 'running' || (patch.cameUp ?? this.state.cameUp)
-    this.state = { ...this.state, ...patch, slow, cameUp }
+    // Found by a run that ended for it: whatever comes after is about something else.
+    const alreadyRunning = patch.status ? (patch.alreadyRunning ?? null) : this.state.alreadyRunning
+    this.state = { ...this.state, ...patch, slow, cameUp, alreadyRunning }
     // It exited or was found: `findApp` has nothing left to wait for.
     if (wasStarting && this.state.status !== 'starting') this.wakeFind()
     this.emit('change', this.state)

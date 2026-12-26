@@ -260,3 +260,22 @@ export async function windowsGroups(pids: number[]): Promise<Map<number, number>
   for (const pid of pids) groups.set(pid, parents ? leaderIn(parents, pid, process.pid) : pid)
   return groups
 }
+
+/**
+ * What `pid` was started with, its program's path first; null when PowerShell can't say. Each
+ * character is asked for as its number, since PowerShell writes text in the console's code page:
+ * in an English Windows' (437), é is a byte that isn't UTF-8, ş comes out as s, and 東 as `?`.
+ */
+export async function windowsCommandLine(pid: number): Promise<string | null> {
+  const line = `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -Property CommandLine).CommandLine`
+  // Casts only: a locked-down PowerShell (constrained language) refuses [Console]::OutputEncoding.
+  const script = `[int[]][char[]]${line} -join ' '`
+  const out = await run(powershell(), [...PS_FLAGS, script], READ_MS)
+  return out === null ? null : parseCharacters(out) || null
+}
+
+/** The text whose characters (UTF-16 units, as Windows and JavaScript both keep it) are listed. */
+export function parseCharacters(numbers: string) {
+  const units = numbers.match(/\d+/g) ?? []
+  return units.map((unit) => String.fromCharCode(Number(unit))).join('')
+}

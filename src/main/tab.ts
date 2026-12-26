@@ -132,7 +132,7 @@ import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
 import { declaresOwnPermissions } from './agents'
 import { track } from './analytics'
-import type { AppStartFailure } from './analytics-queue'
+import type { AppStartCause, AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
 import { AppWait, nothingAnswered } from './app-wait'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
@@ -176,7 +176,7 @@ import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
-import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
+import { olderNode, oldestAllowed } from './node-version'
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
@@ -205,6 +205,7 @@ import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
+import { stopAppAt } from './running-app'
 import {
   createEnvFile,
   detectEnv,
@@ -213,6 +214,7 @@ import {
   type InstallTarget,
   installCommand,
   installsNeeded,
+  installsToRepair,
   installTargets,
   missingPackageManager,
   packageManagerOf,
@@ -236,6 +238,7 @@ import {
   isOwnAppPick,
   scriptsOf,
   startChanged,
+  startKey,
 } from './start-scripts'
 import {
   RestartLimit,
@@ -453,6 +456,7 @@ const idleDevServer = (): DevServerState => ({
   slow: false,
   cameUp: false,
   attached: false,
+  alreadyRunning: null,
 })
 
 /** Passed uncalled: it waits for the login shell, which most projects needn't (project.ts). */
@@ -968,6 +972,11 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingCliReattach = false
   /** How often Gui restarts the app by itself (`restartForChanges`) */
   private restartLimit = new RestartLimit()
+  /**
+   * The app running outside Gui that the user chose to see (`showRunningApp`), and the start
+   * (`startKey`) it stands in for. Kept nowhere: the next opening starts the project as usual.
+   */
+  private outsideApp: { devServer: DevServer; url: string; start: string } | null = null
 
   constructor(host: TabHost) {
     this.host = host
@@ -1547,7 +1556,6 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const mainRoot = mainWorktreeRoot(root)
       const [{ project, apps, choosing }, saved, branch] = await Promise.all([
         resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
         loadHistory(file),
@@ -1556,7 +1564,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
       let inheritedAgent: AgentId | null = null
-      if (!saved && mainRoot) {
+      const mainRoot = saved ? null : mainWorktreeRoot(root)
+      if (mainRoot) {
         const mainSaved = await loadHistory(await historyFile(mainRoot)).catch(() => null)
         if (mainSaved?.agentId && !getPrefs().disabledAgents.includes(mainSaved.agentId)) {
           inheritedAgent = mainSaved.agentId
@@ -1586,6 +1595,7 @@ export class ProjectTab implements ChatPanelOwner {
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
       devServer.on('staticChange', () => this.onStaticFilesChanged())
+      devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
       this.resources.devServer = devServer
       this.apps = apps
 
@@ -3180,9 +3190,33 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.consent?.id === id) void this.setUpAndStart(id)
   }
 
+  /** "Show it": the preview connects to the app that already runs outside Gui. */
+  showRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    if (!project || !devServer || !state.alreadyRunning) return
+    this.outsideApp = { devServer, url: state.alreadyRunning.url, start: startKey(project) }
+    void this.setUpAndStart()
+  }
+
+  /** "Stop it and start here": stops that app, then starts the project as usual. */
+  async replaceRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    const found = state.alreadyRunning
+    if (!project || !devServer || !found?.canStop) return
+    const stopped = await stopAppAt(found.url, appRoot(project))
+    const { alreadyRunning } = this.state.devServer
+    if (devServer !== this.resources.devServer || alreadyRunning !== found) return
+    if (!stopped)
+      throw new Error('Gui couldn’t stop it. Stop it where it was started, then try again.')
+    void this.retryStartup()
+  }
+
   stopDevServer() {
     const devServer = this.resources.devServer
     if (!devServer) return
+    this.outsideApp = null
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3379,9 +3413,11 @@ export class ProjectTab implements ChatPanelOwner {
     if (!state.attached || state.status === 'exited' || state.status === 'idle') {
       this.pendingAttachUrl = null
     }
+    if (state.alreadyRunning) this.problems.clearServer()
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
-      this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
+      const cause = this.resources.devServer?.failureCause() ?? 'other'
+      this.countStartFailure(state.exitCode === null ? 'other' : 'exited', cause)
     }
     // Its page on screen: the card that says it stopped/waiting comes with the picture of the page.
     if (
@@ -3396,6 +3432,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ devServer: state })
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
+      this.resources.repaired.clear()
       track('preview_opened')
       const requested = state.attached ? this.pendingAttachUrl : null
       this.pendingAttachUrl = null
@@ -5704,7 +5741,8 @@ export class ProjectTab implements ChatPanelOwner {
    * attached. Beside one Gui started, another project's may hold the port on the other family.
    */
   private loopbackAliases() {
-    return !this.state.remote && !this.resources.board && isAttachedProject(this.state.project)
+    const { remote, devServer, project } = this.state
+    return !remote && !this.resources.board && (devServer.attached || isAttachedProject(project))
   }
 
   /**
@@ -5963,6 +6001,13 @@ export class ProjectTab implements ChatPanelOwner {
         await devServer.attach(project.custom.url, project.custom.logFile)
         return
       }
+      const outside = this.outsideApp
+      if (outside?.devServer === devServer && outside.start === startKey(project)) {
+        const up = await anyLoopbackOpen(portOf(outside.url))
+        if (devServer !== this.resources.devServer) return
+        if (up) return await devServer.attach(outside.url, null, true)
+      }
+      this.outsideApp = null
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -5973,9 +6018,8 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       // The user's Node.js may be older than the project says it needs: then it runs on Gui's.
-      const pathFirst = needsNode(project, installs)
-        ? await this.guiNodeFor(project, devServer)
-        : null
+      const onNode = needsNode(project, installs)
+      const pathFirst = onNode ? await this.guiNodeFor(project, devServer) : null
       if (devServer !== this.resources.devServer || pathFirst === 'installing') return
       devServer.setPathFirst(pathFirst)
       if (this.state.setup?.node) this.patchSetup({ node: null })
@@ -5999,6 +6043,12 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
+      // Only now is the framework here to say what it needs: a later version may ask for more.
+      if (onNode && installed && installs.length > 0 && !pathFirst) {
+        const newer = await this.guiNodeFor(project, devServer)
+        if (devServer !== this.resources.devServer || newer === 'installing') return
+        devServer.setPathFirst(newer)
+      }
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
@@ -6012,7 +6062,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       if (missing) {
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return devServer.fail(missing)
       }
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
@@ -6026,8 +6076,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * Gui's Node.js `bin` folder when the project states the Node.js it needs (`engines.node`),
-   * the user's doesn't meet it and Gui's does (`wantsGuiNode`); null to run it as it is.
+   * Gui's Node.js `bin` folder when the project, or the framework it starts with, needs a newer
+   * Node.js than the user's and Gui's will do (`olderNode`); null to run it as it is.
    * 'installing' when Gui's isn't there yet: it downloads, with its card, and once it's
    * ready the project is set up again (`onNodeRuntime`).
    */
@@ -6035,10 +6085,9 @@ export class ProjectTab implements ChatPanelOwner {
     project: ProjectInfo,
     devServer: DevServer,
   ): Promise<string | null | 'installing'> {
-    const ranges = await nodeRanges(project.root, project.appDir)
-    if (ranges.length === 0) return null
-    const has = await nodeVersionIn(appRoot(project), await getShellEnv())
-    if (has === null || !wantsGuiNode(ranges, has, NODE.version)) return null
+    const older = await olderNode(project, await getShellEnv(), NODE.version)
+    if (!older) return null
+    const { ranges, has } = older
     console.log(
       `[gui] the project needs Node.js ${ranges.join(' and ')}, ${THIS_COMPUTER} has ${has}: using Gui's ${NODE.version}`,
     )
@@ -6083,6 +6132,31 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
+   * What to do about a start that failed for its packages (some aren't there, or are another
+   * system's): install them again, under the same rules as any install, and start. Once for the
+   * same dependencies, until the app has come up: when that didn't help, the card says what's wrong.
+   */
+  private async packagesToRepair(devServer: DevServer, otherSystem: boolean) {
+    const { project } = this.state
+    if (!project?.devCommand || devServer !== this.resources.devServer) return null
+    const { repaired } = this.resources
+    const broken = (await installsToRepair(project, otherSystem, defaultPm)).filter(
+      ({ dir, stamp }) => !repaired.has(`${dir}\0${stamp}`),
+    )
+    if (broken.length === 0 || devServer !== this.resources.devServer) return null
+    for (const { dir, stamp } of broken) {
+      repaired.add(`${dir}\0${stamp}`)
+      await recordInstall(project.root, dir, '')
+    }
+    return () => {
+      if (devServer !== this.resources.devServer) return
+      this.problems.clearServer()
+      devServer.print('Some of your app’s packages are missing here, so Gui installs them again.')
+      void this.setUpAndStart()
+    }
+  }
+
+  /**
    * Installs where it's needed (the workspace root, an app with its own package.json),
    * streaming into the logs. True when every install succeeded.
    */
@@ -6097,7 +6171,7 @@ export class ProjectTab implements ChatPanelOwner {
         devServer.print(missing)
         this.patchSetup({ dependencies: 'failed' })
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return false
       }
       // Marked as not installed until it succeeds: an install cut short leaves a partial
@@ -6125,7 +6199,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (result !== 0) {
         this.patchSetup({ dependencies: 'failed' })
         // Null is a stopped install (or one that couldn't run), not one that failed.
-        if (result !== null) this.countStartFailure('install_failed')
+        if (result !== null) {
+          const code = result === 'timeout' ? null : result
+          this.countStartFailure('install_failed', devServer.failureCause(code))
+        }
         return false
       }
       try {
@@ -6278,6 +6355,8 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
+    // Shown from outside Gui: whoever runs it restarts it.
+    if (devServer.attached) return
     const signature = await startSignature(project)
     if (signature === this.startedSignature) return
     // A package.json broken since the app started (half an edit, a merge conflict) doesn't say how
@@ -6338,11 +6417,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The user's app didn't start: counted once per reason each time the project is opened. */
-  private countStartFailure(reason: AppStartFailure) {
+  private countStartFailure(reason: AppStartFailure, cause: AppStartCause) {
     const counted = this.resources.startFailures
     if (counted.has(reason)) return
     counted.add(reason)
-    track('app_start_failed', { reason })
+    track('app_start_failed', { reason, cause })
   }
 
   private patchSetup(patch: Partial<ProjectSetup>) {

@@ -513,12 +513,15 @@ try {
     })),
   )
   const idle = async () => {
-    const { captures, timers } = sharing as unknown as {
+    const { captures, timers, mutations } = sharing as unknown as {
       captures: { jobs: Set<unknown> }
       timers: Map<string, unknown>
+      mutations: { run: (operation: () => Promise<void>) => Promise<void> }
     }
     for (let still = 0; still < 10; still++) {
       await new Promise((done) => setTimeout(done, 2))
+      // A change being looked at has no timer any more and no capture yet.
+      await mutations.run(async () => {})
       if (captures.jobs.size || timers.size) still = 0
     }
     return captured.splice(0).sort()

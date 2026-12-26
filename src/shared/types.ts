@@ -382,6 +382,13 @@ export interface ChatSummary {
 
 export type DevServerStatus = 'idle' | 'starting' | 'running' | 'exited'
 
+/**
+ * Exit codes of a start command that was interrupted or terminated (SIGINT, SIGTERM: 128 + the
+ * signal, as shells and package managers report it): something outside Gui stopped the app
+ * (Ctrl-C in another terminal, `kill`).
+ */
+export const STOPPED_OUTSIDE = [130, 143]
+
 export interface DevServerState {
   status: DevServerStatus
   command: string | null
@@ -403,6 +410,11 @@ export interface DevServerState {
   cameUp: boolean
   /** True while attached to a loopback server managed outside Gui (no child process owned). */
   attached: boolean
+  /**
+   * It didn't start because the app already runs, started outside Gui: its address, and whether
+   * Gui can tell it's this project's own, so it may stop it (running-app.ts)
+   */
+  alreadyRunning: { url: string; canStop: boolean } | null
 }
 
 /** One of a project's terminals: the user's own shell, in the drawer under the canvas */

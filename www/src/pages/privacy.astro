@@ -6,7 +6,7 @@ import TextPage from '../components/TextPage.astro'
   title="Privacy"
   description="What Gui collects, why, and how to remove it."
   path="/privacy"
-  updated="December 25, 2026"
+  updated="December 26, 2026"
 >
   <p>
     Work In Progress LLC (“WIP”) makes Gui. This page tells you what Gui collects about you, why,
@@ -70,8 +70,11 @@ import TextPage from '../components/TextPage.astro'
     <li>Your app opens in the preview.</li>
     <li>
       Your app does not start. The event contains the reason from a fixed list: the install failed,
-      a command is missing, the start command stopped, or other. Gui sends each reason one time
-      each time that you open the project.
+      a command is missing, the start command stopped, or other. The event also contains the cause
+      from a fixed list: your app already runs, another program uses its port, Node.js is too old,
+      packages are missing, a program is missing, the command ended without an error, something
+      outside Gui stopped it, or other. Gui sends each reason one time each time that you open the
+      project.
     </li>
     <li>
       A phone preview starts, needs to be set up, or fails. The event contains the type of phone

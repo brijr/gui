@@ -75,6 +75,8 @@ const api: GuiApi = {
   startDevServer: send(Send.devServerStart),
   stopDevServer: send(Send.devServerStop),
   restartDevServer: send(Send.devServerRestart),
+  showRunningApp: send(Send.showRunningApp),
+  replaceRunningApp: () => invokeOrThrow(Invoke.replaceRunningApp),
   showDevServerMenu: send(Send.showDevServerMenu),
   showTooltip: send(Send.showTooltip),
   hideTooltip: send(Send.hideTooltip),

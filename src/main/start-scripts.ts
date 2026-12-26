@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import type { ProjectInfo } from '../shared/types'
 import { readPackageJson } from './project'
+import { startPrograms } from './start-programs'
 import type { TrustedScripts } from './trust'
 
 /** Package scripts an install runs from the project's own package.json. */
@@ -11,12 +12,14 @@ export const startKey = (project: ProjectInfo) =>
   [project.devCommand ?? '', project.appDir ?? '', project.devScript ?? ''].join('\n')
 
 /**
- * The install lifecycle scripts of the root and the app's folder, by "name" for the root's
- * and "folder: name" for the app's. An install in a workspace runs the app's too.
+ * The install lifecycle scripts of the root, the app's folder and those its start command goes
+ * into, by "name" for the root's and "folder: name" for the others'. An install in a workspace
+ * runs the app's too.
  */
 export async function installScriptsOf(project: ProjectInfo): Promise<Record<string, string>> {
   const found: Record<string, string> = {}
-  for (const dir of ['', ...(project.appDir ? [project.appDir] : [])]) {
+  const started = (await startPrograms(project)).map((program) => program.dir)
+  for (const dir of new Set(['', project.appDir ?? '', ...started])) {
     const scripts = (await readPackageJson(join(project.root, dir)))?.scripts
     for (const name of INSTALL_SCRIPTS) {
       const body = scripts?.[name]

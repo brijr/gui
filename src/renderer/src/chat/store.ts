@@ -811,6 +811,15 @@ function restoreStopped(turn: Turn) {
   focusComposer()
 }
 
+/**
+ * How tall the view gets for a turn that starts: the floating chat grows from its message box
+ * alone as main sends one (tab-chat-panel.ts). 0 when it's the panel already, or isn't floating.
+ */
+function heightForTurn() {
+  const { form, collapsed, panelHeight } = useChat.getState().float
+  return form === 'panel' && collapsed ? panelHeight : 0
+}
+
 function applyTurn(turn: Turn) {
   const existing = useChat.getState().turnsById[turn.id]
   if (!existing) {
@@ -834,6 +843,7 @@ function applyTurn(turn: Turn) {
           ),
         ],
         [`${turn.id}:user`],
+        heightForTurn(),
       )
       return
     }
@@ -846,6 +856,7 @@ function applyTurn(turn: Turn) {
         },
         [{ name: 'chat-message', from: composerInput, to: userMessage(turn.id), reflow: true }],
         [`${turn.id}:user`],
+        heightForTurn(),
       )
       return
     }

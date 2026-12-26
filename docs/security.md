@@ -37,6 +37,14 @@ Main locates the element itself through the Chrome DevTools Protocol. Everything
 
 Terminals run your own login shell at the project root and start only when you open one. Nothing defined by the project runs on its own, though your shell's startup files run as they do in Terminal (so hooks like `direnv` react to the folder as usual). Only the window's own UI can send keystrokes to a terminal.
 
+## Stopping an app Gui didn't start
+
+When your app already runs outside Gui, **Stop it and start here** can end it (`src/main/running-app.ts`). Nothing is stopped without that click, which only the window's own chrome can send.
+
+- The address comes from what the start command printed, so main trusts none of it: it must be a loopback address, and main looks up which processes listen on that port itself. A process id in the output is ignored.
+- Every one of those processes must belong to the project's folder: it works in that folder (macOS, Linux), or was started from a path inside it (Windows). When one can't be told, the button isn't there. A project that is your home folder, or above it, never counts.
+- Main checks again right before it asks the processes to stop, and again before it ends one that didn't within 5 seconds. Windows has no way to ask, so there it ends them at once.
+
 ## Agent preview tools and websites
 
 Agents access Gui's preview tools over a loopback MCP server that requires a token generated for each project opening and rejects unrecognized `Host` headers.

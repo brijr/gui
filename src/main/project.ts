@@ -113,7 +113,7 @@ const PRODUCTION_BINS = new Set(['remix-serve', 'react-router-serve', 'serve', '
 const BUILD_OUTPUT = /^(?:\.\/)?(?:\.output|\.next|build|dist|out)(?:\/|$)/
 const PACKAGE_MANAGERS = new Set(['bun', 'pnpm', 'yarn', 'npm'])
 /** Package manager flags that fan a script out to workspaces (`pnpm -r dev`, `bun --filter`). */
-const WORKSPACE_FLAG = /^(?:--filter|-F|-r|--recursive|--workspaces?|-ws|-w)(?:=|$)/
+export const WORKSPACE_FLAG = /^(?:--filter|-F|-r|--recursive|--workspaces?|-ws|-w)(?:=|$)/
 
 export interface PackageJson {
   name?: string
@@ -122,6 +122,7 @@ export interface PackageJson {
   scripts?: Record<string, string>
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   workspaces?: unknown
   main?: unknown
   module?: unknown
@@ -149,7 +150,7 @@ export const exists = (path: string) =>
   )
 
 /** A regular file of at most MAX_PROJECT_FILE; a FIFO or a huge file must not stall detection. */
-async function readProjectFile(path: string) {
+export async function readProjectFile(path: string) {
   const info = await stat(path)
   if (!info.isFile() || info.size > MAX_PROJECT_FILE) throw new Error(`${path} is not a small file`)
   return readFile(path, 'utf8')
@@ -303,7 +304,7 @@ function unwrapped(words: string[]): string[] {
 }
 
 /** What a command runs that only runs another; null for one that doesn't. */
-function wrappedBy([bin = '', ...rest]: string[]): string[] | null {
+export function wrappedBy([bin = '', ...rest]: string[]): string[] | null {
   const name = binName(bin)
   const from = (at: number) => (at < 0 ? null : rest.slice(at))
   if (name === 'env' || name === 'cross-env')
@@ -465,8 +466,18 @@ export function dependencyNames(value: unknown): string[] {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
 }
 
+/** The version range the first of `folders` to depend on `name` asks for; null when none does. */
+export async function dependencyRange(name: string, folders: string[]): Promise<string | null> {
+  for (const folder of new Set(folders)) {
+    const pkg = await readPackageJson(folder)
+    const range = pkg?.dependencies?.[name] ?? pkg?.devDependencies?.[name]
+    if (typeof range === 'string') return range
+  }
+  return null
+}
+
 /** `./node_modules/.bin/next` → `next` */
-const binName = (word: string) => word.slice(word.lastIndexOf('/') + 1)
+export const binName = (word: string) => word.slice(word.lastIndexOf('/') + 1)
 
 /** A script's commands, split into words with quotes and leading `VAR=value`s dropped. */
 function commands(script: string): string[][] {

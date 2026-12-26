@@ -18,6 +18,7 @@ import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   type ConsentLine,
+  type DevServerState,
   frameLabel,
   hasDevServerConfig,
   isAttachedProject,
@@ -382,6 +383,8 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
+  if (devServer.alreadyRunning) return <RunningCard running={devServer.alreadyRunning} env={env} />
+
   // Ahead of a load error: with its server gone the page can't load, and starting it is the fix.
   if (devServer.status === 'exited') {
     const failed = crashed(state)
@@ -453,6 +456,22 @@ function CanvasMessage({ state }: { state: WindowState }) {
         }
         env={env}
         start={project}
+      />
+    )
+  }
+
+  // The app shown from outside Gui ("Show it") went away: it may come back, or start here.
+  if (!connected && devServer.attached && devServer.status === 'starting') {
+    return (
+      <SetupCard
+        icon="loading"
+        heading="Waiting for your app…"
+        detail={
+          <span>
+            Gui shows it again once it answers at <span className={ADDRESS}>{devServer.url}</span>
+          </span>
+        }
+        actions={<Button onClick={() => gui.restartDevServer()}>Start it here</Button>}
       />
     )
   }
@@ -696,6 +715,50 @@ function ConsentCard({
       }
       env={env}
     />
+  )
+}
+
+/**
+ * The app didn't start because it already runs, outside Gui (main/running-app.ts): it's a click
+ * away as it is. Stopping it is offered only when it's sure to be this project's.
+ */
+function RunningCard({
+  running,
+  env,
+}: {
+  running: NonNullable<DevServerState['alreadyRunning']>
+  env: EnvSetup | null
+}) {
+  const stop = useAction()
+  return (
+    <SetupCard
+      icon={Info}
+      heading="Your app is already running"
+      role="status"
+      detail={
+        <span>
+          It was started outside Gui, at <span className={ADDRESS}>{running.url}</span>
+        </span>
+      }
+      actions={
+        <>
+          <Button variant="primary" onClick={() => gui.showRunningApp()}>
+            Show it
+          </Button>
+          {running.canStop && (
+            <Button
+              loading={stop.pending}
+              onClick={() => void stop.run(() => gui.replaceRunningApp())}
+            >
+              Stop it and start here
+            </Button>
+          )}
+        </>
+      }
+      env={env}
+    >
+      {stop.error && <InlineError>{stop.error}</InlineError>}
+    </SetupCard>
   )
 }
 

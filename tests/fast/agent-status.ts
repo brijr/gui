@@ -125,6 +125,7 @@ mock.module('../../src/main/analytics', () => ({
 }))
 // Sign-in runs the CLI itself, which opens the browser; the stand-in signs the user in.
 mock.module('../../src/main/process', () => ({
+  readLimit: (timeout: number) => ({ timeout }),
   spawnProcess: (_path: string, args: string[]) => {
     signIns.push(args)
     saysSignedOut.delete('claude')

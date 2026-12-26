@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test'
 import {
   AGENT_FAILURES,
   AGENT_UNAVAILABLE,
+  APP_START_CAUSES,
   FRAMEWORKS,
   SIGN_IN_RESULTS,
   TURN_STAGES,
@@ -458,6 +459,25 @@ test('/download/Gui-x64-setup.exe is the stable installer once a stable release 
   expect(await counted()).toEqual([{ file: 'Gui-x64-setup.exe' }])
 })
 
+test('/download/Gui-arm64-setup.exe is the installer for Windows on ARM, never the one for x64', async () => {
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  expect((await get('/download/Gui-arm64-setup.exe')).status).toBe(404)
+  files['Gui-alpha-arm64-setup.exe'] = 'alpha arm'
+  const response = await get('/download/Gui-arm64-setup.exe', { 'user-agent': WINDOWS })
+  expect(response.headers.get('content-disposition')).toBe(
+    'attachment; filename="Gui-ARM-setup.exe"',
+  )
+  expect(await response.text()).toBe('alpha arm')
+  // ARM is published after x64, and may miss a release: then it's the older one.
+  files['Gui-x64-setup.exe'] = 'stable win'
+  expect(await (await get('/download/Gui-arm64-setup.exe')).text()).toBe('alpha arm')
+  expect((await get('/releases/alpha-arm64.yml')).status).toBe(404)
+  expect(await counted()).toEqual([
+    { file: 'Gui-alpha-arm64-setup.exe' },
+    { file: 'Gui-alpha-arm64-setup.exe' },
+  ])
+})
+
 test('a Linux download is the alpha copy until a stable release uploads its own', async () => {
   files['Gui-alpha-x86_64.AppImage'] = 'alpha appimage'
   const response = await get('/download/Gui-x86_64.AppImage', { 'user-agent': LINUX_CHROME })
@@ -749,7 +769,11 @@ test('the failure, turn and framework events keep only the values on their lists
       { event: 'project_opened', props: { framework: 'astro' } },
       { event: 'project_opened', props: { framework: 'my-secret-framework', root: '/Users/x' } },
       { event: 'app_start_failed', props: { reason: 'install_failed' } },
-      { event: 'app_start_failed', props: { reason: 'npm ERR! code E404', command: 'npm i' } },
+      { event: 'app_start_failed', props: { reason: 'exited', cause: 'already_running' } },
+      {
+        event: 'app_start_failed',
+        props: { reason: 'npm ERR! code E404', cause: 'secret-package', command: 'npm i' },
+      },
       { event: 'agent_unavailable', props: { agent: 'gemini', reason: 'too_old' } },
       { event: 'agent_unavailable', props: { agent: 'claude', reason: 'not_installed' } },
       { event: 'update_failed', props: { stage: 'download' } },
@@ -783,6 +807,7 @@ test('the failure, turn and framework events keep only the values on their lists
     { event: 'project_opened', framework: 'astro' },
     { event: 'project_opened' },
     { event: 'app_start_failed', reason: 'install_failed' },
+    { event: 'app_start_failed', reason: 'exited', cause: 'already_running' },
     { event: 'app_start_failed' },
     { event: 'agent_unavailable', agent: 'gemini', reason: 'too_old' },
     { event: 'agent_unavailable', agent: 'claude' },
@@ -1000,6 +1025,21 @@ test("every failure and framework the app can send is on the site's lists", asyn
   expect(turns.map((e) => e.properties.reason)).toEqual(reasons)
   expect(projects.map((e) => e.properties.framework)).toEqual(frameworks)
   expect(failures.map((e) => e.properties.reason)).toEqual(updates)
+})
+
+test("every cause of an app that didn't start is on the site's list", async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const response = await sendUsage({
+    installId: INSTALL,
+    events: APP_START_CAUSES.map((cause) => ({
+      event: 'app_start_failed',
+      props: { reason: 'exited', cause },
+    })),
+  })
+  expect(response.status).toBe(204)
+  const events = await sent()
+  expect(events.map((e) => e.properties.cause)).toEqual([...APP_START_CAUSES])
 })
 
 test("every stage a failed turn can name is on the site's list; one off it is dropped", async () => {

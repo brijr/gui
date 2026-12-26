@@ -122,7 +122,7 @@ describe('keeping dependencies in sync', () => {
     expect((await installsNeeded(project)).map((t) => t.dir)).toEqual([''])
 
     // Installed (by the user, before Gui): recorded from now on, not installed again.
-    mkdirSync(join(root, 'node_modules'))
+    write(root, { 'node_modules/react/package.json': {} })
     expect(await installsNeeded(project)).toEqual([])
 
     // A script edit doesn't need an install.
@@ -149,7 +149,7 @@ describe('keeping dependencies in sync', () => {
       'web/package.json': { scripts: { dev: 'vite' }, dependencies: { vite: '7' } },
       'web/pnpm-lock.yaml': 'lockfileVersion: 9',
     })
-    mkdirSync(join(root, 'node_modules'))
+    write(root, { 'node_modules/prettier/package.json': {} })
     const project = info(root, { appDir: 'web' })
     const needed = await installsNeeded(project)
     expect(needed.map(({ dir, packageManager }) => ({ dir, packageManager }))).toEqual([

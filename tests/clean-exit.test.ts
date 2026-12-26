@@ -13,6 +13,7 @@ const server = (patch: Partial<DevServerState>): DevServerState => ({
   slow: false,
   cameUp: false,
   attached: false,
+  alreadyRunning: null,
   ...patch,
 })
 const windowWith = (devServer: DevServerState) => ({ devServer, setup: null }) as WindowState

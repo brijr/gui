@@ -147,6 +147,12 @@ export class Problems extends EventEmitter<{ change: [problems: Problem[]] }> {
     this.flush()
   }
 
+  /** What the last start printed isn't wrong with the app: Gui says what is, or does it over. */
+  clearServer() {
+    this.serverErrors = []
+    this.flush()
+  }
+
   clear() {
     this.messages = []
     this.serverErrors = []

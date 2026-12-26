@@ -29,6 +29,13 @@ test("Claude may call Gui's tools without asking, but never the ones that open w
   ])
 })
 
+test('Claude makes no guess at the next message, which nobody would see', () => {
+  const meta = sessionMeta(claude, undefined) as {
+    claudeCode: { options: { promptSuggestions: boolean } }
+  }
+  expect(meta.claudeCode.options.promptSuggestions).toBe(false)
+})
+
 test("agents Gui can't make ask first aren't offered a website, in their own process", async () => {
   const file = join(import.meta.dirname, 'fast', 'agent-websites.ts')
   const result = await promisify(execFile)(process.execPath, ['test', file]).catch(

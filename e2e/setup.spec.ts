@@ -510,6 +510,34 @@ test('a new dependency in package.json installs before the app restarts', async 
   expect(logs.split('$ bun install').length - 1).toBe(2)
 })
 
+test('packages that aren’t in node_modules are installed, also after a start that failed', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    // What a build tool leaves behind is not an install.
+    mkdirSync(join(root, 'node_modules', '.cache'), { recursive: true })
+  })
+  const { root } = session.fixture
+  const greeting = join(root, 'node_modules', 'greeting')
+  await waitForPreview(session)
+  expect(existsSync(greeting)).toBe(true)
+
+  const statuses = await session.chrome.evaluateHandle(() => {
+    const seen: string[] = []
+    window.gui.onState((state) => seen.push(state.devServer.status))
+    return seen
+  })
+  rmSync(greeting, { recursive: true })
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  await waitFor(() => existsSync(greeting), 'the missing package to install', { timeout: 60_000 })
+  await waitForPreview(session)
+  // It was put right without a word about a failed start.
+  expect(await statuses.jsonValue()).not.toContain('exited')
+  const { data: logs } = await session.chrome.evaluate(() => window.gui.getLogs())
+  expect(logs).toContain('Gui installs them again')
+  expect(logs.split('$ bun install').length - 1).toBe(2)
+})
+
 test('a failed install record stops setup before dependencies run', async ({ open }) => {
   const session = await open('fresh', (root) => {
     mkdirSync(join(dirname(root), 'user-data', 'installed-dependencies.json'))

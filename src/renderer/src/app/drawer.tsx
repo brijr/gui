@@ -178,7 +178,12 @@ export function Drawer({ state }: { state: WindowState }) {
         hasDevServerConfig(project) &&
         state.devServer.status === 'exited' &&
         state.preview.visible && (
-          <StoppedBar crashed={failed} outside={outside} agentId={state.agentId} />
+          <StoppedBar
+            crashed={failed}
+            outside={outside}
+            alreadyRunning={state.devServer.alreadyRunning !== null}
+            agentId={state.agentId}
+          />
         )}
       {/* Kept mounted while closed, so the terminals keep their scrollback and place. */}
       <section
@@ -561,15 +566,18 @@ function Panel({ tab, shown, children }: { tab: DrawerTab; shown: boolean; child
 
 /**
  * Under a preview whose app is gone: it crashed (an alert, with the logs to see why), or
- * it exited cleanly or something outside Gui stopped it (said calmly, with a way to restart).
+ * it exited cleanly or something outside Gui stopped it (said calmly, with a way to restart), or
+ * it already runs outside Gui.
  */
 function StoppedBar({
   crashed,
   outside,
+  alreadyRunning,
   agentId,
 }: {
   crashed: boolean
   outside: boolean
+  alreadyRunning: boolean
   agentId: AgentId
 }) {
   return (
@@ -587,9 +595,15 @@ function StoppedBar({
               Show logs
             </Button>
             {crashed && <FixStartupButton agentId={agentId} variant="secondary" size="sm" />}
-            <Button size="sm" onClick={() => gui.restartDevServer()}>
-              {outside ? 'Start' : 'Restart'}
-            </Button>
+            {alreadyRunning ? (
+              <Button size="sm" onClick={() => gui.showRunningApp()}>
+                Show it
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => gui.restartDevServer()}>
+                {outside ? 'Start' : 'Restart'}
+              </Button>
+            )}
           </>
         }
       >
@@ -598,7 +612,9 @@ function StoppedBar({
             ? 'Your app stopped with an error.'
             : outside
               ? 'Your app was stopped outside Gui.'
-              : 'Your app stopped.'}
+              : alreadyRunning
+                ? 'Your app is already running outside Gui.'
+                : 'Your app stopped.'}
         </span>
       </Banner>
     </div>
