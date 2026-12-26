@@ -301,8 +301,8 @@ export const startsEarly = (id: AgentId) =>
   BUILT_IN.some((agent) => agent.id === id && agent.startsEarly === true)
 
 /**
- * Whether the agent is offered preview_open_website. Opening a website asks first
- * (ASK_FIRST_TOOLS), so Ask can leave it to the user, which Gui can't make an agent whose own
+ * Whether the agent is offered the tools that load a website (ASK_FIRST_TOOLS). Those ask
+ * first, so Ask can leave it to the user, which Gui can't make an agent whose own
  * settings decide do.
  */
 export const opensWebsites = (id: AgentId) => !declaresOwnPermissions(id)

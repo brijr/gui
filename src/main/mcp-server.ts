@@ -5,7 +5,12 @@ import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { APP_TOOL_TITLES, type AppTools, registerAppTools } from './mcp-app-tools'
-import { BOARD_TOOL_TITLES, type BoardTools, registerBoardTools } from './mcp-board-tools'
+import {
+  BOARD_TOOL_TITLES,
+  type BoardTools,
+  boardToolNames,
+  registerBoardTools,
+} from './mcp-board-tools'
 import { PREVIEW_TOOL_TITLES, previewToolNames, registerPreviewTools } from './mcp-preview-tools'
 import type { ToolServer } from './mcp-results'
 import type { PreviewActivityOptions } from './preview-presence'
@@ -31,13 +36,13 @@ export const GUI_TOOL_NAMES = Object.keys(GUI_TOOL_TITLES) as GuiTool[]
 
 /**
  * The tools a session lists: a project's, or a canvas's (no dev server, websites or rulers).
- * Without `websites`, no preview_open_website (`previewToolNames`).
+ * Without `websites`, none that loads one (`previewToolNames`, `boardToolNames`).
  */
 export function sessionToolNames(canvas: boolean, websites = true): GuiTool[] {
   return [
     ...previewToolNames(!canvas, websites),
     ...(Object.keys(APP_TOOL_TITLES) as GuiTool[]),
-    ...(canvas ? (Object.keys(BOARD_TOOL_TITLES) as GuiTool[]) : []),
+    ...(canvas ? boardToolNames(websites) : []),
   ]
 }
 
@@ -171,7 +176,7 @@ function buildServer(
     onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
   )
   registerAppTools(marked, app)
-  if (board) registerBoardTools(marked, board)
+  if (board) registerBoardTools(marked, board, websites)
   return server
 }
 
@@ -198,12 +203,12 @@ export interface RunningMcpServer {
 }
 
 export interface McpSessionAccess {
-  /** Without `websites`, the session can't open one (`previewToolNames`). */
+  /** Without `websites`, no tool of the session loads one (`sessionToolNames`). */
   config(websites?: boolean): AcpMcpServer
   close(): void
 }
 
-/** Where a session's tools are served: the same tools but preview_open_website at the second. */
+/** Where a session's tools are served: at the second, without those that load a website. */
 const PATHS = { websites: '/mcp', noWebsites: '/mcp/no-websites' } as const
 
 /** Whether `header` is `Bearer <token>`, compared in constant time. */

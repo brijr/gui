@@ -33,6 +33,18 @@ Main locates the element itself through the Chrome DevTools Protocol. Everything
 - String literals, attribute values, matching code, and other files in the project are left untouched.
 - Any edit that does not meet those rules goes to the agent with Gui's fixed message (`"Change this text."`). The old and new text travel in a fenced `<text_edit_…>` block, one line each, marked as untrusted like selected-element context, and stay separate from any queued message text even if you edit it.
 
+## Starting a project
+
+Nothing of a project runs until you agree on its card, which lists under **What runs** the scripts its own package.json files have the package manager run: the `dev` script and those before and after it (`predev`, `postdev`), and for an install the install scripts of the root, the app, and every other package of the workspace (those with the same script share a line, and past a few lines the card says how many are left). Gui keeps what you agreed to and asks again when any of it changes, whoever changed it.
+
+- When Gui can't look through a whole workspace (a package outside the project's folder, a file it can't read, tens of thousands of folders), the card says that more install scripts may run. It says so too when what you opened, or the folder your app is in, belongs to a workspace from further up: a package manager then installs that one, with its scripts.
+- The card doesn't list what the packages you depend on run as they install, what a package manager's own project settings run (`.pnpmfile.cjs`, Yarn plugins), or the other scripts and tasks a listed script starts.
+- A start command you set in Gui is yours: Gui doesn't ask about it again.
+
+## Canvases
+
+A canvas from someone else can have links in it. When its `frames` or `assets` folder is a link that leads out of the canvas, Gui adds, changes, and deletes nothing there and says so, and a page that is such a link is neither copied nor exported. A canvas folder that is itself behind a link works as usual.
+
 ## Terminals
 
 Terminals run your own login shell at the project root and start only when you open one. Nothing defined by the project runs on its own, though your shell's startup files run as they do in Terminal (so hooks like `direnv` react to the folder as usual). Only the window's own UI can send keystrokes to a terminal.
@@ -50,7 +62,7 @@ When your app already runs outside Gui, **Stop it and start here** can end it (`
 Agents access Gui's preview tools over a loopback MCP server that requires a token generated for each project opening and rejects unrecognized `Host` headers.
 
 - Page tools act on your app at its local address, or on a public website the agent opens (`preview_open_website`, or `canvas_screenshot_url` in a canvas), which asks first in **Ask** mode.
-- Agents whose own settings control what they ask (Amp, fx, Kiro, OpenCode, and Pi) are not offered `preview_open_website`, because Gui cannot force them to ask first.
+- Agents whose own settings control what they ask (Amp, fx, Kiro, OpenCode, and Pi) are offered neither of those two, because Gui cannot force them to ask first.
 - Public websites load in a view with no preload, inside a separate signed-out in-memory session that is wiped when closed. Only public addresses are allowed, with no permissions, downloads, or form posts.
 - Everything returned from a page or dev server (element data, console output, logs) is fenced and marked as untrusted, the same as selected-element context.
 - Claude's preview tools are pre-allowed by exact name, except the two website-opening tools (which carry a Claude `ask` rule so **Ask** mode leaves them to you). Nothing is auto-approved by matching a tool's title.
@@ -77,4 +89,4 @@ Expo Go downloads come only from a strict HTTPS allow-list of Expo's release hos
 Each project keeps its own permission setting, switched with the Auto/Ask button in the chat or `⇧⌘A`. Commands are not sandboxed in either mode.
 
 - **Auto** (default) answers every permission request from the agent with a one-time approval, never "always allow", so Gui makes no lasting grants in the agent's own settings. This covers commands, network fetches, file reads and edits anywhere, sensitive files, opening websites, and anything the agent flags. It still leaves to you the agent's own questions, Claude Code's plan approvals (`switch_mode`), requests with no one-time approval option, and Gui's own prompts before changing how your app starts (`set_start_command`) or running changed start scripts.
-- **Ask** approves edits to ordinary source files inside the project and asks you in chat about everything else: commands, files outside the project, sensitive files (build, tool, and deploy configs, dotfiles, dependency manifests and lockfiles, scripts, Dockerfiles, and git hooks), opening websites, and anything the agent flags.
+- **Ask** approves edits to ordinary source files inside the project and asks you in chat about everything else: commands, files outside the project, sensitive files (build, tool, and deploy configs, dotfiles, dependency manifests and lockfiles, scripts, Dockerfiles, git hooks, and the instructions agents go by, such as `AGENTS.md`, `CLAUDE.md`, and `SKILL.md`), opening websites, and anything the agent flags.

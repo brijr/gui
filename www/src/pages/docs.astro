@@ -59,6 +59,7 @@ const shortcuts = [
   ['Screenshot', '⇧⌘S'],
   ['Record preview', '⌥⌘R'],
   ['Desktop, Laptop, Tablet, Mobile', '⌃1 to ⌃4'],
+  ['Rotate the viewport', '⌃5'],
   ['Zoom in, zoom out, 100%', '⌘+ ⌘− ⌘0'],
   ['Focus mode', '⌘\\'],
   ['Show or hide chat', '⌘B'],
@@ -127,7 +128,8 @@ const shortcuts = [
     </li>
   </ul>
   <p>
-    Gui updates itself automatically. To check now, choose{' '}
+    Gui updates itself automatically, except when installed from the <code>.deb</code>: then it
+    tells you when to download a new one. To check now, choose{' '}
     <strong>Gui&nbsp;→ Check for Updates…</strong>
   </p>
 
@@ -146,7 +148,8 @@ const shortcuts = [
   <h2 id="projects">Open a project</h2>
   <p>
     Click <strong>Open project…</strong> (⌘O) on the start screen and pick a folder. Gui detects
-    your package manager and dev script, shows you the command, and asks before running anything.
+    your package manager and dev script, shows you the scripts that will run, and asks before
+    running anything.
   </p>
   <figure class="doc-shot">
     <Shot
@@ -192,6 +195,11 @@ const shortcuts = [
       <strong>Change</strong> next to <strong>Dev server command</strong>, choose{' '}
       <strong>Already running</strong>, and enter its address. If Gui is running your app, stop it
       first to see the card. Gui never starts or stops your server.
+    </li>
+    <li>
+      If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it
+      twice), Gui says so. <strong>Show it</strong> connects to it. <strong>Stop it and start
+      here</strong> ends it and starts your app in Gui.
     </li>
     <li>
       To start fresh, click <strong>New project…</strong> (⇧⌘N) and choose Website, Dashboard,
@@ -377,9 +385,9 @@ const shortcuts = [
     </li>
     <li>
       <strong>Ask:</strong> approves edits to ordinary project source files and asks you in chat
-      about commands, files outside the project, sensitive config files, and websites. Press ⌘↩ to
-      allow or ⌘⌫ to deny; after two prompts in one turn, the next card offers{' '}
-      <strong>Turn on Auto</strong>.
+      about commands, files outside the project, sensitive config files, instructions for agents
+      (such as <code>AGENTS.md</code>), and websites. Press ⌘↩ to allow or ⌘⌫ to deny; after two
+      prompts in one turn, the next card offers <strong>Turn on Auto</strong>.
     </li>
   </ul>
   <p>
@@ -396,7 +404,15 @@ const shortcuts = [
     <li>Laptop (⌃2) is 1440 × 900.</li>
     <li>Tablet (⌃3) is 820 × 1180.</li>
     <li>Mobile (⌃4) is 390 × 844.</li>
+    <li>
+      <strong>Devices</strong> lists current phones and tablets, such as iPhone 18 Pro Max, Galaxy
+      S26, and iPad mini.
+    </li>
   </ul>
+  <p>
+    Choose <strong>Rotate</strong> (⌃5) to turn a phone, a tablet, or a size of your own on its
+    side.
+  </p>
   <p>
     Choose <strong>Custom Size…</strong> in the viewport menu to save your own dimensions (100 to
     4000 CSS px); remove saved sizes in <strong>Settings&nbsp;→ General&nbsp;→ Preview sizes</strong>.
@@ -555,8 +571,12 @@ const shortcuts = [
     </li>
     <li>
       Ask your agent to screenshot any public website as a reference (“make it feel like
-      linear.app”), or right-click a frame for 1×/2×/3× PNG, PDF, HTML, or{' '}
-      <strong>Turn into Project…</strong> (creates a Vite project in a new tab).
+      linear.app”). Amp, fx, Kiro, OpenCode, and Pi can’t, because Gui can’t make them ask you
+      first.
+    </li>
+    <li>
+      Right-click a frame for 1×/2×/3× PNG, PDF, HTML, or <strong>Turn into Project…</strong>{' '}
+      (creates a Vite project in a new tab).
     </li>
   </ul>
   <p>
@@ -610,13 +630,15 @@ const shortcuts = [
   <p>
     Click <strong>Clone…</strong> (⇧⌘O) on the start screen to clone any repository by URL, or
     connect GitHub in <strong>Settings&nbsp;→ Connect&nbsp;→ GitHub</strong> to browse and clone
-    your repositories, including private ones. Gui uses the GitHub connection only for cloning.
+    your repositories, including private ones. <strong>Cancel</strong> or Esc stops a clone and
+    removes the folder it was making. Gui uses the GitHub connection only for cloning.
   </p>
 
   <h2 id="shortcuts">Keyboard shortcuts</h2>
   <p>
     Press ⌘/ (<strong>Help&nbsp;→ Keyboard Shortcuts</strong>) to see every shortcut inside Gui. On
-    Windows and Linux, Ctrl replaces ⌘, Alt replaces ⌥, and Alt+1 to Alt+4 switch viewports.
+    Windows and Linux, Ctrl replaces ⌘, Alt replaces ⌥, Alt+1 to Alt+4 switch viewports, and
+    Alt+5 rotates one.
   </p>
   <table class="keys">
     <tbody>

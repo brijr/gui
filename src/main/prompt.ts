@@ -67,11 +67,12 @@ const CLOSING = [
 
 const CANVAS_INTRO = `You are working inside Gui on a canvas: a freeform board of standalone single-file HTML frames (\`frames/<id>.html\`), with no build step or dev server.`
 
-const CANVAS_RULES = [
+/** `websites` when the session can look at one (`opensWebsites`) */
+const canvasRules = (websites: boolean) => [
   'Each frame is standalone HTML with inline `<style>`/`<script>`; shared images live in `assets/` (`../assets/<file>`). CDN assets must degrade gracefully.',
-  'Never edit `canvas.json`. Manage layout via MCP server "gui": `canvas_list_frames`, `canvas_create_frame`, `canvas_duplicate_frames`, `canvas_arrange_frames`, `canvas_delete_frames`, `canvas_screenshot`, `canvas_screenshot_url`, `canvas_open_frame`, `canvas_section`.',
+  `Never edit \`canvas.json\`. Manage layout via MCP server "gui": \`canvas_list_frames\`, \`canvas_create_frame\`, \`canvas_duplicate_frames\`, \`canvas_arrange_frames\`, \`canvas_delete_frames\`, \`canvas_screenshot\`, ${websites ? '`canvas_screenshot_url`, ' : ''}\`canvas_open_frame\`, \`canvas_section\`.`,
   'Create new frames for new ideas/variations (`after` or `canvas_duplicate_frames`); edit in place only when asked. Group related frames in a `canvas_section`. Match exact platform dimensions for ads/banners and adapt layouts per size.',
-  'For external references ("like stripe.com"), inspect with `canvas_screenshot_url` (use `saveAs` for mood boards); draw inspiration without copying brand assets unless asked. Follow `assets/brand.md` if present and update it when brand choices settle.',
+  `For external references ("like stripe.com"), ${websites ? 'inspect with `canvas_screenshot_url` (use `saveAs` for mood boards); ' : ''}draw inspiration without copying brand assets unless asked. Follow \`assets/brand.md\` if present and update it when brand choices settle.`,
   'Selected frames in `<canvas_…>` are the request target; elements/areas picked in an open frame arrive in `<selected_element_…>`/`<selected_area_…>`.',
   "Verify every created/edited frame with `canvas_screenshot` before replying. For interactive testing, open the frame with `canvas_open_frame` and use `preview_*` tools. Never open the user's browser or start servers.",
   TEXT_EDIT,
@@ -88,8 +89,9 @@ const CANVAS_NO_TOOLS = [
 const CANVAS_CLOSING = ['When done, reply in 1–2 sentences naming the frames created or changed.']
 
 function preamble(tools: boolean, canvas: boolean, websites: boolean) {
+  const [frames, ...canvasTools] = canvasRules(websites)
   const rules = canvas
-    ? [CANVAS_RULES[0], ...(tools ? CANVAS_RULES.slice(1) : CANVAS_NO_TOOLS), ...CANVAS_CLOSING]
+    ? [frames, ...(tools ? canvasTools : CANVAS_NO_TOOLS), ...CANVAS_CLOSING]
     : [...EDITING, ...(tools ? previewTools(websites) : NO_PREVIEW_TOOLS), ...CLOSING]
   return `${canvas ? CANVAS_INTRO : INTRO}\n\n${rules.map((rule) => `- ${rule}`).join('\n')}`
 }
@@ -172,7 +174,7 @@ interface PromptOptions {
   preamble: boolean
   /** Whether the session has Gui's preview tools */
   tools: boolean
-  /** Whether those include preview_open_website (`opensWebsites`); true when not given */
+  /** Whether those include the ones that load a website (`opensWebsites`); true when not given */
   websites?: boolean
   /** Whether the agent accepts image blocks; without it, no image is sent */
   images: boolean

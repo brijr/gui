@@ -518,6 +518,62 @@ test('a start command of your own restarts for a changed .env though Gui can’t
   expect(devServerPids(root)).toEqual(restarted)
 })
 
+test('scripts around the dev script and in other packages ask too, but not on updating Gui', async ({
+  open,
+}) => {
+  const ran = (name: string) => `node -e "require('fs').writeFileSync('${name}', '')"`
+  const change = (file: string, patch: Record<string, unknown>) => {
+    const pkg = JSON.parse(readFileSync(file, 'utf8'))
+    const scripts = { ...pkg.scripts, ...(patch.scripts as object) }
+    writeFileSync(file, JSON.stringify({ ...pkg, ...patch, scripts }))
+  }
+  const session = await open('monorepo', (root) => {
+    rmSync(join(root, 'apps', 'docs'), { recursive: true })
+    change(join(root, 'apps', 'web', 'package.json'), { scripts: { predev: ran('before-1') } })
+    // What alpha.55 kept: it ran the script before the app's own, and didn't say so.
+    const starts = { 'apps/web': 'bun run dev\napps/web\nbun server.js' }
+    writeFileSync(
+      join(root, '..', 'user-data', 'trusted-scripts.json'),
+      JSON.stringify({ [root]: { starts, installs: {} } }),
+    )
+  })
+  const { root } = session.fixture
+  const web = join(root, 'apps', 'web')
+  await session.declineConsentDialogs()
+  await waitForPreview(session)
+  expect((await session.state()).setup?.consent ?? null).toBeNull()
+  expect(existsSync(join(web, 'before-1'))).toBe(true)
+
+  change(join(web, 'package.json'), { scripts: { predev: ran('before-2') } })
+  const start = await session.consentCard()
+  expect(start.changed).toBe(true)
+  expect(start.details).toContainEqual({ text: `predev: ${ran('before-2')}`, script: true })
+  expect(start.details).toContainEqual({ text: 'dev: bun server.js', script: true })
+  expect(existsSync(join(web, 'before-2'))).toBe(false)
+  await session.agreeOnCard()
+  await waitForPreview(session)
+  expect(existsSync(join(web, 'before-2'))).toBe(true)
+
+  // An install runs the scripts of a package that's no app: it's asked about before it does.
+  const ui = join(root, 'packages', 'ui')
+  change(join(ui, 'package.json'), { scripts: { postinstall: ran('installed') } })
+  mkdirSync(join(root, 'vendor', 'farewell'), { recursive: true })
+  writeFileSync(join(root, 'vendor', 'farewell', 'package.json'), '{"name":"farewell"}')
+  change(join(root, 'package.json'), { dependencies: { farewell: 'file:./vendor/farewell' } })
+  const install = await session.consentCard()
+  expect(install.action).toBe('install')
+  expect(install.details).toContainEqual({
+    text: `packages/ui: postinstall: ${ran('installed')}`,
+    script: true,
+  })
+  await sleep(1_000)
+  expect(existsSync(join(ui, 'installed'))).toBe(false)
+  await session.agreeOnCard()
+  await waitForPreview(session)
+  expect(existsSync(join(ui, 'installed'))).toBe(true)
+  expect(await session.consentPrompts()).toEqual([])
+})
+
 test('a new dependency in package.json installs before the app restarts', async ({ open }) => {
   const session = await open('fresh', (root) => {
     mkdirSync(join(root, 'vendor', 'farewell'))

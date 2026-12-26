@@ -513,12 +513,14 @@ function tabToOpenIn(target: ProjectWindow | undefined, into?: ProjectTab) {
 
 /** For user-initiated opens: surface failures instead of dropping them. */
 function openSafely(target: ProjectWindow | undefined, root: string, into?: ProjectTab) {
-  openProjectIn(target, root, into).catch((error: unknown) => {
-    dialog.showErrorBox(
-      'Couldn’t open project',
-      error instanceof Error ? error.message : String(error),
-    )
-  })
+  openProjectIn(target, root, into).catch(sayCouldntOpen)
+}
+
+function sayCouldntOpen(error: unknown) {
+  dialog.showErrorBox(
+    'Couldn’t open project',
+    error instanceof Error ? error.message : String(error),
+  )
 }
 
 async function pickProject(target: ProjectWindow | undefined) {
@@ -577,13 +579,21 @@ async function cloneInto(
       // Read ahead of the copy: right after Gui starts it can take seconds.
       await orStopped(signal, getShellEnv())
       // Opened in the step the copy is done, so a Cancel can't come between (`copyInto`).
-      openSafely(target, await copy(folder, signal))
+      openCopy(target, await copy(folder, signal))
     })
   } catch (error) {
     // With the tab closed there's no form to say that the folder is still there.
     if (!(error instanceof FolderStays) || allTabs().includes(tab) || appEnding()) throw error
     dialog.showErrorBox('The copy’s folder is still there', error.message)
   }
+}
+
+/**
+ * Opens a project just copied into a folder Gui made for it. What was agreed to about an earlier
+ * one there, gone since, doesn't count for this one: it asks before anything of it runs.
+ */
+function openCopy(target: ProjectWindow, root: string) {
+  untrustProject(root).then(() => openSafely(target, root), sayCouldntOpen)
 }
 
 /** Asks where to put it, makes the folder there (with the template's files), and opens it. */
@@ -752,7 +762,7 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
   try {
     const folder = await pickParent(win, `Create ${name} in…`, 'Create Here')
     if (!folder) return
-    const html = await readFile(board.framePath(id), 'utf8')
+    const html = await readFile(await board.ownPage(id), 'utf8')
     openSafely(win, await createProjectFromFrame(name, folder, html, join(board.root, 'assets')))
   } catch (error) {
     dialog.showErrorBox(

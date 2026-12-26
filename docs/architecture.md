@@ -141,7 +141,7 @@ Switching a project between **Ask** and **Auto** sets the agent's own permission
 When an agent requests approval (`src/main/auto-approve.ts`):
 
 - **Auto** grants one-time approval for commands, fetches, reads/edits anywhere, sensitive files, websites, and agent-flagged checks. It never picks "always allow", and still leaves to you agent questions, Claude plan approvals (mode switches), and requests with only an "always allow" option. Commands are not sandboxed. Each agent's Auto mode preserves its own safety reviewer/sandbox (never Claude Bypass permissions, Codex/jcode Full access, or Muse Allow all).
-- **Ask** approves edits to ordinary project source files and prompts in chat for everything else: commands, files outside the project, sensitive files (build/tool/deploy configs, dotfiles, manifests/lockfiles, scripts, Dockerfiles, git hooks), and anything the agent flags.
+- **Ask** approves edits to ordinary project source files and prompts in chat for everything else: commands, files outside the project, sensitive files (build/tool/deploy configs, dotfiles, manifests/lockfiles, scripts, Dockerfiles, git hooks, agent instructions such as `AGENTS.md`), and anything the agent flags.
 
 ## Skills and slash commands
 
@@ -199,7 +199,7 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 - The board (`src/renderer/src/board/`) pairs a WebGL2 canvas with a DOM overlay ([webgl-board/README.md](webgl-board/README.md)):
   - `surface.tsx` draws on demand (at most once per frame); `scene.ts` emits quads and overlay culling/name-fit state; `gl/renderer.ts` renders via `backend.ts`; `draw-plan.ts`, `textures.ts`, and `sharp-textures.ts` manage per-width textures (decoded from a 360 px copy for small widths, under a byte budget, swapped 120 ms after zoom rests, never blank); `theme.ts` reads CSS variables. Missing WebGL2 or a context lost for >5 s shows an unavailable message (no DOM fallback).
   - `board.tsx` coordinates `use-camera.ts` and gestures through pure modules (`camera.ts` using `src/shared/coords.ts`, `gestures.ts`, `keys.ts`, `scene.ts`), `intents.ts` (sole `window.gui` caller), `view.ts` (toolbar zoom/tool sync), and `overlay.tsx` (DOM names, rename fields, live region, transparent `[data-frame]` `option` tiles with `data-thumb` and `aria-activedescendant`, resize grip).
-- Agents receive a canvas preamble, frame summary block, and tools: `canvas_list_frames`, `canvas_create_frame`, `canvas_duplicate_frames`, `canvas_arrange_frames`, `canvas_delete_frames`, `canvas_screenshot`, `canvas_section`, `canvas_screenshot_url`, and `canvas_open_frame`.
+- Agents receive a canvas preamble, frame summary block, and tools: `canvas_list_frames`, `canvas_create_frame`, `canvas_duplicate_frames`, `canvas_arrange_frames`, `canvas_delete_frames`, `canvas_screenshot`, `canvas_section`, `canvas_screenshot_url` (asks first in Ask mode; omitted for `ownPermissions` agents), and `canvas_open_frame`.
 
 ## Errors
 

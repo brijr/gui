@@ -10,6 +10,7 @@ import {
 } from '../src/main/chat-image-assets'
 import { buildPrompt } from '../src/main/prompt'
 import type { ImageAttachment, SentImage } from '../src/shared/types'
+import { linkDir, unlinkDirSync } from './symlinks'
 
 // In a canvas's chat, an attached image is also saved to the canvas's assets/ at full quality
 // and the agent is told the file, so it can put the real image in a frame. A project's chat
@@ -199,5 +200,28 @@ test("a message that didn't go takes its saved images back out of assets/", asyn
     expect(await readdir(join(root, 'assets'))).toEqual(['mine.jpg'])
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('an assets folder that is a link out of the canvas is left alone, and the image still goes', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'gui-chat-assets-'))
+  try {
+    await mkdir(join(base, 'theirs'))
+    await mkdir(join(base, 'canvas', 'kept'), { recursive: true })
+    const assets = join(base, 'canvas', 'assets')
+    await linkDir('../theirs', assets)
+    const sent = [image('a.jpg', { asset: { mimeType: 'image/jpeg', bytes: JPEG } })]
+    const [attached] = await saveChatImages(join(base, 'canvas'), sent, () => true)
+    expect(attached?.name).toBe('a.jpg')
+    expect(attached?.saved).toBeUndefined()
+    expect(await readdir(join(base, 'theirs'))).toEqual([])
+    // One that leads to a folder of the canvas's own works.
+    unlinkDirSync(assets)
+    await linkDir('kept', assets)
+    const [kept] = await saveChatImages(join(base, 'canvas'), sent, () => true)
+    expect(kept?.saved).toBe('assets/a.jpg')
+    expect(await readdir(join(base, 'canvas', 'kept'))).toEqual(['a.jpg'])
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })

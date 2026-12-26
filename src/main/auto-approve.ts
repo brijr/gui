@@ -94,18 +94,21 @@ const SENSITIVE_NAMES = [
   '[^/]*\\.mk',
   // Git-hook runners (husky and pre-commit keep theirs in dotfiles).
   `(lefthook|simple-git-hooks|captainhook)[^/]*\\.(${CODE_FILE}|${JSON_FILE}|${YAML_FILE})`,
+  // What agents go by, in every later chat: AGENTS.md, AGENTS.override.md, CLAUDE.local.md.
+  '(agents?|claude|gemini|skill)(\\.[^/.]*)?\\.md',
 ]
 
 /**
  * Files that can change how code runs (build/tool config, dependencies, CI, hooks,
- * dotfiles): Ask mode asks before editing one, though it approves other project edits, and
- * the permission card marks them. Anything in a dotfile or dot-folder, a name in `SENSITIVE_NAMES`,
- * what's in `node_modules`, `scripts` or `bin`, and Windows path aliases (NTFS streams `:`,
- * trailing dots/spaces, and 8.3 short names `~1`). Letter case doesn't matter.
+ * dotfiles) or what agents do (their instructions): Ask mode asks before editing one, though
+ * it approves other project edits, and the permission card marks them. Anything in a dotfile
+ * or dot-folder, a name in `SENSITIVE_NAMES`, what's in `node_modules`, `scripts` or `bin`, and
+ * Windows path aliases (NTFS streams `:`, trailing dots/spaces, and 8.3 short names `~1`).
+ * Letter case doesn't matter, as a Mac's disk folds it (`u`: a long s is an s).
  */
 export const SENSITIVE_PATH = new RegExp(
   `(^|/)\\.|(^|/)(${SENSITIVE_NAMES.join('|')})$|(^|/)(node_modules|scripts|bin)/|:|[. ](?=/|$)|~\\d`,
-  'i',
+  'iu',
 )
 
 /** Where agents that send no `locations` put a file's path in the tool's input. */
