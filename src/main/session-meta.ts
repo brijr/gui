@@ -18,6 +18,14 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
   const ask = [...ASK_FIRST_TOOLS].map(named)
   return {
     ...permissions,
-    claudeCode: { options: { allowedTools, settings: { permissions: { ask } } } },
+    claudeCode: {
+      options: {
+        allowedTools,
+        settings: { permissions: { ask } },
+        // Claude Code's adapter asks for a guess at the user's next message after every turn. The
+        // model reads the whole conversation again for it, and Gui doesn't show it.
+        promptSuggestions: false,
+      },
+    },
   }
 }
