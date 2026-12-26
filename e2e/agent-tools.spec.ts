@@ -292,6 +292,37 @@ test('an image that never answers holds the agent up once, and it hears the page
   }
 })
 
+test("a screenshot says what's wrong with the app, and that nothing is once it's mended", async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await installToolAgent(session)
+  const [fine, , broken, listed, , mended] = await ask(session, [
+    { name: 'preview_screenshot' },
+    {
+      write: {
+        path: 'index.html',
+        text: '<!doctype html><h1>Shop</h1><script>null.cart</script>',
+      },
+    },
+    { name: 'preview_reload' },
+    { name: 'preview_screenshot' },
+    { name: 'preview_console' },
+    { write: { path: 'index.html', text: '<!doctype html><h1>Shop</h1>' } },
+    { name: 'preview_reload' },
+    { name: 'preview_screenshot' },
+  ])
+  const said = (result: typeof fine) => result.content.map((part) => part.text ?? '')
+  expect(said(fine).at(-1)).toBe('No current errors.')
+  expect(said(broken).at(-1)).toMatch(
+    /^<preview_console_[0-9a-f]{8}>\n```\nCurrent errors \(1\):\n- \[console\] .*reading 'cart'/,
+  )
+  // The same errors, in the same words, as the tool for them gives.
+  expect(text(listed)).toContain("reading 'cart'")
+  expect(said(mended).at(-1)).toBe('No current errors.')
+})
+
 // As Next.js sends its scripts: `async`, so the HTML is all in while the page has nothing to show.
 test('a page its own slow script builds is waited for, and pictured once it is there', async ({
   launch,
