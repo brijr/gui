@@ -39,6 +39,7 @@ function call(
   config: McpConfig,
   method: string,
   headers: Record<string, string> = endpoint(config).headers,
+  params: Record<string, unknown> = {},
 ) {
   return fetch(endpoint(config).url, {
     method: 'POST',
@@ -58,7 +59,7 @@ function call(
               capabilities: {},
               clientInfo: { name: 'test', version: '1' },
             }
-          : {},
+          : params,
     }),
   })
 }
@@ -187,6 +188,30 @@ test("a session that can't open websites is served every tool but that one", asy
     url: endpoint(session.config()).url.replace('/mcp', '/other'),
   }
   expect((await call(elsewhere, 'tools/list')).status).toBe(401)
+})
+
+test("on a canvas, a session that can't open websites can't have one captured either", async () => {
+  const captured: string[] = []
+  const board = {
+    screenshotUrl: async ({ url }: { url: string }) => {
+      captured.push(url)
+      throw new Error('captured')
+    },
+  } as never
+  const server = await startMcpServer(unused, unused, unused, board)
+  servers.push(server)
+  const session = server.session()
+  const names = async (websites: boolean) =>
+    (await listed(session.config(websites))).map((tool) => tool.name).sort()
+  const [all, without] = [await names(true), await names(false)]
+  expect(all).toEqual(sessionToolNames(true).sort())
+  expect(without).toEqual(sessionToolNames(true, false).sort())
+  expect(all.filter((name) => !without.includes(name))).toEqual(['canvas_screenshot_url'])
+  const capture = { name: 'canvas_screenshot_url', arguments: { url: 'https://example.com' } }
+  await call(session.config(false), 'tools/call', undefined, capture)
+  expect(captured).toEqual([])
+  await call(session.config(true), 'tools/call', undefined, capture)
+  expect(captured).toEqual(['https://example.com'])
 })
 
 test('each session has its own token, and tells only of its own first request', async () => {

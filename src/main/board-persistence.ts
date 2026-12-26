@@ -1,5 +1,5 @@
-import { readFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { lstat, readFile, realpath } from 'node:fs/promises'
+import { basename, join, sep } from 'node:path'
 import {
   BOARD_MANIFEST,
   type BoardManifest,
@@ -43,6 +43,35 @@ export async function openManifest(
     `[gui] ${path} couldn't be read; kept it as ${basename(aside)} and rebuilt the canvas from its pages`,
   )
   return parseManifest(null, fallbackName)
+}
+
+/**
+ * Whether a link at `parts` in the canvas at `root` (its frames folder, a page in it) leads out
+ * of the canvas, as one in a canvas from someone else can: what's there isn't the canvas's to
+ * read, write or delete. The canvas itself may be behind any link, and nothing there is fine.
+ */
+export async function leadsOutside(root: string, ...parts: string[]): Promise<boolean> {
+  let path = root
+  for (const part of parts) {
+    path = join(path, part)
+    const info = await lstat(path).catch(() => null)
+    if (!info) return false
+    // A junction on Windows is one too.
+    if (!info.isSymbolicLink()) continue
+    const [real, realRoot] = await Promise.all([path, root].map((at) => realpath(at))).catch(
+      () => [],
+    )
+    if (!real || (real !== realRoot && !real.startsWith(realRoot + sep))) return true
+  }
+  return false
+}
+
+/** Before Gui writes or deletes in a canvas's `folder` (frames or assets) */
+export async function requireOwnFolder(root: string, folder: string) {
+  if (await leadsOutside(root, folder))
+    throw new Error(
+      `The canvas’s ${folder} folder is a link that leads out of the canvas, so Gui doesn’t change what’s in it.`,
+    )
 }
 
 /** File-backed board operations share a lane with file watcher reconciliation. */

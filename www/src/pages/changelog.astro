@@ -10,7 +10,10 @@ const long = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UT
   description="What changed in each release of Gui, newest first."
   path="/changelog"
 >
-  <p>What changed in each release of Gui, newest first. Gui updates itself.</p>
+  <p>
+    What changed in each release of Gui, newest first. Gui updates itself, except when installed
+    from the <code>.deb</code>.
+  </p>
   {
     releases.map(({ version, date, changes }) => (
       <section class="release" aria-labelledby={`v${version}`}>

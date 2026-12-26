@@ -40,6 +40,17 @@ if [ -n "$stray" ]; then
   exit 1
 fi
 
+# The .deb installs these files for every account on the computer, with the permissions they have
+# here (scripts/after-pack.cjs).
+if [ "$is_mac" = 0 ]; then
+  open_files=$(find "$app_abs" ! -type l \( -perm -020 -o -perm -002 \))
+  if [ -n "$open_files" ]; then
+    echo "Other accounts could change $(printf '%s\n' "$open_files" | grep -c '') of the packaged app's files:" >&2
+    printf '%s\n' "$open_files" | head -10 | sed 's/^/  /' >&2
+    exit 1
+  fi
+fi
+
 mac_slice=""
 mac_app_bin=""
 cross_arch_mac=0

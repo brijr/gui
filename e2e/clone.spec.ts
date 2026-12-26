@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { type AddressInfo, createServer, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { sleep, waitFor } from './helpers/env'
@@ -11,6 +11,10 @@ import { expect, test } from './helpers/test'
 
 /** The typed address, whose copy never gets further than the connection. */
 const SILENT = 'ada/quiet-site'
+
+const leaves = (name: string) => `node -e "require('fs').writeFileSync('ran-${name}', '')"`
+/** bee/app's scripts, each of which leaves a file when it runs */
+const APP = { postinstall: leaves('install'), predev: leaves('before'), dev: leaves('dev') }
 
 async function launchWithRemotes(launch: (options: LaunchOptions) => Promise<GuiSession>) {
   const connections = new Set<Socket>()
@@ -24,7 +28,6 @@ async function launchWithRemotes(launch: (options: LaunchOptions) => Promise<Gui
   const { port } = server.address() as AddressInfo
   const config = test.info().outputPath('gitconfig')
   const remotes = test.info().outputPath('remotes')
-  mkdirSync(join(remotes, 'bee', 'site.git'), { recursive: true })
   writeFileSync(
     config,
     [
@@ -36,16 +39,18 @@ async function launchWithRemotes(launch: (options: LaunchOptions) => Promise<Gui
     ].join('\n'),
   )
   const env = { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: '1' }
-  const git = (...args: string[]) =>
-    execFileSync('git', args, {
-      cwd: join(remotes, 'bee', 'site.git'),
-      env: { ...process.env, ...env },
-      stdio: 'pipe',
-    })
-  git('init', '--quiet', '--initial-branch=main')
-  writeFileSync(join(remotes, 'bee', 'site.git', 'index.html'), '<!doctype html><h1>Site</h1>')
-  git('add', '-A')
-  git('commit', '--quiet', '-m', 'one')
+  const host = (name: string, file: string, content: string) => {
+    const repo = join(remotes, 'bee', `${name}.git`)
+    mkdirSync(repo, { recursive: true })
+    writeFileSync(join(repo, file), content)
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: repo, env: { ...process.env, ...env }, stdio: 'pipe' })
+    git('init', '--quiet', '--initial-branch=main')
+    git('add', '-A')
+    git('commit', '--quiet', '-m', 'one')
+  }
+  host('site', 'index.html', '<!doctype html><h1>Site</h1>')
+  host('app', 'package.json', JSON.stringify({ scripts: APP, workspaces: [] }))
 
   const session = await launch({ fixture: 'vite', open: 'recent', env })
   const parent = join(session.fixture.base, 'copies')
@@ -167,6 +172,29 @@ test('Cancel and Escape stop a clone and leave the form as it was; once more lea
   const site = join(parent, 'site')
   await waitFor(async () => (await session.state()).project?.root === site, 'the project')
   expect(existsSync(join(site, 'index.html'))).toBe(true)
+  remotes.close()
+})
+
+test('a clone asks before it runs, also where a project you trusted used to be', async ({
+  launch,
+}) => {
+  const remotes = await launchWithRemotes(launch)
+  const { session, parent, form } = remotes
+  const root = join(parent, 'app')
+  // Agreed to long ago, in a folder that's gone.
+  const trusted = join(session.fixture.userData, 'trusted-projects.json')
+  writeFileSync(trusted, JSON.stringify([session.fixture.root, root]))
+  await form.open()
+  await form.field.fill('bee/app')
+  await form.clone.click()
+  await waitFor(async () => (await session.state()).project?.root === root, 'the project')
+  const card = await session.consentCard()
+  expect(card).toMatchObject({ action: 'install', changed: false })
+  for (const [name, script] of Object.entries(APP))
+    expect(card.details).toContainEqual({ text: `${name}: ${script}`, script: true })
+  await sleep(1_000)
+  expect(readdirSync(root).sort()).toEqual(['.git', 'package.json'])
+  expect(JSON.parse(readFileSync(trusted, 'utf8'))).toEqual([session.fixture.root])
   remotes.close()
 })
 

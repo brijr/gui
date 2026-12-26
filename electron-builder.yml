@@ -102,6 +102,10 @@ npmRebuild: false
 # speech engine on Windows.
 beforePack: ./scripts/before-pack.cjs
 
+# Linux: takes away everyone else's right to change the program's files, which the .deb would
+# install as they are.
+afterPack: ./scripts/after-pack.cjs
+
 mac:
   category: public.app-category.developer-tools
   files:

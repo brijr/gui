@@ -238,12 +238,14 @@ import {
 } from './start-commands'
 import {
   agreedScripts,
-  type CurrentScripts,
+  broughtUpToDate,
   changedInstalls,
+  installLines,
   isOwnAppPick,
   scriptsOf,
   startChanged,
   startKey,
+  startLines,
 } from './start-scripts'
 import {
   RestartLimit,
@@ -286,7 +288,6 @@ import {
   promptName,
   promptText,
   recordTrustedScripts,
-  scriptLines,
   type TrustedScripts,
   trust,
   trustedScripts,
@@ -405,10 +406,7 @@ const agentSettings = (what: 'project' | 'canvas') =>
 /** One agreement covers the agent too: the card says so under what runs. */
 const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
 /** A project trusted to run a start command set in Gui, and nothing of its own yet */
-const NOTHING_AGREED: TrustedScripts = { starts: {}, installs: null }
-/** The package.json a script is in, as the trust prompt names it: the app's folder's or the root's. */
-const packageFile = (appDir: string | null) =>
-  appDir ? `${promptName(appDir)}/package.json` : 'package.json'
+const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
 /** What the logs say when the files the app starts from changed (`RestartLimit`). */
@@ -2050,8 +2048,14 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  async boardDelete(ids: string[]) {
-    await this.resources.board?.remove(ids)
+  async boardDelete(ids: readonly string[]) {
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.remove([...ids])
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t delete the selection', error)
+    }
   }
 
   /** ⌘C on the board: the frames on the clipboard; ⌘X takes them off the board too. */
@@ -2892,16 +2896,15 @@ export class ProjectTab implements ChatPanelOwner {
     agreed: string | null,
   ) {
     const installing = installs.length > 0
-    const now = await scriptsOf(project)
+    const trusted = await isTrusted(project.root)
+    const kept = trusted ? await trustedScripts(project.root) : null
+    // Looking through a workspace takes a moment: only to install, or for what's never been kept.
+    const now = await scriptsOf(project, installing || (trusted && !kept?.hooks), defaultPm)
     const ask = (consent: ShownConsent, scripts: TrustedScripts) =>
-      this.askOnCard(project, consent, scripts, agreed, now.start)
-    if (await isTrusted(project.root)) {
-      const saved = await trustedScripts(project.root)
-      // Trusted before Gui kept what was agreed to: what it runs now is what was agreed.
-      if (!saved) {
-        await this.keepScripts(project.root, agreedScripts(now, true, null))
-        return this.agreed()
-      }
+      this.askOnCard(project, consent, scripts, agreed, JSON.stringify([now.start, now.hooks]))
+    if (trusted) {
+      const saved = kept?.hooks ? kept : await broughtUpToDate(project, now, kept, defaultPm)
+      if (saved !== kept) await this.keepScripts(project.root, saved)
       // Only an app pick made on this checkout itself counts as consent to run its script.
       const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
       const changed = startChanged(project, now, saved, picked)
@@ -2919,9 +2922,9 @@ export class ProjectTab implements ChatPanelOwner {
       ]
       if (changed) {
         details.push({ text: `The dev server, ${this.startDescription(project)}:` })
-        details.push(...this.startScript(project))
+        details.push(...startLines(project, now))
       }
-      for (const key of installsChanged) details.push(...this.installScript(project, now, key))
+      details.push(...installLines(project, now.installs, installsChanged))
       if (installing) {
         const installed = this.installDescription(installs)
         details.push({ text: `Gui will install dependencies (${installed}) and start it.` })
@@ -2935,17 +2938,17 @@ export class ProjectTab implements ChatPanelOwner {
     // Scripts and folder names come from the project: shown cleaned up and cut short.
     const details: ConsentLine[] = []
     if (installing) {
-      const keys = Object.keys(now.installs)
-      const runs = keys.length > 0 ? ' Installing runs:' : ''
+      const scripts = installLines(project, now.installs, Object.keys(now.installs ?? {}))
+      const runs = scripts[0]?.script ? ' Installing runs:' : ''
       details.push({
         text: `Gui installs dependencies (${this.installDescription(installs)}).${runs}`,
       })
-      for (const key of keys) details.push(...this.installScript(project, now, key))
+      details.push(...scripts)
     }
     details.push({
       text: `${installing ? 'Then it' : 'Gui'} starts the dev server, ${this.startDescription(project)}:`,
     })
-    details.push(...this.startScript(project), { text: AGENT_TOO })
+    details.push(...startLines(project, now), { text: AGENT_TOO })
     return ask(
       { action: installing ? 'install' : 'start', changed: false, details },
       agreedScripts(now, installing, null),
@@ -3052,24 +3055,6 @@ export class ProjectTab implements ChatPanelOwner {
     // Trusted now, if it wasn't: the branch's name may open the worktree menu.
     void this.refreshBranch()
     return true
-  }
-
-  /**
-   * What starting the project runs, for the trust prompt: cut short past the limit, with
-   * the package.json that has all of it named. A start command set in Gui is in no file to
-   * read, so it is shown whole, as it was when it was set.
-   */
-  private startScript(project: ProjectInfo) {
-    const text = project.devScript ?? project.devCommand ?? ''
-    if (project.custom) return scriptLines(text, { max: MAX_START_COMMAND })
-    return scriptLines(text, { file: packageFile(project.appDir) })
-  }
-
-  /** "postinstall: patch-package", an install script for the trust prompt, as `startScript`. */
-  private installScript(project: ProjectInfo, now: CurrentScripts, key: string) {
-    // The app's own are keyed "folder: name" (`installScriptsOf`); the root's by name alone.
-    const file = packageFile(key.includes(': ') ? project.appDir : null)
-    return scriptLines(now.installs[key] ?? '', { label: `${promptName(key)}: `, file })
   }
 
   /** "bun run dev in apps/web", project text cleaned up. */
@@ -6153,7 +6138,12 @@ export class ProjectTab implements ChatPanelOwner {
       if (outside?.devServer === devServer && outside.start === startKey(project)) {
         const up = await anyLoopbackOpen(portOf(outside.url))
         if (devServer !== this.resources.devServer) return
-        if (up) return await devServer.attach(outside.url, null, true)
+        if (up) {
+          // Trust may have been taken back since it was first shown.
+          if (!(await this.confirmFolder(project, agreed))) return
+          if (devServer !== this.resources.devServer) return
+          return await devServer.attach(outside.url, null, true)
+        }
       }
       this.outsideApp = null
       const installs = project.devCommand ? await this.installsFor(project) : []
@@ -6166,10 +6156,20 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       // The user's Node.js may be older than the project says it needs: then it runs on Gui's.
-      const onNode = needsNode(project, installs)
-      const pathFirst = onNode ? await this.guiNodeFor(project, devServer) : null
-      if (devServer !== this.resources.devServer || pathFirst === 'installing') return
-      devServer.setPathFirst(pathFirst)
+      let onGuis = false
+      const pickNode = async () => {
+        const pathFirst = needsNode(project, installs)
+          ? await this.guiNodeFor(project, devServer)
+          : null
+        if (devServer !== this.resources.devServer || pathFirst === 'installing') return false
+        devServer.setPathFirst(pathFirst)
+        onGuis = pathFirst !== null
+        return true
+      }
+      // Theirs is asked for its version in the project's folder: only once the project is allowed.
+      const allowed = await isTrusted(project.root)
+      if (allowed && !(await pickNode())) return
+      if (devServer !== this.resources.devServer) return
       if (this.state.setup?.node) this.patchSetup({ node: null })
       if (!project.devCommand) {
         if (!(await this.confirmFolder(project, agreed))) return
@@ -6189,14 +6189,11 @@ export class ProjectTab implements ChatPanelOwner {
       }
       if (!(await this.confirmScripts(project, installs, agreed))) return
       if (devServer !== this.resources.devServer) return
+      if (!allowed && !(await pickNode())) return
       this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
       // Only now is the framework here to say what it needs: a later version may ask for more.
-      if (onNode && installed && installs.length > 0 && !pathFirst) {
-        const newer = await this.guiNodeFor(project, devServer)
-        if (devServer !== this.resources.devServer || newer === 'installing') return
-        devServer.setPathFirst(newer)
-      }
+      if (installed && installs.length > 0 && !onGuis && !(await pickNode())) return
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
@@ -8124,7 +8121,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',
         accelerator: 'Backspace',
         registerAccelerator: false,
-        click: () => void board.remove(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(ids)
+        },
       },
       { type: 'separator' },
       {
@@ -8148,9 +8147,7 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
       { type: 'separator' },
-      one('Copy HTML', async () =>
-        clipboard.writeText(await readFile(board.framePath(id), 'utf8')),
-      ),
+      one('Copy HTML', () => this.copyFrameHtml(id)),
       one('Copy as PNG', () => this.copyFrameImage(id)),
       {
         label: 'Export',
@@ -8195,7 +8192,9 @@ export class ProjectTab implements ChatPanelOwner {
       { label: 'Delete Section', click: () => void board.removeSection(id) },
       {
         label: `Delete Section and ${count > 1 ? `${count} Frames` : 'Frame'}`,
-        click: () => void board.remove(section.frames),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(section.frames)
+        },
       },
     ]
     popupMenu(template, {
@@ -8236,7 +8235,7 @@ export class ProjectTab implements ChatPanelOwner {
     })
     if (canceled || !filePath) return
     try {
-      if (format === 'html') await writeFile(filePath, await readFile(board.framePath(id)))
+      if (format === 'html') await writeFile(filePath, await readFile(await board.ownPage(id)))
       else await writeFile(filePath, await exportBytes(board, id, format))
     } catch (error) {
       frameError(error)
@@ -8280,6 +8279,17 @@ export class ProjectTab implements ChatPanelOwner {
       frameError(error)
     } finally {
       if (!win.isDestroyed()) win.setProgressBar(-1)
+    }
+  }
+
+  /** A frame's page on the clipboard, as text. */
+  private async copyFrameHtml(id: string) {
+    const board = this.resources.board
+    if (!board?.has(id)) return
+    try {
+      clipboard.writeText(await readFile(await board.ownPage(id), 'utf8'))
+    } catch (error) {
+      frameError(error)
     }
   }
 

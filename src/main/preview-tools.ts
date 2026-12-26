@@ -1213,10 +1213,10 @@ export class PreviewTools extends PageTools {
     })
     if (target.kind === 'website')
       throw new Error(
+        // Not every agent can open websites (`opensWebsites`), so this doesn't say how.
         this.deps.openFrame
-          ? 'On a canvas, open a frame with canvas_open_frame; look at websites with canvas_screenshot_url.'
-          : // Not every agent can open websites (`opensWebsites`), so this doesn't say how.
-            "That isn't the user's app: preview_navigate opens only its pages.",
+          ? "That isn't a page of this canvas: open a frame with canvas_open_frame."
+          : "That isn't the user's app: preview_navigate opens only its pages.",
       )
     const { url } = target
     if (phone) return phone.open(url.toString())
