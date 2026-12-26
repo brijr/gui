@@ -6,7 +6,7 @@ import { cn } from '../lib/cn'
 import { ArrowDown, Check } from '../lib/icons'
 import { animateSpring, prefersReducedMotion } from '../lib/motion'
 import { CONTROL, SwapIcon } from '../lib/ui'
-import { presence, unfold } from './tool-toggle'
+import { presence, unfold, widthOf } from './tool-toggle'
 
 /*
  * New commits on the branch's remote, right after the branch's name in the project button: an
@@ -105,10 +105,6 @@ interface Motion {
   words: number
   bar: HTMLElement | null
 }
-
-/** Its width as laid out: a press scales the button, which its box would count. */
-const widthOf = (el: Element | null) =>
-  el ? Number.parseFloat(getComputedStyle(el).width) || 0 : 0
 
 /**
  * Its words open only where the address field can stay as it is (toolbar.tsx,

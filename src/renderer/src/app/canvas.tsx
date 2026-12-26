@@ -63,6 +63,7 @@ import {
   Wrench,
   X,
 } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { displayPath, PathText } from '../lib/path-text'
 import { Banner, Card, GroupLabel, List, ListRow, Message } from '../lib/surface'
 import { timeAgo } from '../lib/time'
@@ -1871,10 +1872,9 @@ function StartScreen({ state }: { state: WindowState }) {
                       size="sm"
                       aria-haspopup="menu"
                       className={TIGHT_HIT_AREA}
-                      onClick={(event) => {
-                        const box = event.currentTarget.getBoundingClientRect()
-                        gui.showRecentBoardMenu(board.id, { x: box.left, y: box.bottom + 4 })
-                      }}
+                      onClick={(event) =>
+                        gui.showRecentBoardMenu(board.id, menuPoint(event.currentTarget))
+                      }
                     />
                   }
                 />

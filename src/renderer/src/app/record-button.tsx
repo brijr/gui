@@ -12,9 +12,11 @@ import { cn } from '../lib/cn'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { CircleDot, Mic, Square, X } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { Button, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
 import { PointerOverlay } from './recording-pointer'
 import { captureVoice, type Voice } from './recording-voice'
+import { Unfold } from './tool-toggle'
 
 /** Frames for the agent are at most this many pixels on their longer side. */
 const FRAME_SIZE = 1568
@@ -22,8 +24,6 @@ const FRAME_SIZE = 1568
 const VIDEO_SIZE = 1920
 /** Whether the last recording was started with your voice: ⌥⌘R starts that kind again. */
 const NARRATE_KEY = 'gui:narrate-recordings'
-/** Between Record and the menu under it, as the toolbar's other menus */
-const MENU_GAP = 4
 
 function savedNarrate() {
   try {
@@ -51,13 +51,19 @@ function releaseCapture(stream: MediaStream | null) {
   }
 }
 
-/** `unavailable`: why there's nothing to record (the toolbar's `captureBlocked`), or null. */
+/**
+ * `unavailable`: why there's nothing to record (the toolbar's `captureBlocked`), or null.
+ * `instant` and `scene`: how the time follows the toolbar, as a toggle's name does (Unfold).
+ */
 export function RecordButton({
   state,
   unavailable,
+  ...motion
 }: {
   state: WindowState
   unavailable: string | null
+  instant: boolean
+  scene: string
 }) {
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle')
   // Set once as it starts: the timer and the level redraw themselves, not the whole button.
@@ -122,9 +128,7 @@ export function RecordButton({
 
   /** Record's menu, under it: Record, or Record with Voice. Main starts the one chosen. */
   const openMenu = () => {
-    const box = button.current?.getBoundingClientRect()
-    if (!box) return
-    void gui.showRecordMenu({ x: box.left, y: box.bottom + MENU_GAP }, narrate)
+    if (button.current) void gui.showRecordMenu(menuPoint(button.current), narrate)
   }
 
   const start = async (narrate: boolean) => {
@@ -399,48 +403,48 @@ export function RecordButton({
 
   const recording = phase === 'recording'
   const label = recording ? 'Stop preview recording' : 'Record preview'
-  const idle = phase === 'idle'
+  const waiting = { idle: null, recording: null, starting: 'Starting…', saving: 'Saving…' }[phase]
   const blocked = unavailable !== null
   return (
     <div ref={root} className="relative no-drag flex min-w-0 items-center">
       {/* Record opens its menu: Record, or Record with Voice. While recording it's the danger
-          button that stops it, with the mic's level beside it when your voice is in the clip. */}
+          button that stops it, with the time, which opens and shuts as a toggle's name does,
+          and the mic's level beside it when your voice is in the clip. */}
       <div className="flex h-7 shrink-0 items-center">
         <Button
           ref={button}
           variant={recording ? 'danger' : 'ghost'}
           icon={recording ? Square : CircleDot}
-          disabled={phase === 'starting' || phase === 'saving'}
+          loading={waiting !== null}
           // With nothing to record it stays reachable, saying why (as the toolbar's other tools).
           aria-disabled={(blocked && !recording) || undefined}
           onClick={() => (recording ? stop.current?.() : !blocked && openMenu())}
           aria-haspopup={recording ? undefined : 'menu'}
-          title={(!recording && unavailable) || label}
+          title={waiting ?? ((!recording && unavailable) || label)}
           aria-label={label}
           // Its keys in the tooltip, like the toolbar's other tools.
-          shortcut="recordPreview"
-          // The time counts up in place (m:ss, tabular) rather than shifting the button's width.
+          shortcut={waiting ? undefined : 'recordPreview'}
+          // The mark alone is the toolbar's 28px square, as its other tools.
           className={cn(
             HIT_AREA,
-            // Square while it's just the mark, as the toolbar's other tools.
-            idle ? 'w-7 justify-center px-0' : 'pr-1.5 pl-2',
-            recording ? 'tabular-nums' : 'text-subtle enabled:hover:text-fg',
+            'gap-0 px-[7px]',
+            !recording && 'text-subtle',
+            // Its spinner is all that says it's at work.
+            waiting && 'aria-disabled:opacity-100',
           )}
         >
-          {recording && live ? (
-            <Elapsed started={live.started} />
-          ) : phase === 'saving' ? (
-            'Saving…'
-          ) : phase === 'starting' ? (
-            'Starting…'
-          ) : null}
+          <Unfold on={recording} {...motion} className="pr-[3px] pl-1.5 tabular-nums">
+            {live && <Elapsed started={live.started} />}
+          </Unfold>
         </Button>
-        {recording && live?.voice && <Level voice={live.voice} />}
+        <Unfold on={recording && live?.voice != null} {...motion}>
+          {live?.voice && <Level voice={live.voice} />}
+        </Unfold>
       </div>
       {/* In the toolbar itself: anything hanging below it would sit under the preview, a
           native view drawn over this page. A long reason is cut short; its tooltip has it all. */}
       {shown && (
-        <div className="ml-1.5 flex min-w-0 max-w-80 items-center gap-0.5">
+        <div className="ml-1.5 flex min-w-0 max-w-80 items-center gap-0.5 transition-opacity duration-(--motion-fade) starting:opacity-0">
           {error ? (
             <InlineError className="truncate">
               <span title={error}>Couldn’t record: {error}</span>
@@ -491,7 +495,7 @@ function Level({ voice }: { voice: Voice }) {
       role="img"
       aria-label="Microphone on"
       title="Recording your voice"
-      className="mr-1 flex h-7 items-center gap-1 text-danger"
+      className="flex h-7 items-center gap-1 pr-1 text-danger"
     >
       <Mic className="size-3.5" aria-hidden="true" />
       <span className="h-1 w-6 overflow-hidden rounded-full bg-hover">

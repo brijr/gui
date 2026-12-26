@@ -1,4 +1,12 @@
-import { type MouseEvent, useLayoutEffect, useRef } from 'react'
+import {
+  type ComponentProps,
+  type MouseEvent,
+  type ReactNode,
+  useLayoutEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react'
 import { SPRINGS, Spring } from '../../../shared/motion'
 import { ariaShortcut, type ShortcutId, withShortcut } from '../../../shared/shortcuts'
 import { cn } from '../lib/cn'
@@ -24,8 +32,9 @@ import { CONTROL, HIT_AREA, iconLook } from '../lib/ui'
  * (`instant`), and with Reduce motion. The color changes with the press, as any control's.
  */
 
-/** The name's width whole: the button keeps whole pixels, so its icon and its neighbours do. */
-const fullWidth = (text: HTMLElement) => Math.ceil(text.getBoundingClientRect().width)
+/** An element's width as laid out: a press scales the button it's in, which its box would count. */
+export const widthOf = (el: Element | null) =>
+  el ? Number.parseFloat(getComputedStyle(el).width) || 0 : 0
 
 /**
  * How much of the name shows as it opens or closes, by the share of it uncovered: nothing for
@@ -38,14 +47,14 @@ export function presence(share: number) {
 }
 
 /**
- * The names open in `bar` just now, in px: the address field keeps its place by them
- * (`--open-names`, AddressBar) while there's room.
+ * What's open beside the tools in `bar` just now, in px: the address field keeps its place by
+ * it (`--open-names`, AddressBar) while there's room.
  */
 function syncOpenNames(name: HTMLElement) {
   const bar = name.closest<HTMLElement>('header')
   if (!bar) return
   let open = 0
-  for (const each of bar.querySelectorAll<HTMLElement>('[data-fit-name]'))
+  for (const each of bar.querySelectorAll<HTMLElement>('[data-unfold]'))
     open += Number.parseFloat(each.style.width) || 0
   bar.style.setProperty('--open-names', `${open}px`)
 }
@@ -68,18 +77,106 @@ export function unfold(name: HTMLElement, width: number, full: number) {
     text.style.opacity = open >= full ? '' : String(presence(full ? open / full : 0))
 }
 
-/** Draws the name `width` px open, of `full`. */
-function draw(name: HTMLElement, width: number, full: number) {
-  unfold(name, width, full)
-  syncOpenNames(name)
+interface Motion {
+  /** How wide it's open, in px */
+  spring: Spring
+  /** What it holds, whole, in px: whole pixels, so the button's icon and its neighbours keep them */
+  full: number
+  stop: (() => void) | null
+  /** What it last showed for; null before it's first shown */
+  seen: { on: boolean; room: boolean; scene: string } | null
 }
 
-interface Motion {
-  /** The name's width, in px */
-  spring: Spring
-  stop: (() => void) | null
-  /** What it last showed for */
-  seen: { named: boolean; on: boolean; scene: string }
+interface UnfoldProps extends Omit<ComponentProps<'span'>, 'ref'> {
+  on: boolean
+  /** The toolbar has room for it (its fit step isn't taken) */
+  room?: boolean
+  /** The toolbar's last change of fit was for its own size: what's open follows it at once */
+  instant: boolean
+  /** What the toolbar shows (the tab, the frame): another shows at once */
+  scene: string
+}
+
+/**
+ * What opens beside a tool while it's `on`, as its name does: a toggle's name, the time while
+ * it records, the picks on a remote page. Shut, it takes no room.
+ */
+export function Unfold({
+  on,
+  room = true,
+  instant,
+  scene,
+  className,
+  children,
+  ...props
+}: UnfoldProps) {
+  const box = useRef<HTMLSpanElement>(null)
+  const motion = useRef<Motion | null>(null)
+  const open = on && room
+  // What it last held goes with it as it shuts.
+  const [last, setLast] = useState<ReactNode>(null)
+  if (open && last !== children) setLast(children)
+  const [resized, remeasure] = useReducer((n: number) => n + 1, 0)
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `resized` is the signal that what it holds changed size.
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const full = Math.ceil(widthOf(el.firstElementChild))
+    el.dataset.fitFull = String(full)
+    const target = open ? full : 0
+    motion.current ??= { spring: new Spring(target), full, stop: null, seen: null }
+    const now = motion.current
+    const { seen, spring } = now
+    now.seen = { on, room, scene }
+    if (seen && spring.target === target) return
+    const draw = () => {
+      unfold(el, spring.value, now.full)
+      syncOpenNames(el)
+    }
+    const rest = () => {
+      now.stop = null
+      now.full = Number(el.dataset.fitFull)
+      delete el.dataset.fitTo
+      draw()
+      if (!spring.target) setLast(null)
+    }
+    // First shown, it's as it is, without moving. Turned on or off moves; the toolbar giving
+    // way or making room moves only when that's for what the tools show, not for its size.
+    const fitted = seen?.on === on && seen.room !== room
+    if (seen?.scene !== scene || (fitted && instant) || prefersReducedMotion()) {
+      now.stop?.()
+      spring.retarget(target)
+      spring.finish()
+      rest()
+      return
+    }
+    now.full = Math.max(full, spring.value)
+    spring.retarget(target, open ? SPRINGS.default : SPRINGS.exit)
+    el.dataset.fitTo = String(target)
+    now.stop ??= animateSpring(spring, { precision: 0.1, update: draw, rest })
+  }, [on, room, scene, instant, resized])
+
+  // What it holds changes size while it's open: it follows.
+  useLayoutEffect(() => {
+    const held = box.current?.firstElementChild
+    if (!held) return
+    const observer = new ResizeObserver(() => {
+      if (Math.ceil(widthOf(held)) !== motion.current?.full) remeasure()
+    })
+    observer.observe(held)
+    return () => {
+      observer.disconnect()
+      motion.current?.stop?.()
+    }
+  }, [])
+
+  return (
+    // Its width is the motion's (above); shut until it's measured.
+    <span {...props} ref={box} data-unfold="" className="block w-0 shrink-0 overflow-hidden">
+      <span className={cn('block w-max', className)}>{open ? children : (last ?? children)}</span>
+    </span>
+  )
 }
 
 export function ToolToggle({
@@ -123,53 +220,6 @@ export function ToolToggle({
   /** What the toolbar shows (the tab, the frame): another shows at once */
   scene: string
 }) {
-  const nameRef = useRef<HTMLSpanElement>(null)
-  const motion = useRef<Motion | null>(null)
-  const named = on && room
-
-  useLayoutEffect(() => {
-    const el = nameRef.current
-    const text = el?.firstElementChild
-    if (!el || !(text instanceof HTMLElement)) return
-    const full = fullWidth(text)
-    el.dataset.fitFull = String(full)
-    const target = named ? full : 0
-    const current = motion.current
-    if (!current) {
-      // First shown: as it is, without moving.
-      motion.current = { spring: new Spring(target), stop: null, seen: { named, on, scene } }
-      draw(el, target, full)
-      return
-    }
-    const { seen, spring } = current
-    current.seen = { named, on, scene }
-    if (seen.named === named && spring.target === target) return
-    // Turned on or off moves; the toolbar giving way or making room moves only when that's
-    // for what the tools show, not for its size.
-    const still = seen.scene !== scene || (seen.on === on && instant) || prefersReducedMotion()
-    if (still) {
-      current.stop?.()
-      current.stop = null
-      spring.retarget(target)
-      spring.finish()
-      delete el.dataset.fitTo
-      draw(el, target, full)
-      return
-    }
-    spring.retarget(target, named ? SPRINGS.default : SPRINGS.exit)
-    el.dataset.fitTo = String(target)
-    current.stop ??= animateSpring(spring, {
-      precision: 0.1,
-      update: (width) => draw(el, width, full),
-      rest: () => {
-        current.stop = null
-        delete el.dataset.fitTo
-        draw(el, spring.target, full)
-      },
-    })
-  }, [named, on, scene, instant])
-  useLayoutEffect(() => () => motion.current?.stop?.(), [])
-
   const blocked = unavailable !== null
   return (
     <button
@@ -196,15 +246,17 @@ export function ToolToggle({
       }}
     >
       <Icon className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />
-      {/* Its width is the motion's (above); closed until it's measured. */}
-      <span
-        ref={nameRef}
+      <Unfold
         data-fit-name={tool}
         aria-hidden="true"
-        className="w-0 shrink-0 overflow-hidden"
+        className="pr-[3px] pl-1.5 text-small"
+        on={on}
+        room={room}
+        instant={instant}
+        scene={scene}
       >
-        <span className="block w-max pr-[3px] pl-1.5 text-small">{name}</span>
-      </span>
+        {name}
+      </Unfold>
     </button>
   )
 }

@@ -59,6 +59,7 @@ import {
   Smartphone,
   Tablet,
 } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { motionMs, usePresence } from '../lib/motion'
 import { StatusDot } from '../lib/status'
 import {
@@ -70,13 +71,14 @@ import {
   PRESS,
   SegmentedControl,
   Spinner,
+  TextButton,
 } from '../lib/ui'
 import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { PullButton, pullLabel, usePull } from './pull-button'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus, turnRunning } from './server-status'
-import { ToolToggle } from './tool-toggle'
+import { ToolToggle, Unfold } from './tool-toggle'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
 
 const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
@@ -101,8 +103,6 @@ const BOARD_TOOLS = [
   { value: 'hand', label: 'Hand', title: 'Hand (H, or hold Space)', icon: Hand },
 ] satisfies { value: BoardTool; label: string; title: string; icon: IconComponent }[]
 const SCREENSHOT_DONE = { copied: 'Copied', saved: 'Saved', attached: 'Attached' } as const
-/** Between a button and the menu it opens under it. */
-const MENU_GAP = 4
 /** Frames to wait for the address field to show, after ⇧⌘L brings the toolbar back. */
 const FOCUS_FRAMES = 10
 /** How long the screenshot button shows what it did. */
@@ -345,19 +345,13 @@ export function Toolbar({ state }: { state: WindowState }) {
                 {...motion}
               />
             )}
-            {state.remote &&
-              (state.remote.pickedCount > 0 || state.remote.feedbackNotice != null) && (
-                <RemotePicksPill
-                  count={state.remote.pickedCount}
-                  feedbackListening={state.remote.feedbackListening}
-                  feedbackNotice={state.remote.feedbackNotice ?? null}
-                />
-              )}
+            <RemotePicksPill remote={state.remote} {...motion} />
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             <RecordButton
               state={state}
               unavailable={preview.target === 'web' ? uncapturable : NOT_ON_PHONE}
+              {...motion}
             />
           </div>
 
@@ -430,69 +424,91 @@ function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: bool
 /**
  * Quiet toolbar pill showing Design-mode picks on a remote preview tab (where there is no Gui
  * chat), whether an outside agent is actively listening (`Send`) or waiting to pull (`Saved`),
- * and brief confirmations when picks are resolved or delivered.
+ * and brief confirmations when picks are resolved or delivered. It opens and shuts as a
+ * toggle's name does.
  */
-function RemotePicksPill({
+function RemotePicksPill({ remote, ...motion }: { remote: WindowState['remote'] } & NameMotion) {
+  const { pickedCount = 0, feedbackListening = false, feedbackNotice = null } = remote ?? {}
+  return (
+    // Shut, it's out of the row's gap too.
+    <div className="-mr-1 flex">
+      <Unfold on={pickedCount > 0 || feedbackNotice !== null} {...motion} className="pr-1">
+        {pickedCount === 0 && feedbackNotice ? (
+          <PicksNotice key={feedbackNotice.seq} notice={feedbackNotice} />
+        ) : pickedCount > 0 ? (
+          <Picks
+            count={pickedCount}
+            listening={feedbackListening}
+            error={feedbackNotice?.kind === 'error' ? feedbackNotice.text : null}
+          />
+        ) : null}
+      </Unfold>
+    </div>
+  )
+}
+
+type FeedbackNotice = NonNullable<NonNullable<WindowState['remote']>['feedbackNotice']>
+
+function PicksNotice({ notice }: { notice: FeedbackNotice }) {
+  const isError = notice.kind === 'error'
+  return (
+    <span
+      data-remote-feedback-notice={notice.kind}
+      role="status"
+      aria-live="polite"
+      title={notice.text}
+      className={cn(
+        'no-drag flex h-6 max-w-52 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade',
+        isError ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success',
+      )}
+    >
+      {!isError && <Check className="size-3 shrink-0" aria-hidden="true" />}
+      <span className="truncate">{notice.text}</span>
+    </span>
+  )
+}
+
+function Picks({
   count,
-  feedbackListening,
-  feedbackNotice,
+  listening,
+  error,
 }: {
   count: number
-  feedbackListening: boolean
-  feedbackNotice: NonNullable<WindowState['remote']>['feedbackNotice']
+  listening: boolean
+  /** Why the last ones couldn't be delivered */
+  error: string | null
 }) {
-  if (count === 0 && feedbackNotice) {
-    const isError = feedbackNotice.kind === 'error'
-    return (
-      <span
-        key={feedbackNotice.seq}
-        data-remote-feedback-notice={feedbackNotice.kind}
-        role="status"
-        aria-live="polite"
-        title={feedbackNotice.text}
-        className={cn(
-          'no-drag inline-flex h-6 max-w-52 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade',
-          isError ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success',
-        )}
-      >
-        {!isError && <Check className="size-3 shrink-0" aria-hidden="true" />}
-        <span className="truncate">{feedbackNotice.text}</span>
-      </span>
-    )
-  }
-  const deliveryError = feedbackNotice?.kind === 'error' ? feedbackNotice.text : undefined
   return (
     <span
       data-remote-picks=""
       role="status"
       aria-live="polite"
       title={
-        deliveryError ??
-        (feedbackListening
+        error ??
+        (listening
           ? 'An outside agent is listening — click Send or press Enter to deliver'
           : 'Saved for your agent to read via gui_selection')
       }
       className={cn(
-        'no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none',
-        deliveryError ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent-text',
+        'no-drag flex h-6 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none transition-[color,background-color]',
+        error ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent-text',
       )}
     >
-      {feedbackListening && !deliveryError && (
+      {listening && !error && (
         <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
       )}
       <span className="tabular-nums">{count} picked</span>
-      {feedbackListening ? (
+      {listening ? (
         <>
           <span aria-hidden="true" className="opacity-50">
             ·
           </span>
-          <button
-            type="button"
+          <TextButton
+            className="px-0.5 text-caption font-semibold text-current"
             onClick={() => gui.submitPickFeedback()}
-            className="cursor-pointer rounded-xs px-0.5 font-semibold text-current transition-[opacity,scale] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             Send
-          </button>
+          </TextButton>
         </>
       ) : (
         <span className="opacity-70">· Saved</span>
@@ -500,13 +516,9 @@ function RemotePicksPill({
       <span aria-hidden="true" className="opacity-50">
         ·
       </span>
-      <button
-        type="button"
-        onClick={() => gui.clearSelection()}
-        className="cursor-pointer rounded-xs px-0.5 text-current transition-[opacity,scale] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-      >
+      <TextButton className="px-0.5 text-caption text-current" onClick={() => gui.clearSelection()}>
         Clear
-      </button>
+      </TextButton>
     </span>
   )
 }
@@ -674,11 +686,10 @@ function ViewportButton({
         agentChecking ? 'text-accent-text' : 'text-subtle',
       )}
       onClick={async () => {
-        const box = button.current?.getBoundingClientRect()
-        if (!box) return
+        if (!button.current) return
         setOpen(true)
         const items = viewportItems(preview, own, presets)
-        const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
+        const id = await gui.showToolbarMenu(items, menuPoint(button.current))
         setOpen(false)
         if (id) chooseViewport(id)
       }}
@@ -709,10 +720,9 @@ function MoreButton({
       aria-expanded={open}
       className={cn(HIT_AREA, OPEN)}
       onClick={async () => {
-        const box = button.current?.getBoundingClientRect()
-        if (!box) return
+        if (!button.current) return
         setOpen(true)
-        const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
+        const id = await gui.showToolbarMenu(items, menuPoint(button.current))
         setOpen(false)
         if (id) onChoose(id, button.current)
       }}
@@ -743,7 +753,6 @@ function BoardToolbar({
   // The open frame's own size, a choice of its own when it's no device's (tab.ts fitFrame).
   const opened = open ? frameViewport(open) : null
   const own = isCustomViewport(opened) ? opened : null
-  const frameButton = useRef<HTMLButtonElement>(null)
   const boardView = useBoardView()
   const boardTool = useBoardTool()
   const [renaming, setRenaming] = useState(false)
@@ -916,10 +925,7 @@ function BoardToolbar({
           aria-label={nameShown ? undefined : 'Canvas menu'}
           title="Canvas menu"
           className={cn(HIT_AREA, 'max-w-64')}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect()
-            gui.showBoardMenu({ x: box.left, y: box.bottom + MENU_GAP })
-          }}
+          onClick={(event) => gui.showBoardMenu(menuPoint(event.currentTarget))}
         >
           {nameShown && (
             <span title={board.name} className="min-w-0 truncate text-fg">
@@ -999,16 +1005,12 @@ function BoardToolbar({
       ) : (
         <>
           <Button
-            ref={frameButton}
             variant="ghost"
             icon={Plus}
             trailingIcon={ChevronDown}
             aria-haspopup="menu"
             className={cn(HIT_AREA, 'shrink-0')}
-            onClick={() => {
-              const box = frameButton.current?.getBoundingClientRect()
-              if (box) gui.showAddFrameMenu({ x: box.left, y: box.bottom + MENU_GAP })
-            }}
+            onClick={(event) => gui.showAddFrameMenu(menuPoint(event.currentTarget))}
           >
             Frame
           </Button>
@@ -1172,10 +1174,7 @@ function ProjectMenuButton({
         // The room PullButton takes before the chevron, on top of what the names may.
         'max-w-[calc(--spacing(120)+var(--pull-room,0px))] *:last:ml-(--pull-room)',
       )}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showProjectMenu({ x: box.left, y: box.bottom + MENU_GAP })
-      }}
+      onClick={(event) => gui.showProjectMenu(menuPoint(event.currentTarget))}
     >
       {(shown.name || shown.branch) && (
         // One line that ends in "…" once, where it runs out: the branch gives way before the
@@ -1240,18 +1239,14 @@ function WorktreeButton({ branch }: { branch: string | null }) {
         'absolute inset-y-0 left-[calc(anchor(--project-branch_left)-4px)] right-[calc(max(anchor(--project-branch_right),anchor(--project-line_right))-4px)] hover:bg-hover',
         'before:absolute before:inset-x-0 before:-inset-y-1 before:no-drag',
       )}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showWorktreeMenu({ x: box.left, y: box.bottom + MENU_GAP })
-      }}
+      onClick={(event) => gui.showWorktreeMenu(menuPoint(event.currentTarget))}
     />
   )
 }
 
 /** Opens the screenshot menu under `button`; resolves with what was done, or null. */
 async function screenshotUnder(button: HTMLElement | null) {
-  const box = button?.getBoundingClientRect()
-  const result = await gui.takeScreenshot(box && { x: box.left, y: box.bottom + MENU_GAP })
+  const result = await gui.takeScreenshot(button ? menuPoint(button) : undefined)
   return result && SCREENSHOT_DONE[result]
 }
 
@@ -1291,7 +1286,7 @@ function captureBlocked(
 const toggled = (preview: PreviewState) =>
   `${preview.rulers}:${preview.selecting}:${preview.voice}:${preview.target}`
 
-/** How a toggle's name follows the toolbar (ToolToggle's `instant` and `scene`). */
+/** How what opens beside a tool follows the toolbar (Unfold's `instant` and `scene`). */
 interface NameMotion {
   instant: boolean
   scene: string
@@ -1566,7 +1561,6 @@ function AddressBar({ state }: { state: WindowState }) {
   const reloadable = phone ? preview.device.status === 'running' : !!preview.url || website !== null
   // While focused, the field shows the user's draft; otherwise it follows navigation.
   const [draft, setDraft] = useState<string | null>(null)
-  const serverButton = useRef<HTMLButtonElement>(null)
   // The address of what's on screen, or being loaded, or failed to load: the website the agent
   // opened over the app, while it's there.
   const url = phone
@@ -1696,15 +1690,11 @@ function AddressBar({ state }: { state: WindowState }) {
             // A compact menu button around the status dot + chevron so the dev-server menu
             // (restart, stop, logs) reads clearly as clickable while staying quiet beside the URL.
             <button
-              ref={serverButton}
               type="button"
               aria-label={state.remote ? `Remote preview: ${label}` : `Dev server: ${label}`}
               aria-haspopup="menu"
               title={tooltip}
-              onClick={() => {
-                const box = serverButton.current?.getBoundingClientRect()
-                gui.showDevServerMenu(box ? { x: box.left, y: box.bottom + MENU_GAP } : undefined)
-              }}
+              onClick={(event) => gui.showDevServerMenu(menuPoint(event.currentTarget))}
               className={`group no-drag flex h-full shrink-0 items-center pr-1.5 pl-1 outline-none ${PRESS}`}
             >
               <span className="flex h-5 items-center gap-0.5 rounded-sm pr-1 pl-1.5 text-subtle transition-[color,background-color,opacity] group-hover:bg-hover group-hover:text-fg group-focus-visible:outline-2 group-focus-visible:outline-offset-0 group-focus-visible:outline-muted">

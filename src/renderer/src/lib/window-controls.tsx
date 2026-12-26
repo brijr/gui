@@ -1,7 +1,7 @@
-import { useRef } from 'react'
 import { gui } from './api'
 import { cn } from './cn'
 import { Menu, Settings } from './icons'
+import { menuPoint } from './menu-point'
 import { HIT_AREA, IconButton, PRESS } from './ui'
 
 export type WindowControlSize = 'xs' | 'sm' | 'md'
@@ -11,8 +11,6 @@ const BUTTON_SIZE: Record<WindowControlSize, string> = {
   sm: 'size-6 rounded-md',
   md: 'size-7 rounded-md',
 }
-
-const MENU_GAP = 4
 
 /**
  * Application menu and Settings buttons for Linux frameless windows, where the native menu bar
@@ -25,21 +23,16 @@ export function AppMenuButton({
   size?: WindowControlSize
   className?: string
 }) {
-  const button = useRef<HTMLButtonElement>(null)
   const hit = size !== 'xs' && HIT_AREA
   return (
     <div className={cn('no-drag flex shrink-0 items-center gap-0.5', className)}>
       <IconButton
-        ref={button}
         size={size}
         label="Menu"
         aria-haspopup="menu"
         icon={Menu}
         className={cn('no-drag', hit)}
-        onClick={() => {
-          const box = button.current?.getBoundingClientRect()
-          gui.showAppMenu(box ? { x: box.left, y: box.bottom + MENU_GAP } : undefined)
-        }}
+        onClick={(event) => gui.showAppMenu(menuPoint(event.currentTarget))}
       />
       <IconButton
         size={size}
