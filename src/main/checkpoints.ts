@@ -1540,9 +1540,10 @@ export class Checkpoints {
     await developerTools.requireGit()
     await mkdir(this.storeDir, { recursive: true })
     // Every git call on a project's shadow repo goes through one queue, so a lock left at
-    // setup is from a git process that was killed mid-commit; it would block every later
-    // snapshot.
-    await rm(join(repo.gitDir, 'index.lock'), { force: true })
+    // setup is from a git process that was killed mid-commit, or as it made the repo; it would
+    // block every later snapshot.
+    const unlock = (name: string) => rm(join(repo.gitDir, `${name}.lock`), { force: true })
+    await Promise.all([unlock('index'), unlock('config')])
     const expectedExclude = `${EXCLUDES.join('\n')}\n`
     const [headOk, objectsOk, configText, excludeText] = await Promise.all([
       stat(join(repo.gitDir, 'HEAD')).then(
@@ -1560,6 +1561,7 @@ export class Checkpoints {
     if (!initialized) {
       // Cleared in Settings, it has nothing any more.
       stored.delete(this.key)
+      await unlock('HEAD')
       await this.git(repo, ['init', '--quiet'], { workTree: false })
     }
     const parsedConfig = initialized && configText !== null ? parseGitConfig(configText) : null

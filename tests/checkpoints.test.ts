@@ -1376,6 +1376,29 @@ describe.skipIf(!gitRuns)('files Gui can’t read', () => {
     expect(recorded(root, await points.snapshot('fourth'))).toEqual(['dev.sqlite', 'src/app.ts'])
   })
 
+  test('a git killed as it made the store costs the project no undo point', async () => {
+    const lockedStore = (name: string, locks: string[]) => {
+      const root = project(name, { 'src/app.ts': 'old\n' })
+      const gitDir = join(store, shadowRepoName(root))
+      mkdirSync(gitDir, { recursive: true })
+      for (const lock of locks) writeFileSync(join(gitDir, lock), '')
+      return { root, gitDir }
+    }
+    for (const locks of [['config.lock'], ['HEAD.lock'], ['HEAD.lock', 'config.lock']]) {
+      const { root } = lockedStore(`killed-init-${locks.length}-${locks[0]}`, locks)
+      const points = new Checkpoints(root, store, env)
+      expect(recorded(root, await points.snapshot('now'))).toEqual(['src/app.ts'])
+    }
+    // Later, as it was being set up: made, but without all of its settings.
+    const { root, gitDir } = lockedStore('killed-config', [])
+    await new Checkpoints(root, store, env).snapshot('now')
+    writeFileSync(join(gitDir, 'config'), '[core]\n\tbare = true\n')
+    writeFileSync(join(gitDir, 'config.lock'), '')
+    put(root, 'src/app.ts', 'new\n')
+    const again = new Checkpoints(root, store, env)
+    expect(recorded(root, await again.snapshot('later'))).toEqual(['src/app.ts'])
+  })
+
   test.skipIf(process.platform === 'win32')('a full disk is reported as one', async () => {
     const root = project('unread-full', { 'src/app.ts': 'old\n' })
     const full = 'echo "fatal: write error: No space left on device" >&2'
