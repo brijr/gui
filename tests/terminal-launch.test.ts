@@ -34,6 +34,18 @@ describe.skipIf(process.platform === 'win32')('opening a terminal for sign-in', 
     expect(readFileSync(log, 'utf8')).toBe('-e /tmp/sign-in.sh')
   })
 
+  test("the user's default terminal goes before the others, and Ghostty is known", async () => {
+    const only = mkdtempSync(join(bin, 'only-'))
+    const add = (name: string) => {
+      writeFileSync(join(only, name), '#!/bin/sh\nexit 0\n')
+      chmodSync(join(only, name), 0o755)
+    }
+    add('ghostty')
+    expect(await launchTerminal('/tmp/sign-in.sh', { PATH: only })).toBe('ghostty')
+    add('xdg-terminal-exec')
+    expect(await launchTerminal('/tmp/sign-in.sh', { PATH: only })).toBe('xdg-terminal-exec')
+  })
+
   test('when every terminal fails, it says which ones did', async () => {
     const attempt = launchTerminal('/tmp/sign-in.sh', env, [
       app('broken-terminal'),
