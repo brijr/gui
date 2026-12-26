@@ -35,7 +35,8 @@ import { useDelayedLoading } from './use-delayed-loading'
 /**
  * Press feedback: dims the moment it's pressed, with no transition in, and eases back over
  * the press duration when released (the transition that applies is the one in effect after
- * the change). Pair with a transition that includes opacity.
+ * the change). Pair with a transition that includes opacity, and `scale` for one that shrinks:
+ * Tailwind's scale-* sets that property, which a list naming `transform` leaves out.
  */
 export const PRESS = 'active:not-aria-disabled:opacity-70 active:transition-none'
 
@@ -43,7 +44,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 export type ControlSize = 'sm' | 'md' | 'lg'
 
 /** Every control's base: a rounded inline row, its colors easing, the press (PRESS) at once. */
-export const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
+export const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,scale] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
 
 /** Disabled, a control fades; a primary one goes neutral instead (VARIANT), as a pale accent still reads as live. */
 export const FADE = 'disabled:opacity-50 aria-disabled:opacity-50'
@@ -734,7 +735,7 @@ export function PromptButton({
       disabled={disabled && !loading}
       aria-busy={loading || undefined}
       className={cn(
-        'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
+        'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,scale] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
         PRESS,
         VARIANT.secondary,
       )}

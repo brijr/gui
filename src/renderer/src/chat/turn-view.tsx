@@ -275,7 +275,7 @@ function CopyReply({ turnId }: { turnId: string }) {
         aria-label="Copy reply"
         title={copied ? 'Copied' : 'Copy reply'}
         className={cn(
-          'no-drag -ml-0.75 inline-flex h-5 items-center justify-center gap-1 rounded-sm font-medium text-caption transition-[color,background-color,opacity,transform] motion-safe:active:scale-[0.97]',
+          'no-drag -ml-0.75 inline-flex h-5 items-center justify-center gap-1 rounded-sm font-medium text-caption transition-[color,background-color,opacity,scale] motion-safe:active:scale-[0.97]',
           PRESS,
           copied ? 'bg-fill pr-1.5 pl-1 text-fg' : 'w-5 text-subtle hover:bg-hover hover:text-fg',
         )}

@@ -71,7 +71,7 @@ export function WindowControls({
   className?: string
 }) {
   const base = cn(
-    'no-drag inline-flex shrink-0 cursor-pointer items-center justify-center text-muted transition-[color,background-color,opacity,transform]',
+    'no-drag inline-flex shrink-0 cursor-pointer items-center justify-center text-muted transition-[color,background-color,opacity]',
     PRESS,
     BUTTON_SIZE[size],
   )
