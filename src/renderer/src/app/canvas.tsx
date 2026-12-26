@@ -534,7 +534,10 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (!hasDevServerConfig(project) && !project.staticSite && !preview.url) {
+  // An unreadable package.json is why nothing runs even after an app was shown: there's no
+  // command left for "Start dev server" to run.
+  const unread = project.unreadablePackageJson && !preview.visible
+  if (!hasDevServerConfig(project) && !project.staticSite && (!preview.url || unread)) {
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript

@@ -415,6 +415,71 @@ test('a package.json broken while the app runs leaves it running, and counts aga
   expect((await session.consentCard()).changed).toBe(true)
 })
 
+test('an app that quits while its package.json is broken starts again once the file is mended', async ({
+  open,
+}) => {
+  const session = await open('fresh')
+  const { root } = session.fixture
+  await waitForPreview(session)
+  const file = join(root, 'package.json')
+  const good = readFileSync(file, 'utf8')
+
+  writeFileSync(file, good.slice(0, -5))
+  await sleep(2_500)
+  expect((await session.state()).devServer.status).toBe('running')
+  killAll(devServerPids(root))
+  await waitFor(async () => (await session.state()).devServer.status !== 'running', 'the exit')
+  // Down for the file's sake: the card says what to mend.
+  await expect(
+    session.chrome.getByText('Gui couldn’t read package.json', { exact: true }),
+  ).toBeVisible()
+  await session.shot('unreadable-after-running')
+
+  writeFileSync(file, good)
+  await waitFor(async () => {
+    const { devServer, preview } = await session.state()
+    return devServer.status === 'running' && preview.visible
+  }, 'the app to start again')
+})
+
+test('a start command of your own restarts for a changed .env though Gui can’t read package.json', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    // Bun runs a package.json with a comment in it; Gui doesn't read one.
+    const file = join(root, 'package.json')
+    writeFileSync(file, `// ours\n${readFileSync(file, 'utf8')}`)
+    writeFileSync(
+      join(root, 'server.js'),
+      [
+        "const headers = { 'content-type': 'text/html' }",
+        "const fetch = () => new Response('<!doctype html><h1>ours</h1>', { headers })",
+        "console.log('Local: ' + Bun.serve({ port: 0, fetch }).url)",
+        '',
+      ].join('\n'),
+    )
+  })
+  const { root } = session.fixture
+  await expect(
+    session.chrome.getByText('Gui couldn’t read package.json', { exact: true }),
+  ).toBeVisible({ timeout: 30_000 })
+  await session.chrome.evaluate(() =>
+    window.gui.setStartCommand({ command: 'bun server.js', dir: null, url: null }),
+  )
+  await waitForPreview(session)
+  const pids = devServerPids(root)
+  expect(pids.length).toBeGreaterThan(0)
+
+  writeFileSync(join(root, '.env'), 'GREETING=hello\n')
+  const restarted = await waitFor(async () => {
+    const now = devServerPids(root)
+    return now.length > 0 && !now.some((pid) => pids.includes(pid)) ? now : null
+  }, 'the app to restart')
+  // Once, not again and again while the file stays as it is.
+  await sleep(3_500)
+  expect(devServerPids(root)).toEqual(restarted)
+})
+
 test('a new dependency in package.json installs before the app restarts', async ({ open }) => {
   const session = await open('fresh', (root) => {
     mkdirSync(join(root, 'vendor', 'farewell'))

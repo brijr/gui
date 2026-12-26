@@ -948,6 +948,8 @@ export class ProjectTab implements ChatPanelOwner {
   private declinedStart: string | null = null
   /** What the app last started from (`startSignature`), to restart it only on a real change */
   private startedSignature: string | null = null
+  /** Whether a package.json it starts from couldn't be read then either (`startFilesBroken`) */
+  private startedBroken = false
   /** Its start files changed mid-turn: restart once the turn is over. */
   private restartAfterTurn = false
   /** Settles once an in-flight static-site reload (and any queued follow-up) finishes. */
@@ -3076,6 +3078,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.declinedStart = null
     this.consent = null
     this.startedSignature = null
+    this.startedBroken = false
     this.restartAfterTurn = false
     this.staticReload = null
     this.staticReloadQueued = false
@@ -5980,8 +5983,10 @@ export class ProjectTab implements ChatPanelOwner {
         if (!project.staticSite || devServer !== this.resources.devServer) return
         this.watchStartFiles(project)
         const signature = await startSignature(project)
+        const broken = await startFilesBroken(project)
         if (devServer !== this.resources.devServer) return
         this.startedSignature = signature
+        this.startedBroken = broken
         await devServer.startStatic(appRoot(project))
         return
       }
@@ -5996,8 +6001,10 @@ export class ProjectTab implements ChatPanelOwner {
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
+      const broken = await startFilesBroken(project)
       if (!installed || devServer !== this.resources.devServer) return
       this.startedSignature = signature
+      this.startedBroken = broken
       // The package manager is checked before every start: it may have gone since the install.
       const tool = packageManagerOf(project.devCommand)
       const missing = tool && (await missingPackageManager(tool, await getShellEnv()))
@@ -6269,11 +6276,17 @@ export class ProjectTab implements ChatPanelOwner {
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
     const signature = await startSignature(project)
     if (signature === this.startedSignature) return
-    // A package.json that can't be read just now (half an edit, a merge conflict) doesn't say how
-    // the app starts: what's running goes on, and the save that mends the file looks again.
+    // A package.json broken since the app started (half an edit, a merge conflict) doesn't say how
+    // it starts: what's running goes on, and Gui looks again until the file can be read or the app
+    // quits. One Gui couldn't read at the start either (a start command of the user's own runs
+    // without it) holds nothing back.
     const up = devServer.status === 'running' || devServer.status === 'starting'
-    if (up && (await startFilesBroken(project))) return
+    const held = up && !this.startedBroken && (await startFilesBroken(project))
     if (!resources.stillCurrent(generation)) return
+    if (held) {
+      resources.startWatch?.schedule()
+      return
+    }
     const next = this.restartLimit.next()
     if (next.do === 'wait') this.resources.startWatch?.schedule(next.ms)
     if (next.do === 'restart' || !next.again) this.resources.devServer?.print(RESTARTS[next.do])
