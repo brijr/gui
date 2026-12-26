@@ -1,7 +1,8 @@
 // Per-architecture macOS file exclusions that electron-builder.yml cannot express with one list.
 // Runs before copyAppFiles / ASAR creation (PlatformPackager.doPack), so excluded files never
-// enter app.asar or app.asar.unpacked.
+// enter app.asar or app.asar.unpacked. For Windows, it checks node-pty's fix instead.
 const { Arch } = require('app-builder-lib')
+const { checkNodePty } = require('./fix-node-pty.cjs')
 
 const MANAGED = new Set([
   '!**/node_modules/node-pty/prebuilds/darwin-arm64{,/**}',
@@ -32,6 +33,7 @@ function macFilesForArch(files, arch) {
 
 /** @param {{ electronPlatformName: string, arch: number, packager: { platformSpecificBuildOptions: { files?: Array<string | Record<string, unknown>> } } }} context */
 async function beforePack(context) {
+  if (context.electronPlatformName === 'win32') checkNodePty()
   if (context.electronPlatformName !== 'darwin') return
   const opts = context.packager.platformSpecificBuildOptions
   const current = Array.isArray(opts.files) ? opts.files : opts.files ? [opts.files] : []
