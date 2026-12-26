@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import {
   type AddressCandidate,
   findInterval,
+  ownPath,
   type PageKind,
   pickAddress,
   probePage,
@@ -86,6 +87,27 @@ describe('picking the app among what a dev server listens on', () => {
 
   test('nothing to pick', () => {
     expect(pickAddress([], 100_000)).toBeNull()
+  })
+})
+
+describe("the path an app lives at, from its dev server's banner", () => {
+  const docs = 'http://localhost:4321/docs'
+  const own = (url: string, printed: string[], local = printed) =>
+    ownPath(url, printed, new Set(local))
+
+  test('the path and query of an address on a Local line', () => {
+    expect(own(docs, [docs])).toBe('/docs')
+    expect(own(`${docs}/?a=1`, [`${docs}/?a=1`])).toBe('/docs/?a=1')
+    // Another port's plain address says nothing about this one.
+    expect(own(docs, ['http://localhost:3000/', docs])).toBe('/docs')
+  })
+
+  test('none for a plain address, a link in a log, or a port also printed without a path', () => {
+    expect(own('http://localhost:4321/', ['http://localhost:4321/'])).toBeNull()
+    expect(own('http://localhost:4321/?token=1', ['http://localhost:4321/?token=1'])).toBeNull()
+    expect(own(docs, [docs], [])).toBeNull()
+    expect(own(docs, [docs, 'http://localhost:4321/'])).toBeNull()
+    expect(own(docs, ['http://127.0.0.1:4321/', docs])).toBeNull()
   })
 })
 
@@ -172,6 +194,18 @@ describe('asking what a port serves', () => {
     })
     await probePage(`http://localhost:${port}/`, '127.0.0.1')
     expect(host).toBe(`localhost:${port}`)
+  })
+
+  test('a path is asked for itself, with its query', async () => {
+    const seen: string[] = []
+    const port = await serve((req, res) => {
+      seen.push(req.url ?? '')
+      res.writeHead(req.url?.startsWith('/docs') ? 200 : 404, { 'content-type': 'text/html' }).end()
+    })
+    const url = `http://localhost:${port}/docs?a=1`
+    expect(await probePage(url, '127.0.0.1')).toBe('error-page')
+    expect(await probePage(url, '127.0.0.1', '/docs?a=1')).toBe('page')
+    expect(seen).toEqual(['/', '/docs?a=1'])
   })
 
   test("a process's own listeners are found by port", async () => {

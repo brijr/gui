@@ -2,7 +2,7 @@ import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 
 /**
- * What answers at an address, as a GET of `/` finds it:
+ * What answers at an address, as a GET finds it (of `/`, unless a path is asked for):
  * - `page`: a web page (HTML, or a redirect to one), the app to preview
  * - `error-page`: HTML, but an error (an API's "Cannot GET /")
  * - `slow`: no answer yet (a dev server compiling the page on its first request)
@@ -84,10 +84,10 @@ export function findInterval(elapsed: number, quiet: number, listening: boolean)
 const PROBE_TIMEOUT_MS = 4000
 
 /**
- * GETs `/` at `url` from `host` (the loopback address its listener is on) and says what
- * answered. Only the status and headers are read.
+ * GETs `/` (or `path`) at `url` from `host` (the loopback address its listener is on) and says
+ * what answered. Only the status and headers are read.
  */
-export function probePage(url: string, host: string): Promise<PageKind> {
+export function probePage(url: string, host: string, path = '/'): Promise<PageKind> {
   const parsed = new URL(url)
   const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
   return new Promise((resolve) => {
@@ -101,7 +101,7 @@ export function probePage(url: string, host: string): Promise<PageKind> {
     const req = request({
       host: host.replace(/^\[|\]$/g, ''),
       port: portOf(url),
-      path: '/',
+      path,
       method: 'GET',
       // Dev servers check the Host header (Vite's allowedHosts): the address it printed.
       headers: { host: parsed.host, accept: 'text/html,*/*;q=0.8' },
@@ -129,6 +129,22 @@ export function probePage(url: string, host: string): Promise<PageKind> {
 export function probeKey(url: string, host: string) {
   const parsed = new URL(url)
   return `${parsed.protocol}//${parsed.host} ${host}`
+}
+
+/**
+ * The path of `url` when it's where the app lives, so it's worth asking there once `/` turns
+ * out to be an error page (Astro with a `base` answers 404 there); null for any other address.
+ * Only an address from a dev server's banner (`local`: the ones on a "Local" line) counts, and
+ * only when its port wasn't printed without a path too: an API prints links to its docs
+ * ("Swagger docs at http://localhost:3000/api-docs"), and a docs page picked at once would win
+ * over the web app that starts a moment later.
+ */
+export function ownPath(url: string, printed: string[], local: ReadonlySet<string>) {
+  const { pathname, search } = new URL(url)
+  if (pathname === '/' || !local.has(url)) return null
+  const port = portOf(url)
+  const root = printed.some((other) => portOf(other) === port && new URL(other).pathname === '/')
+  return root ? null : `${pathname}${search}`
 }
 
 /** The explicit port, or the protocol's default. */
