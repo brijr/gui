@@ -4,7 +4,7 @@ import { updateChannel } from './deb-updates'
 /**
  * Gives a copy for Windows on ARM updates for ARM. electron-updater has one feed for all of
  * Windows, <channel>.yml, and every installed copy for x64 reads it, so that one stays for x64
- * only. ARM's is <channel>-arm64.yml (release-windows.yml, scripts/publish-windows.sh).
+ * only. ARM's is <channel>-arm64.yml (release-windows-arm.yml, scripts/publish-windows.sh).
  */
 export function followArmFeed(updater: AppUpdater, version: string) {
   updater.channel = `${updateChannel(version)}-arm64`

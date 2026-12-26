@@ -1,15 +1,17 @@
 #!/bin/sh
 # Publishes one version's Windows build to the update feed and usegui.com/download, the way
 # scripts/release.sh does for the Mac build and scripts/publish-linux.sh does for Linux.
-# .github/workflows/release-windows.yml runs it once the signed installers are built and checked:
+# .github/workflows/release-windows.yml runs it once the signed installer is built and checked:
 #
-#   sh scripts/publish-windows.sh <folder> <version>
+#   sh scripts/publish-windows.sh <folder> <version> [arm64]
 #
 # <folder> holds what electron-builder wrote for Windows x64: Gui-<version>-x64-setup.exe,
 # Gui-<version>-x64-setup.exe.blockmap and the update feeds (<channel>.yml; a stable release also
-# writes alpha.yml and beta.yml). And the same for ARM, with arm64 in place of x64 and feeds that
-# end in -arm64.yml (<channel>-arm64.yml). Installed copies for x64 read <channel>.yml, whichever
-# version they are, so that one never names an installer for ARM.
+# writes alpha.yml and beta.yml).
+#
+# With arm64, it publishes Gui for ARM (release-windows-arm.yml), from a folder that holds the same
+# for that. electron-builder names the feeds alike, but every installed copy for x64 reads
+# <channel>.yml, so ARM's are uploaded as <channel>-arm64.yml.
 #
 # It uploads to the gui-releases R2 bucket through R2's S3 API, with curl. CLOUDFLARE_ACCOUNT_ID
 # names the account; R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY come from the same Cloudflare
@@ -22,9 +24,19 @@ fail() {
   exit 1
 }
 
-usage="usage: publish-windows.sh <folder> <version>"
+usage="usage: publish-windows.sh <folder> <version> [arm64]"
 dir=$(cd "${1:?$usage}" && pwd)
 version=${2:?$usage}
+arch=${3:-x64}
+case "$arch" in
+  x64) suffix= ;;
+  arm64) suffix=-arm64 ;;
+  *) fail "$usage" ;;
+esac
+# The name a feed is uploaded under
+feed_name() {
+  echo "$(basename "$1" .yml)$suffix.yml"
+}
 for name in CLOUDFLARE_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY; do
   eval "[ -n \"\${$name:-}\" ]" || fail "$name isn't set. It's needed to upload to R2."
 done
@@ -36,11 +48,10 @@ case "$version" in
   *) channel=latest ;;
 esac
 
-for arch in x64 arm64; do
-  installer="Gui-$version-$arch-setup.exe"
-  for file in "$installer" "$installer.blockmap"; do
-    [ -f "$dir/$file" ] || fail "$dir has no $file."
-  done
+installer="Gui-$version-$arch-setup.exe"
+blockmap="$installer.blockmap"
+for file in "$installer" "$blockmap"; do
+  [ -f "$dir/$file" ] || fail "$dir has no $file."
 done
 # A stable release also writes alpha.yml and beta.yml (generateUpdatesFilesForAllChannels).
 feeds=
@@ -51,21 +62,10 @@ for feed in "$dir"/*.yml; do
   esac
   feeds="$feeds $feed"
 done
-for feed in "$channel.yml" "$channel-arm64.yml"; do
-  [ -f "$dir/$feed" ] || fail "$dir has no $feed."
-done
+[ -f "$dir/$channel.yml" ] || fail "$dir has no $channel.yml."
 for feed in $feeds; do
-  case "$feed" in
-    *-arm64.yml) arch=arm64 ;;
-    *) arch=x64 ;;
-  esac
-  installer="Gui-$version-$arch-setup.exe"
   grep -qxF "version: $version" "$feed" || fail "$(basename "$feed") doesn't name $version."
   grep -qF "$installer" "$feed" || fail "$(basename "$feed") doesn't name $installer."
-  # Its own processor's installer and no other.
-  if grep -F .exe "$feed" | grep -vqF "$installer"; then
-    fail "$(basename "$feed") names another installer than $installer."
-  fi
 done
 
 # The Mac release publishes its feed before it tags a version, so a Windows build follows the
@@ -77,6 +77,13 @@ newest_mac() {
   curl -fsS --max-time 60 "$site/$channel-mac.yml" | grep -qxF "version: $version" ||
     fail "$site/$channel-mac.yml doesn't name $version, so the Windows build of $version isn't published. Windows follows the newest Mac release on its channel."
 }
+# And ARM follows x64 the same way, so it's never the newer one.
+if [ "$arch" = arm64 ]; then
+  newest_mac() {
+    curl -fsS --max-time 60 "$site/$channel.yml" | grep -qxF "version: $version" ||
+      fail "$site/$channel.yml doesn't name $version, so $version for ARM isn't published. ARM follows the newest Windows release for x64 on its channel."
+  }
+fi
 newest_mac
 
 # One PUT per file (R2 takes up to 5 GiB that way), signed with SigV4. curl can't hash a body it
@@ -92,11 +99,8 @@ put() {
     fail "Uploading $1 to R2 failed."
 }
 
-for arch in x64 arm64; do
-  installer="Gui-$version-$arch-setup.exe"
-  put "$installer" "$dir/$installer" application/vnd.microsoft.portable-executable
-  put "$installer.blockmap" "$dir/$installer.blockmap" application/octet-stream
-done
+put "$installer" "$dir/$installer" application/vnd.microsoft.portable-executable
+put "$blockmap" "$dir/$blockmap" application/octet-stream
 # NSIS differential updates fetch byte ranges of the new installer using the blockmap, like the
 # Mac zip (scripts/release.sh). Nothing points at these files yet.
 ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$installer" || true)
@@ -106,22 +110,19 @@ ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max
 newest_mac
 # The copies usegui.com/download serves: each channel's newest, and for a stable release the
 # newest of all (Gui-x64-setup.exe), which /download prefers once it exists.
-for arch in x64 arm64; do
-  installer="Gui-$version-$arch-setup.exe"
-  put "Gui-$channel-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
-  if [ "$channel" = latest ]; then
-    put "Gui-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
-  fi
-done
+put "Gui-$channel-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+if [ "$channel" = latest ]; then
+  put "Gui-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+fi
 
 # Last, so installed copies only see the version once its files are there.
 newest_mac
 for feed in $feeds; do
-  put "$(basename "$feed")" "$feed" text/yaml
+  put "$(feed_name "$feed")" "$feed" text/yaml
 done
 # Read each feed back the way an installed copy does.
 for feed in $feeds; do
-  curl -fsS --max-time 60 "$site/$(basename "$feed")" | grep -qxF "version: $version" ||
-    fail "$site/$(basename "$feed") doesn't name $version after the upload. The files are in the bucket. Find out why before running this again."
+  curl -fsS --max-time 60 "$site/$(feed_name "$feed")" | grep -qxF "version: $version" ||
+    fail "$site/$(feed_name "$feed") doesn't name $version after the upload. The files are in the bucket. Find out why before running this again."
 done
-echo "Published Gui $version for Windows: https://usegui.com/download"
+echo "Published Gui $version for Windows$suffix: https://usegui.com/download"

@@ -1,8 +1,9 @@
 // Updates an installed Gui on Windows the way quitting it with an update waiting does, and checks
 // what build/installer.nsh promises: the old version stays until the new one is ready, also when
 // the installer is cut off, the installer shows its window, both shortcuts are there at the end
-// although they were deleted meanwhile, and Gui stays closed. .github/workflows/windows.yml and
-// release-windows.yml run it on the Gui they just installed, with the same setup:
+// although they were deleted meanwhile, and Gui stays closed. .github/workflows/windows.yml,
+// release-windows.yml and release-windows-arm.yml run it on the Gui they just installed, with the
+// same setup:
 //
 //   bun scripts/check-windows-update.ts release/Gui-<version>-<arch>-setup.exe <the installed Gui.exe>
 //
