@@ -8,7 +8,7 @@ import { replaceFile } from './atomic-file'
 import { askForTheRest, download } from './download'
 import { describeError } from './errors'
 import { defaultPackageManagerForPath, findExecutable } from './executables'
-import { NODE, nodeBinDir, nodeExecutable, nodeRoot } from './node-paths'
+import { NODE, nodeBinDir, nodeExecutable, nodeFolder, nodeRoot } from './node-paths'
 import { tarPath } from './os'
 import { execFile } from './process'
 import { addToPath, getShellEnv } from './shell-env'
@@ -138,12 +138,12 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
           throw new Error(`The Node.js download doesn’t contain ${bin}.`)
         }
       }
-      const target = join(root, NODE.version)
+      const target = join(root, nodeFolder)
       await rm(target, { recursive: true, force: true })
       await replaceFile(staging, target)
       // Older versions Gui installed are no longer used.
       for (const entry of await readdir(root)) {
-        if (entry !== NODE.version && !entry.startsWith('.')) {
+        if (entry !== nodeFolder && !entry.startsWith('.')) {
           await rm(join(root, entry), { recursive: true, force: true })
         }
       }

@@ -52,6 +52,7 @@
   },
   "optionalDependencies": {
     "@expo/serve-sim": "0.14.6",
+    "sherpa-onnx-win-arm64": "2.0.4",
     "sherpa-onnx-win-x64": "2.0.4"
   },
   "devDependencies": {

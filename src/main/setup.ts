@@ -5,6 +5,7 @@ import { THIS_COMPUTER } from '../shared/platform'
 import type { PackageManager, ProjectInfo, ProjectSetup, WorkspaceApp } from '../shared/types'
 import { findExecutable } from './executables'
 import { installedStamps, recordInstall } from './install-state'
+import { hasArmNode } from './node-paths'
 import {
   detectPackageManager,
   exists,
@@ -194,7 +195,9 @@ export async function recordInstalled(
 
 /**
  * A hash of what an install in `dir` reads: package.json's dependency fields (and its
- * workspaces' too), the lockfile, and package manager settings that change the result.
+ * workspaces' too), the lockfile, and package manager settings that change the result. Also
+ * whether Gui's Node.js for ARM is there (Windows on ARM): packages like esbuild bring a program
+ * for one processor, and don't start with a Node.js for another, so they're installed again then.
  */
 export async function dependencyStamp(
   dir: string,
@@ -216,6 +219,7 @@ export async function dependencyStamp(
   for (let i = 0; i < files.length; i++) {
     hash.update(`\0${files[i]}\0${fileStamps[i]}`)
   }
+  if (hasArmNode()) hash.update('\0node\0arm64')
   return hash.digest('hex')
 }
 

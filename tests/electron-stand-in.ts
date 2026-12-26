@@ -1,4 +1,6 @@
 import { mock } from 'bun:test'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // Loaded before every `bun test` file (bunfig.toml). Bun fixes a mocked module's export
 // names the first time something imports it; a later mock.module of the same module only
@@ -10,7 +12,7 @@ import { mock } from 'bun:test'
 const noop = () => {}
 
 export const ELECTRON_EXPORTS = {
-  app: { isPackaged: false, on: noop },
+  app: { isPackaged: false, on: noop, getPath: () => join(tmpdir(), 'gui-tests') },
   autoUpdater: { on: noop },
   BrowserWindow: class {},
   ClipboardItem: class {},
