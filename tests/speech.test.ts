@@ -9,7 +9,8 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { MayFetch } from '../src/main/download'
 import { execFileSync, spawnProcess } from '../src/main/process'
-import type { SpeechAnswer } from '../src/main/speech-worker'
+import type { EarlySpeech } from '../src/main/speech'
+import type { SpeechMessage } from '../src/main/speech-worker'
 import type { SpeechModelState } from '../src/shared/types'
 
 const dir = await mkdtemp(join(tmpdir(), 'gui-speech-'))
@@ -17,13 +18,16 @@ afterAll(() => rm(dir, { recursive: true, force: true }))
 
 mock.module('electron', () => ({
   app: { isPackaged: false, getPath: () => dir, getAppPath: () => dir },
+  protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
+  nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
 }))
 const { joinWords, placeWords, quietSpans, sentences, speechPieces, wordsHeard } = await import(
   '../src/main/speech-words'
 )
 const { hearSpeech, readSpeech } = await import('../src/main/speech-engine')
 const { mayFetchModel, SpeechModel, unknownLanguage } = await import('../src/main/speech-model')
-const { transcribeSpeech } = await import('../src/main/speech')
+const { prepareSpeech, transcribeSpeech } = await import('../src/main/speech')
+const { Recordings, systemHearing } = await import('../src/main/recordings')
 
 const RATE = 16_000
 type Part = [seconds: number, loudness: number]
@@ -306,12 +310,14 @@ describe('the model’s download', () => {
   test('puts every file in place, and says how far it is', async () => {
     const { model: speech, folder, states } = model()
     expect(await speech.ready()).toBe(false)
+    expect(speech.here).toBe(false)
     expect(speech.state).toMatchObject({ status: 'missing', received: 0, total })
     await speech.download()
     expect(speech.state).toMatchObject({ status: 'ready', received: total, error: null })
     expect(states[0].status).toBe('downloading')
     expect((await readdir(folder)).sort()).toEqual(['encoder.onnx', 'tokens.txt'])
     expect(await readFile(join(folder, 'encoder.onnx'))).toEqual(contents['encoder.onnx'])
+    expect(speech.here).toBe(true)
     expect(await speech.ready()).toBe(true)
     // Another start of Gui finds it, and asks for nothing.
     asked.length = 0
@@ -343,6 +349,7 @@ describe('the model’s download', () => {
     const kept = (await readFile(join(folder, 'encoder.onnx.part'))).length
     expect(kept).toBeGreaterThan(0)
     expect(await speech.ready()).toBe(false)
+    expect(speech.here).toBe(false)
     serve = null
     asked.length = 0
     await speech.download()
@@ -396,6 +403,7 @@ describe('the model’s download', () => {
     await speech.download()
     expect(speech.state.status).toBe('failed')
     expect(await speech.ready()).toBe(false)
+    expect(speech.here).toBe(false)
   })
 
   test('stops when it’s cancelled, and leaves nothing behind', async () => {
@@ -447,45 +455,59 @@ test('languages the model doesn’t know are named', () => {
   expect(unknownLanguage('ca')).toBe('Catalan')
 })
 
+/** What Electron gives a utility process, over Node's own channel; it keeps what comes early. */
+const PORT = join(dir, 'port.cjs')
+await writeFile(
+  PORT,
+  `const come = []
+  let next = null
+  process.on('message', (data) => (next ? next({ data }) : come.push({ data })))
+  process.parentPort = {
+    postMessage: (message) => process.send(message),
+    once: (_event, listener) => (come.length ? listener(come.shift()) : (next = listener)),
+  }`,
+)
+
+/** The real worker in a process of its own, as Gui runs it, with native code that's `code` */
+async function worker(name: string, code: string) {
+  const engine = join(dir, `${name}.cjs`)
+  await writeFile(engine, code)
+  const running = { started: 0, over: 0, pid: 0 }
+  const run = (args: string[], said: (message: SpeechMessage) => void, gone: () => void) => {
+    const script = join(import.meta.dirname, '..', 'src', 'main', 'speech-worker.ts')
+    const child = spawnProcess(process.execPath, ['--preload', PORT, script, ...args], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    running.started++
+    running.pid = child.pid ?? 0
+    child.on('message', (message) => said(message as SpeechMessage))
+    child.once('close', () => {
+      running.over++
+      gone()
+    })
+    return {
+      send: (clip: string) => void child.send(clip),
+      end: () => void child.kill('SIGKILL'),
+    }
+  }
+  return { running, options: { engine, run, ready: async () => true, model: 'model' } }
+}
+const engine = (decode: string, load = '') => `module.exports = {
+  createOfflineRecognizer: () => { ${load}; return {} },
+  createOfflineStream: () => ({}),
+  acceptWaveformOffline: () => {},
+  decodeOfflineStream: () => { ${decode} },
+  getOfflineStreamResultAsJson: () => JSON.stringify({
+    tokens: [' Make', ' this', ' bigger', '.'],
+    timestamps: [0.24, 0.8, 1.2, 1.9],
+    durations: [0.3, 0.2, 0.6, 0.2],
+  }),
+}`
+
 describe('a clip’s transcript', () => {
   const clip = join(dir, 'clip.wav')
   beforeAll(() => writeFile(clip, wav(sound([0.5, 0], [2, 0.3], [0.5, 0]))))
 
-  /** The real worker in a process of its own, as Gui runs it, with native code that's `code` */
-  async function worker(name: string, code: string) {
-    const engine = join(dir, `${name}.cjs`)
-    await writeFile(engine, code)
-    const running = { started: 0, over: 0 }
-    const run = (args: string[], answered: (answer: SpeechAnswer) => void, gone: () => void) => {
-      const script = join(import.meta.dirname, '..', 'src', 'main', 'speech-worker.ts')
-      const child = spawnProcess(process.execPath, [script, ...args], {
-        stdio: ['ignore', 'pipe', 'ignore'],
-      })
-      running.started++
-      let out = ''
-      child.stdout?.on('data', (chunk: Buffer) => {
-        out += chunk.toString()
-      })
-      child.once('close', () => {
-        running.over++
-        if (out) answered(JSON.parse(out) as SpeechAnswer)
-        else gone()
-      })
-      return () => child.kill('SIGKILL')
-    }
-    return { running, options: { engine, run, ready: async () => true, model: 'model' } }
-  }
-  const engine = (decode: string) => `module.exports = {
-    createOfflineRecognizer: () => ({}),
-    createOfflineStream: () => ({}),
-    acceptWaveformOffline: () => {},
-    decodeOfflineStream: () => { ${decode} },
-    getOfflineStreamResultAsJson: () => JSON.stringify({
-      tokens: [' Make', ' this', ' bigger', '.'],
-      timestamps: [0.24, 0.8, 1.2, 1.9],
-      durations: [0.3, 0.2, 0.6, 0.2],
-    }),
-  }`
   const signal = () => new AbortController().signal
 
   test('is what the model heard, with its times', async () => {
@@ -532,7 +554,7 @@ describe('a clip’s transcript', () => {
     while (!running.started) await sleep(5)
     second.abort()
     expect(await two).toBe('Transcription stopped.')
-    expect(running).toEqual({ started: 1, over: 0 })
+    expect(running).toMatchObject({ started: 1, over: 0 })
     first.abort()
     expect(await one).toBe('Transcription stopped.')
     while (!running.over) await sleep(5)
@@ -574,4 +596,305 @@ describe('a clip’s transcript', () => {
     },
     60_000,
   )
+})
+
+describe('a model loaded while the clip records', () => {
+  const clip = join(dir, 'early.wav')
+  const spoken = wav(sound([0.5, 0], [2, 0.3], [0.5, 0]))
+  beforeAll(() => writeFile(clip, spoken))
+  const signal = () => new AbortController().signal
+  const ONCE = 'Make this bigger.'
+  const GB = 1024 ** 3
+  const enough = { here: () => true, free: () => 8 * GB }
+
+  /** A worker whose loads and clips are written down in a file, one letter each */
+  async function counted(name: string, { load = '', decode = '' } = {}) {
+    const log = join(dir, `${name}.log`)
+    await writeFile(log, '')
+    const note = (letter: string) =>
+      `require('node:fs').appendFileSync(${JSON.stringify(log)}, '${letter}')`
+    const made = await worker(name, engine(`${note('H')}; ${decode}`, `${note('L')}; ${load}`))
+    return { ...made, did: () => readFile(log, 'utf8') }
+  }
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    while (!(await done())) await sleep(5)
+  }
+  const textOf = ({ segments }: { segments: { text: string }[] }) =>
+    segments.map(({ text }) => text).join(' ')
+
+  test('hears it with the model it has, in the one process', async () => {
+    const { options, running, did } = await counted('early')
+    const early = prepareSpeech({ ...options, ...enough })
+    // Loaded before there's a clip
+    await until(async () => (await did()) === 'L')
+    expect(running).toMatchObject({ started: 1, over: 0 })
+    expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+    await until(() => running.over === 1)
+    expect(running.started).toBe(1)
+    expect(await did()).toBe('LH')
+  })
+
+  test('hears one that ends before the model is loaded', async () => {
+    const { options, running, did } = await counted('early-short', { load: 'Bun.sleepSync(300)' })
+    const early = prepareSpeech({ ...options, ...enough })
+    expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+    expect(running.started).toBe(1)
+    expect(await did()).toBe('LH')
+  })
+
+  test('isn’t loaded early with little memory free, or without the model', async () => {
+    const { options, running } = await counted('early-not')
+    expect(prepareSpeech({ ...options, ...enough, free: () => 4 * GB - 1 })).toBeNull()
+    expect(prepareSpeech({ ...options, ...enough, here: () => false })).toBeNull()
+    expect(running.started).toBe(0)
+    // As it was before: loaded once the clip is there
+    expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early: null }))).toBe(ONCE)
+    expect(running.started).toBe(1)
+  })
+
+  test('is in memory once, whatever other windows do', async () => {
+    const { options, running } = await counted('early-busy', { decode: 'for (;;) {}' })
+    const stop = new AbortController()
+    const before = transcribeSpeech(clip, stop.signal, options).catch((error: Error) => error)
+    // One is being written down.
+    expect(prepareSpeech({ ...options, ...enough })).toBeNull()
+    await until(() => running.started === 1)
+    expect(prepareSpeech({ ...options, ...enough })).toBeNull()
+    stop.abort()
+    await before
+    await until(() => running.over === 1)
+
+    // One is waiting for its clip when another window's clip comes: that one goes first, and
+    // the first is still written down.
+    const { options: next, running: both } = await counted('early-both')
+    const early = prepareSpeech({ ...next, ...enough })
+    expect(early).not.toBeNull()
+    expect(prepareSpeech({ ...next, ...enough })).toBeNull()
+    expect(textOf(await transcribeSpeech(clip, signal(), next))).toBe(ONCE)
+    await until(() => both.over === 2)
+    expect(textOf(await transcribeSpeech(clip, signal(), { ...next, early }))).toBe(ONCE)
+    expect(both.started).toBe(3)
+  })
+
+  describe('that comes to nothing: a new one hears the clip', () => {
+    const patience = { load: 60_000, react: 60_000, clip: 60_000 }
+    /** The first process does as `first` says, and those after it as they should */
+    const failing = (name: string, first: { load?: string; decode?: string }) => {
+      const mark = JSON.stringify(join(dir, `${name}.first`))
+      const once = (code = '') =>
+        code && `const fs = require('node:fs'); if (!fs.existsSync(${mark})) { ${code} }`
+      const seen = `fs.writeFileSync(${mark}, '')`
+      return counted(name, {
+        load: once(first.load && `${seen}; ${first.load}`),
+        decode: once(first.decode && `${seen}; ${first.decode}`),
+      })
+    }
+
+    test('when it died while they talked', async () => {
+      const { options, running } = await failing('early-dies', { load: 'process.exit(3)' })
+      const early = prepareSpeech({ ...options, ...enough, patience })
+      await until(() => running.over === 1)
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      expect(running.started).toBe(2)
+    })
+
+    test('when its native code crashes on the clip', async () => {
+      const { options, running } = await failing('early-crashes', {
+        decode: 'process.kill(process.pid, "SIGKILL")',
+      })
+      const early = prepareSpeech({ ...options, ...enough, patience })
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      expect(running.started).toBe(2)
+    })
+
+    test('when it couldn’t load the model', async () => {
+      const { options, running } = await failing('early-fails', { load: 'throw new Error("no")' })
+      const early = prepareSpeech({ ...options, ...enough, patience })
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      expect(running.started).toBe(2)
+    })
+
+    test('when it never gets the model loaded', async () => {
+      const { options, running } = await failing('early-hangs', { load: 'for (;;) {}' })
+      const quick = { ...patience, load: 200, react: 50 }
+      const early = prepareSpeech({ ...options, ...enough, patience: quick })
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      await until(() => running.over === 2)
+      expect(running.started).toBe(2)
+    })
+
+    test('when it doesn’t say it has the clip', async () => {
+      const { options, running, did } = await counted('early-deaf')
+      const run: typeof options.run = (args, said, gone) => {
+        const child = options.run(args, said, gone)
+        return args.length > 2 ? child : { ...child, send: () => {} }
+      }
+      const early = prepareSpeech({
+        ...options,
+        ...enough,
+        run,
+        patience: { ...patience, react: 100 },
+      })
+      await until(async () => (await did()) === 'L')
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      await until(() => running.over === 2)
+      expect(running.started).toBe(2)
+    })
+
+    test('when there’s no process at all', async () => {
+      const { options, running } = await counted('early-none')
+      const run = () => {
+        throw new Error('no process')
+      }
+      const early = prepareSpeech({ ...options, ...enough, run })
+      expect(early).toBeNull()
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+      expect(running.started).toBe(1)
+    })
+  })
+
+  test('has as long for the clip as ever, from when they stop', async () => {
+    const { options, running, did } = await counted('early-slow', { decode: 'for (;;) {}' })
+    const early = prepareSpeech({ ...options, ...enough })
+    await until(async () => (await did()) === 'L')
+    // They talk for longer than the clip may take.
+    await sleep(400)
+    const began = performance.now()
+    const timeout = () => 300
+    await expect(transcribeSpeech(clip, signal(), { ...options, early, timeout })).rejects.toThrow(
+      'took too long',
+    )
+    expect(performance.now() - began).toBeGreaterThan(290)
+    await until(() => running.over === 1)
+    expect(running.started).toBe(1)
+  })
+
+  test('stops at once with its clip', async () => {
+    const { options, running, did } = await counted('early-stops', { decode: 'for (;;) {}' })
+    const early = prepareSpeech({ ...options, ...enough })
+    const stop = new AbortController()
+    const heard = transcribeSpeech(clip, stop.signal, { ...options, early })
+    await until(async () => (await did()) === 'LH')
+    stop.abort()
+    await expect(heard).rejects.toThrow('Transcription stopped.')
+    await until(() => running.over === 1)
+    expect(running.started).toBe(1)
+  })
+
+  describe('leaves no process behind', () => {
+    const FRAME = Buffer.from('ffd8ffc00011080168028003000000000000000000ffd9', 'hex')
+    const VIDEO = Buffer.from('1a45dfa384428281770000000000', 'hex')
+
+    /** A narrated clip under way in a project of its own, its worker with the model loaded */
+    async function recording(name: string) {
+      const { options, running, did } = await counted(name)
+      const patience = { load: 60_000, react: 60_000, clip: 60_000 }
+      const passed: (EarlySpeech | null)[] = []
+      const recordings = new Recordings(`/projects/${name}`, undefined, {
+        prepare: () => prepareSpeech({ ...options, ...enough, patience }),
+        hear: (audio, signal, early) => {
+          passed.push(early)
+          return transcribeSpeech(audio, signal, { ...options, early })
+        },
+      })
+      const id = await recordings.start(true)
+      await recordings.frame(id, 0, FRAME)
+      await recordings.video(id, VIDEO)
+      await until(async () => (await did()) === 'L')
+      expect(running).toMatchObject({ started: 1, over: 0 })
+      return { recordings, id, running, did, passed }
+    }
+    /** Its process is gone, without having had a clip, and the next recording gets one. */
+    async function over({ running, did }: Awaited<ReturnType<typeof recording>>) {
+      await until(() => running.over === 1)
+      expect(() => process.kill(running.pid, 0)).toThrow()
+      expect(running.started).toBe(1)
+      expect(await did()).toBe('L')
+      const { options } = await counted('early-next')
+      const next = prepareSpeech({ ...options, ...enough })
+      expect(next).not.toBeNull()
+      next?.end()
+    }
+
+    test('of a clip that’s written down', async () => {
+      const { recordings, id, running, did, passed } = await recording('ends-finished')
+      await recordings.finish(id, 1500, { audio: spoken })
+      const [{ narration }] = await recordings.settled([id], 5000)
+      expect(narration).toMatchObject({ status: 'done', text: ONCE })
+      expect(passed[0]).not.toBeNull()
+      await until(() => running.over === 1)
+      expect(running.started).toBe(1)
+      expect(await did()).toBe('LH')
+      recordings.dispose()
+    })
+
+    test('when the recording is cancelled or discarded', async () => {
+      const it = await recording('ends-discarded')
+      await it.recordings.discard(it.id)
+      await over(it)
+      it.recordings.dispose()
+    })
+
+    test('when the project or its window closes', async () => {
+      const it = await recording('ends-closed')
+      it.recordings.dispose()
+      await over(it)
+    })
+
+    test('when no sound was recorded', async () => {
+      const it = await recording('ends-silent')
+      const { narration } = await it.recordings.finish(it.id, 1500, { audio: null })
+      expect(narration).toMatchObject({ status: 'failed', error: 'No sound was recorded.' })
+      await over(it)
+      it.recordings.dispose()
+    })
+
+    test('when the clip can’t be saved', async () => {
+      const it = await recording('ends-unsaved')
+      const audio = new Uint8Array(100)
+      await expect(it.recordings.finish(it.id, 1500, { audio })).rejects.toThrow('audio')
+      // As main does then (index.ts)
+      await it.recordings.discard(it.id)
+      await over(it)
+      it.recordings.dispose()
+    })
+
+    test('when the clip never comes, past the time limit', async () => {
+      const { options, running } = await counted('ends-forgotten')
+      const patience = { load: 60_000, react: 60_000, clip: 200 }
+      const early = prepareSpeech({ ...options, ...enough, patience })
+      await until(() => running.over === 1)
+      expect(running.started).toBe(1)
+      // Should the clip come after all, it's written down.
+      expect(textOf(await transcribeSpeech(clip, signal(), { ...options, early }))).toBe(ONCE)
+    })
+
+    test('when the project closes as the recording starts', async () => {
+      const { options, running } = await counted('ends-starting')
+      const recordings = new Recordings('/projects/starting', undefined, {
+        prepare: () => prepareSpeech({ ...options, ...enough }),
+        hear: () => Promise.reject(new Error('unused')),
+      })
+      const starting = recordings.start(true)
+      recordings.dispose()
+      await expect(starting).rejects.toThrow('Project closed.')
+      expect(running.started).toBe(0)
+    })
+
+    test('and has none for a recording without a voice', async () => {
+      const { options, running } = await counted('ends-plain')
+      const recordings = new Recordings('/projects/plain', undefined, {
+        prepare: () => prepareSpeech({ ...options, ...enough }),
+        hear: () => Promise.reject(new Error('unused')),
+      })
+      const id = await recordings.start(false)
+      expect(running.started).toBe(0)
+      await recordings.discard(id)
+      recordings.dispose()
+    })
+  })
+
+  test.skipIf(process.platform === 'win32')('is nothing the system’s own transcriber needs', () => {
+    expect(systemHearing().prepare()).toBeNull()
+  })
 })

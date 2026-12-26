@@ -24,7 +24,7 @@ import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
 import type { TraceEntry } from './recording-trace'
-import { transcribeSpeech } from './speech'
+import { type EarlySpeech, prepareSpeech, transcribeSpeech } from './speech'
 import { speechModel } from './speech-model'
 import { thumbnail } from './thumbnail'
 import { type Transcript, transcribe } from './transcribe'
@@ -73,9 +73,27 @@ export interface FinishedRecording {
   audio?: Uint8Array | null
 }
 
+/** What turns a narrated clip's sound into text */
+export interface Hearing {
+  /** Gets ready for a clip while it records, where that helps */
+  prepare: () => EarlySpeech | null
+  hear: (audio: string, signal: AbortSignal, early: EarlySpeech | null) => Promise<Transcript>
+}
+
+/** Gui's own model, or the system where it can */
+export const systemHearing = (): Hearing =>
+  speechModel.supported
+    ? {
+        prepare: prepareSpeech,
+        hear: (audio, signal, early) => transcribeSpeech(audio, signal, { early }),
+      }
+    : { prepare: () => null, hear: (audio, signal) => transcribe(audio, signal) }
+
 interface Draft {
   id: string
   narrated: boolean
+  /** Waits for a narrated clip's sound with the speech model loaded; ends with the draft */
+  early: EarlySpeech | null
   dir: string
   timestamps: number[]
   bytes: number
@@ -116,6 +134,7 @@ export class Recordings {
     private root: string,
     /** A clip changed after it was attached (its transcript came in) */
     private onUpdate: (clip: RecordingAttachment) => void = () => {},
+    private hearing: Hearing = systemHearing(),
   ) {
     open.add(this)
   }
@@ -160,6 +179,7 @@ export class Recordings {
     const draft: Draft = {
       id,
       narrated,
+      early: null,
       dir: this.path(id),
       timestamps: [],
       bytes: 0,
@@ -180,11 +200,15 @@ export class Recordings {
       await mkdir(draft.dir, { recursive: true })
       draft.video = await openFile(join(draft.dir, 'video.webm'), 'w')
       if (this.disposed || this.draft !== draft) throw new Error('Project closed.')
+      if (narrated) draft.early = this.hearing.prepare()
       return id
     } catch (error) {
+      // Closing deletes the clip's folder, so its file may not have opened.
+      const closed = this.disposed
       await closeVideo(draft)
-      await this.discard(id)
-      throw error
+      // Closing may be deleting the folder too; what's left goes with a later sweep.
+      await this.discard(id).catch(console.error)
+      throw closed ? new Error('Project closed.') : error
     }
   }
 
@@ -332,7 +356,8 @@ export class Recordings {
     await writeFile(join(draft.dir, 'manifest.json'), JSON.stringify(manifest))
     this.draft = null
     this.unsent.add(id)
-    if (sound) this.transcribe(id)
+    if (sound) this.transcribe(id, draft.early)
+    else draft.early?.end()
     return this.attachment(manifest)
   }
 
@@ -341,7 +366,7 @@ export class Recordings {
    * it's done, and `onUpdate` passes the clip on. The audio is deleted either way, and a clip
    * that's kept never stays "Transcribing…": stopped with its project, it says so.
    */
-  private transcribe(id: string) {
+  private transcribe(id: string, early: EarlySpeech | null) {
     const dir = this.path(id)
     const audio = join(dir, 'audio.wav')
     const job: Job = { done: Promise.resolve(), abort: new AbortController(), discarded: false }
@@ -349,8 +374,7 @@ export class Recordings {
     job.done = (async () => {
       let narration: RecordingNarration = { status: 'failed', error: STOPPED }
       try {
-        const hear = speechModel.supported ? transcribeSpeech : transcribe
-        const transcript = await hear(audio, signal)
+        const transcript = await this.hearing.hear(audio, signal, early)
         const text = transcriptText(transcript)
         if (signal.aborted) return
         if (text) {
@@ -495,6 +519,7 @@ export class Recordings {
   async discard(id: string) {
     if (this.retained.has(id)) return
     this.unsent.delete(id)
+    if (this.draft?.id === id) this.draft.early?.end()
     const job = this.jobs.get(id)
     if (job) {
       job.discarded = true
