@@ -1,13 +1,15 @@
 #!/bin/sh
 # Publishes one version's Windows build to the update feed and usegui.com/download, the way
 # scripts/release.sh does for the Mac build and scripts/publish-linux.sh does for Linux.
-# .github/workflows/release-windows.yml runs it once the signed installer is built and checked:
+# .github/workflows/release-windows.yml runs it once the signed installers are built and checked:
 #
 #   sh scripts/publish-windows.sh <folder> <version>
 #
 # <folder> holds what electron-builder wrote for Windows x64: Gui-<version>-x64-setup.exe,
 # Gui-<version>-x64-setup.exe.blockmap and the update feeds (<channel>.yml; a stable release also
-# writes alpha.yml and beta.yml).
+# writes alpha.yml and beta.yml). And the same for ARM, with arm64 in place of x64 and feeds that
+# end in -arm64.yml (<channel>-arm64.yml). Installed copies for x64 read <channel>.yml, whichever
+# version they are, so that one never names an installer for ARM.
 #
 # It uploads to the gui-releases R2 bucket through R2's S3 API, with curl. CLOUDFLARE_ACCOUNT_ID
 # names the account; R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY come from the same Cloudflare
@@ -34,10 +36,11 @@ case "$version" in
   *) channel=latest ;;
 esac
 
-installer="Gui-$version-x64-setup.exe"
-blockmap="$installer.blockmap"
-for file in "$installer" "$blockmap"; do
-  [ -f "$dir/$file" ] || fail "$dir has no $file."
+for arch in x64 arm64; do
+  installer="Gui-$version-$arch-setup.exe"
+  for file in "$installer" "$installer.blockmap"; do
+    [ -f "$dir/$file" ] || fail "$dir has no $file."
+  done
 done
 # A stable release also writes alpha.yml and beta.yml (generateUpdatesFilesForAllChannels).
 feeds=
@@ -48,10 +51,21 @@ for feed in "$dir"/*.yml; do
   esac
   feeds="$feeds $feed"
 done
-[ -f "$dir/$channel.yml" ] || fail "$dir has no $channel.yml."
+for feed in "$channel.yml" "$channel-arm64.yml"; do
+  [ -f "$dir/$feed" ] || fail "$dir has no $feed."
+done
 for feed in $feeds; do
+  case "$feed" in
+    *-arm64.yml) arch=arm64 ;;
+    *) arch=x64 ;;
+  esac
+  installer="Gui-$version-$arch-setup.exe"
   grep -qxF "version: $version" "$feed" || fail "$(basename "$feed") doesn't name $version."
   grep -qF "$installer" "$feed" || fail "$(basename "$feed") doesn't name $installer."
+  # Its own processor's installer and no other.
+  if grep -F .exe "$feed" | grep -vqF "$installer"; then
+    fail "$(basename "$feed") names another installer than $installer."
+  fi
 done
 
 # The Mac release publishes its feed before it tags a version, so a Windows build follows the
@@ -78,8 +92,11 @@ put() {
     fail "Uploading $1 to R2 failed."
 }
 
-put "$installer" "$dir/$installer" application/vnd.microsoft.portable-executable
-put "$blockmap" "$dir/$blockmap" application/octet-stream
+for arch in x64 arm64; do
+  installer="Gui-$version-$arch-setup.exe"
+  put "$installer" "$dir/$installer" application/vnd.microsoft.portable-executable
+  put "$installer.blockmap" "$dir/$installer.blockmap" application/octet-stream
+done
 # NSIS differential updates fetch byte ranges of the new installer using the blockmap, like the
 # Mac zip (scripts/release.sh). Nothing points at these files yet.
 ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max-time 60 "$site/$installer" || true)
@@ -89,10 +106,13 @@ ranged=$(curl -s -o /dev/null -w '%{http_code}' -r 0-0 --max-filesize 1024 --max
 newest_mac
 # The copies usegui.com/download serves: each channel's newest, and for a stable release the
 # newest of all (Gui-x64-setup.exe), which /download prefers once it exists.
-put "Gui-$channel-x64-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
-if [ "$channel" = latest ]; then
-  put "Gui-x64-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
-fi
+for arch in x64 arm64; do
+  installer="Gui-$version-$arch-setup.exe"
+  put "Gui-$channel-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+  if [ "$channel" = latest ]; then
+    put "Gui-$arch-setup.exe" "$dir/$installer" application/vnd.microsoft.portable-executable
+  fi
+done
 
 # Last, so installed copies only see the version once its files are there.
 newest_mac

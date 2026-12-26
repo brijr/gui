@@ -25,6 +25,7 @@ const DIRECT_DOWNLOADS = new Map([
   ['Gui-arm64.dmg', 'Gui.dmg'],
   ['Gui-x64.dmg', 'Gui-Intel.dmg'],
   ['Gui-x64-setup.exe', 'Gui-setup.exe'],
+  ['Gui-arm64-setup.exe', 'Gui-ARM-setup.exe'],
   ['Gui-x86_64.AppImage', 'Gui-x86_64.AppImage'],
   ['Gui-arm64.AppImage', 'Gui-arm64.AppImage'],
   ['Gui-amd64.deb', 'Gui-amd64.deb'],

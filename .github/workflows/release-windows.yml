@@ -1,15 +1,17 @@
-# Builds and signs Gui for Windows (x64) from a release's tag and publishes it next to the Mac
-# build. scripts/release.sh publishes the Mac build, pushes the tag and creates the GitHub
+# Builds and signs Gui for Windows (x64 and ARM) from a release's tag and publishes it next to the
+# Mac build. scripts/release.sh publishes the Mac build, pushes the tag and creates the GitHub
 # Release; that release starts this workflow. Run it again by hand (Actions → Release Windows →
 # Run workflow, or `gh workflow run release-windows.yml -f tag=v<version>`) for the newest release
 # only: scripts/publish-windows.sh refuses a version the Mac feed doesn't name.
 #
 # Signing uses Microsoft Azure Artifact Signing through electron-builder's native
 # azureSignOptions (passed via CLI so unsigned test runs in windows.yml need no credentials).
-# The build job verifies the Authenticode signature, RFC 3161 timestamp, app-update.yml
-# publisherName (using electron-updater's own verifier), package contents, an update, launch, and
-# Windows integration checks before anything is uploaded. Only then does the publish job, the one
-# job with the R2 secrets, upload to the gui-releases R2 bucket and attach to the GitHub Release.
+# The build job, the one job with the signing secrets, builds both on x64 machines and verifies the
+# Authenticode signature, RFC 3161 timestamp, app-update.yml publisherName (using electron-updater's
+# own verifier) and package contents. The check job installs each on its own kind of machine and
+# checks an update, launch, and the Windows integration checks. Only when both have passed does the
+# publish job, the one job with the R2 secrets, upload to the gui-releases R2 bucket and attach to
+# the GitHub Release.
 name: Release Windows
 
 on:
@@ -34,7 +36,15 @@ env:
 
 jobs:
   build:
-    name: Build and sign (x64)
+    name: Build and sign (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            unpacked: win-unpacked
+          - arch: arm64
+            unpacked: win-arm64-unpacked
     runs-on: windows-latest
     timeout-minutes: 60
     permissions:
@@ -98,12 +108,14 @@ jobs:
         with:
           node-version: 24
 
-      - run: bun install --frozen-lockfile
+      # For ARM, its speech engine as well as what this x64 machine builds with.
+      - run: bun install --frozen-lockfile ${{ matrix.arch == 'arm64' && '--cpu x64 --cpu arm64' || '' }}
 
       # The runner's TEMP is its 8.3 short form (C:\Users\RUNNER~1\…), which realpathSync
       # keeps and fs.promises.realpath expands, so tests that compare the two disagree. A
       # person's TEMP is the long form; so is this one.
       - name: Check
+        if: matrix.arch == 'x64'
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
@@ -127,7 +139,7 @@ jobs:
           AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE || secrets.AZURE_SIGNING_PROFILE }}
           AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER || secrets.AZURE_SIGNING_PUBLISHER }}
         run: |
-          bun x --bun electron-builder --win --x64 --publish never `
+          bun x --bun electron-builder --win --${{ matrix.arch }} --publish never `
             "-c.forceCodeSigning=true" `
             "-c.win.azureSignOptions.endpoint=$env:AZURE_SIGNING_ENDPOINT" `
             "-c.win.azureSignOptions.codeSigningAccountName=$env:AZURE_SIGNING_ACCOUNT" `
@@ -139,7 +151,7 @@ jobs:
       - name: Check package contents
         shell: bash
         run: |
-          resources=release/win-unpacked/resources
+          resources=release/${{ matrix.unpacked }}/resources
           entries=$(node node_modules/@electron/asar/bin/asar.js list "$resources/app.asar" | tr '\\' /)
           [ -n "$entries" ] || { echo "Couldn't list app.asar." >&2; exit 1; }
           stray=$(printf '%s\n' "$entries" | grep -Ev '^/(out|node_modules)(/|$)|^/package\.json$' || true)
@@ -150,25 +162,27 @@ jobs:
           fi
           pty=$resources/app.asar.unpacked/node_modules/node-pty/prebuilds
           for f in pty.node conpty.node conpty_console_list.node conpty/conpty.dll conpty/OpenConsole.exe winpty.dll winpty-agent.exe; do
-            [ -f "$pty/win32-x64/$f" ] || { echo "node-pty's Windows build is missing $f." >&2; exit 1; }
+            [ -f "$pty/win32-${{ matrix.arch }}/$f" ] || { echo "node-pty's Windows build is missing $f." >&2; exit 1; }
           done
-          extra=$(ls "$pty" | grep -vx win32-x64 || true; find "$pty" -name '*.pdb')
+          extra=$(ls "$pty" | grep -vx win32-${{ matrix.arch }} || true; find "$pty" -name '*.pdb')
           [ -z "$extra" ] || { echo "node-pty's prebuilds has more than its Windows build: $extra" >&2; exit 1; }
-          speech=$resources/app.asar.unpacked/node_modules/sherpa-onnx-win-x64
+          speech=$resources/app.asar.unpacked/node_modules/sherpa-onnx-win-${{ matrix.arch }}
           for f in index.js sherpa-onnx.node sherpa-onnx-c-api.dll onnxruntime.dll; do
             [ -f "$speech/$f" ] || { echo "The speech engine is missing $f." >&2; exit 1; }
           done
+          extra=$(ls "$resources/app.asar.unpacked/node_modules" | grep '^sherpa-onnx-win-' | grep -vx 'sherpa-onnx-win-${{ matrix.arch }}' || true)
+          [ -z "$extra" ] || { echo "The other processor's speech engine is there: $extra" >&2; exit 1; }
           [ -f "$resources/NOTICE" ] && [ -f "$resources/LICENSE" ] || { echo "NOTICE or LICENSE is missing." >&2; exit 1; }
-          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-x64 build and the speech engine are there."
+          echo "app.asar: $(printf '%s\n' "$entries" | grep -c '') entries, all in out/, node_modules/ or package.json. node-pty's win32-${{ matrix.arch }} build and the speech engine are there."
 
       # Verify Authenticode signatures and timestamps on both the unpacked executable and the NSIS
       # installer, and verify the installer through electron-updater's own signature check against
       # the publisherName written into resources/app-update.yml.
       - name: Verify signature and update config
         run: |
-          $setup = "release\Gui-$env:VERSION-x64-setup.exe"
-          $unpackedExe = "release\win-unpacked\Gui.exe"
-          $appUpdate = "release\win-unpacked\resources\app-update.yml"
+          $setup = "release\Gui-$env:VERSION-${{ matrix.arch }}-setup.exe"
+          $unpackedExe = "release\${{ matrix.unpacked }}\Gui.exe"
+          $appUpdate = "release\${{ matrix.unpacked }}\resources\app-update.yml"
           foreach ($target in @($unpackedExe, $setup)) {
             if (-not (Test-Path $target)) { throw "Missing signed binary: $target" }
             $sig = Get-AuthenticodeSignature -LiteralPath $target
@@ -207,11 +221,74 @@ jobs:
           ' $appUpdate $setup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # electron-builder has one name for both processors' update feeds. The one it writes is x64's,
+      # and copies for ARM read <channel>-arm64.yml (src/main/windows-arm-updates.ts).
+      - name: Name ARM's update feeds
+        if: matrix.arch == 'arm64'
+        run: |
+          (Get-ChildItem release\*.yml | Where-Object Name -NotLike 'builder-*') |
+            Rename-Item -NewName { "$($_.BaseName)-arm64.yml" }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-${{ matrix.arch }}
+          path: |
+            release/Gui-*-${{ matrix.arch }}-setup.exe
+            release/Gui-*-${{ matrix.arch }}-setup.exe.blockmap
+            release/*.yml
+            !release/builder-*.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  # On each processor's own kind of machine, without secrets.
+  check:
+    name: Check (${{ matrix.arch }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+          - arch: arm64
+            os: windows-11-arm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      # The integration checks' batch shim runs `node`, as npm's do.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - run: bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist
+
+      - name: Find the installer
+        run: '"SETUP=Gui-$($env:TAG.Substring(1))-${{ matrix.arch }}-setup.exe" >> $env:GITHUB_ENV'
+
       - name: Install
         id: install
         run: |
-          Get-ChildItem release | Format-Table Name, Length
-          $setup = "release\Gui-$env:VERSION-x64-setup.exe"
+          Get-ChildItem dist | Format-Table Name, Length
+          $setup = "dist\$env:SETUP"
           $started = Get-Date
           Start-Process -Wait -FilePath $setup -ArgumentList '/S'
           "Installed in $([int]((Get-Date) - $started).TotalSeconds) s"
@@ -222,7 +299,7 @@ jobs:
           "exe=$exe" >> $env:GITHUB_OUTPUT
 
       - name: Check update
-        run: bun scripts/check-windows-update.ts "release\Gui-$env:VERSION-x64-setup.exe" "${{ steps.install.outputs.exe }}"
+        run: bun scripts/check-windows-update.ts "dist\$env:SETUP" "${{ steps.install.outputs.exe }}"
 
       - name: Check launch
         run: bun scripts/check-launch.ts "${{ steps.install.outputs.exe }}"
@@ -240,20 +317,9 @@ jobs:
         if: always()
         run: if (Test-Path out/windows-checks/log.txt) { Get-Content out/windows-checks/log.txt }
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-x64
-          path: |
-            release/Gui-*-x64-setup.exe
-            release/Gui-*-x64-setup.exe.blockmap
-            release/*.yml
-            !release/builder-*.yml
-          if-no-files-found: error
-          retention-days: 7
-
   publish:
     name: Publish
-    needs: build
+    needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -268,7 +334,8 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-x64
+          pattern: windows-*
+          merge-multiple: true
           path: dist
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -278,8 +345,10 @@ jobs:
       - name: Checksums
         run: |
           mkdir attach
-          cp "dist/Gui-${TAG#v}-x64-setup.exe" "attach/Gui-x64-setup.exe"
-          cd attach && sha256sum -- Gui-x64-setup.exe | tee SHA256SUMS-windows
+          for arch in x64 arm64; do
+            cp "dist/Gui-${TAG#v}-$arch-setup.exe" "attach/Gui-$arch-setup.exe"
+          done
+          cd attach && sha256sum -- Gui-x64-setup.exe Gui-arm64-setup.exe | tee SHA256SUMS-windows
 
       - name: Publish to usegui.com
         env:
