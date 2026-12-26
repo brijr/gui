@@ -19,7 +19,7 @@ import { TURN_OVERSCAN } from './turn-layout'
  * then slide back into view.
  *
  * It's all scrolling and room at the end, real layout, so the transcript stays pinned however
- * much arrives in it meanwhile, and lets go as soon as the user scrolls.
+ * much arrives in it meanwhile, and lets go as soon as the user scrolls up (`letGo`).
  */
 
 /** The composer: how tall it is without the text in its message box, in px, and its column. */
@@ -139,9 +139,18 @@ export class EndGlide {
     this.glide()
   }
 
+  /**
+   * The user scrolls up: it ends where it is on screen. Each of its frames sets the scroll
+   * position, and would take back what they had scrolled by then.
+   */
+  letGo() {
+    if (this.stop) this.dispose()
+  }
+
   dispose() {
     this.stop?.()
     this.stop = null
+    this.cover = 0
     this.offset.finish()
     this.makeRoom()
   }

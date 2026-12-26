@@ -318,6 +318,18 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     const intend = () => {
       intentAt.current = performance.now()
     }
+    // Before the page scrolls, so that no frame of the glide comes in between. Not when it's
+    // something within that scrolls up, such as a step's output.
+    const wheel = (event: WheelEvent) => {
+      intend()
+      if (event.deltaY >= 0) return
+      let inner = event.target instanceof Element ? event.target : null
+      while (inner && inner !== el) {
+        if (inner.scrollTop > 0) return
+        inner = inner.parentElement
+      }
+      glide.letGo()
+    }
     const hold = () => {
       held.current = true
     }
@@ -325,7 +337,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
       held.current = false
     }
     const passive = { passive: true }
-    el.addEventListener('wheel', intend, passive)
+    el.addEventListener('wheel', wheel, passive)
     el.addEventListener('touchmove', intend, passive)
     el.addEventListener('keydown', intend)
     el.addEventListener('pointerdown', hold)
@@ -333,7 +345,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     window.addEventListener('pointercancel', release)
     return () => {
       stop()
-      el.removeEventListener('wheel', intend)
+      el.removeEventListener('wheel', wheel)
       el.removeEventListener('touchmove', intend)
       el.removeEventListener('keydown', intend)
       el.removeEventListener('pointerdown', hold)
@@ -341,7 +353,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
       window.removeEventListener('pointercancel', release)
       if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
     }
-  }, [sizes])
+  }, [glide, sizes])
 
   const top = stick.current
     ? Math.max(0, layout.total - viewport.height)
@@ -360,12 +372,13 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         onScroll={(event) => {
           const el = event.currentTarget
           anchor.current = null
+          const own = held.current || performance.now() - intentAt.current < INTENT_WINDOW
+          // By touch, a key or the scrollbar.
+          if (own && el.scrollTop < glide.shown - 1) glide.letGo()
           glide.shown = el.scrollTop
           const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
           if (left < STICK_SLOP) stick.current = true
-          else if (held.current || performance.now() - intentAt.current < INTENT_WINDOW) {
-            stick.current = false
-          }
+          else if (own) stick.current = false
           if (scrollFrame.current !== null) return
           scrollFrame.current = requestAnimationFrame(() => {
             scrollFrame.current = null
