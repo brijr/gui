@@ -366,6 +366,8 @@ test('electron-updater decides about a redirect', () => {
   asked[0].emit('redirect', 302, 'GET', 'https://example.com/')
   expect(redirects).toEqual([[302, 'GET', 'https://example.com/']])
   expect(asked[0].followed).toBe(1)
+  // Left alone, it would fail minutes later, in the middle of another test.
+  request.abort()
 })
 
 test('an electron-updater without what this changes still updates', () => {
