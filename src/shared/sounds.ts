@@ -31,18 +31,15 @@ interface Chime {
 
 // The score is in seconds and Hz. Both voices of the second error strike start together.
 const CHIMES: Record<GuiSound, Chime> = {
+  // It plays the most, so it's one soft ping: over in 0.65 s and quieter than the two that ask
+  // for the person.
   done: {
-    hits: [
-      { at: 0, freq: 392, decay: 0.62, duration: 1.25, gain: 0.88 },
-      { at: 0.29, freq: 523.25, decay: 0.65, duration: 1.28, gain: 0.92 },
-      { at: 0.58, freq: 659.25, decay: 0.68, duration: 1.32, gain: 0.95 },
-      { at: 0.87, freq: 783.99, decay: 0.92, duration: 1.45, gain: 1 },
-    ],
-    tailSec: 0.65,
-    attack: 0.011,
-    brightness: 1,
-    room: 0.31,
-    level: 0.82,
+    hits: [{ at: 0, freq: 1046.5, decay: 0.14, duration: 0.75, gain: 1 }],
+    tailSec: 0.15,
+    attack: 0.012,
+    brightness: 0.85,
+    room: 0.13,
+    level: 0.52,
   },
   waiting: {
     hits: [
