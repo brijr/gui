@@ -393,10 +393,15 @@ describe('reading it again for a program that was missing', () => {
     expect(calls).toHaveLength(2)
     calls[1].answer(null)
     await clicked
-    const now = performance.now()
-    spyOn(performance, 'now').mockImplementation(() => now + 3100)
-    void loader.refresh(has('new'), true)
-    await tick()
+    // A clock that's ahead but goes on: whatever waits for a stopped one never ends.
+    const { now } = performance
+    performance.now = () => now.call(performance) + 3100
+    try {
+      void loader.refresh(has('new'), true)
+      await tick()
+    } finally {
+      performance.now = now
+    }
     expect(calls).toHaveLength(3)
   })
 
