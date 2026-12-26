@@ -9,6 +9,7 @@ import type { DevServerState, ExpoStart } from '../shared/types'
 import {
   type AddressCandidate,
   findInterval,
+  ownPath,
   type PageKind,
   pickAddress,
   portOf,
@@ -56,6 +57,8 @@ const ESC = '\u001b'
 const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)(?::\d{2,5})?[^\s'"]*/g
+/** What comes before the address in a dev server's banner: `➜  Local:   `, `┃ Local    `. */
+const LOCAL_LABEL = /\bLocal:?\s+$/
 
 /** The log's last line after a stop that was asked for: quiet, as nothing went wrong. */
 const STOPPED = `\r\n${ESC}[2mStopped${ESC}[0m\r\n`
@@ -148,6 +151,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private fixedUrl: string | null = null
   /** Local addresses this run printed, in order: candidates for the app's address */
   private printed: string[] = []
+  /** Those on a "Local" line: a dev server's own banner, not a link in what an app logs */
+  private readonly local = new Set<string>()
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
   /** Cuts the attached health-poll wait short on detach/dispose/new run. */
@@ -244,6 +249,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.stopping = false
     this.partial = ''
     this.printed = []
+    this.local.clear()
     this.cause = { first: '', last: '' }
     this.lastOutput = Date.now()
     this.update({
@@ -318,6 +324,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.stopping = false
     this.partial = ''
     this.printed = []
+    this.local.clear()
     this.cause = { first: '', last: '' }
     this.lastOutput = Date.now()
     this.update({
@@ -385,6 +392,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.stopping = false
     this.partial = ''
     this.printed = []
+    this.local.clear()
     this.cause = { first: '', last: '' }
     this.attachLogState = { ino: null, offset: 0, notice: null }
     this.update({
@@ -735,6 +743,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     for (const line of lines) {
       for (const match of line.matchAll(LOCAL_URL)) {
         const url = normalizeUrl(match[0])
+        if (url && this.local.size < MAX_PRINTED && LOCAL_LABEL.test(line.slice(0, match.index))) {
+          this.local.add(url)
+        }
         if (!url || this.printed.includes(url) || this.printed.length >= MAX_PRINTED) continue
         this.printed.push(url)
         this.wakeFind()
@@ -757,6 +768,25 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const candidates = new Map<number, AddressCandidate>()
     /** How and when each port was last asked what it serves, and whether that's still in flight */
     const probes = new Map<number, { asks: string; at: number; busy: boolean }>()
+    /** The ports asked at the path they printed too, once each: `/` is an error page there. */
+    const paths = new Map<number, { asks: string }>()
+    const askPath = (port: number, host: string) => {
+      const url = candidates.get(port)?.url
+      const own = () => url && ownPath(url, this.printed, this.local)
+      const path = own()
+      if (!url || !path) return
+      const asks = `${probeKey(url, host)} ${path}`
+      if (paths.get(port)?.asks === asks) return
+      const ask = { asks }
+      paths.set(port, ask)
+      void probePage(url, host, path).then((kind) => {
+        const current = candidates.get(port)
+        // Only a page changes anything: until then the port counts as what `/` answered.
+        if (kind !== 'page' || !current || paths.get(port) !== ask || own() !== path) return
+        current.kind = kind
+        this.wakeFind()
+      })
+    }
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
@@ -787,6 +817,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (seen.has(port)) continue
         candidates.delete(port)
         probes.delete(port)
+        paths.delete(port)
       }
       for (const [port, found] of seen) {
         const known = candidates.get(port)
@@ -798,6 +829,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         const same = last?.asks === asks
         const kind = (same && known?.kind) || null
         candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
+        if (kind === 'error-page') askPath(port, found.host)
         if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
         const probe = { asks, at: now, busy: true }
         probes.set(port, probe)
@@ -807,8 +839,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           probe.at = Date.now()
           probe.busy = false
           const current = candidates.get(port)
+          // Its path turned out to be a page while `/` was asked again.
+          if (current?.kind === 'page') return
           if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
+          if (kind === 'error-page') askPath(port, found.host)
         })
       }
 
