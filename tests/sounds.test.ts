@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { playGuiSound } from '../src/renderer/src/lib/sounds'
 import {
   GUI_SOUNDS,
+  type GuiSound,
   isGuiSound,
   renderSoundPcm,
   renderSoundWav,
@@ -77,8 +78,35 @@ describe('Gui sounds', () => {
     for (const kind of GUI_SOUNDS) {
       const wav = new DataView(renderSoundWav(kind))
       const seconds = wav.getUint32(40, true) / wav.getUint32(28, true)
-      expect(seconds).toBeGreaterThan(1)
+      expect(seconds).toBeGreaterThan(0.5)
       expect(seconds).toBeLessThan(5)
+    }
+  })
+
+  test('a finished agent is a short, soft ping', () => {
+    const rate = 48_000
+    // Seconds until it stays 40 dB under its peak, and the energy of its loudest 0.4 s
+    const heard = (kind: GuiSound) => {
+      const pcm = renderSoundPcm(kind, rate)
+      const peak = pcm.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0)
+      let energy = 0
+      let loudest = 0
+      pcm.forEach((sample, i) => {
+        energy += sample ** 2 - (pcm[i - 0.4 * rate] ?? 0) ** 2
+        loudest = Math.max(loudest, energy)
+      })
+      return {
+        seconds: pcm.findLastIndex((sample) => Math.abs(sample) > peak / 100) / rate,
+        loudest,
+      }
+    }
+    const done = heard('done')
+    expect(done.seconds).toBeGreaterThan(0.4)
+    expect(done.seconds).toBeLessThan(0.8)
+    // The two that ask for the person stand out more.
+    for (const kind of ['waiting', 'error'] as const) {
+      expect(heard(kind).seconds).toBeGreaterThan(done.seconds)
+      expect(heard(kind).loudest).toBeGreaterThan(done.loudest * 1.5)
     }
   })
 })

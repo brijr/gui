@@ -35,7 +35,7 @@ import {
 import { debuggerUrl } from '../src/main/device/expo-debugger'
 import { RunError, run } from '../src/main/device/simulators'
 import { download } from '../src/main/download'
-import { EXPO_ENV, expoServerAt, takeExpoPort } from '../src/main/expo-server'
+import { expoEnv, expoServerAt, takeExpoPort } from '../src/main/expo-server'
 import { MAX_EXPO_GO_ARCHIVE, MAX_EXPO_GO_UNPACKED, MAX_EXPO_VERSIONS } from '../src/shared/bounded'
 import type { ProjectInfo } from '../src/shared/types'
 
@@ -64,12 +64,16 @@ async function serve(answer: Parameters<typeof createServer>[1]) {
 
 describe('the Expo server', () => {
   test('is started so that it opens nothing, and hot reload works', () => {
-    expect(EXPO_ENV).toEqual({
+    expect(expoEnv({})).toEqual({
       CI: undefined,
       EXPO_UNSTABLE_HEADLESS: '1',
       EXPO_NO_TELEMETRY: '1',
       NODE_OPTIONS: '--dns-result-order=ipv4first',
     })
+    // The user's own options stay.
+    expect(expoEnv({ NODE_OPTIONS: '--max-old-space-size=8192' }).NODE_OPTIONS).toBe(
+      '--max-old-space-size=8192 --dns-result-order=ipv4first',
+    )
   })
 
   test('gets a port nothing has, on either loopback address, and that no other got', async () => {

@@ -44,6 +44,8 @@ export class ProjectResources {
   heldChat: (() => void) | null = null
   /** Why the app didn't start, each reason counted once for usage data (tab.ts) */
   readonly startFailures = new Set<string>()
+  /** The installs done again after a failed start, by folder and stamp: once is enough (tab.ts) */
+  readonly repaired = new Set<string>()
   private claimedFile: string | null = null
   private disposed = false
   private completion: Promise<void> | null = null

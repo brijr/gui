@@ -11,6 +11,11 @@ describe('the viewport a width check shows', () => {
 
   test('any other width is a frame that wide, as tall as the nearest device', () => {
     expect(viewportForWidth(768)).toBe('768x1180')
+    // The touch screen the user is on, when it's that wide: a listed device, or one on its side.
+    expect(viewportForWidth(402, 'iphone-17')).toBe('iphone-17')
+    expect(viewportForWidth(844, 'mobile-rotated')).toBe('mobile-rotated')
+    expect(viewportForWidth(390, 'mobile-rotated')).toBe('mobile')
+    expect(viewportForWidth(1024, '1024x700')).toBe('1024x1180')
     expect(viewportForWidth(1024)).toBe('1024x1180')
     expect(viewportForWidth(375)).toBe('375x844')
     expect(viewportForWidth(320)).toBe('320x844')
@@ -66,6 +71,15 @@ function setup(start: Viewport = 'desktop') {
 }
 
 describe("the agent's viewport", () => {
+  test('a phone the user turned sideways comes back sideways', async () => {
+    const tab = setup('mobile-rotated')
+    await tab.agent.check('mobile', async () => {})
+    expect(tab.current()).toBe('mobile')
+    expect(tab.agent.user).toBe('mobile-rotated')
+    tab.lapse()
+    expect(tab.current()).toBe('mobile-rotated')
+  })
+
   test('a check resizes into its viewport, captures there, and goes back a moment after', async () => {
     const tab = setup('desktop')
     const during: Viewport[] = []

@@ -91,6 +91,7 @@ export const Invoke = {
   fixProblems: 'chat:fix-problems',
   fixStartup: 'chat:fix-startup',
   setStartCommand: 'project:set-start-command',
+  replaceRunningApp: 'devserver:replace-running',
   chatSetUpAgent: 'chat:set-up-agent',
   loadCommands: 'chat:load-commands',
   setProvider: 'chat:set-provider',
@@ -134,9 +135,11 @@ export const Invoke = {
 
 /** Renderer → main, fire and forget */
 export const Send = {
+  cancelClone: 'project:cancel-clone',
   devServerStart: 'devserver:start',
   devServerStop: 'devserver:stop',
   devServerRestart: 'devserver:restart',
+  showRunningApp: 'devserver:show-running',
   showDevServerMenu: 'menu:devserver',
   showTooltip: 'tooltip:show',
   hideTooltip: 'tooltip:hide',
@@ -156,6 +159,7 @@ export const Send = {
   forward: 'preview:forward',
   reload: 'preview:reload',
   setViewport: 'preview:viewport',
+  rotateViewport: 'preview:rotate-viewport',
   addViewportPreset: 'preview:add-viewport-preset',
   zoomPreview: 'preview:zoom',
   /** The pick overlay's ⌃/⌘ + wheel at a point over the page: zooms the preview's camera there */
@@ -461,6 +465,12 @@ export interface GuiApi {
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.
    */
   cloneProject(repo: string): Promise<void>
+  /**
+   * Stops the clone this tab's form started, whichever kind and however far it is, and removes
+   * the folder it made. That clone's own call then resolves with nothing opened, or rejects if
+   * the folder had to stay.
+   */
+  cancelClone(): void
   /** Whether Gui asks for an account and has one, read without the network. */
   getAccount(): Promise<AccountState>
   onAccount(cb: (state: AccountState) => void): Unsubscribe
@@ -493,6 +503,10 @@ export interface GuiApi {
   startDevServer(): void
   stopDevServer(): void
   restartDevServer(): void
+  /** The app already runs outside Gui (`DevServerState.alreadyRunning`): shows that one. */
+  showRunningApp(): void
+  /** Stops that one and starts the project in Gui. Rejects with a message to show. */
+  replaceRunningApp(): Promise<void>
   showDevServerMenu(at?: Point): void
   /** Shows a floating tooltip overlay in the window above child views (preview, chat). */
   showTooltip(request: TooltipRequest): void
@@ -636,6 +650,8 @@ export interface GuiApi {
   forward(): void
   reload(): void
   setViewport(viewport: Viewport): void
+  /** Turns the size shown on its side, or back upright, like View → Rotate Viewport */
+  rotateViewport(): void
   /**
    * Custom Size…: adds a preview size to the viewport menu (`WindowState.viewportPresets`),
    * named `name` (empty to be named by its size), and shows the preview at it. One already

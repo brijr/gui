@@ -35,6 +35,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer as createTlsServer } from 'node:tls'
 import { pathToFileURL } from 'node:url'
 import { type GitRemote, serveRepository } from '../e2e/helpers/git-remote'
+import { holdCheckout } from '../src/main/checkpoints'
 import { findGit } from '../src/main/executables'
 import { CHECK_EVERY_MS, checkRemote, pullFastForward, upstreamStatus } from '../src/main/pull'
 import { helperUse, quietRemote } from '../src/main/quiet-remote'
@@ -89,6 +90,7 @@ function commit(root: string, files: Record<string, string>) {
 const read = (root: string, file: string) => readFileSync(join(root, file), 'utf8')
 const head = (root: string) => git(root, 'rev-parse', 'HEAD')
 const NOT_GOT = 'Couldn’t get the new commits'
+const BUSY = 'Your files are being changed right now'
 const GOT = { ok: true, got: true } as const
 const NONE = { ok: true, got: false } as const
 const ONE = { 'page.html': 'one', 'a.css': 'one', 'lib/z.js': 'one', 'old.js': 'one' }
@@ -124,6 +126,17 @@ function makeClones(files: Record<string, string> = ONE) {
   return { base, remote, theirs, mine, push, publish, serve }
 }
 
+/** The user's own git config, and the environment with it. */
+function userConfig(base: string) {
+  const file = join(base, 'user-config')
+  writeFileSync(file, '')
+  return {
+    own: { ...env, GIT_CONFIG_GLOBAL: file },
+    set: (key: string, value: string) => git(base, 'config', '--file', file, key, value),
+    unset: (key: string) => git(base, 'config', '--file', file, '--unset', key),
+  }
+}
+
 /** A program that writes down each time it's called, and says no. */
 function recorder(base: string) {
   const calls = join(base, 'calls')
@@ -134,6 +147,16 @@ function recorder(base: string) {
     return file
   }
   return { program, calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8') : '') }
+}
+
+/** Git in `cwd` as `quietRemote` reads with it. */
+const reads = (cwd: string, own: NodeJS.ProcessEnv) => async (args: string[]) => {
+  try {
+    const stdout = execFileSync('git', args, { cwd, env: own, encoding: 'utf8', stdio: 'pipe' })
+    return { ok: true, stdout }
+  } catch {
+    return { ok: false, stdout: '' }
+  }
 }
 
 const detail = (outcome: Awaited<ReturnType<typeof pullFastForward>>) =>
@@ -329,19 +352,13 @@ describe('checking the remote unasked', () => {
   })
 
   test('goes through a proxy only if it’s on this computer or the internet', async () => {
-    const { mine } = makeClones()
-    const local = async (args: string[]) => {
-      try {
-        return { ok: true, stdout: execFileSync('git', args, { cwd: mine, env, encoding: 'utf8' }) }
-      } catch {
-        return { ok: false, stdout: '' }
-      }
-    }
+    const { base, mine } = makeClones()
+    const { own, set, unset } = userConfig(base)
     const goes = async (url: string, config: [string, string][], extra: NodeJS.ProcessEnv = {}) => {
       git(mine, 'remote', 'set-url', 'origin', url)
-      for (const [key, value] of config) git(mine, 'config', key, value)
-      const quiet = await quietRemote(local, 'origin', { ...env, ...extra })
-      for (const [key] of config) git(mine, 'config', '--unset', key)
+      for (const [key, value] of config) set(key, value)
+      const quiet = await quietRemote(reads(mine, own), 'origin', { ...own, ...extra })
+      for (const [key] of config) unset(key)
       return quiet !== null
     }
     const hub = 'https://github.com/me/app.git'
@@ -369,6 +386,54 @@ describe('checking the remote unasked', () => {
     ]
     expect(await goes(hub, both)).toBe(true)
     expect(await goes(hub, [['http.curloptResolve', 'github.com:443:192.168.1.2']])).toBe(false)
+  })
+
+  test('goes by the user’s settings for the connection, and leaves the project’s for a click', async () => {
+    const { base, mine } = makeClones()
+    const { own, set, unset } = userConfig(base)
+    const goes = async (extra: NodeJS.ProcessEnv = {}) =>
+      (await quietRemote(reads(mine, own), 'origin', { ...own, ...extra })) !== null
+    git(mine, 'remote', 'set-url', 'origin', 'https://github.com/me/app.git')
+    git(mine, 'config', 'extensions.worktreeConfig', 'true')
+    git(mine, 'config', 'include.path', 'included')
+    // Anything else the project says about http is no matter.
+    git(mine, 'config', 'http.postBuffer', '1000000')
+    git(mine, 'config', 'http.https://ssl.example.com/.userAgent', 'mine')
+    expect(await goes()).toBe(true)
+    const settings = [
+      ['http.proxy', 'http://127.0.0.1:8080'],
+      ['http.https://github.com.proxy', '1.1.1.1:8080'],
+      ['remote.origin.proxy', '127.0.0.1:8080'],
+      ['http.proxyAuthMethod', 'ntlm'],
+      ['remote.origin.proxyAuthMethod', 'negotiate'],
+      ['http.proxySSLCAInfo', 'ca.pem'],
+      ['http.sslCAInfo', 'ca.pem'],
+      ['http.https://github.com/.sslCAPath', 'ca'],
+      ['http.sslBackend', 'openssl'],
+      ['http.sslCipherList', 'NULL'],
+      ['http.schannelUseSSLCAInfo', 'true'],
+      ['http.pinnedPubkey', 'sha256//AAAA'],
+    ] as const
+    for (const [key, value] of settings) {
+      set(key, value)
+      expect([key, await goes()]).toEqual([key, true])
+      unset(key)
+      for (const where of [['--local'], ['--worktree'], ['--file', '.git/included']]) {
+        git(mine, 'config', ...where, key, value)
+        expect([key, where, await goes()]).toEqual([key, where, false])
+        git(mine, 'config', ...where, '--unset', key)
+      }
+    }
+    // A certificate nobody looks at says nothing, whoever turned that off.
+    for (const off of ['false', 'no', 'off', '0', '']) {
+      set('http.https://github.com.sslVerify', off)
+      expect([off, await goes()]).toEqual([off, false])
+    }
+    set('http.https://github.com.sslVerify', 'yes')
+    expect(await goes()).toBe(true)
+    expect(await goes({ GIT_SSL_NO_VERIFY: '1' })).toBe(false)
+    git(mine, 'config', 'http.sslVerify', 'false')
+    expect(await goes()).toBe(false)
   })
 
   test('asks once for a repository, whichever tab or worktree wants to know', async () => {
@@ -448,12 +513,14 @@ const muchLater = () => setSystemTime(new Date(Date.now() + 1000 * CHECK_EVERY_M
 
 /**
  * Has `mine` follow https://github.com/remote.git, which is `served`: git gets there through a
- * proxy that goes nowhere else, whatever is asked of it. `visits` are the hosts it was asked for.
+ * proxy that goes nowhere else, whatever is asked of it. `visits` are the hosts it was asked for,
+ * and `own` is the environment in which the user has all this set up.
  */
 async function asGitHub(base: string, mine: string, served: GitRemote) {
   const [key, cert] = [join(base, 'key.pem'), join(base, 'cert.pem')]
   const request = ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=github.com']
-  execFileSync('openssl', [...request, '-keyout', key, '-out', cert], { stdio: 'pipe' })
+  const named = ['-addext', 'subjectAltName=DNS:github.com']
+  execFileSync('openssl', [...request, ...named, '-keyout', key, '-out', cert], { stdio: 'pipe' })
   const through = (from: Duplex, port: number) => {
     const to = connect(port, '127.0.0.1')
     from.on('error', () => to.destroy())
@@ -477,30 +544,32 @@ async function asGitHub(base: string, mine: string, served: GitRemote) {
     socket.write('HTTP/1.1 200 OK\r\n\r\n')
     through(socket, port)
   })
-  git(mine, 'config', 'http.proxy', `http://127.0.0.1:${await listen(proxy)}`)
-  git(mine, 'config', 'http.sslVerify', 'false')
+  const user = userConfig(base)
+  const address = `http://127.0.0.1:${await listen(proxy)}`
+  user.set('http.proxy', address)
+  user.set('http.sslCAInfo', cert)
   git(mine, 'remote', 'set-url', 'origin', 'https://github.com/remote.git')
-  return visits
+  return { ...user, visits, cert, proxy: address }
 }
 
 describe('checking a private repository unasked', () => {
   unixTest('signs in with what’s saved, and leaves that alone when it’s out of date', async () => {
     const { base, mine, push, serve } = makeClones()
     const served = await serve()
-    const visits = await asGitHub(base, mine, served)
+    const { visits, own } = await asGitHub(base, mine, served)
     const saved = join(base, 'saved')
     writeFileSync(saved, 'https://me:right@github.com\nhttps://me:other@example.com\n')
     git(mine, 'config', 'credential.helper', `store --file=${saved}`)
     push({ 'page.html': 'two' })
     served.lock('right')
     const before = lstatSync(saved)
-    expect(await checkRemote(mine, env)).toBe(true)
-    expect(await upstreamStatus(mine, env)).toEqual({ ahead: 0, behind: 1 })
+    expect(await checkRemote(mine, own)).toBe(true)
+    expect(await upstreamStatus(mine, own)).toEqual({ ahead: 0, behind: 1 })
 
     // Git has every helper delete what the remote turned down.
     served.lock('changed')
     muchLater()
-    expect(await checkRemote(mine, env)).toBe(false)
+    expect(await checkRemote(mine, own)).toBe(false)
     expect(lstatSync(saved).ino).toBe(before.ino)
     expect(lstatSync(saved).mtimeMs).toBe(before.mtimeMs)
     expect(readFileSync(saved, 'utf8')).toContain('https://me:right@github.com\n')
@@ -508,21 +577,21 @@ describe('checking a private repository unasked', () => {
     // It isn't tried again until a pull has worked.
     const tried = visits.length
     muchLater()
-    expect(await checkRemote(mine, env)).toBe(false)
+    expect(await checkRemote(mine, own)).toBe(false)
     expect(visits.length).toBe(tried)
     writeFileSync(saved, 'https://me:changed@github.com\n')
-    expect(await pullFastForward(mine, env)).toEqual(GOT)
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
     push({ 'page.html': 'three' })
     muchLater()
-    expect(await checkRemote(mine, env)).toBe(true)
-    expect(await upstreamStatus(mine, env)).toEqual({ ahead: 0, behind: 1 })
+    expect(await checkRemote(mine, own)).toBe(true)
+    expect(await upstreamStatus(mine, own)).toEqual({ ahead: 0, behind: 1 })
     expect(new Set(visits)).toEqual(new Set(['github.com:443']))
   })
 
   unixTest('asks GitHub’s own command, and only to look a sign-in up', async () => {
     const { base, mine, push, serve } = makeClones()
     const served = await serve()
-    await asGitHub(base, mine, served)
+    const { own } = await asGitHub(base, mine, served)
     const { program, calls } = recorder(base)
     const gh = join(base, 'gh')
     const calling = `echo "gh $*" >> "${join(base, 'calls')}"`
@@ -541,17 +610,17 @@ describe('checking a private repository unasked', () => {
     )
     push({ 'page.html': 'two' })
     served.lock('right')
-    expect(await checkRemote(mine, env)).toBe(true)
-    expect(await upstreamStatus(mine, env)).toEqual({ ahead: 0, behind: 1 })
+    expect(await checkRemote(mine, own)).toBe(true)
+    expect(await upstreamStatus(mine, own)).toEqual({ ahead: 0, behind: 1 })
     served.lock('changed')
     muchLater()
-    expect(await checkRemote(mine, env)).toBe(false)
+    expect(await checkRemote(mine, own)).toBe(false)
     expect(new Set(calls().trim().split('\n'))).toEqual(new Set(['gh auth git-credential get']))
   })
 
   unixTest('doesn’t go there at all with a helper that could ask', async () => {
     const { base, mine, serve } = makeClones()
-    const visits = await asGitHub(base, mine, await serve())
+    const { visits, own } = await asGitHub(base, mine, await serve())
     const { program, calls } = recorder(base)
     for (const [key, helper] of [
       ['credential.helper', program('keychain')],
@@ -565,13 +634,13 @@ describe('checking a private repository unasked', () => {
     ] as const) {
       git(mine, 'config', key, helper)
       muchLater()
-      expect(await checkRemote(mine, env)).toBe(false)
+      expect(await checkRemote(mine, own)).toBe(false)
       git(mine, 'config', '--unset', key)
     }
     expect(visits).toEqual([])
     expect(calls()).toBe('')
     muchLater()
-    expect(await checkRemote(mine, env)).toBe(true)
+    expect(await checkRemote(mine, own)).toBe(true)
     expect(visits.length).toBeGreaterThan(0)
   })
 
@@ -611,7 +680,120 @@ describe('checking a private repository unasked', () => {
   })
 })
 
-/** The real ssh reads a config of the test's, and never connects: this one does as a server would. */
+describe('a click on a private repository', () => {
+  /** `mine` is on GitHub, where the user has a sign-in saved, and there's a commit to get. */
+  async function signedIn() {
+    const clones = makeClones()
+    const served = await clones.serve()
+    const { mine, base } = clones
+    const github = await asGitHub(base, mine, served)
+    const saved = join(base, 'saved')
+    writeFileSync(saved, 'https://me:right@github.com\n')
+    github.set('credential.helper', `store --file=${saved}`)
+    clones.push({ 'page.html': 'two' })
+    served.lock('right')
+    return { ...clones, ...github, served }
+  }
+
+  unixTest('stops where the project’s own config says how GitHub is checked', async () => {
+    const { base, mine, own, set, unset, visits, cert } = await signedIn()
+    git(mine, 'config', 'extensions.worktreeConfig', 'true')
+    git(mine, 'config', 'include.path', 'included')
+    const before = [head(mine), refs(mine), files(mine)]
+    const stopped = async (host = 'GitHub') => {
+      const outcome = await pullFastForward(mine, own)
+      expect(outcome).toEqual({
+        ok: false,
+        message: NOT_GOT,
+        detail: `This project’s git settings change how Gui checks that it’s really talking to ${host}, so Gui didn’t sign in. Nothing in your files changed.\n\nPull in a terminal if you trust those settings.`,
+      })
+      expect(visits).toEqual([])
+    }
+    for (const [key, value] of [
+      ['http.sslVerify', 'false'],
+      ['http.https://github.com/.sslVerify', ''],
+      ['http.sslCAInfo', cert],
+      ['http.sslCAPath', base],
+      ['http.sslBackend', 'openssl'],
+      ['http.schannelCheckRevoke', 'false'],
+      ['http.pinnedPubkey', 'sha256//AAAA'],
+    ] as const) {
+      for (const where of [['--local'], ['--worktree'], ['--file', '.git/included']]) {
+        git(mine, 'config', ...where, key, value)
+        await stopped()
+        git(mine, 'config', ...where, '--unset', key)
+      }
+    }
+    git(mine, 'config', 'http.sslVerify', 'false')
+    for (const [url, host] of [
+      ['https://me@www.GitHub.com/me/app', 'GitHub'],
+      ['http://github.com/me/app.git', 'GitHub'],
+      ['https://gitlab.com/me/app.git', 'GitLab'],
+      ['https://bitbucket.org/me/app.git', 'Bitbucket'],
+    ] as const) {
+      git(mine, 'remote', 'set-url', 'origin', url)
+      await stopped(host)
+    }
+    // As the user's git rewrites the address.
+    git(mine, 'remote', 'set-url', 'origin', 'hub:remote.git')
+    set('url.https://github.com/.insteadOf', 'hub:')
+    await stopped()
+    unset('url.https://github.com/.insteadOf')
+    expect([head(mine), refs(mine), files(mine)]).toEqual(before)
+
+    git(mine, 'remote', 'set-url', 'origin', 'https://github.com/remote.git')
+    git(mine, 'config', '--unset', 'http.sslVerify')
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+  })
+
+  unixTest('goes through the project’s own proxy, and by the user’s settings', async () => {
+    const { mine, own, set, unset, push, proxy } = await signedIn()
+    // A company's proxy, set for this project only.
+    unset('http.proxy')
+    git(mine, 'config', 'http.proxy', proxy)
+    git(mine, 'config', 'http.proxyAuthMethod', 'basic')
+    git(mine, 'config', 'http.proxySSLCAInfo', 'ca.pem')
+    // Git checks unless it's told not to.
+    git(mine, 'config', 'http.sslVerify', 'true')
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+    git(mine, 'config', '--unset', 'http.sslVerify')
+    git(mine, 'config', 'remote.origin.proxy', proxy)
+    push({ 'page.html': 'three' })
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+    set('http.sslVerify', 'false')
+    set('http.schannelCheckRevoke', 'false')
+    push({ 'page.html': 'four' })
+    expect(await pullFastForward(mine, own)).toEqual(GOT)
+  })
+
+  unixTest('keeps the sign-in when another server sends git on to GitHub', async () => {
+    const { mine, own, push } = await signedIn()
+    const hop = createServer(({ url }, res) =>
+      res.writeHead(302, { location: `https://github.com${url}` }).end(),
+    )
+    await once(hop.listen(0, '127.0.0.1'), 'listening')
+    cleanups.push(() => hop.close())
+    const { port } = hop.address() as AddressInfo
+    git(mine, 'remote', 'set-url', 'origin', `http://127.0.0.1:${port}/remote.git`)
+    const direct = { ...own, NO_PROXY: '127.0.0.1' }
+    expect(await pullFastForward(mine, direct)).toEqual(GOT)
+    push({ 'page.html': 'three' })
+    git(mine, 'config', 'http.sslVerify', 'false')
+    const outcome = await pullFastForward(mine, direct)
+    expect(detail(outcome)).toContain("could not read Username for 'https://github.com'")
+    expect(read(mine, 'page.html')).toBe('two')
+  })
+
+  test('gets commits from any other server, however the project has it checked', async () => {
+    const { mine, push, serve } = makeClones()
+    await serve()
+    push({ 'page.html': 'two' })
+    git(mine, 'config', 'http.sslVerify', 'false')
+    git(mine, 'config', 'http.sslCAInfo', 'company.pem')
+    expect(await pullFastForward(mine, env)).toEqual(GOT)
+  })
+})
+
 const SSH = '/usr/bin/ssh'
 
 describe.skipIf(WINDOWS || !existsSync(SSH))('checking over SSH unasked', () => {
@@ -1268,20 +1450,32 @@ describe('pullFastForward', () => {
   test('waits for the check that is running, 20 times out of 20', async () => {
     const { mine, push, serve } = makeClones()
     await serve()
+    // As the app does (`pullBranch`): only one pull at a time changes a checkout's files. Two
+    // that both get to git's merge can find its index locked by the other.
+    const click = (root: string) =>
+      pullFastForward(root, env, {
+        branch: 'main',
+        signal: new AbortController().signal,
+        alone: (top, work) => {
+          const release = holdCheckout(top)
+          return release && work().finally(release)
+        },
+      })
     for (let i = 0; i < 20; i++) {
       setSystemTime(new Date(Date.now() + 2 * CHECK_EVERY_MS))
       push({ 'page.html': `version ${i}` })
       const checking = checkRemote(mine, env)
       const [, outcome, again] = await Promise.all([
         checking,
-        pullFastForward(mine, env),
+        click(mine),
         // The same click in another window.
-        pullFastForward(join(mine, 'lib'), env),
+        click(join(mine, 'lib')),
       ])
-      expect([outcome.ok, again.ok]).toContain(true)
       for (const each of [outcome, again]) {
-        if (!each.ok) expect(each.message).not.toBe(NOT_GOT)
+        // All it says, so that a failure shows git's own words.
+        if (!each.ok) expect(`${each.message}\n${each.detail}`).toStartWith(BUSY)
       }
+      expect([outcome.ok, again.ok]).toContain(true)
       expect(read(mine, 'page.html')).toBe(`version ${i}`)
     }
   }, 60_000)
@@ -1324,7 +1518,7 @@ describe('pullFastForward', () => {
         return null
       },
     })
-    expect(outcome).toMatchObject({ message: 'Your files are being changed right now' })
+    expect(outcome).toMatchObject({ message: BUSY })
     expect(tops.map((top) => resolve(top))).toEqual([mine])
     expect(read(mine, 'page.html')).toBe('one')
     expect(refs(mine)).toContain('refs/heads/main')

@@ -36,7 +36,7 @@ import {
   PopoverSearch,
   placePopover,
 } from '../lib/surface'
-import { Button, HIT_AREA, IconButton, OPEN, SegmentedControl } from '../lib/ui'
+import { Button, HIT_AREA, IconButton, OPEN, PRESS, SegmentedControl } from '../lib/ui'
 import {
   modelEntries,
   rowKey,
@@ -678,8 +678,9 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
         }}
         // The one shown takes the selected fill, as a segment does; no color.
         className={cn(
-          'flex h-7 w-7 shrink-0 items-center justify-center rounded-md outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-muted',
-          on ? 'bg-selected text-fg' : 'text-muted hover:bg-hover',
+          'flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-[color,background-color,opacity] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-muted',
+          PRESS,
+          on ? 'bg-selected text-fg' : 'text-muted hover:bg-hover hover:text-fg',
         )}
       >
         {choice ? (

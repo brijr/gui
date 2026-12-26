@@ -13,6 +13,7 @@ const server = (patch: Partial<DevServerState>): DevServerState => ({
   slow: false,
   cameUp: false,
   attached: false,
+  alreadyRunning: null,
   ...patch,
 })
 const windowWith = (devServer: DevServerState) => ({ devServer, setup: null }) as WindowState
@@ -63,6 +64,13 @@ describe('nothing to start', () => {
     const project = { root: '/p', devCommand: null, noPackageJson: true } as ProjectInfo
     expect(failure(project)).toBe(
       'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
+    )
+  })
+
+  test('an unreadable package.json: says so, not that it or its scripts are missing', () => {
+    const project = { root: '/p', devCommand: null, unreadablePackageJson: true } as ProjectInfo
+    expect(failure(project)).toBe(
+      "Gui couldn't read package.json to find how the app starts. Check that it's valid JSON (no merge conflict or trailing comma), saved as UTF-8 and under 256 KB.",
     )
   })
 

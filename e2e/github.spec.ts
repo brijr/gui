@@ -160,33 +160,32 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
       )
     await answerPicker(null)
     const destination = join(cloneParent, 'private-project')
-    // Replace only git clone, so the test can inspect credentials and fail without contacting GitHub.
+    // Replace only git clone, so the test can inspect credentials and fail without contacting
+    // GitHub: it says something secret and ends, or waits as for a silent GitHub.
     await session.app.evaluate(() => {
       const child = process.getBuiltinModule('child_process') as typeof import('node:child_process')
       const fs = process.getBuiltinModule('fs') as typeof import('node:fs')
       const path = process.getBuiltinModule('path') as typeof import('node:path')
-      const original = child.execFile
-      child.execFile = ((...args: unknown[]) => {
-        const [command, argv, options, callback] = args as [
-          string,
-          string[],
-          { env: Record<string, string> },
-          (error: Error) => void,
-        ]
+      const original = child.spawn
+      const main = globalThis as unknown as { cloneInspection: unknown; cloneWaits?: boolean }
+      child.spawn = ((...args: unknown[]) => {
+        const [command, argv, options] = args as [string, string[], { env: Record<string, string> }]
         // Gui runs git by its absolute path on PATH (findGit), never a bare `git`.
         if (
           /^git(\.exe)?$/i.test(path.basename(command)) &&
           argv.includes('clone') &&
           argv.includes('credential.helper=')
         ) {
-          ;(globalThis as unknown as { cloneInspection: unknown }).cloneInspection = {
+          main.cloneInspection = {
             argv,
             token: options.env.GUI_GIT_TOKEN,
             askpass: options.env.GIT_ASKPASS,
-            script: fs.readFileSync(options.env.GIT_ASKPASS, 'utf8'),
+            script: fs.readFileSync(options.env.GIT_ASKPASS ?? '', 'utf8'),
           }
-          callback(new Error('test-provider-secret must never appear in the renderer error'))
-          return
+          const script = main.cloneWaits
+            ? 'sleep 60'
+            : 'echo "test-provider-secret must never appear in the renderer error" >&2; exit 1'
+          return original('/bin/sh', ['-c', script], options)
         }
         return original(...(args as Parameters<typeof original>))
       }) as typeof original
@@ -253,6 +252,16 @@ test('GitHub connects to the Gui account, its repositories clone from Clone…, 
     expect(inspection.script).not.toContain('test-provider-secret')
     expect(existsSync(inspection.askpass)).toBe(false)
     expect(existsSync(destination)).toBe(false)
+    // Stopped while GitHub says nothing: its folder goes, and the form waits as it was.
+    await session.app.evaluate(() => Object.assign(globalThis, { cloneWaits: true }))
+    await privateRow.getByRole('button', { name: 'Clone…' }).click()
+    await expect.poll(() => existsSync(destination)).toBe(true)
+    await expect(privateRow.getByRole('alert')).toHaveCount(0)
+    await session.chrome.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect.poll(() => existsSync(destination)).toBe(false)
+    await expect(repositoryFilter).toBeEditable()
+    await expect(repositoryFilter).toHaveValue('private-project')
+    await expect(privateRow.getByRole('alert')).toHaveCount(0)
     await session.chrome.getByRole('button', { name: 'Cancel', exact: true }).click()
 
     await page.getByRole('button', { name: 'Disconnect', exact: true }).click()

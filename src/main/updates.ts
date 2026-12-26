@@ -24,6 +24,7 @@ import { forgetBlockList } from './update-block-list'
 import { updateButton } from './update-button'
 import { updatePrompts } from './update-prompts'
 import { updateSchedule } from './update-schedule'
+import { followArmFeed } from './windows-arm-updates'
 
 /** How long a restart the user chose may take before Gui says it didn't happen. */
 const RESTART_WAIT = 60 * 1000
@@ -258,6 +259,7 @@ function loadUpdater() {
     autoUpdater.autoDownload = inApplications()
     autoUpdater.autoInstallOnAppQuit = true
     autoUpdater.disableWebInstaller = true
+    if (IS_WINDOWS && process.arch === 'arm64') followArmFeed(autoUpdater, app.getVersion())
     // So usegui.com can count update checks by version (www/worker.js); nothing else about the user.
     autoUpdater.requestHeaders = { 'User-Agent': `Gui/${app.getVersion()}` }
     // Also on every later check while the downloaded file is still good (AppUpdater.js:604).

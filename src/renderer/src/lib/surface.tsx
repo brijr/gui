@@ -493,6 +493,8 @@ interface ListItemProps {
   align?: 'center' | 'start'
   /** Dims the heading, e.g. for something switched off */
   quiet?: boolean
+  /** How a row that comes in later arrives (useReveal) */
+  className?: string
 }
 
 /** A ListItem's columns: the tile and the controls take what they need, the text the rest. */
@@ -513,6 +515,7 @@ export function ListItem({
   children,
   align = 'center',
   quiet = false,
+  className,
 }: ListItemProps) {
   const columns = leading ? (trailing ? 'both' : 'leading') : trailing ? 'trailing' : 'text'
   return (
@@ -522,6 +525,7 @@ export function ListItem({
         ITEM_COLUMNS[columns],
         ROW_INSET,
         align === 'center' ? 'items-center' : 'items-start',
+        className,
       )}
     >
       {leading && <div className="flex">{leading}</div>}

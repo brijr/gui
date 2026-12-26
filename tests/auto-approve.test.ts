@@ -384,6 +384,24 @@ describe('Ask: an edit to a sensitive file asks', () => {
         'lint-staged.config.js',
       ],
     ],
+    [
+      'instructions for agents',
+      [
+        'AGENTS.md',
+        'agents.md',
+        'AGENT.md',
+        'AGENTS.override.md',
+        'apps/web/AGENTS.md',
+        'CLAUDE.md',
+        'docs/Claude.md',
+        'CLAUDE.local.md',
+        'GEMINI.md',
+        'skills/deploy/SKILL.md',
+        // The same file to a Mac's disk: a long s, and the Kelvin sign.
+        'AGENT\u017f.md',
+        'S\u212aILL.md',
+      ],
+    ],
     ['dependencies', ['node_modules/react/index.js', 'apps/web/node_modules/zod/index.js']],
   ]
   for (const [group, paths] of sensitive) {
@@ -448,6 +466,14 @@ describe('Ask: an edit to a sensitive file asks', () => {
     'docs/vite.config.md',
     'docs/docker-compose.md',
     'docs/requirements.md',
+    // Other Markdown is content, and pages about agents are pages.
+    'CONTRIBUTING.md',
+    'docs/agents/setup.md',
+    'content/blog/claude-code.md',
+    'content/user-agents.md',
+    'docs/skills.md',
+    'src/agents.ts',
+    'src/pages/claude.tsx',
   ]
   test.each(ordinary)('an ordinary file is not one: %s', async (path) => {
     expect(SENSITIVE_PATH.test(path)).toBe(false)

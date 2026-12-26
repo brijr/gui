@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { app } from 'electron'
 import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
@@ -10,8 +10,10 @@ import { type AgentBinarySource, type AgentId, agentName } from '../shared/types
 import { replaceFile } from './atomic-file'
 import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
+import { folderFor } from './node-paths'
 import { tarPath } from './os'
-import { execFile } from './process'
+import { folders } from './path-folders'
+import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
 
 declare const __GUI_AGENT_BINARIES__: AgentBinaries
@@ -86,7 +88,8 @@ function registry() {
 }
 
 const agentsDir = () => join(app.getPath('userData'), 'agents')
-const installDir = (id: PinnedAgentId, spec: AgentBinary) => join(agentsDir(), id, spec.version)
+const installDir = (id: PinnedAgentId, spec: AgentBinary) =>
+  join(agentsDir(), id, folderFor(spec.version))
 
 function parseVersion(text: string) {
   const match = text.match(/(\d+)\.(\d+)\.(\d+)/)
@@ -149,7 +152,7 @@ export function readCliVersion(
   timeoutMs = VERSION_TIMEOUT_MS,
 ): Promise<VersionRead> {
   return new Promise((resolve) => {
-    execFile(path, ['--version'], { timeout: timeoutMs, env }, (error, stdout) => {
+    execFile(path, ['--version'], { ...readLimit(timeoutMs), env }, (error, stdout) => {
       const version = parseVersion(String(stdout ?? ''))
       if (version) return resolve({ version: version.join('.') })
       const command = `\`${path} --version\``
@@ -186,25 +189,30 @@ async function findInstalled(id: PinnedAgentId, spec: AgentBinary) {
   const env = await getShellEnv()
   const home = homedir()
   const dirs = [
-    ...(env.PATH ?? '').split(delimiter),
-    ...COMMON_BIN_DIRS.map((dir) => join(home, dir)),
-    ...SYSTEM_BIN_DIRS,
+    ...new Set([
+      ...(env.PATH ?? '').split(delimiter).filter(Boolean),
+      ...COMMON_BIN_DIRS.map((dir) => join(home, dir)),
+      ...SYSTEM_BIN_DIRS,
+    ]),
   ]
-  const seen = new Set<string>()
-  let first: { path: string; version: string } | null = null
-  for (const dir of dirs) {
-    if (!dir || seen.has(dir)) continue
-    seen.add(dir)
-    // Windows: only a real program. The adapters start the CLI themselves, and can't start
-    // a batch file (npm's claude.cmd); Gui's own copy is used then.
-    const path = join(dir, IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id])
-    if (!(await isExecutable(path))) continue
-    const version = await cliVersion(path, env)
-    if (!version) continue
-    if (compatible(id, version, spec)) return { path, version }
-    first ??= { path, version }
+  // Windows: only a real program. The adapters start the CLI themselves, and can't start
+  // a batch file (npm's claude.cmd); Gui's own copy is used then.
+  const name = IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id]
+  const look = async () => {
+    let first: { path: string; version: string } | null = null
+    for (const dir of dirs) {
+      const path = await folders.find(dir, [name])
+      const version = path && (await cliVersion(path, env))
+      if (!version) continue
+      if (compatible(id, version, spec)) return { path, version }
+      first ??= { path, version }
+    }
+    return first
   }
-  return first
+  // None, or none it can run: it may be on a slow disk that hasn't answered yet.
+  const found = await look()
+  if (found && compatible(id, found.version, spec)) return found
+  return (await folders.read(dirs)) ? look() : found
 }
 
 async function resolve(id: PinnedAgentId): Promise<BinaryStatus> {
@@ -323,7 +331,7 @@ export async function installAgentBinary(
     await replaceFile(staging, target)
     // Older versions Gui installed are no longer used.
     for (const entry of await readdir(root)) {
-      if (entry !== spec.version && !entry.startsWith('.')) {
+      if (entry !== basename(target) && !entry.startsWith('.')) {
         await rm(join(root, entry), { recursive: true, force: true })
       }
     }

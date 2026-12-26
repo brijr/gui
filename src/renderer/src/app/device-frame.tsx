@@ -57,7 +57,7 @@ export function DeviceFrame({
         aria-hidden="true"
         data-agent-active={agentActive ? '' : undefined}
         className={cn(
-          'pointer-events-none absolute border preview-agent-aura transition-opacity duration-(--motion-pop) motion-reduce:transition-none',
+          'pointer-events-none absolute border preview-agent-aura transition-opacity duration-(--motion-pop)',
           agentActive ? 'opacity-100' : 'opacity-0',
         )}
         style={box}

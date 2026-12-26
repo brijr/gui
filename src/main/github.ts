@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { app } from 'electron'
@@ -13,11 +13,11 @@ import {
   savedSession,
   serviceUrl,
 } from './account'
-import { folderTaken, parseRepo } from './clone'
+import { parseRepo } from './clone'
 import { openExternal } from './desktop-open'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
-import { execFile } from './process'
+import { copyInto, type HalfCopy, orStopped } from './half-copy'
 import { ScopedRequestCache } from './scoped-request-cache'
 import {
   type CredentialLease,
@@ -161,9 +161,9 @@ async function authenticatedGit(
   args: string[],
   env: NodeJS.ProcessEnv,
   access: CredentialLease<GitHubCredential>,
-  cwd?: string,
+  copy: HalfCopy,
 ) {
-  await developerTools.requireGit()
+  await orStopped(copy.signal, developerTools.requireGit())
   await access.run(async () => {
     const git = await findGit(env)
     if (!git) {
@@ -171,43 +171,35 @@ async function authenticatedGit(
         'GitHub couldn’t complete this git operation. Check repository access and try again.',
       )
     }
-    await new Promise<void>((resolve, reject) => {
-      execFile(
-        git,
-        ['-c', 'credential.helper=', ...args],
-        { env, cwd, timeout: 10 * 60_000, maxBuffer: 8 * 1024 * 1024 },
-        (error) =>
-          error
-            ? reject(
-                new Error(
-                  'GitHub couldn’t complete this git operation. Check repository access and try again.',
-                ),
-              )
-            : resolve(),
+    // What git says stays here: neither shown nor logged.
+    const { ok } = await copy.run(git, ['-c', 'credential.helper=', ...args], env)
+    if (!ok) {
+      throw new Error(
+        'GitHub couldn’t complete this git operation. Check repository access and try again.',
       )
-    })
+    }
   })
 }
-export async function cloneGitHub(id: number, parent: string): Promise<string> {
-  const access = await credentials.fresh(id)
+export async function cloneGitHub(
+  id: number,
+  parent: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const access = await orStopped(signal, credentials.fresh(id))
   const { token, fullName } = access.value
   const repo = parseRepo(fullName)
   if (!repo) throw new Error('Invalid GitHub repository name.')
-  const destination = join(parent, repo.name)
   // A folder already there is the user's: said in plain words, and left as it is.
-  await mkdir(destination).catch((error: NodeJS.ErrnoException) => {
-    throw error.code === 'EEXIST' ? new Error(folderTaken(repo.name)) : error
+  return copyInto(parent, repo.name, signal, 'remove', async (copy) => {
+    try {
+      await access.run(() =>
+        withGitHubToken(token, (env) =>
+          authenticatedGit(['clone', '--', repo.url, copy.path], env, access, copy),
+        ),
+      )
+    } catch (error) {
+      if (error instanceof CredentialScopeChanged) throw error
+      throw new Error(`Couldn’t clone ${fullName}. Check repository access and try again.`)
+    }
   })
-  try {
-    await access.run(() =>
-      withGitHubToken(token, (env) =>
-        authenticatedGit(['clone', '--', repo.url, destination], env, access),
-      ),
-    )
-    return destination
-  } catch (error) {
-    await rm(destination, { recursive: true, force: true })
-    if (error instanceof CredentialScopeChanged) throw error
-    throw new Error(`Couldn’t clone ${fullName}. Check repository access and try again.`)
-  }
 }

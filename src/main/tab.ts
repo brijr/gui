@@ -25,6 +25,7 @@ import {
 import {
   BOARD_MANIFEST,
   type BoardCamera,
+  type BoardFrameLayout,
   exportPaths,
   exportScale,
   FRAME_PRESETS,
@@ -109,6 +110,7 @@ import {
   type Rect,
   type RegionContext,
   type RemotePreviewState,
+  rotate,
   type SentImage,
   type SetupConsent,
   type StartCommandInput,
@@ -118,6 +120,7 @@ import {
   type Turn,
   type UnsentPart,
   type UpdateOffer,
+  upright,
   type VariationAction,
   type Viewport,
   type ViewportFrame,
@@ -132,7 +135,7 @@ import { agentHealth } from './agent-status'
 import { AgentViewport, viewportForWidth } from './agent-viewport'
 import { declaresOwnPermissions } from './agents'
 import { track } from './analytics'
-import type { AppStartFailure } from './analytics-queue'
+import type { AppStartCause, AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
 import { AppWait, nothingAnswered } from './app-wait'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
@@ -157,6 +160,7 @@ import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { Guides } from './guides'
+import { CloneStopped } from './half-copy'
 import {
   chatReferences,
   claimHistoryFile,
@@ -176,7 +180,7 @@ import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
-import { nodeRanges, nodeVersionIn, oldestAllowed, wantsGuiNode } from './node-version'
+import { olderNode, oldestAllowed } from './node-version'
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
@@ -205,6 +209,7 @@ import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
+import { stopAppAt } from './running-app'
 import {
   createEnvFile,
   detectEnv,
@@ -213,6 +218,7 @@ import {
   type InstallTarget,
   installCommand,
   installsNeeded,
+  installsToRepair,
   installTargets,
   missingPackageManager,
   packageManagerOf,
@@ -231,13 +237,23 @@ import {
 } from './start-commands'
 import {
   agreedScripts,
-  type CurrentScripts,
+  broughtUpToDate,
   changedInstalls,
+  installLines,
   isOwnAppPick,
   scriptsOf,
   startChanged,
+  startKey,
+  startLines,
 } from './start-scripts'
-import { reloadsItself, StartWatch, startDirs, startSignature } from './start-watch'
+import {
+  RestartLimit,
+  reloadsItself,
+  StartWatch,
+  startDirs,
+  startFilesBroken,
+  startSignature,
+} from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
@@ -270,7 +286,6 @@ import {
   promptName,
   promptText,
   recordTrustedScripts,
-  scriptLines,
   type TrustedScripts,
   trust,
   trustedScripts,
@@ -285,6 +300,7 @@ import {
   panPreviewCamera,
   placePreview,
   resolvePreviewCamera,
+  turnPreviewCamera,
   ViewportEmulation,
   zoomPreviewCamera,
 } from './viewport'
@@ -388,15 +404,16 @@ const agentSettings = (what: 'project' | 'canvas') =>
 /** One agreement covers the agent too: the card says so under what runs. */
 const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
 /** A project trusted to run a start command set in Gui, and nothing of its own yet */
-const NOTHING_AGREED: TrustedScripts = { starts: {}, installs: null }
-/** The package.json a script is in, as the trust prompt names it: the app's folder's or the root's. */
-const packageFile = (appDir: string | null) =>
-  appDir ? `${promptName(appDir)}/package.json` : 'package.json'
+const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
-/** At most this many automatic restarts in AUTO_RESTART_WINDOW_MS, so a loop can't run on. */
-const MAX_AUTO_RESTARTS = 3
-const AUTO_RESTART_WINDOW_MS = 60_000
+/** What the logs say when the files the app starts from changed (`RestartLimit`). */
+const RESTARTS = {
+  restart: 'Your project’s setup changed, so Gui is restarting your app.',
+  wait: 'Your project’s setup changed again. Gui will restart your app with the latest changes within a minute.',
+  leave:
+    'Your project’s setup keeps changing, so Gui has stopped restarting your app by itself. Restart it to use the latest changes.',
+}
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
 type ScreenshotResult = 'copied' | 'saved' | 'attached'
@@ -422,6 +439,13 @@ class NotPicked extends Error {}
 /** The phones this machine can show. */
 const availableDevices = () => DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind))
 
+/**
+ * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
+ * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
+ */
+const savedTarget = (project: ProjectInfo): PreviewTarget =>
+  lookupProjectSetting(getPrefs().previewTargets, project.root) ?? (project.expo ? 'iphone' : 'web')
+
 /** The app's address, once its server is up and until it isn't. */
 const runningUrl = ({ status, url }: DevServerState) => (status === 'running' ? url : null)
 
@@ -435,6 +459,7 @@ const idleDevServer = (): DevServerState => ({
   slow: false,
   cameUp: false,
   attached: false,
+  alreadyRunning: null,
 })
 
 /** Passed uncalled: it waits for the login shell, which most projects needn't (project.ts). */
@@ -598,6 +623,8 @@ export class ProjectTab implements ChatPanelOwner {
    * board's; absent means fitting the canvas, and following it as it resizes.
    */
   private cameras: Partial<Record<Viewport, PreviewCamera>> = {}
+  /** The canvas's frames the user turned on their side, by id, while it's open */
+  private readonly rotatedFrames = new Set<string>()
   /** Resizes the live preview into a new layout, like a window being resized (preview-morph.ts). */
   readonly morph: PreviewMorph
   /** The viewport the agent's width checks show for a moment, in place of the user's */
@@ -607,6 +634,8 @@ export class ProjectTab implements ChatPanelOwner {
   /** Whether an agent (Gui's chat or an outside MCP client) is actively using the preview */
   private readonly presence: PreviewPresence
   private readonly panel: ChatPanel
+  /** The copies from GitHub under way that this tab's start screen asked for (`clone`) */
+  private readonly clones: AbortController[] = []
   /**
    * Where the preview is laid out, in the window: the view's bounds, except mid-morph, when
    * the view is out of sight. What picks, the chat's dodge and prompts measure against.
@@ -918,7 +947,7 @@ export class ProjectTab implements ChatPanelOwner {
   private retrying: Promise<void> | null = null
   /**
    * The last start stopped because its package manager wasn't on the PATH: tried again when
-   * the login shell's PATH arrives (`shellEnvArrived`).
+   * the login shell's PATH arrives (`programsArrived`).
    */
   private missingCommand = false
   /**
@@ -937,6 +966,8 @@ export class ProjectTab implements ChatPanelOwner {
   private declinedStart: string | null = null
   /** What the app last started from (`startSignature`), to restart it only on a real change */
   private startedSignature: string | null = null
+  /** Whether a package.json it starts from couldn't be read then either (`startFilesBroken`) */
+  private startedBroken = false
   /** Its start files changed mid-turn: restart once the turn is over. */
   private restartAfterTurn = false
   /** Settles once an in-flight static-site reload (and any queued follow-up) finishes. */
@@ -946,8 +977,13 @@ export class ProjectTab implements ChatPanelOwner {
   private pendingAttachUrl: string | null = null
   /** A `gui --url` re-attach arrived while setup or retryStartup was already in flight. */
   private pendingCliReattach = false
-  /** When Gui last restarted the app by itself, for MAX_AUTO_RESTARTS */
-  private autoRestarts: number[] = []
+  /** How often Gui restarts the app by itself (`restartForChanges`) */
+  private restartLimit = new RestartLimit()
+  /**
+   * The app running outside Gui that the user chose to see (`showRunningApp`), and the start
+   * (`startKey`) it stands in for. Kept nowhere: the next opening starts the project as usual.
+   */
+  private outsideApp: { devServer: DevServer; url: string; start: string } | null = null
 
   constructor(host: TabHost) {
     this.host = host
@@ -1486,6 +1522,27 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
+  /**
+   * Runs one copy from GitHub that this tab's start screen asked for. Cancel, or closing the
+   * tab, aborts its signal; a copy stopped that way ends here without an error.
+   */
+  async clone(run: (signal: AbortSignal) => Promise<void>) {
+    const copy = new AbortController()
+    this.clones.push(copy)
+    try {
+      await run(copy.signal)
+    } catch (error) {
+      if (!(error instanceof CloneStopped)) throw error
+    } finally {
+      this.clones.splice(this.clones.indexOf(copy), 1)
+    }
+  }
+
+  /** The form's Cancel. The newest copy is the form's: an older one's form is gone. */
+  cancelClone() {
+    this.clones.at(-1)?.abort()
+  }
+
   /** True as soon as a project or remote preview starts opening, so a second open goes to a new tab. */
   get hasProject() {
     return this.state.project !== null || this.opening !== null || this.openingRemote !== null
@@ -1527,7 +1584,6 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const mainRoot = mainWorktreeRoot(root)
       const [{ project, apps, choosing }, saved, branch] = await Promise.all([
         resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
         loadHistory(file),
@@ -1536,7 +1592,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
       let inheritedAgent: AgentId | null = null
-      if (!saved && mainRoot) {
+      const mainRoot = saved ? null : mainWorktreeRoot(root)
+      if (mainRoot) {
         const mainSaved = await loadHistory(await historyFile(mainRoot)).catch(() => null)
         if (mainSaved?.agentId && !getPrefs().disabledAgents.includes(mainSaved.agentId)) {
           inheritedAgent = mainSaved.agentId
@@ -1566,6 +1623,7 @@ export class ProjectTab implements ChatPanelOwner {
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
       devServer.on('staticChange', () => this.onStaticFilesChanged())
+      devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
       this.resources.devServer = devServer
       this.apps = apps
 
@@ -1888,16 +1946,17 @@ export class ProjectTab implements ChatPanelOwner {
     const name = board.name
     const project =
       this.state.project.name === name ? this.state.project : { ...this.state.project, name }
+    for (const id of this.rotatedFrames) if (!board.has(id)) this.rotatedFrames.delete(id)
     // The frame open in the preview left the board (deleted, or its turn undone).
     if (this.state.board?.open && !board.openId) this.closeFrame()
     // The open frame resized while shown at its own size: shown at its new one. (A frame
     // opening is sized by openFrame.)
-    const open = board.openId ? board.frame(board.openId) : null
+    const open = this.shownFrame
     const { viewport } = this.state.preview
-    const resized = open && this.state.board?.open === open.id && frameViewport(open) !== viewport
+    const resized = open && this.state.board?.open === open.id && this.frameView(open) !== viewport
     // (Not the agent's own size, showing for a moment: its check puts the frame's back.)
-    if (resized && isCustomViewport(viewport) && viewport !== this.agentViewport.shown)
-      this.setViewport(frameViewport(open))
+    if (resized && isCustomViewport(upright(viewport)) && viewport !== this.agentViewport.shown)
+      this.setViewport(this.frameView(open))
     this.resources.chat?.setCanvasEmpty(board.frames.length === 0)
     this.patch({ board: board.state(), project })
   }
@@ -1979,8 +2038,14 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  async boardDelete(ids: string[]) {
-    await this.resources.board?.remove(ids)
+  async boardDelete(ids: readonly string[]) {
+    const board = this.resources.board
+    if (!board) return
+    try {
+      await board.remove([...ids])
+    } catch (error) {
+      this.frameAdditionError(board, 'Couldn’t delete the selection', error)
+    }
   }
 
   /** ⌘C on the board: the frames on the clipboard; ⌘X takes them off the board too. */
@@ -2210,8 +2275,14 @@ export class ProjectTab implements ChatPanelOwner {
   private fitFrame(id: string) {
     const frame = this.resources.board?.frame(id)
     if (!frame) return
-    const viewport = frameViewport(frame)
+    const viewport = this.frameView(frame)
     if (viewport !== this.state.preview.viewport) this.patchPreview({ viewport })
+  }
+
+  /** The viewport a frame opens in, on its side if that's how the user left it. */
+  private frameView(frame: BoardFrameLayout): Viewport {
+    const viewport = frameViewport(frame)
+    return (this.rotatedFrames.has(frame.id) && rotate(viewport)) || viewport
   }
 
   /**
@@ -2219,11 +2290,17 @@ export class ProjectTab implements ChatPanelOwner {
    * canvas frame's own size, or the size the agent is checking (to keep it).
    */
   private canShow(viewport: Viewport) {
-    if (!isCustomViewport(viewport) || viewport === this.agentViewport.shown) return true
-    if (getPrefs().viewportPresets.some((preset) => preset.viewport === viewport)) return true
+    const base = upright(viewport)
+    if (!isCustomViewport(base) || base === this.agentViewport.shown) return true
+    if (getPrefs().viewportPresets.some((preset) => preset.viewport === base)) return true
+    const frame = this.shownFrame
+    return frame !== null && frameViewport(frame) === base
+  }
+
+  /** The canvas's frame open in the preview */
+  private get shownFrame() {
     const board = this.resources.board
-    const frame = board?.openId ? board.frame(board.openId) : null
-    return frame !== null && frameViewport(frame) === viewport
+    return board?.openId ? board.frame(board.openId) : null
   }
 
   /** Back to the board: the preview hides and unloads, and its picking ends. */
@@ -2773,16 +2850,15 @@ export class ProjectTab implements ChatPanelOwner {
     agreed: string | null,
   ) {
     const installing = installs.length > 0
-    const now = await scriptsOf(project)
+    const trusted = await isTrusted(project.root)
+    const kept = trusted ? await trustedScripts(project.root) : null
+    // Looking through a workspace takes a moment: only to install, or for what's never been kept.
+    const now = await scriptsOf(project, installing || (trusted && !kept?.hooks), defaultPm)
     const ask = (consent: ShownConsent, scripts: TrustedScripts) =>
-      this.askOnCard(project, consent, scripts, agreed, now.start)
-    if (await isTrusted(project.root)) {
-      const saved = await trustedScripts(project.root)
-      // Trusted before Gui kept what was agreed to: what it runs now is what was agreed.
-      if (!saved) {
-        await this.keepScripts(project.root, agreedScripts(now, true, null))
-        return this.agreed()
-      }
+      this.askOnCard(project, consent, scripts, agreed, JSON.stringify([now.start, now.hooks]))
+    if (trusted) {
+      const saved = kept?.hooks ? kept : await broughtUpToDate(project, now, kept, defaultPm)
+      if (saved !== kept) await this.keepScripts(project.root, saved)
       // Only an app pick made on this checkout itself counts as consent to run its script.
       const picked = isOwnAppPick(getPrefs().apps, project.root, project.appDir)
       const changed = startChanged(project, now, saved, picked)
@@ -2800,9 +2876,9 @@ export class ProjectTab implements ChatPanelOwner {
       ]
       if (changed) {
         details.push({ text: `The dev server, ${this.startDescription(project)}:` })
-        details.push(...this.startScript(project))
+        details.push(...startLines(project, now))
       }
-      for (const key of installsChanged) details.push(...this.installScript(project, now, key))
+      details.push(...installLines(project, now.installs, installsChanged))
       if (installing) {
         const installed = this.installDescription(installs)
         details.push({ text: `Gui will install dependencies (${installed}) and start it.` })
@@ -2816,17 +2892,17 @@ export class ProjectTab implements ChatPanelOwner {
     // Scripts and folder names come from the project: shown cleaned up and cut short.
     const details: ConsentLine[] = []
     if (installing) {
-      const keys = Object.keys(now.installs)
-      const runs = keys.length > 0 ? ' Installing runs:' : ''
+      const scripts = installLines(project, now.installs, Object.keys(now.installs ?? {}))
+      const runs = scripts[0]?.script ? ' Installing runs:' : ''
       details.push({
         text: `Gui installs dependencies (${this.installDescription(installs)}).${runs}`,
       })
-      for (const key of keys) details.push(...this.installScript(project, now, key))
+      details.push(...scripts)
     }
     details.push({
       text: `${installing ? 'Then it' : 'Gui'} starts the dev server, ${this.startDescription(project)}:`,
     })
-    details.push(...this.startScript(project), { text: AGENT_TOO })
+    details.push(...startLines(project, now), { text: AGENT_TOO })
     return ask(
       { action: installing ? 'install' : 'start', changed: false, details },
       agreedScripts(now, installing, null),
@@ -2935,24 +3011,6 @@ export class ProjectTab implements ChatPanelOwner {
     return true
   }
 
-  /**
-   * What starting the project runs, for the trust prompt: cut short past the limit, with
-   * the package.json that has all of it named. A start command set in Gui is in no file to
-   * read, so it is shown whole, as it was when it was set.
-   */
-  private startScript(project: ProjectInfo) {
-    const text = project.devScript ?? project.devCommand ?? ''
-    if (project.custom) return scriptLines(text, { max: MAX_START_COMMAND })
-    return scriptLines(text, { file: packageFile(project.appDir) })
-  }
-
-  /** "postinstall: patch-package", an install script for the trust prompt, as `startScript`. */
-  private installScript(project: ProjectInfo, now: CurrentScripts, key: string) {
-    // The app's own are keyed "folder: name" (`installScriptsOf`); the root's by name alone.
-    const file = packageFile(key.includes(': ') ? project.appDir : null)
-    return scriptLines(now.installs[key] ?? '', { label: `${promptName(key)}: `, file })
-  }
-
   /** "bun run dev in apps/web", project text cleaned up. */
   private startDescription(project: ProjectInfo) {
     const command = promptName(project.devCommand ?? '')
@@ -3028,7 +3086,12 @@ export class ProjectTab implements ChatPanelOwner {
       lookupProjectSetting(getPrefs().apps, root) ?? null,
       defaultPm,
     )
-    if (!project.devCommand && !project.staticSite && !choosing) return
+    if (!project.devCommand && !project.staticSite && !choosing) {
+      // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
+      // card and the agent hear the one that's true now.
+      if (devServer === this.resources.devServer && this.appWatcher) this.patch({ project })
+      return
+    }
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer || !this.appWatcher) return
     this.stopWatchingForApp()
@@ -3044,6 +3107,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.dropVoice()
     this.stopSelecting()
     this.agentViewport.restore(false)
+    this.rotatedFrames.clear()
     // A website the project's agent opened goes with it, and its session is cleared.
     this.closeWebsite()
     this.presence.clear()
@@ -3060,12 +3124,13 @@ export class ProjectTab implements ChatPanelOwner {
     this.declinedStart = null
     this.consent = null
     this.startedSignature = null
+    this.startedBroken = false
     this.restartAfterTurn = false
     this.staticReload = null
     this.staticReloadQueued = false
     this.pendingAttachUrl = null
     this.pendingCliReattach = false
-    this.autoRestarts = []
+    this.restartLimit = new RestartLimit()
     this.cancelRehighlight()
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
     this.rehighlightTimer = null
@@ -3125,9 +3190,9 @@ export class ProjectTab implements ChatPanelOwner {
       preview: {
         ...this.state.preview,
         // A canvas frame's own size goes with its canvas; a project has devices only.
-        viewport: isCustomViewport(this.state.preview.viewport)
+        viewport: isCustomViewport(upright(this.state.preview.viewport))
           ? 'desktop'
-          : this.state.preview.viewport,
+          : upright(this.state.preview.viewport),
         ...WEB_TARGET,
         url: null,
         error: null,
@@ -3154,9 +3219,33 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.consent?.id === id) void this.setUpAndStart(id)
   }
 
+  /** "Show it": the preview connects to the app that already runs outside Gui. */
+  showRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    if (!project || !devServer || !state.alreadyRunning) return
+    this.outsideApp = { devServer, url: state.alreadyRunning.url, start: startKey(project) }
+    void this.setUpAndStart()
+  }
+
+  /** "Stop it and start here": stops that app, then starts the project as usual. */
+  async replaceRunningApp() {
+    const { project, devServer: state } = this.state
+    const devServer = this.resources.devServer
+    const found = state.alreadyRunning
+    if (!project || !devServer || !found?.canStop) return
+    const stopped = await stopAppAt(found.url, appRoot(project))
+    const { alreadyRunning } = this.state.devServer
+    if (devServer !== this.resources.devServer || alreadyRunning !== found) return
+    if (!stopped)
+      throw new Error('Gui couldn’t stop it. Stop it where it was started, then try again.')
+    void this.retryStartup()
+  }
+
   stopDevServer() {
     const devServer = this.resources.devServer
     if (!devServer) return
+    this.outsideApp = null
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3353,9 +3442,11 @@ export class ProjectTab implements ChatPanelOwner {
     if (!state.attached || state.status === 'exited' || state.status === 'idle') {
       this.pendingAttachUrl = null
     }
+    if (state.alreadyRunning) this.problems.clearServer()
     // Ended before the app came up: its command exited, or couldn't be run at all.
     if (state.status === 'exited' && was === 'starting') {
-      this.countStartFailure(state.exitCode === null ? 'other' : 'exited')
+      const cause = this.resources.devServer?.failureCause() ?? 'other'
+      this.countStartFailure(state.exitCode === null ? 'other' : 'exited', cause)
     }
     // Its page on screen: the card that says it stopped/waiting comes with the picture of the page.
     if (
@@ -3370,6 +3461,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ devServer: state })
     this.endLostSelecting()
     if (state.status === 'running' && state.url && !wasRunning) {
+      this.resources.repaired.clear()
       track('preview_opened')
       const requested = state.attached ? this.pendingAttachUrl : null
       this.pendingAttachUrl = null
@@ -3498,16 +3590,10 @@ export class ProjectTab implements ChatPanelOwner {
     this.layout()
   }
 
-  /**
-   * What the project's preview was last chosen to be. Until then, an Expo app is on an iPhone on
-   * a Mac and its web page elsewhere: Android's emulator only starts once it's asked for.
-   */
   private showSavedTarget() {
     const { project, preview } = this.state
     if (!project) return
-    const target =
-      lookupProjectSetting(getPrefs().previewTargets, project.root) ??
-      (project.expo ? 'iphone' : 'web')
+    const target = savedTarget(project)
     if (target !== preview.target) this.showTarget(target)
   }
 
@@ -3649,7 +3735,43 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The user's pick (toolbar, View menu, ⌃1–⌃4): theirs, and the agent's checks come back to it. */
   setViewport(viewport: Viewport) {
-    if (!this.canShow(viewport)) return
+    if (this.canShow(viewport)) this.chooseViewport(viewport)
+  }
+
+  /** The size the user is on: theirs, while the agent's check shows another for a moment. */
+  private get userViewport() {
+    return this.agentViewport.user ?? this.state.preview.viewport
+  }
+
+  /** Whether Rotate has something to turn: a web page in a phone, a tablet or a size of its own. */
+  get canRotate() {
+    const onBoard = this.resources.board !== null && !this.shownFrame
+    return !this.showsPhone && !onBoard && rotate(this.state.preview.viewport) !== null
+  }
+
+  /** Rotate: the size showing on its side, or upright again. (The agent's too: then it's theirs.) */
+  rotateViewport() {
+    const turned = this.canRotate && rotate(this.state.preview.viewport)
+    if (turned) this.chooseViewport(turned)
+    else shell.beep()
+  }
+
+  private chooseViewport(viewport: Viewport) {
+    const from = this.userViewport
+    const base = upright(viewport)
+    // Turned: zoomed in, it stays as close in on the same part of the page.
+    if (from !== viewport && upright(from) === base) {
+      const camera = this.cameras[from]
+      if (camera)
+        this.cameras[viewport] = turnPreviewCamera(from, viewport, this.previewArea(), camera)
+      else delete this.cameras[viewport]
+    }
+    // A canvas's frame keeps the way up it was left in, for the next time it's opened.
+    const frame = this.shownFrame
+    if (frame && frameViewport(frame) === base) {
+      if (viewport === base) this.rotatedFrames.delete(frame.id)
+      else this.rotatedFrames.add(frame.id)
+    }
     this.agentViewport.userChose()
     // A viewport is the web page's: choosing one leaves the phone.
     const fromPhone = this.showsPhone
@@ -3679,7 +3801,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     if (!this.morphEligible()) return run()
     this.agentViewportOutside = this.presence.outsideActive
-    return this.agentViewport.check(viewportForWidth(width), () => {
+    return this.agentViewport.check(viewportForWidth(width, this.userViewport), () => {
       if (!current()) throw new Error('The project was closed')
       return run()
     })
@@ -5649,10 +5771,7 @@ export class ProjectTab implements ChatPanelOwner {
       }
     }
     // The user's own, while the agent's check shows another for a moment.
-    const { name, size } = viewportSpec(
-      this.agentViewport.user ?? this.state.preview.viewport,
-      getPrefs().viewportPresets,
-    )
+    const { name, size } = viewportSpec(this.userViewport, getPrefs().viewportPresets)
     if (size) return { name, ...size, fixed: true }
     // Desktop lays out at the canvas's size (at any camera zoom): the width the agent is told.
     const area = this.previewArea()
@@ -5684,7 +5803,8 @@ export class ProjectTab implements ChatPanelOwner {
    * attached. Beside one Gui started, another project's may hold the port on the other family.
    */
   private loopbackAliases() {
-    return !this.state.remote && !this.resources.board && isAttachedProject(this.state.project)
+    const { remote, devServer, project } = this.state
+    return !remote && !this.resources.board && (devServer.attached || isAttachedProject(project))
   }
 
   /**
@@ -5943,6 +6063,18 @@ export class ProjectTab implements ChatPanelOwner {
         await devServer.attach(project.custom.url, project.custom.logFile)
         return
       }
+      const outside = this.outsideApp
+      if (outside?.devServer === devServer && outside.start === startKey(project)) {
+        const up = await anyLoopbackOpen(portOf(outside.url))
+        if (devServer !== this.resources.devServer) return
+        if (up) {
+          // Trust may have been taken back since it was first shown.
+          if (!(await this.confirmFolder(project, agreed))) return
+          if (devServer !== this.resources.devServer) return
+          return await devServer.attach(outside.url, null, true)
+        }
+      }
+      this.outsideApp = null
       const installs = project.devCommand ? await this.installsFor(project) : []
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
@@ -5953,19 +6085,30 @@ export class ProjectTab implements ChatPanelOwner {
         return
       }
       // The user's Node.js may be older than the project says it needs: then it runs on Gui's.
-      const pathFirst = needsNode(project, installs)
-        ? await this.guiNodeFor(project, devServer)
-        : null
-      if (devServer !== this.resources.devServer || pathFirst === 'installing') return
-      devServer.setPathFirst(pathFirst)
+      let onGuis = false
+      const pickNode = async () => {
+        const pathFirst = needsNode(project, installs)
+          ? await this.guiNodeFor(project, devServer)
+          : null
+        if (devServer !== this.resources.devServer || pathFirst === 'installing') return false
+        devServer.setPathFirst(pathFirst)
+        onGuis = pathFirst !== null
+        return true
+      }
+      // Theirs is asked for its version in the project's folder: only once the project is allowed.
+      const allowed = await isTrusted(project.root)
+      if (allowed && !(await pickNode())) return
+      if (devServer !== this.resources.devServer) return
       if (this.state.setup?.node) this.patchSetup({ node: null })
       if (!project.devCommand) {
         if (!(await this.confirmFolder(project, agreed))) return
         if (!project.staticSite || devServer !== this.resources.devServer) return
         this.watchStartFiles(project)
         const signature = await startSignature(project)
+        const broken = await startFilesBroken(project)
         if (devServer !== this.resources.devServer) return
         this.startedSignature = signature
+        this.startedBroken = broken
         await devServer.startStatic(appRoot(project))
         return
       }
@@ -5975,20 +6118,25 @@ export class ProjectTab implements ChatPanelOwner {
       }
       if (!(await this.confirmScripts(project, installs, agreed))) return
       if (devServer !== this.resources.devServer) return
+      if (!allowed && !(await pickNode())) return
       this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
+      // Only now is the framework here to say what it needs: a later version may ask for more.
+      if (installed && installs.length > 0 && !onGuis && !(await pickNode())) return
       // From now on a change to what it starts from restarts it; an install's own changes
       // to the lockfile came before this.
       const signature = await startSignature(project)
+      const broken = await startFilesBroken(project)
       if (!installed || devServer !== this.resources.devServer) return
       this.startedSignature = signature
+      this.startedBroken = broken
       // The package manager is checked before every start: it may have gone since the install.
       const tool = packageManagerOf(project.devCommand)
       const missing = tool && (await missingPackageManager(tool, await getShellEnv()))
       if (devServer !== this.resources.devServer) return
       if (missing) {
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return devServer.fail(missing)
       }
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
@@ -6002,8 +6150,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * Gui's Node.js `bin` folder when the project states the Node.js it needs (`engines.node`),
-   * the user's doesn't meet it and Gui's does (`wantsGuiNode`); null to run it as it is.
+   * Gui's Node.js `bin` folder when the project, or the framework it starts with, needs a newer
+   * Node.js than the user's and Gui's will do (`olderNode`); null to run it as it is.
    * 'installing' when Gui's isn't there yet: it downloads, with its card, and once it's
    * ready the project is set up again (`onNodeRuntime`).
    */
@@ -6011,10 +6159,9 @@ export class ProjectTab implements ChatPanelOwner {
     project: ProjectInfo,
     devServer: DevServer,
   ): Promise<string | null | 'installing'> {
-    const ranges = await nodeRanges(project.root, project.appDir)
-    if (ranges.length === 0) return null
-    const has = await nodeVersionIn(appRoot(project), await getShellEnv())
-    if (has === null || !wantsGuiNode(ranges, has, NODE.version)) return null
+    const older = await olderNode(project, await getShellEnv(), NODE.version)
+    if (!older) return null
+    const { ranges, has } = older
     console.log(
       `[gui] the project needs Node.js ${ranges.join(' and ')}, ${THIS_COMPUTER} has ${has}: using Gui's ${NODE.version}`,
     )
@@ -6027,11 +6174,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts): a
-   * start that stopped for want of Node.js or its package manager tries again. Nothing that's
-   * running or starting is touched.
+   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts), or a
+   * slow folder on it answered (path-folders.ts): a start that stopped for want of Node.js or its
+   * package manager tries again. Nothing that's running or starting is touched.
    */
-  shellEnvArrived() {
+  programsArrived() {
     if (this.disposed) return
     const { setup, devServer } = this.state
     const nodeMissing = setup?.node?.status === 'missing'
@@ -6041,18 +6188,46 @@ export class ProjectTab implements ChatPanelOwner {
     void this.retryStartup()
   }
 
-  /** The login shell's environment is known, and may have Android's tools: a phone to preview on. */
+  /** Android's tools turned up: another phone to preview on, shown if the project was left on it. */
   devicesFound() {
     const devices = availableDevices()
-    if (this.disposed || devices.length === this.state.preview.devices.length) return
+    const { project, remote, preview } = this.state
+    if (this.disposed || devices.length === preview.devices.length) return
+    const saved = project && savedTarget(project)
+    const appeared = saved && saved !== 'web' && !preview.devices.includes(saved)
     this.patchPreview({ devices })
-    if (!this.state.remote) this.showSavedTarget()
+    if (!remote && appeared) this.showSavedTarget()
   }
 
   /** What to install before starting: after a failed install, all of it again. */
   private async installsFor(project: ProjectInfo) {
     if (this.state.setup?.dependencies === 'failed') return installTargets(project, defaultPm)
     return installsNeeded(project, defaultPm)
+  }
+
+  /**
+   * What to do about a start that failed for its packages (some aren't there, or are another
+   * system's): install them again, under the same rules as any install, and start. Once for the
+   * same dependencies, until the app has come up: when that didn't help, the card says what's wrong.
+   */
+  private async packagesToRepair(devServer: DevServer, otherSystem: boolean) {
+    const { project } = this.state
+    if (!project?.devCommand || devServer !== this.resources.devServer) return null
+    const { repaired } = this.resources
+    const broken = (await installsToRepair(project, otherSystem, defaultPm)).filter(
+      ({ dir, stamp }) => !repaired.has(`${dir}\0${stamp}`),
+    )
+    if (broken.length === 0 || devServer !== this.resources.devServer) return null
+    for (const { dir, stamp } of broken) {
+      repaired.add(`${dir}\0${stamp}`)
+      await recordInstall(project.root, dir, '')
+    }
+    return () => {
+      if (devServer !== this.resources.devServer) return
+      this.problems.clearServer()
+      devServer.print('Some of your app’s packages are missing here, so Gui installs them again.')
+      void this.setUpAndStart()
+    }
   }
 
   /**
@@ -6070,7 +6245,7 @@ export class ProjectTab implements ChatPanelOwner {
         devServer.print(missing)
         this.patchSetup({ dependencies: 'failed' })
         this.missingCommand = true
-        this.countStartFailure('command_missing')
+        this.countStartFailure('command_missing', 'tool_missing')
         return false
       }
       // Marked as not installed until it succeeds: an install cut short leaves a partial
@@ -6098,7 +6273,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (result !== 0) {
         this.patchSetup({ dependencies: 'failed' })
         // Null is a stopped install (or one that couldn't run), not one that failed.
-        if (result !== null) this.countStartFailure('install_failed')
+        if (result !== null) {
+          const code = result === 'timeout' ? null : result
+          this.countStartFailure('install_failed', devServer.failureCause(code))
+        }
         return false
       }
       try {
@@ -6251,13 +6429,25 @@ export class ProjectTab implements ChatPanelOwner {
       return
     }
     if (devServer.status === 'idle' && setup?.dependencies !== 'failed') return
+    // Shown from outside Gui: whoever runs it restarts it.
+    if (devServer.attached) return
     const signature = await startSignature(project)
-    if (signature === this.startedSignature || !resources.stillCurrent(generation)) return
-    const now = Date.now()
-    this.autoRestarts = this.autoRestarts.filter((at) => now - at < AUTO_RESTART_WINDOW_MS)
-    if (this.autoRestarts.length >= MAX_AUTO_RESTARTS) return
-    this.autoRestarts.push(now)
-    this.resources.devServer?.print('Your project’s setup changed, so Gui is restarting your app.')
+    if (signature === this.startedSignature) return
+    // A package.json broken since the app started (half an edit, a merge conflict) doesn't say how
+    // it starts: what's running goes on, and Gui looks again until the file can be read or the app
+    // quits. One Gui couldn't read at the start either (a start command of the user's own runs
+    // without it) holds nothing back.
+    const up = devServer.status === 'running' || devServer.status === 'starting'
+    const held = up && !this.startedBroken && (await startFilesBroken(project))
+    if (!resources.stillCurrent(generation)) return
+    if (held) {
+      resources.startWatch?.schedule()
+      return
+    }
+    const next = this.restartLimit.next()
+    if (next.do === 'wait') this.resources.startWatch?.schedule(next.ms)
+    if (next.do === 'restart' || !next.again) this.resources.devServer?.print(RESTARTS[next.do])
+    if (next.do !== 'restart') return
     await this.retryStartup()
   }
 
@@ -6301,11 +6491,11 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The user's app didn't start: counted once per reason each time the project is opened. */
-  private countStartFailure(reason: AppStartFailure) {
+  private countStartFailure(reason: AppStartFailure, cause: AppStartCause) {
     const counted = this.resources.startFailures
     if (counted.has(reason)) return
     counted.add(reason)
-    track('app_start_failed', { reason })
+    track('app_start_failed', { reason, cause })
   }
 
   private patchSetup(patch: Partial<ProjectSetup>) {
@@ -7860,7 +8050,9 @@ export class ProjectTab implements ChatPanelOwner {
         label: many ? `Delete ${ids.length} Frames` : 'Delete',
         accelerator: 'Backspace',
         registerAccelerator: false,
-        click: () => void board.remove(ids),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(ids)
+        },
       },
       { type: 'separator' },
       {
@@ -7884,9 +8076,7 @@ export class ProjectTab implements ChatPanelOwner {
           ]
         : []),
       { type: 'separator' },
-      one('Copy HTML', async () =>
-        clipboard.writeText(await readFile(board.framePath(id), 'utf8')),
-      ),
+      one('Copy HTML', () => this.copyFrameHtml(id)),
       one('Copy as PNG', () => this.copyFrameImage(id)),
       {
         label: 'Export',
@@ -7931,7 +8121,9 @@ export class ProjectTab implements ChatPanelOwner {
       { label: 'Delete Section', click: () => void board.removeSection(id) },
       {
         label: `Delete Section and ${count > 1 ? `${count} Frames` : 'Frame'}`,
-        click: () => void board.remove(section.frames),
+        click: () => {
+          if (this.resources.board === board) void this.boardDelete(section.frames)
+        },
       },
     ]
     popupMenu(template, {
@@ -7972,7 +8164,7 @@ export class ProjectTab implements ChatPanelOwner {
     })
     if (canceled || !filePath) return
     try {
-      if (format === 'html') await writeFile(filePath, await readFile(board.framePath(id)))
+      if (format === 'html') await writeFile(filePath, await readFile(await board.ownPage(id)))
       else await writeFile(filePath, await exportBytes(board, id, format))
     } catch (error) {
       frameError(error)
@@ -8016,6 +8208,17 @@ export class ProjectTab implements ChatPanelOwner {
       frameError(error)
     } finally {
       if (!win.isDestroyed()) win.setProgressBar(-1)
+    }
+  }
+
+  /** A frame's page on the clipboard, as text. */
+  private async copyFrameHtml(id: string) {
+    const board = this.resources.board
+    if (!board?.has(id)) return
+    try {
+      clipboard.writeText(await readFile(await board.ownPage(id), 'utf8'))
+    } catch (error) {
+      frameError(error)
     }
   }
 
@@ -8327,6 +8530,7 @@ export class ProjectTab implements ChatPanelOwner {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    for (const copy of this.clones) copy.abort()
     if (this.zoomPatchTimer) clearTimeout(this.zoomPatchTimer)
     this.zoomPatchTimer = null
     this.zoomWanted = null

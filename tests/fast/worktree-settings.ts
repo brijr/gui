@@ -180,14 +180,14 @@ describe('worktree settings inheritance', () => {
     // In a worktree already trusted for apps/web, switching main's remembered app to apps/docs
     // must NOT count as consent to run apps/docs's script from the worktree's branch.
     const { project: webProject } = await resolveProject(wt, 'apps/web')
-    const saved = agreedScripts(await scriptsOf(webProject), false, null)
+    const saved = agreedScripts(await scriptsOf(webProject, false), false, null)
 
     const { project: docsProject } = await resolveProject(
       wt,
       lookupProjectSetting(apps, wt) ?? null,
     )
     expect(docsProject.appDir).toBe('apps/docs')
-    const docsNow = await scriptsOf(docsProject)
+    const docsNow = await scriptsOf(docsProject, false)
 
     expect(isOwnAppPick(apps, wt, docsProject.appDir)).toBe(false)
     expect(

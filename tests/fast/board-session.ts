@@ -513,12 +513,15 @@ try {
     })),
   )
   const idle = async () => {
-    const { captures, timers } = sharing as unknown as {
+    const { captures, timers, mutations } = sharing as unknown as {
       captures: { jobs: Set<unknown> }
       timers: Map<string, unknown>
+      mutations: { run: (operation: () => Promise<void>) => Promise<void> }
     }
     for (let still = 0; still < 10; still++) {
       await new Promise((done) => setTimeout(done, 2))
+      // A change being looked at has no timer any more and no capture yet.
+      await mutations.run(async () => {})
       if (captures.jobs.size || timers.size) still = 0
     }
     return captured.splice(0).sort()
@@ -895,6 +898,125 @@ try {
   )
   assert.ok(again.every((frame) => !['hero', 'footer'].includes(frame.id)))
   await source.dispose()
+
+  // A canvas from someone else can come with links in it. Where its frames folder leads out of
+  // it, nothing there is the canvas's to change: not by adding, deleting, undoing or pasting.
+  const theirFolder = join(base, 'their-site')
+  await nativeFs.mkdir(theirFolder)
+  await nativeFs.writeFile(join(theirFolder, 'index.html'), 'their only copy')
+  const theirs = async () =>
+    Object.fromEntries(
+      await Promise.all(
+        (await nativeFs.readdir(theirFolder))
+          .sort()
+          .map(async (file) => [file, await nativeFs.readFile(join(theirFolder, file), 'utf8')]),
+      ),
+    )
+  const index = { id: 'index', name: 'Home', x: 0, y: 0, width: 400, height: 300 }
+  const linkedOut = await board('linked-out', [index], false)
+  await nativeFs.rm(join(linkedOut.root, 'frames'), { recursive: true })
+  await linkDir('../their-site', join(linkedOut.root, 'frames'))
+  await linkedOut.open()
+  const leadsOut = /frames folder is a link that leads out of the canvas/
+  await assert.rejects(linkedOut.create({ name: 'New', width: 400, height: 300 }), leadsOut)
+  await assert.rejects(linkedOut.remove(['index']), leadsOut)
+  await assert.rejects(linkedOut.duplicate(['index']), leadsOut)
+  await assert.rejects(linkedOut.paste(copied, null), leadsOut)
+  await assert.rejects(linkedOut.ownPage('index'), /leads out of the canvas/)
+  assert.deepEqual(await linkedOut.copyable(['index']), [])
+  assert.deepEqual(await linkedOut.ignoredPages(), [])
+  assert.deepEqual(
+    linkedOut.frames.map((frame) => frame.id),
+    ['index'],
+    'The board keeps its layout',
+  )
+  assert.deepEqual(await theirs(), { 'index.html': 'their only copy' })
+  await linkedOut.dispose()
+
+  // Nor does pasting bring files along from where another canvas's assets folder leads.
+  await nativeFs.rm(join(linkedOut.root, 'assets'), { recursive: true })
+  await linkDir('../their-site', join(linkedOut.root, 'assets'))
+  const from = {
+    ...copied,
+    frames: [{ ...copied.frames[0], html: '<a href="../assets/index.html">' }],
+  }
+  const receiving = await board('receiving')
+  await receiving.paste(from, join(linkedOut.root, 'assets'))
+  assert.equal(receiving.frames.length, 1)
+  assert.deepEqual(await nativeFs.readdir(join(receiving.root, 'assets')), [])
+  await receiving.dispose()
+
+  // The same once the folder is swapped for a link while the canvas is open.
+  const swapped = await board('swapped')
+  await swapped.create({ name: 'Index', width: 400, height: 300, html: 'their only copy' })
+  await swapped.create({ name: 'Gone', width: 400, height: 300, html: 'Gone' })
+  await swapped.remove(['gone'])
+  await nativeFs.rename(join(swapped.root, 'frames'), join(swapped.root, 'mine'))
+  await linkDir('../their-site', join(swapped.root, 'frames'))
+  assert.equal(await swapped.undo(), false, 'Undo writes nothing back through the link')
+  assert.deepEqual(await theirs(), { 'index.html': 'their only copy' })
+  await swapped.dispose()
+  const swappedLater = await board('swapped-later')
+  await swappedLater.create({ name: 'Index', width: 400, height: 300, html: 'their only copy' })
+  assert.equal(await swappedLater.undo(), true)
+  await nativeFs.rename(join(swappedLater.root, 'frames'), join(swappedLater.root, 'mine'))
+  await linkDir('../their-site', join(swappedLater.root, 'frames'))
+  assert.equal(await swappedLater.redo(), false, 'Nor does redo')
+  assert.deepEqual(await theirs(), { 'index.html': 'their only copy' })
+  await swappedLater.dispose()
+
+  // A frames folder linked to one inside the canvas, and a canvas behind a link, work as any.
+  const linkedIn = await board('linked-in')
+  await nativeFs.rename(join(linkedIn.root, 'frames'), join(linkedIn.root, 'pages'))
+  await linkDir('pages', join(linkedIn.root, 'frames'))
+  await linkDir('linked-in', join(base, 'behind-a-link'))
+  for (const root of [linkedIn.root, join(base, 'behind-a-link')]) {
+    const inside = new BoardSession(root, 'linked-in')
+    openBoards.push(inside)
+    await inside.open()
+    await inside.create({ name: 'Kept', width: 400, height: 300, html: 'Kept' })
+    assert.equal(await nativeFs.readFile(join(linkedIn.root, 'pages', 'kept.html'), 'utf8'), 'Kept')
+    await inside.remove(['kept'])
+    assert.equal(await inside.undo(), true)
+    assert.equal(await nativeFs.readFile(await inside.ownPage('kept'), 'utf8'), 'Kept')
+    await inside.remove(['kept'])
+    await inside.dispose()
+  }
+  await linkedIn.dispose()
+
+  // One page, or the canvas's own file, that is a link: what it leads to is neither read into
+  // another frame nor written over.
+  if (CAN_SYMLINK_FILES) {
+    const page = await board('linked-page')
+    await nativeFs.symlink('../../their-site/index.html', join(page.root, 'frames', 'index.html'))
+    emitWatch(page.root, 'frames/index.html')
+    await until(() => page.has('index'))
+    assert.deepEqual(await page.copyable(['index']), [])
+    const [copy] = await page.duplicate(['index'])
+    assert.notEqual(await nativeFs.readFile(page.framePath(copy.id), 'utf8'), 'their only copy')
+    await page.remove(['index'])
+    assert.equal(await exists(page.framePath('index')), false)
+    // A link put where an undo writes a deleted page back, to a file that isn't there yet
+    await page.create({ name: 'Back', width: 400, height: 300, html: 'Back' })
+    await page.remove(['back'])
+    await nativeFs.symlink('../../their-site/new.html', page.framePath('back'))
+    assert.equal(await page.undo(), true)
+    assert.equal(await nativeFs.readFile(await page.ownPage('back'), 'utf8'), 'Back')
+    await page.dispose()
+
+    const manifestLink = await board('linked-manifest', [index], false)
+    const elsewhere = join(theirFolder, 'canvas.json')
+    await nativeFs.rename(join(manifestLink.root, 'canvas.json'), elsewhere)
+    const before = await nativeFs.readFile(elsewhere, 'utf8')
+    await nativeFs.symlink('../their-site/canvas.json', join(manifestLink.root, 'canvas.json'))
+    await manifestLink.open()
+    await manifestLink.arrange([{ id: 'index', x: 777, y: 0 }])
+    await manifestLink.dispose()
+    assert.equal(await nativeFs.readFile(elsewhere, 'utf8'), before)
+    assert.equal((await persisted(manifestLink.root)).frames[0]?.x, 777)
+    await nativeFs.rm(elsewhere)
+    assert.deepEqual(await theirs(), { 'index.html': 'their only copy' })
+  }
 
   console.log(
     'BoardSession allocation, limits, save ordering/retry, external files, and close/open passed.',

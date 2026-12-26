@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BoardManifestWriter, BoardMutations, openManifest } from '../src/main/board-persistence'
+import {
+  BoardManifestWriter,
+  BoardMutations,
+  leadsOutside,
+  openManifest,
+} from '../src/main/board-persistence'
 import type { BoardManifest } from '../src/shared/board'
+import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
 const manifest = (name: string): BoardManifest => ({
   version: 1,
@@ -156,5 +162,38 @@ test('a canvas.json that cannot be read is set aside at open, and a missing one 
   } finally {
     console.warn = warn
     await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('only a link that leads out of the canvas counts as outside it', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'gui-canvas-links-'))
+  try {
+    const root = join(base, 'canvas')
+    await mkdir(join(root, 'frames'), { recursive: true })
+    await mkdir(join(base, 'canvas-2'))
+    await writeFile(join(root, 'frames', 'page.html'), '')
+    expect(await leadsOutside(root, 'frames')).toBe(false)
+    expect(await leadsOutside(root, 'frames', 'page.html')).toBe(false)
+    expect(await leadsOutside(root, 'not-there', 'page.html')).toBe(false)
+    // The canvas itself may be behind a link.
+    await linkDir('canvas', join(base, 'link'))
+    expect(await leadsOutside(join(base, 'link'), 'frames', 'page.html')).toBe(false)
+    await linkDir('frames', join(root, 'inside'))
+    expect(await leadsOutside(root, 'inside', 'page.html')).toBe(false)
+    // A folder whose name only starts like the canvas's is outside it.
+    await linkDir('../canvas-2', join(root, 'next-to-it'))
+    expect(await leadsOutside(root, 'next-to-it')).toBe(true)
+    expect(await leadsOutside(root, 'next-to-it', 'page.html')).toBe(true)
+    // By way of a link inside the canvas
+    await linkDir('next-to-it', join(root, 'two-steps'))
+    expect(await leadsOutside(root, 'two-steps')).toBe(true)
+    await linkDir('..', join(root, 'above'))
+    expect(await leadsOutside(root, 'above')).toBe(true)
+    if (CAN_SYMLINK_FILES) {
+      await symlink('../../canvas-2/none.html', join(root, 'frames', 'dangling.html'))
+      expect(await leadsOutside(root, 'frames', 'dangling.html')).toBe(true)
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })

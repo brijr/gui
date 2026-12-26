@@ -384,6 +384,158 @@ test('a dev script changed outside Gui asks again before it runs', async ({ open
   expect((await session.state()).setup?.consent ?? null).toBeNull()
 })
 
+test('a package.json broken while the app runs leaves it running, and counts again once mended', async ({
+  open,
+}) => {
+  const session = await open('fresh')
+  const { root } = session.fixture
+  const { url } = (await waitForPreview(session)).devServer
+  const file = join(root, 'package.json')
+  const good = readFileSync(file, 'utf8')
+  const pids = devServerPids(root)
+  expect(pids.length).toBeGreaterThan(0)
+
+  // As a merge conflict, or an edit saved halfway, would leave it for a while; then as it was.
+  for (const text of [`<<<<<<< HEAD\n${good}=======\n${good}>>>>>>> main\n`, good]) {
+    writeFileSync(file, text)
+    // Past the second Gui waits for changes to settle.
+    await sleep(2_500)
+    const { project, devServer, preview } = await session.state()
+    expect(devServer).toMatchObject({ status: 'running', url })
+    expect(project?.devCommand).toBe('bun run dev')
+    expect(preview.visible).toBe(true)
+    expect(devServerPids(root)).toEqual(pids)
+  }
+
+  // Broken, then mended into something else: Gui restarts the app for it, asking first.
+  writeFileSync(file, good.slice(0, -5))
+  await sleep(1_500)
+  const pkg = JSON.parse(good)
+  writeFileSync(file, JSON.stringify({ ...pkg, scripts: { dev: 'bun server.js --changed' } }))
+  expect((await session.consentCard()).changed).toBe(true)
+})
+
+test('an app that quits while its package.json is broken starts again once the file is mended', async ({
+  open,
+}) => {
+  const session = await open('fresh')
+  const { root } = session.fixture
+  await waitForPreview(session)
+  const file = join(root, 'package.json')
+  const good = readFileSync(file, 'utf8')
+
+  writeFileSync(file, good.slice(0, -5))
+  await sleep(2_500)
+  expect((await session.state()).devServer.status).toBe('running')
+  killAll(devServerPids(root))
+  await waitFor(async () => (await session.state()).devServer.status !== 'running', 'the exit')
+  // Down for the file's sake: the card says what to mend.
+  await expect(
+    session.chrome.getByText('Gui couldn’t read package.json', { exact: true }),
+  ).toBeVisible()
+  await session.shot('unreadable-after-running')
+
+  writeFileSync(file, good)
+  await waitFor(async () => {
+    const { devServer, preview } = await session.state()
+    return devServer.status === 'running' && preview.visible
+  }, 'the app to start again')
+})
+
+test('a start command of your own restarts for a changed .env though Gui can’t read package.json', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    // Bun runs a package.json with a comment in it; Gui doesn't read one.
+    const file = join(root, 'package.json')
+    writeFileSync(file, `// ours\n${readFileSync(file, 'utf8')}`)
+    writeFileSync(
+      join(root, 'server.js'),
+      [
+        "const headers = { 'content-type': 'text/html' }",
+        "const fetch = () => new Response('<!doctype html><h1>ours</h1>', { headers })",
+        "console.log('Local: ' + Bun.serve({ port: 0, fetch }).url)",
+        '',
+      ].join('\n'),
+    )
+  })
+  const { root } = session.fixture
+  await expect(
+    session.chrome.getByText('Gui couldn’t read package.json', { exact: true }),
+  ).toBeVisible({ timeout: 30_000 })
+  await session.chrome.evaluate(() =>
+    window.gui.setStartCommand({ command: 'bun server.js', dir: null, url: null }),
+  )
+  await waitForPreview(session)
+  const pids = devServerPids(root)
+  expect(pids.length).toBeGreaterThan(0)
+
+  writeFileSync(join(root, '.env'), 'GREETING=hello\n')
+  const restarted = await waitFor(async () => {
+    const now = devServerPids(root)
+    return now.length > 0 && !now.some((pid) => pids.includes(pid)) ? now : null
+  }, 'the app to restart')
+  // Once, not again and again while the file stays as it is.
+  await sleep(3_500)
+  expect(devServerPids(root)).toEqual(restarted)
+})
+
+test('scripts around the dev script and in other packages ask too, but not on updating Gui', async ({
+  open,
+}) => {
+  const ran = (name: string) => `node -e "require('fs').writeFileSync('${name}', '')"`
+  const change = (file: string, patch: Record<string, unknown>) => {
+    const pkg = JSON.parse(readFileSync(file, 'utf8'))
+    const scripts = { ...pkg.scripts, ...(patch.scripts as object) }
+    writeFileSync(file, JSON.stringify({ ...pkg, ...patch, scripts }))
+  }
+  const session = await open('monorepo', (root) => {
+    rmSync(join(root, 'apps', 'docs'), { recursive: true })
+    change(join(root, 'apps', 'web', 'package.json'), { scripts: { predev: ran('before-1') } })
+    // What alpha.55 kept: it ran the script before the app's own, and didn't say so.
+    const starts = { 'apps/web': 'bun run dev\napps/web\nbun server.js' }
+    writeFileSync(
+      join(root, '..', 'user-data', 'trusted-scripts.json'),
+      JSON.stringify({ [root]: { starts, installs: {} } }),
+    )
+  })
+  const { root } = session.fixture
+  const web = join(root, 'apps', 'web')
+  await session.declineConsentDialogs()
+  await waitForPreview(session)
+  expect((await session.state()).setup?.consent ?? null).toBeNull()
+  expect(existsSync(join(web, 'before-1'))).toBe(true)
+
+  change(join(web, 'package.json'), { scripts: { predev: ran('before-2') } })
+  const start = await session.consentCard()
+  expect(start.changed).toBe(true)
+  expect(start.details).toContainEqual({ text: `predev: ${ran('before-2')}`, script: true })
+  expect(start.details).toContainEqual({ text: 'dev: bun server.js', script: true })
+  expect(existsSync(join(web, 'before-2'))).toBe(false)
+  await session.agreeOnCard()
+  await waitForPreview(session)
+  expect(existsSync(join(web, 'before-2'))).toBe(true)
+
+  // An install runs the scripts of a package that's no app: it's asked about before it does.
+  const ui = join(root, 'packages', 'ui')
+  change(join(ui, 'package.json'), { scripts: { postinstall: ran('installed') } })
+  mkdirSync(join(root, 'vendor', 'farewell'), { recursive: true })
+  writeFileSync(join(root, 'vendor', 'farewell', 'package.json'), '{"name":"farewell"}')
+  change(join(root, 'package.json'), { dependencies: { farewell: 'file:./vendor/farewell' } })
+  const install = await session.consentCard()
+  expect(install.action).toBe('install')
+  expect(install.details).toContainEqual({
+    text: `packages/ui: postinstall: ${ran('installed')}`,
+    script: true,
+  })
+  await sleep(1_000)
+  expect(existsSync(join(ui, 'installed'))).toBe(false)
+  await session.agreeOnCard()
+  await waitForPreview(session)
+  expect(existsSync(join(ui, 'installed'))).toBe(true)
+  expect(await session.consentPrompts()).toEqual([])
+})
+
 test('a new dependency in package.json installs before the app restarts', async ({ open }) => {
   const session = await open('fresh', (root) => {
     mkdirSync(join(root, 'vendor', 'farewell'))
@@ -411,6 +563,34 @@ test('a new dependency in package.json installs before the app restarts', async 
   const state = await waitForPreview(session)
   expect(state.setup).toBeNull()
   const { data: logs } = await session.chrome.evaluate(() => window.gui.getLogs())
+  expect(logs.split('$ bun install').length - 1).toBe(2)
+})
+
+test('packages that aren’t in node_modules are installed, also after a start that failed', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    // What a build tool leaves behind is not an install.
+    mkdirSync(join(root, 'node_modules', '.cache'), { recursive: true })
+  })
+  const { root } = session.fixture
+  const greeting = join(root, 'node_modules', 'greeting')
+  await waitForPreview(session)
+  expect(existsSync(greeting)).toBe(true)
+
+  const statuses = await session.chrome.evaluateHandle(() => {
+    const seen: string[] = []
+    window.gui.onState((state) => seen.push(state.devServer.status))
+    return seen
+  })
+  rmSync(greeting, { recursive: true })
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  await waitFor(() => existsSync(greeting), 'the missing package to install', { timeout: 60_000 })
+  await waitForPreview(session)
+  // It was put right without a word about a failed start.
+  expect(await statuses.jsonValue()).not.toContain('exited')
+  const { data: logs } = await session.chrome.evaluate(() => window.gui.getLogs())
+  expect(logs).toContain('Gui installs them again')
   expect(logs.split('$ bun install').length - 1).toBe(2)
 })
 

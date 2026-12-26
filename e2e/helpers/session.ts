@@ -599,7 +599,13 @@ export class GuiSession {
 
 /** Quits the way a user would; kills the process if it hangs (for example on an open sheet). */
 export async function closeApp(app: ElectronApplication): Promise<void> {
-  const child = app.process()
+  let child: ReturnType<typeof app.process>
+  try {
+    child = app.process()
+  } catch {
+    // It has quit already, as Gui does on Windows with its last window.
+    return
+  }
   await Promise.race([app.close().catch(() => undefined), sleep(20_000)])
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGKILL')

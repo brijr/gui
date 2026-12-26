@@ -925,13 +925,15 @@ test('⌘1 to ⌘8 show a tab by its place and ⌘9 the last, from any page; ⌃
   await sleep(300)
   expect((await session.state()).activeTab).toBe(tabs[0])
 
-  // ⌃1 to ⌃4 the device sizes (Alt+1 to Alt+4 off a Mac), now that ⌘1 to ⌘4 are the tabs'.
+  // ⌃1 to ⌃4 the device sizes (Alt+1 to Alt+4 off a Mac), now that ⌘1 to ⌘4 are the tabs', and
+  // ⌃5 the one showing on its side.
   const mac = process.platform === 'darwin'
   const device = mac ? 'Ctrl' : 'Alt'
   for (const [key, id] of [
     ['2', 'laptop'],
     ['3', 'tablet'],
     ['4', 'mobile'],
+    ['5', 'mobile-rotated'],
     ['1', 'desktop'],
   ] as const) {
     await pressAccelerator(session, `${device}+${key}`)

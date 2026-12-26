@@ -52,15 +52,19 @@ export function compareVersions(a: string, b: string): number | null {
   return 0
 }
 
+/** The channel `version` follows: its pre-release tag (alpha for 0.1.0-alpha.N) or latest. */
+export function updateChannel(version: string): string {
+  const tag = parseVersion(version)?.pre[0]
+  return tag && !/^\d+$/.test(tag) ? tag : 'latest'
+}
+
 /**
  * The feed a Linux copy of `version` reads on this architecture, named the way electron-updater
- * names it (Provider.js `getChannelFilePrefix`): the channel is the version's pre-release tag
- * (alpha for 0.1.0-alpha.N) or latest, then -linux, then -<arch> for anything but x64.
+ * names it (Provider.js `getChannelFilePrefix`): the channel, then -linux, then -<arch> for
+ * anything but x64.
  */
 export function feedUrl(version: string, arch: string): string {
-  const tag = parseVersion(version)?.pre[0]
-  const channel = tag && !/^\d+$/.test(tag) ? tag : 'latest'
-  return `${FEED_BASE}/${channel}-linux${arch === 'x64' ? '' : `-${arch}`}.yml`
+  return `${FEED_BASE}/${updateChannel(version)}-linux${arch === 'x64' ? '' : `-${arch}`}.yml`
 }
 
 /** The version a feed (electron-builder's latest-linux.yml) names; null when it names none. */

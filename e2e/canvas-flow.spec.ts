@@ -328,6 +328,42 @@ test('a frame of no device’s size opens live at exactly its size, and the size
   await at('1200x630', '1200x630')
 })
 
+test('a frame turned on its side stays so, and the next one opens upright', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  await openCanvas(session)
+  await session.chrome.evaluate(() => {
+    for (let i = 0; i < 2; i++) window.gui.boardAddFrame('mobile', null)
+  })
+  await waitFor(async () => (await board(session)).frames.length === 2, 'two frames')
+  const opened = async (id: string, viewport: string) => {
+    await session.chrome.evaluate((frame) => window.gui.boardOpenFrame(frame), id)
+    return waitFor(async () => {
+      const { board: now, preview } = await session.state()
+      return now?.open === id && preview.viewport === viewport && preview.visible ? preview : null
+    }, `${id} at ${viewport}`)
+  }
+  const back = async () => {
+    await session.chrome.evaluate(() => window.gui.boardOpenFrame(null))
+    await waitFor(async () => !(await board(session)).open, 'the board')
+  }
+
+  await opened('mobile', 'mobile')
+  await session.chrome.evaluate(() => window.gui.rotateViewport())
+  await waitFor(
+    async () => (await session.state()).preview.viewport === 'mobile-rotated',
+    'the frame on its side',
+  )
+  await back()
+  await opened('mobile-2', 'mobile')
+  await back()
+  await opened('mobile', 'mobile-rotated')
+
+  // Its size picked from the menu is upright, and stays so too.
+  await session.chrome.evaluate(() => window.gui.setViewport('mobile'))
+  await back()
+  await opened('mobile', 'mobile')
+})
+
 // Gui hears of a page being written a moment after the write, and loads the open frame again.
 // One the agent opens just after making it can still be on its way in by then, as on a slow
 // machine (here its page takes a second to arrive): it comes in all the same.

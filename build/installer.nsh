@@ -13,7 +13,31 @@ Var pid
 # for the paths in Gui's. scripts/check-windows-update.ts fails when one of them is longer.
 !define NEW_VERSION_MAX_LENGTH 80
 
+# An installer holds Gui for one processor, x64 or ARM. electron-builder has its own names for each.
+!ifdef APP_ARM64
+  !ifdef APP_64
+    !error "build/installer.nsh doesn't know about an installer for both processors"
+  !endif
+  !define APP_FILES arm64_app_files
+  !define APP_ARCHIVE app-arm64
+  !define APP_UNPACKED_SIZE ${APP_ARM64_UNPACKED_SIZE}
+!else
+  !define APP_FILES x64_app_files
+  !define APP_ARCHIVE app-64
+  !define APP_UNPACKED_SIZE ${APP_64_UNPACKED_SIZE}
+!endif
+
 !macro customInit
+  # Here, before anything changes: on another PC, electron-builder's steps would remove the Gui
+  # that's there and unpack nothing. The one for x64 works on ARM too.
+  !ifdef APP_ARM64
+    ${ifNot} ${IsNativeARM64}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "This is Gui for Windows on ARM, and this PC has another processor. Get Gui for it at usegui.com/download." /SD IDOK
+      SetErrorLevel 1
+      Quit
+    ${endIf}
+  !endif
+
   # Quitting Gui with an update waiting starts its installer with `--updated /S` (electron-updater's
   # addQuitHandler). It shows its window after all: whoever wants Gui back meanwhile sees what is
   # going on. A plain /S (winget, scripts) stays silent.
@@ -46,11 +70,11 @@ Var pid
 # electron-builder removes the old version, unpacks the new one, and copies it into place. That
 # takes a while, and an installer that ends meanwhile leaves no Gui at all. So an update unpacks the
 # new version beside the old one, which stays whole, and then swaps the two folders by renaming
-# them. It takes the place of those steps of electron-builder's and of nothing else: customFiles_x64
-# below is where its own steps go on.
+# them. It takes the place of those steps of electron-builder's and of nothing else: joinSteps below
+# is where its own steps go on.
 !macro updateBySwapping
-  !ifdef APP_ARM64 | UNINSTALLER_ICON
-    !error "build/installer.nsh doesn't know about these parts of electron-builder's steps yet"
+  !ifdef UNINSTALLER_ICON
+    !error "build/installer.nsh doesn't know about this part of electron-builder's steps yet"
   !endif
 
   # An update that ended between its two renames left Gui under its other name. This gives it back,
@@ -95,17 +119,17 @@ Var pid
 
     # As electron-builder has it, so that the installer holds these files once, not twice
     SetCompress off
-    !insertmacro x64_app_files
+    !insertmacro ${APP_FILES}
     SetCompress "${COMPRESS}"
     # Looked at with the archive in place, which may be on the same disk. Files take a bit more room
     # than their size: 32 MB is plenty for that.
-    IntOp $2 ${APP_64_UNPACKED_SIZE} + 32768
+    IntOp $2 ${APP_UNPACKED_SIZE} + 32768
     !insertmacro freeSpace "$INSTDIR"
     ${if} $0 L< $2
       !insertmacro keepOldVersion
     ${endIf}
     SetOutPath "${NEW_VERSION}"
-    Nsis7z::Extract "$PLUGINSDIR\app-64.${COMPRESSION_METHOD}"
+    Nsis7z::Extract "$PLUGINSDIR\${APP_ARCHIVE}.${COMPRESSION_METHOD}"
     # Windows doesn't rename a folder that a program, this one included, has as its current one.
     SetOutPath "$PLUGINSDIR"
 
@@ -113,7 +137,7 @@ Var pid
     # unpacked, electron-builder's steps would remove it and have nothing to put in its place.
     StrCpy $0 "${NEW_VERSION}"
     Call folderSize
-    ${if} $0 != ${APP_64_UNPACKED_SIZE}
+    ${if} $0 != ${APP_UNPACKED_SIZE}
       !insertmacro keepOldVersion
     ${endIf}
 
@@ -146,12 +170,12 @@ Var pid
     # Gui on another disk, for the old version, which they move here. That is less than three times
     # the unpacked files.
     otherSteps:
-    IntOp $2 ${APP_64_UNPACKED_SIZE} * 3
+    IntOp $2 ${APP_UNPACKED_SIZE} * 3
     !insertmacro freeSpace "$PLUGINSDIR"
     ${if} $0 L< $2
       !insertmacro keepOldVersion
     ${endIf}
-    IntOp $2 ${APP_64_UNPACKED_SIZE} + 32768
+    IntOp $2 ${APP_UNPACKED_SIZE} + 32768
     !insertmacro freeSpace "$INSTDIR"
     ${if} $0 L< $2
       !insertmacro keepOldVersion
@@ -178,7 +202,7 @@ Var pid
 # that swapped the folders joins them here, as if they had: they go on to keep a copy of the
 # installer for the next update's download, and to write the uninstaller, the registry entries and
 # the shortcuts.
-!macro customFiles_x64
+!macro joinSteps
   Goto unpacked
   swapped:
     # What electron-builder finds for an update, in a step that was passed over
@@ -187,8 +211,19 @@ Var pid
   unpacked:
 !macroend
 
+# electron-builder has a place for each processor, and both would come by here.
+!ifdef APP_ARM64
+  !macro customFiles_arm64
+    !insertmacro joinSteps
+  !macroend
+!else
+  !macro customFiles_x64
+    !insertmacro joinSteps
+  !macroend
+!endif
+
 # Sets $0 to the size of the files in the folder $0 in KB, rounded up, as electron-builder counts
-# them for APP_64_UNPACKED_SIZE. The sizes come from Windows' listings of the folders: ${GetSize}
+# them for APP_UNPACKED_SIZE. The sizes come from Windows' listings of the folders: ${GetSize}
 # opens every file, and a virus scanner then reads each new one while the installer waits. It's a
 # function because NSIS moves its progress bar after every instruction that isn't in one, and this
 # took 15 seconds instead of one as a macro.

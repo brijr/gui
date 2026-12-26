@@ -10,6 +10,6 @@
     "migrate:local": "wrangler d1 migrations apply gui-accounts --local"
   },
   "devDependencies": {
-    "wrangler": "^4.147.0"
+    "wrangler": "^4.172.0"
   }
 }

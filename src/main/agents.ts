@@ -301,8 +301,8 @@ export const startsEarly = (id: AgentId) =>
   BUILT_IN.some((agent) => agent.id === id && agent.startsEarly === true)
 
 /**
- * Whether the agent is offered preview_open_website. Opening a website asks first
- * (ASK_FIRST_TOOLS), so Ask can leave it to the user, which Gui can't make an agent whose own
+ * Whether the agent is offered the tools that load a website (ASK_FIRST_TOOLS). Those ask
+ * first, so Ask can leave it to the user, which Gui can't make an agent whose own
  * settings decide do.
  */
 export const opensWebsites = (id: AgentId) => !declaresOwnPermissions(id)
@@ -520,7 +520,9 @@ export async function listAgents(): Promise<AgentListing> {
     [...builtIn, ...custom.agents].map(async ({ id, name, launch, installUrl, terminalSignIn }) => {
       const wanted = requiredCli(launch)
       const fallback = launch.kind === 'command' ? launch.fallback : undefined
-      const found = wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH)
+      // The list doesn't wait for a slow disk: what's on one is added when it answers.
+      const found =
+        wanted === null ? null : await findAgentCommand(wanted, fallback, env.PATH, { wait: false })
       const command = found?.command ?? wanted
       // Sign in with the CLI by the name it was found under.
       const signIn =

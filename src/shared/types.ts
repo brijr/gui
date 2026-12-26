@@ -2,6 +2,7 @@ import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
 import type { SketchStroke } from './sketch'
+import { TOUCH_DEVICES, type TouchDevice } from './touch-devices'
 
 /** A built-in agent's id, or `custom:<name>` for one the user added in agents.json */
 export type AgentId = string
@@ -193,6 +194,8 @@ export interface ProjectInfo {
    */
   staticSite?: boolean
   noPackageJson?: boolean
+  /** The root's package.json is there but couldn't be read (invalid JSON, too big, a dead link) */
+  unreadablePackageJson?: boolean
 }
 
 export interface ExpoStart {
@@ -380,6 +383,13 @@ export interface ChatSummary {
 
 export type DevServerStatus = 'idle' | 'starting' | 'running' | 'exited'
 
+/**
+ * Exit codes of a start command that was interrupted or terminated (SIGINT, SIGTERM: 128 + the
+ * signal, as shells and package managers report it): something outside Gui stopped the app
+ * (Ctrl-C in another terminal, `kill`).
+ */
+export const STOPPED_OUTSIDE = [130, 143]
+
 export interface DevServerState {
   status: DevServerStatus
   command: string | null
@@ -401,6 +411,11 @@ export interface DevServerState {
   cameUp: boolean
   /** True while attached to a loopback server managed outside Gui (no child process owned). */
   attached: boolean
+  /**
+   * It didn't start because the app already runs, started outside Gui: its address, and whether
+   * Gui can tell it's this project's own, so it may stop it (running-app.ts)
+   */
+  alreadyRunning: { url: string; canStop: boolean } | null
 }
 
 /** One of a project's terminals: the user's own shell, in the drawer under the canvas */
@@ -468,10 +483,33 @@ export type DeviceViewport = (typeof VIEWPORTS)[number]['id']
  * (`frameViewport`): a frame like a device's at exactly that size.
  */
 export type CustomViewport = `${number}x${number}`
-export type Viewport = DeviceViewport | CustomViewport
+/** A size as the menu lists it: a viewport, one of its Devices, or a size of its own. */
+export type UprightViewport = DeviceViewport | TouchDevice | CustomViewport
+/** What the preview shows: a size, or that size on its side (`rotate`). */
+export type Viewport = UprightViewport | `${UprightViewport}-rotated`
 
-export function isViewport(value: unknown): value is DeviceViewport {
-  return VIEWPORTS.some((viewport) => viewport.id === value)
+const LISTED: readonly ViewportSpec[] = [...VIEWPORTS, ...TOUCH_DEVICES]
+
+export function isViewport(value: unknown): value is DeviceViewport | TouchDevice {
+  return LISTED.some((viewport) => viewport.id === value)
+}
+
+const ROTATED = '-rotated'
+
+/** The size it is before any turn: `mobile` for `mobile-rotated`. */
+export function upright(viewport: Viewport): UprightViewport {
+  return viewport.replace(ROTATED, '') as UprightViewport
+}
+
+/**
+ * The viewport turned on its side, or back upright. Null when there's nothing to turn: Desktop
+ * fills the window, a laptop has one way up, and a square looks the same.
+ */
+export function rotate(viewport: Viewport): Viewport | null {
+  const base = upright(viewport)
+  if (base !== viewport) return base
+  const { size } = viewportSpec(base)
+  return !size || base === 'laptop' || size.width === size.height ? null : `${base}${ROTATED}`
 }
 
 const CUSTOM = /^(\d+)x(\d+)$/
@@ -490,10 +528,10 @@ export const CUSTOM_VIEWPORT_SIDE = { min: 100, max: 4000 } as const
 /** The longest name a preset keeps. */
 export const MAX_PRESET_NAME = 40
 /**
- * More presets than anyone adds. It keeps the toolbar's "…" menu within its 32 items
+ * More presets than anyone adds. It keeps the toolbar's "…" menu within its 36 items
  * (shared/toolbar-menu.ts) at its longest, a canvas frame's: Reload, the sizes (the frame's
- * own, the one showing, the devices, these, the phones, Custom Size…), Screenshot, Design Mode
- * and Voice.
+ * own, the one showing, the viewports, Devices, these, the phones, Rotate, Custom Size…),
+ * Screenshot, Design Mode and Voice.
  */
 export const MAX_VIEWPORT_PRESETS = 15
 
@@ -538,18 +576,22 @@ export function withViewportPreset(
   return presets.map((each) => (each.viewport === preset.viewport ? preset : each))
 }
 
-/** The preset's name, else its size: "Pixel 8", "1280 × 720". */
+/** The preset's name; null when it's no preset, or one named by its size. */
 const presetName = (presets: readonly ViewportPreset[], id: CustomViewport) =>
   presets.find((preset) => preset.viewport === id)?.name || null
 
 /** The viewport `id`, named as the user named it when it's one of their `presets`. */
 export function viewportSpec(id: Viewport, presets: readonly ViewportPreset[] = []): ViewportSpec {
-  const size = customSize(id)
+  const base = upright(id)
+  const turned = (size: ViewportSpec['size']) =>
+    size && base !== id ? { width: size.height, height: size.width } : size
+  const size = turned(customSize(base))
   if (size) {
-    const name = presetName(presets, id as CustomViewport) ?? `${size.width} × ${size.height}`
+    const name = presetName(presets, base as CustomViewport) ?? `${size.width} × ${size.height}`
     return { id, name, size, mobile: false }
   }
-  return VIEWPORTS.find((viewport) => viewport.id === id) ?? VIEWPORTS[0]
+  const listed = LISTED.find((viewport) => viewport.id === base) ?? VIEWPORTS[0]
+  return base === id ? listed : { ...listed, id, size: turned(listed.size) }
 }
 
 /** The window height a long page at a non-device width opens at (Laptop's). */
@@ -560,7 +602,7 @@ const LONG_PAGE_HEIGHT = 900
  * is (a long page scrolls in it); otherwise its own size. A frame taller than 9:16 is a long
  * page, not a poster, so it opens laptop-high and scrolls.
  */
-export function frameViewport(frame: { width: number; height: number }): Viewport {
+export function frameViewport(frame: { width: number; height: number }): UprightViewport {
   const device =
     VIEWPORTS.find(({ size }) => size?.width === frame.width && size?.height === frame.height) ??
     VIEWPORTS.find(({ size }) => size?.width === frame.width)
@@ -583,8 +625,9 @@ export function frameLabel(
   const { name, size } = viewportSpec(id, presets)
   const percent = Math.floor(scale * 100)
   // A frame's own size is named by its size alone; a preset the user named, by its name first.
-  const custom = isCustomViewport(id)
-  const named = custom && presetName(presets, id) !== null
+  const base = upright(id)
+  const custom = isCustomViewport(base)
+  const named = custom && presetName(presets, base) !== null
   const dimensions = size && (!custom || named) ? ` · ${size.width} × ${size.height}` : ''
   const detail = `${dimensions}${zoomed || percent < 100 ? ` · ${percent}%` : ''}`
   return { name, detail }
@@ -793,6 +836,8 @@ export type ToolbarMenuItem =
       enabled?: boolean
       checked?: boolean
     }
+  /** A line that opens a menu of its own, which holds no other */
+  | { type: 'submenu'; label: string; items: ToolbarMenuItem[] }
 
 /**
  * What a tab shows next to its name: its agent working, a permission card waiting for the

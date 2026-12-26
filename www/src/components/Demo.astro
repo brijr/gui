@@ -238,7 +238,7 @@ const fallback = await getImage({ src: wallpaper, width: 1920, format: 'jpg', qu
     /* The skyline sits low in the photo; keep it in view under the window's lower edge. */
     object-position: 50% 62%;
     opacity: 0;
-    transition: opacity 400ms cubic-bezier(0.2, 0, 0, 1);
+    transition: opacity 400ms var(--ease-out);
   }
   .demo .desk img.is-ready {
     opacity: 1;

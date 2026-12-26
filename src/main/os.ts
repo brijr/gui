@@ -25,7 +25,8 @@ export interface ShellLaunch {
  */
 export async function terminalShell(env: NodeJS.ProcessEnv): Promise<ShellLaunch> {
   if (!IS_WINDOWS) return { file: env.SHELL || DEFAULT_SHELL, args: ['-l'] }
-  const pwsh = await findExecutable('pwsh.exe', env.PATH)
+  // The terminal opens at once: it doesn't wait for a slow disk PowerShell 7 may be on.
+  const pwsh = await findExecutable('pwsh.exe', env.PATH, { wait: false })
   const file = pwsh ?? join(systemRoot(), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   return { file, args: ['-NoLogo'] }
 }

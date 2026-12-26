@@ -79,7 +79,6 @@ mock.module('../../src/main/clone', () => ({
     url: `https://github.com/${fullName}.git`,
     fullName,
   }),
-  folderTaken: (name: string) => `There’s already a folder named ${name} there.`,
 }))
 mock.module('../../src/main/developer-tools', () => ({
   developerTools: { requireGit: () => requireGit() },
@@ -88,6 +87,8 @@ mock.module('../../src/main/shell-env', () => ({
   getShellEnv: async () => ({ PATH: gitBin, GUI_GIT_PROBE: gitLog }),
 }))
 const github = await import('../../src/main/github')
+const clone = (id: number, parent: string) =>
+  github.cloneGitHub(id, parent, new AbortController().signal)
 const changed = (operation: Promise<unknown>) =>
   assert.rejects(
     operation,
@@ -114,7 +115,7 @@ try {
   const accountGate = deferred<Credential>()
   requestImpl = async (url, token) =>
     url === path(1) ? accountGate.promise : normalRequest(url, token)
-  const cloning = github.cloneGitHub(1, base)
+  const cloning = clone(1, base)
   await until(() => count(1) === 1)
   session = 'account-B'
   events.emit('change')
@@ -127,7 +128,7 @@ try {
   const providerGate = deferred<Credential>()
   requestImpl = async (url, token) =>
     url === path(2) ? providerGate.promise : normalRequest(url, token)
-  const reconnecting = github.cloneGitHub(2, base)
+  const reconnecting = clone(2, base)
   await until(() => count(2) === 1)
   await github.disconnectGitHub()
   nextProvider = 'provider-B'
@@ -146,7 +147,7 @@ try {
   }
   const preparedParent = join(base, 'prepared')
   await mkdir(preparedParent)
-  const preparing = github.cloneGitHub(3, preparedParent)
+  const preparing = clone(3, preparedParent)
   await until(() => toolsStarted)
   nextProvider = 'provider-C'
   await github.connectGitHub()
@@ -164,7 +165,7 @@ try {
   for (const name of ['first', 'second']) {
     const parent = join(base, name)
     await mkdir(parent)
-    assert.equal(await github.cloneGitHub(4, parent), join(parent, 'private'))
+    assert.equal(await clone(4, parent), join(parent, 'private'))
   }
   assert.equal(count(4), 2, 'Every clone performs a fresh authorization')
   assert.equal((await git()).length, 2)
@@ -173,21 +174,18 @@ try {
   requestImpl = async () => {
     throw new Error('Service offline')
   }
-  await assert.rejects(
-    github.cloneGitHub(5, base),
-    (error) => error instanceof github.CredentialUnavailable,
-  )
+  await assert.rejects(clone(5, base), (error) => error instanceof github.CredentialUnavailable)
   for (const status of [401, 403]) {
     const denied = new AccountError(status, 'Repository is disconnected')
     requestImpl = async () => {
       throw denied
     }
-    await assert.rejects(github.cloneGitHub(6, base), (error) => error === denied)
+    await assert.rejects(clone(6, base), (error) => error === denied)
   }
 
   const staleFailure = deferred<Credential>()
   requestImpl = async () => staleFailure.promise
-  const failing = github.cloneGitHub(7, base)
+  const failing = clone(7, base)
   await until(() => count(7) === 1)
   session = 'account-C'
   events.emit('change')

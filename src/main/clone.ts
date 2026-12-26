@@ -1,8 +1,6 @@
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
-import { execFile } from './process'
+import { copyInto, folderTaken, orStopped } from './half-copy'
 import { getShellEnv } from './shell-env'
 
 export interface RepoRef {
@@ -49,14 +47,6 @@ function ref(owner: string, repo: string, remote?: string): RepoRef | null {
 }
 
 /**
- * A new folder's name is taken where the user chose to put it (a clone, a new project): what
- * they can do about it.
- */
-export function folderTaken(name: string) {
-  return `There’s already a folder named ${name} there. Move it, or pick another place.`
-}
-
-/**
  * git said the repository isn't there, or isn't there for this user: GitHub answers a private
  * one it won't show with "not found", or asks for a password there's no terminal to type into.
  */
@@ -90,26 +80,19 @@ export function cloneFailure(repo: RepoRef, stderr: string, fallback: string) {
   return said ? `${words}\n${said}` : words
 }
 
-/** Clones into `parent/<name>` and returns that folder. Fails if it's already there. */
-export async function cloneRepo(repo: RepoRef, parent: string): Promise<string> {
-  const dest = join(parent, repo.name)
-  if (existsSync(dest)) throw new Error(folderTaken(repo.name))
-  await developerTools.requireGit()
-  // No prompt for credentials: there's no terminal to answer it, so a private repo fails
-  // fast instead of hanging. The user's git credential helper still applies.
-  const env = { ...(await getShellEnv()), GIT_TERMINAL_PROMPT: '0' }
-  const git = await findGit(env)
-  if (!git) throw new Error(`Couldn’t clone ${repo.name}.\ngit wasn’t found on PATH.`)
-  await new Promise<void>((ok, fail) => {
-    execFile(
-      git,
-      ['clone', '--', repo.url, dest],
-      { env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
-      (error, _stdout, stderr) => {
-        if (!error) return ok()
-        fail(new Error(cloneFailure(repo, stderr, error.message)))
-      },
-    )
+/**
+ * Clones into `parent/<name>` and returns that folder. Fails if it's already there. However long
+ * it takes: big projects are slow, and the person can stop it (`signal`, half-copy.ts).
+ */
+export function cloneRepo(repo: RepoRef, parent: string, signal: AbortSignal): Promise<string> {
+  return copyInto(parent, repo.name, signal, 'leave', async (copy) => {
+    await orStopped(signal, developerTools.requireGit())
+    // No prompt for credentials: there's no terminal to answer it, so a private repo fails
+    // fast instead of hanging. The user's git credential helper still applies.
+    const env = { ...(await orStopped(signal, getShellEnv())), GIT_TERMINAL_PROMPT: '0' }
+    const git = await orStopped(signal, findGit(env))
+    if (!git) throw new Error(`Couldn’t clone ${repo.name}.\ngit wasn’t found on PATH.`)
+    const { ok, said } = await copy.run(git, ['clone', '--', repo.url, copy.path], env)
+    if (!ok) throw new Error(cloneFailure(repo, said, ''))
   })
-  return dest
 }

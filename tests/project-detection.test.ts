@@ -521,6 +521,48 @@ describe('detecting a project', () => {
     expect((await detectProject(withPackage)).project.noPackageJson).toBeUndefined()
   })
 
+  test('an unreadable package.json is not taken for a missing one', async () => {
+    const conflict =
+      '{\n<<<<<<< HEAD\n  "scripts": { "dev": "vite" }\n=======\n  "scripts": {}\n>>>>>>> main\n}'
+    for (const contents of [conflict, '{ "scripts": { "dev": "vite" }, }', '', 'null']) {
+      const root = project({ 'package.json': contents, 'index.html': '<div id="root"></div>' })
+      const { project: info } = await detectProject(root)
+      expect(info.devCommand).toBeNull()
+      expect(info.staticSite).toBeUndefined()
+      expect(info.unreadablePackageJson).toBe(true)
+      expect(info.noPackageJson).toBeUndefined()
+    }
+  })
+
+  test('nor is a folder of that name, a link leading nowhere, UTF-16 or a huge file', async () => {
+    const utf16 = Buffer.from('\uFEFF{ "scripts": { "dev": "vite" } }', 'utf16le')
+    const huge = JSON.stringify({ scripts: { dev: 'vite' }, padding: 'x'.repeat(256 * 1024) })
+    const writes: ((path: string) => void)[] = [
+      (path) => mkdirSync(path),
+      (path) => writeFileSync(path, utf16),
+      (path) => writeFileSync(path, huge),
+      ...(CAN_SYMLINK_FILES ? [(path: string) => symlinkSync('nowhere.json', path)] : []),
+    ]
+    for (const write of writes) {
+      const root = project({ 'index.html': '<div id="root"></div>' })
+      write(join(root, 'package.json'))
+      const { project: info } = await detectProject(root)
+      expect(info.staticSite).toBeUndefined()
+      expect(info.unreadablePackageJson).toBe(true)
+      expect(info.noPackageJson).toBeUndefined()
+    }
+  })
+
+  test('reads a package.json saved with a byte order mark', async () => {
+    const root = project({
+      'package.json': `\uFEFF${JSON.stringify({ scripts: { dev: 'vite' } })}`,
+      'index.html': '<div id="root"></div>',
+    })
+    const { project: info } = await detectProject(root)
+    expect(info.devCommand).toBe('npm run dev')
+    expect(info.staticSite).toBeUndefined()
+  })
+
   test('does not mark as staticSite when a dev script or production start exists', async () => {
     const withDev = project({
       'package.json': { scripts: { dev: 'vite' } },

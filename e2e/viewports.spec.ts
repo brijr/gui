@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../src/shared/layout'
+import { TOUCH_DEVICES } from '../src/shared/touch-devices'
 import {
   type AgentId,
   CUSTOM_AGENT_PREFIX,
@@ -8,6 +9,7 @@ import {
   isRegion,
   type Rect,
   VIEWPORTS,
+  type Viewport,
   viewportSpec,
 } from '../src/shared/types'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
@@ -224,11 +226,7 @@ async function pageAt(session: GuiSession, size: Size, label: string) {
  * page at the device's CSS size, the view centered at the expected scale, the chrome's label
  * and frame state matching.
  */
-async function expectFrame(
-  session: GuiSession,
-  id: 'laptop' | 'tablet' | 'mobile',
-  { docked = false } = {},
-) {
+async function expectFrame(session: GuiSession, id: Viewport, { docked = false } = {}) {
   const { name, size } = viewportSpec(id)
   if (!size) throw new Error(`${id} has no size`)
   // Settled: the page at its size, and the view where the current canvas puts it.
@@ -281,6 +279,7 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
     { label: 'Laptop Viewport', accelerator: `${device}+2` },
     { label: 'Tablet Viewport', accelerator: `${device}+3` },
     { label: 'Mobile Viewport', accelerator: `${device}+4` },
+    { label: 'Rotate Viewport', accelerator: `${device}+5` },
   ])
   // One button in the toolbar: the viewport showing, which opens a menu of all four.
   const viewport = session.chrome.getByRole('button', { name: /^Viewport: / })
@@ -293,10 +292,13 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   await session.app.evaluate(setContentSize, LARGE_WINDOW)
   await sleep(300)
   expect(await chooseFromButtonMenu(session.app, viewport, 'Laptop')).toEqual(
-    // The phones this machine can show after them, then a way to add a size of one's own.
+    // The phones and tablets after them, the phones this machine can show, then Rotate and a way
+    // to add a size of one's own.
     [
       ...VIEWPORTS.map(({ name }) => name),
+      'Devices',
       ...(process.platform === 'darwin' ? ['iPhone'] : []),
+      'Rotate',
       'Custom Size…',
     ],
   )
@@ -436,8 +438,10 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   // It's in the menu, after the devices, and comes back from there.
   expect(await chooseFromButtonMenu(app, viewport, 'Laptop')).toEqual([
     ...VIEWPORTS.map(({ name }) => name),
+    'Devices',
     'Small laptop',
     ...(process.platform === 'darwin' ? ['iPhone'] : []),
+    'Rotate',
     'Custom Size…',
   ])
   await expectFrame(session, 'laptop')
@@ -475,10 +479,144 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).toEqual([
     '1024 × 700',
     ...VIEWPORTS.map(({ name }) => name),
+    'Devices',
     ...(process.platform === 'darwin' ? ['iPhone'] : []),
+    'Rotate',
     'Custom Size…',
   ])
   await expectFrame(session, 'mobile')
+})
+
+/** What the page can tell of the screen it's on. */
+function screenOf(session: GuiSession) {
+  return session.app.evaluate(async ({ webContents }) => {
+    const preview = webContents.getAllWebContents().find((wc) => /^https?:\/\//.test(wc.getURL()))
+    return preview?.executeJavaScript(`({
+      orientation: screen.orientation.type,
+      angle: screen.orientation.angle,
+      landscape: matchMedia('(orientation: landscape)').matches,
+      touch: matchMedia('(pointer: coarse)').matches,
+    })`)
+  })
+}
+
+/** Runs in main: whether View → Rotate Viewport can be chosen. */
+const canRotate = ({ Menu }: ElectronModule) =>
+  Menu.getApplicationMenu()
+    ?.items.find((item) => item.label === 'View')
+    ?.submenu?.items.find((item) => item.label === 'Rotate Viewport')?.enabled ?? null
+
+test('Rotate turns a phone on its side and back, and says so to the page', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.app.evaluate(setContentSize, LARGE_WINDOW)
+  const { app, chrome } = session
+  const button = chrome.getByRole('button', { name: /^Viewport: / })
+  const upright = { orientation: 'portrait-primary', angle: 0, landscape: false, touch: true }
+  const turned = { orientation: 'landscape-primary', angle: 90, landscape: true, touch: true }
+
+  // Desktop and a laptop have one way up, and tell a page of the Mac's own screen.
+  const desktop = await screenOf(session)
+  expect(await app.evaluate(canRotate)).toBe(false)
+  await clickMenu(session, 'Laptop Viewport')
+  await expectFrame(session, 'laptop')
+  expect(await app.evaluate(canRotate)).toBe(false)
+  const laptop = await screenOf(session)
+  expect(laptop).toEqual(desktop)
+
+  await clickMenu(session, 'Mobile Viewport')
+  await expectFrame(session, 'mobile')
+  expect(await screenOf(session)).toEqual(upright)
+  await expect.poll(() => app.evaluate(canRotate)).toBe(true)
+
+  await clickMenu(session, 'Rotate Viewport')
+  await expectFrame(session, 'mobile-rotated')
+  expect(await screenOf(session)).toEqual(turned)
+  await expect(button).toHaveAccessibleName('Viewport: Mobile')
+  await expect(button).toHaveAttribute('title', 'Mobile · 844 × 390')
+  await session.shot('mobile-rotated')
+
+  // The same from the size menu, back upright.
+  await chooseFromButtonMenu(app, button, 'Rotate')
+  await expectFrame(session, 'mobile')
+  expect(await screenOf(session)).toEqual(upright)
+
+  // Zoomed in, the middle of what's seen stays in the middle.
+  const middle = async () => {
+    const at = await app.evaluate(views)
+    const { frame } = (await session.state()).preview
+    const canvas = await canvasRect(session)
+    if (!at || !frame) return null
+    // Where the canvas's middle falls on the page, as a share of each side.
+    const whole = frame.rect
+    return {
+      x: (canvas.width / 2 - whole.x) / whole.width,
+      y: (canvas.height / 2 - whole.y) / whole.height,
+      scale: frame.scale,
+    }
+  }
+  for (let i = 0; i < 4; i++) await chrome.evaluate(() => window.gui.zoomPreview(1))
+  await chrome.evaluate(() => {
+    window.gui.panPreview({ phase: 'start', dx: 0, dy: 0 })
+    window.gui.panPreview({ phase: 'move', dx: 0, dy: -90 })
+    window.gui.panPreview({ phase: 'end', dx: 0, dy: 0 })
+  })
+  const still = async () => {
+    const before = await middle()
+    await sleep(150)
+    const after = await middle()
+    return before && JSON.stringify(before) === JSON.stringify(after) ? after : null
+  }
+  const close = await waitFor(still, 'the zoomed phone at rest')
+  await clickMenu(session, 'Rotate Viewport')
+  await pageAt(session, { width: 844, height: 390 }, 'the zoomed phone on its side')
+  const after = await waitFor(still, 'the turned phone at rest')
+  expect(after.scale).toBeCloseTo(close.scale, 2)
+  expect(after.x).toBeCloseTo(close.x, 1)
+  expect(after.y).toBeCloseTo(close.y, 1)
+
+  // A size picked from the menu is upright, and the laptop is what it was before any phone.
+  await chooseFromButtonMenu(app, button, 'Mobile')
+  await pageAt(session, { width: 390, height: 844 }, 'Mobile, upright')
+  await clickMenu(session, 'Rotate Viewport')
+  await pageAt(session, { width: 844, height: 390 }, 'Mobile on its side')
+  await clickMenu(session, 'Laptop Viewport')
+  await expectFrame(session, 'laptop')
+  expect(await screenOf(session)).toEqual(laptop)
+  await clickMenu(session, 'Desktop Viewport')
+  await waitFor(async () => (await session.state()).preview.frame === null, 'Desktop')
+  await expect.poll(() => screenOf(session)).toEqual(desktop)
+})
+
+test('a phone from Devices is a touch screen and saves nothing; a size with its numbers is not one', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.app.evaluate(setContentSize, LARGE_WINDOW)
+  const { app, chrome } = session
+  const button = chrome.getByRole('button', { name: /^Viewport: / })
+
+  expect(await chooseFromButtonMenu(app, button, 'Galaxy S26', 'Devices')).toEqual(
+    TOUCH_DEVICES.map(({ name }) => name),
+  )
+  await expectFrame(session, 'galaxy-s26')
+  await expect(button).toHaveAccessibleName('Viewport: Galaxy S26')
+  expect(await screenOf(session)).toMatchObject({ orientation: 'portrait-primary', touch: true })
+  expect((await session.state()).viewportPresets).toEqual([])
+  await session.shot('galaxy')
+
+  await clickMenu(session, 'Rotate Viewport')
+  await expectFrame(session, 'galaxy-s26-rotated')
+  expect(await screenOf(session)).toMatchObject({ orientation: 'landscape-primary', touch: true })
+  expect((await session.state()).viewportPresets).toEqual([])
+
+  // The same numbers, as a size of the user's own: a plain window, as ever.
+  await chrome.evaluate(() => window.gui.addViewportPreset('My window', 360, 780))
+  await pageAt(session, { width: 360, height: 780 }, 'the size of their own')
+  await expect(button).toHaveAccessibleName('Viewport: My window')
+  await expect.poll(async () => (await screenOf(session)).touch).toBe(false)
+  expect((await session.state()).preview.viewport).toBe('360x780')
 })
 
 /** Picks what's at `point` (view coordinates) with real input, as the user's click would. */

@@ -134,13 +134,6 @@ beforeEach(async () => {
         authentication_method: 'GoogleOAuth',
       })
     }
-    if (url.pathname === '/login/device/code')
-      return Response.json({
-        device_code: 'device-secret',
-        user_code: 'TEST-CODE',
-        interval: 5,
-        expires_in: 900,
-      })
     if (url.pathname === '/login/oauth/access_token') {
       if (params.get('grant_type') === 'refresh_token') refreshCalls++
       return Response.json(
@@ -237,18 +230,21 @@ async function appPrivateKey() {
   const der = Buffer.from(await crypto.subtle.exportKey('pkcs8', appKey.privateKey)).subarray(26)
   return `-----BEGIN RSA PRIVATE KEY-----\n${der.toString('base64')}\n-----END RSA PRIVATE KEY-----`
 }
+/** Someone signed in to Gui with GitHub connected, as Gui does both. */
 async function login() {
-  const attempt = (await (await call('/github/start', undefined, 'POST')).json()) as {
-    attempt: string
-  }
-  db.exec('UPDATE login_attempts SET next_poll_at = 0')
-  const response = await call('/github/poll', attempt.attempt, 'POST')
-  expect(response.status).toBe(200)
-  const body = (await response.json()) as { session: string }
-  return { session: body.session, attempt: attempt.attempt }
+  const { session } = await signIn()
+  const link = await linkInBrowser(session)
+  const done = await call('/auth/token', link.attempt, 'POST', { code: link.code })
+  expect(done.status).toBe(200)
+  return { session }
+}
+/** The next sign-in is another person's, with their own GitHub. */
+function someoneElse() {
+  workosUser = { ...workosUser, id: 'user_9', email: 'someone@example.com' }
+  secondAccount = true
 }
 
-test('login stores verified identity, encrypts provider credentials, and prevents replay', async () => {
+test('login stores verified identity and encrypts provider credentials', async () => {
   const signedIn = await login()
   const response = await call('/account', signedIn.session)
   expect(await response.json()).toMatchObject({
@@ -263,11 +259,19 @@ test('login stores verified identity, encrypts provider credentials, and prevent
   expect(user.github_token).not.toContain('provider-secret')
   expect(user.refresh_token).not.toContain('refresh-secret')
   expect(JSON.stringify(db.query('SELECT * FROM sessions').all())).not.toContain(signedIn.session)
-  expect((await call('/github/poll', signedIn.attempt, 'POST')).status).toBe(401)
+})
+
+test('typing a code on GitHub no longer signs anyone in', async () => {
+  for (const path of ['/github/start', '/github/poll', '/github/cancel'])
+    expect((await call(path, undefined, 'POST')).status).toBe(401)
+  const { session } = await login()
+  expect((await call('/github/start', session, 'POST')).status).toBe(404)
+  expect(count('sessions')).toBe(1)
 })
 
 test('email is optional, and only verified primary email can subscribe', async () => {
   emailVerified = false
+  workosUser = { ...workosUser, email_verified: false }
   const { session } = await login()
   expect(await (await call('/account', session)).json()).toMatchObject({
     profile: { email: null, updates: false },
@@ -276,7 +280,7 @@ test('email is optional, and only verified primary email can subscribe', async (
   expect((await call('/repositories', session)).status).toBe(200)
 })
 
-test('preferences survive repeat login by immutable GitHub identity; logout invalidates only its session', async () => {
+test('preferences survive repeat login by immutable identity; logout invalidates only its session', async () => {
   const first = await login()
   // Opting in sticks: signing in again does not change the choice.
   expect((await call('/account/updates', first.session, 'POST', { updates: true })).status).toBe(
@@ -318,7 +322,7 @@ test('repository listing paginates and private clone denies repositories belongi
       },
     },
   ])
-  secondAccount = true
+  someoneElse()
   const second = await login()
   expect((await call('/repositories/101/credential', second.session, 'POST')).status).toBe(403)
   expect((await call('/repositories/999/credential', second.session, 'POST')).status).toBe(200)
@@ -342,36 +346,20 @@ test('without the app key, credentials are unavailable rather than the user toke
   expect(await response.text()).not.toContain('provider-secret')
 })
 
-test('cancelled, denied, expired, and prematurely polled sign-ins do not create sessions', async () => {
-  const a = (await (await call('/github/start', undefined, 'POST')).json()) as { attempt: string }
-  expect(await (await call('/github/poll', a.attempt, 'POST')).json()).toEqual({ pending: true })
-  await call('/github/cancel', a.attempt, 'POST')
-  expect((await call('/github/poll', a.attempt, 'POST')).status).toBe(401)
-  const b = (await (await call('/github/start', undefined, 'POST')).json()) as { attempt: string }
+test('GitHub refusing the browser’s code connects nothing', async () => {
+  const { session } = await signIn()
+  const link = await start(session)
+  const state = await providerState(link.id, 'github')
   providerError = 'access_denied'
-  db.exec('UPDATE login_attempts SET next_poll_at = 0')
-  expect((await call('/github/poll', b.attempt, 'POST')).status).toBe(401)
-  const c = (await (await call('/github/start', undefined, 'POST')).json()) as { attempt: string }
-  db.exec('UPDATE login_attempts SET expires_at = 0')
-  expect((await call('/github/poll', c.attempt, 'POST')).status).toBe(401)
-  expect(db.query('SELECT count(*) AS n FROM sessions').get()).toEqual({ n: 0 })
+  expect((await browse(`/callback/github?code=c&state=${state}`)).status).toBe(401)
+  expect(count('users')).toBe(0)
+  expect(await (await call('/account', session)).json()).toMatchObject({ profile: null })
 })
 
-test('slow-down increases the next allowed poll and refresh rotates encrypted tokens', async () => {
-  const attempt = (await (await call('/github/start', undefined, 'POST')).json()) as {
-    attempt: string
-  }
-  db.exec('UPDATE login_attempts SET next_poll_at = 0')
-  providerError = 'slow_down'
-  expect(await (await call('/github/poll', attempt.attempt, 'POST')).json()).toEqual({
-    pending: true,
-  })
-  expect(db.query('SELECT interval_seconds FROM login_attempts').get()).toEqual({
-    interval_seconds: 10,
-  })
-  providerError = null
+test('an expired GitHub token is refreshed once', async () => {
   const { session } = await login()
   db.exec('UPDATE users SET token_expires_at = 0')
+  expect((await call('/repositories', session)).status).toBe(200)
   expect((await call('/repositories', session)).status).toBe(200)
   expect(refreshCalls).toBe(1)
 })
@@ -386,8 +374,8 @@ test('deleting the Gui account removes sessions and contact records', async () =
 
 test('sign-in throttling stops provider calls before creating attempts', async () => {
   env.LOGIN_LIMITER = { limit: async () => ({ success: false }) }
-  expect((await call('/github/start', undefined, 'POST')).status).toBe(429)
-  expect(db.query('SELECT count(*) AS n FROM login_attempts').get()).toEqual({ n: 0 })
+  expect((await call('/auth/start', undefined, 'POST', { port: 49152 })).status).toBe(429)
+  expect(count('auth_attempts')).toBe(0)
 })
 
 /** What the browser does: follows the worker's pages, but never the loopback redirect. */
@@ -493,14 +481,23 @@ test('a cancelled, refused, or expired browser sign-in shows a page and creates 
   expect(db.query('SELECT count(*) AS n FROM accounts').get()).toEqual({ n: 0 })
 })
 
-test('the same verified email reaches one account, from WorkOS or Gui’s GitHub sign-in', async () => {
-  const github = await login()
+test('someone from before WorkOS stays signed in, and the same verified email reaches their account', async () => {
+  // As the code sign-in left them: an account with a GitHub identity, its tokens and a session.
+  const before = crypto.randomUUID() + crypto.randomUUID()
+  const later = Math.floor(Date.now() / 1000) + 90 * 86400
+  const hashed = new Bun.CryptoHasher('sha256').update(before).digest('hex')
+  db.exec(`INSERT INTO accounts (id, email, created_at, last_login_at) VALUES ('old', 'test@example.com', 1, 1);
+    INSERT INTO identities VALUES ('github', '1', 'old', 'test@example.com', 1);
+    INSERT INTO users (github_id, account_id, login, created_at, last_login_at, github_token, token_expires_at)
+      VALUES (1, 'old', 'tester', 1, 1, 'x', ${later});
+    INSERT INTO sessions VALUES ('${hashed}', 'old', ${later})`)
   const workos = await signIn()
   expect(db.query('SELECT count(*) AS n FROM accounts').get()).toEqual({ n: 1 })
-  expect(await (await call('/account', workos.session)).json()).toMatchObject({
-    profile: { login: 'tester' },
-  })
-  expect((await call('/account', github.session)).status).toBe(200)
+  for (const session of [before, workos.session])
+    expect(await (await call('/account', session)).json()).toMatchObject({
+      account: { email: 'test@example.com' },
+      profile: { login: 'tester' },
+    })
   // An unverified email never joins an existing account.
   workosUser = { ...workosUser, id: 'user_2', email_verified: false }
   await signIn()
@@ -633,7 +630,8 @@ test('a GitHub user claimed by another account before Gui confirms is refused to
   workosUser = { ...workosUser, id: 'user_9', email: 'someone@example.com' }
   const { session } = await signIn()
   const link = await linkInBrowser(session)
-  // The same GitHub user signs in to Gui on its own in the meantime.
+  // Someone else connects the same GitHub user in the meantime.
+  workosUser = { ...workosUser, id: 'user_10', email: 'other@example.com' }
   await login()
   const response = await call('/auth/token', link.attempt, 'POST', { code: link.code })
   expect(response.status).toBe(409)

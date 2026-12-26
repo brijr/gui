@@ -116,14 +116,14 @@
   --radius-xl: 12px;
 
   /* Motion (durations in :root): every transition eases out and defaults to the press
-     duration. Only opacity and transform animate, with one exception: a toolbar toggle's
-     name opens and closes by its width, on a spring in script (app/tool-toggle.tsx). A few
-     small elements in one bar, where scaling would stretch the letters and the fill's corners,
-     and the tools beside it have to move with it in step, so there the layout itself moves.
+     duration. Only opacity and transform animate, except where neighbours have to move in step
+     and scaling would stretch letters and corners. There the layout itself moves, on the
+     default spring: what opens in the toolbar, by its width (app/tool-toggle.tsx), Stop beside
+     Send (chat/composer.tsx), and the end of the conversation (chat/end-glide.ts).
      Anything the user drags or throws moves on a spring in script (src/shared/motion.ts);
      --ease-spring is that default spring (damping 1, response 0.35 s) as a CSS curve, over
-     --motion-spring, for what CSS runs itself. Exits are quicker than entrances and ease in.
-     A press shows at once and eases back (PRESS in lib/ui.tsx).
+     --motion-spring, for what CSS runs itself. Exits ease out too, and are quicker than
+     entrances. A press shows at once and eases back (PRESS in lib/ui.tsx).
 
      Reduced motion is handled where each thing moves, not by a blanket rule: movement and
      scaling go (motion-reduce:transition-none, motion-safe: scales, springs that land at
@@ -131,7 +131,6 @@
      Color changes and spinners stay: a spinner is progress, not decoration. */
   --ease-*: initial;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-spring: linear(
     0,
@@ -477,13 +476,32 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
+/* The bar above the page takes the same accent along its edge (data-agent-active). A gradient
+   can't fade but its opacity can, so it's a layer of its own, under the bar's content. */
 @utility preview-agent-bar {
-  background-image: linear-gradient(
-    to top,
-    color-mix(in srgb, var(--accent) 12%, transparent),
-    transparent 16px
-  );
-  border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  position: relative;
+  isolation: isolate;
+  transition: border-color var(--motion-pop) var(--ease-out);
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image: linear-gradient(
+      to top,
+      color-mix(in srgb, var(--accent) 12%, transparent),
+      transparent 16px
+    );
+    opacity: 0;
+    transition: opacity var(--motion-pop) var(--ease-out);
+  }
+  &[data-agent-active] {
+    border-bottom-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    &::before {
+      opacity: 1;
+    }
+  }
 }
 
 /* Layers (see the top of this file) */
@@ -807,8 +825,8 @@ html.transparent body {
 }
 
 /* Moves between chat states (chat/transitions.ts): what moves rides the default spring. The
-   rest of the panel is in its new state at once: cross-fading it would show anything that
-   shifted (the transcript scrolling up for a new message) twice. */
+   rest of the panel is live, in its new state: cross-fading it would show anything that shifted
+   twice. (The transcript glides up for a new message by itself: chat/end-glide.ts.) */
 ::view-transition-group(*) {
   animation-duration: var(--motion-spring);
   animation-timing-function: var(--ease-spring);
@@ -820,6 +838,16 @@ html.transparent body {
 
 ::view-transition-new(root) {
   animation: none;
+}
+
+/* What only comes or goes (a queued message removed) fades as anything else does, not for as
+   long as things take to move. */
+::view-transition-new(*):only-child {
+  animation-duration: var(--motion-pop);
+}
+
+::view-transition-old(*):only-child {
+  animation-duration: var(--motion-exit);
 }
 
 /* Clicks go to the real elements, already where they're going, while things move. */
@@ -840,6 +868,27 @@ html.transparent body {
   height: 100%;
   object-fit: none;
   object-position: left top;
+}
+
+/* What it was goes at once, not over the whole way there: seen through each other, neither can
+   be read. */
+::view-transition-old(.reflow) {
+  animation-duration: var(--motion-exit);
+}
+
+::view-transition-new(.reflow) {
+  animation-duration: var(--motion-fade);
+}
+
+/* A message's bubble has its whole shape from the start, corners and all: nothing is collapsing
+   that could spill over. */
+::view-transition-group(chat-message) {
+  overflow: visible;
+}
+
+::view-transition-new(chat-message) {
+  width: auto;
+  height: auto;
 }
 
 .markdown > :not(pre, table) {

@@ -48,18 +48,9 @@ export function readSpeech(wav: Buffer): Float32Array {
   throw new Error('No sound in the WAV')
 }
 
-/** What's said in the clip `file`, heard by NVIDIA's Parakeet from the folder `model`. */
-export async function hearSpeech(
-  engine: SpeechEngine,
-  model: string,
-  file: string,
-  numThreads: number,
-): Promise<TranscriptSegment[]> {
-  const samples = readSpeech(await readFile(file))
-  const quiet = quietSpans(samples)
-  const pieces = speechPieces(samples, quiet)
-  if (!pieces.length) return []
-  const recognizer = engine.createOfflineRecognizer({
+/** NVIDIA's Parakeet from the folder `model`, loaded */
+function loadModel(engine: SpeechEngine, model: string, numThreads: number) {
+  return engine.createOfflineRecognizer({
     featConfig: { sampleRate: SPEECH_RATE, featureDim: 80 },
     modelConfig: {
       transducer: {
@@ -73,6 +64,24 @@ export async function hearSpeech(
       numThreads,
     },
   })
+}
+
+/**
+ * What's said in the clip `file`, heard by the model in the folder `model`. A `file` that's
+ * still to come is asked for once the model is loaded.
+ */
+export async function hearSpeech(
+  engine: SpeechEngine,
+  model: string,
+  file: string | (() => Promise<string>),
+  numThreads: number,
+): Promise<TranscriptSegment[]> {
+  const early = typeof file === 'string' ? null : loadModel(engine, model, numThreads)
+  const samples = readSpeech(await readFile(typeof file === 'string' ? file : await file()))
+  const quiet = quietSpans(samples)
+  const pieces = speechPieces(samples, quiet)
+  if (!pieces.length) return []
+  const recognizer = early ?? loadModel(engine, model, numThreads)
   let words: TranscriptWord[] = []
   let until = 0
   for (const { start, end } of pieces) {

@@ -5,6 +5,8 @@ import { waitFor } from './env'
 interface ChatMenuStore {
   /** Label of the chat menu item to choose next */
   guiChatMenuChoice?: string | null
+  /** The line whose own menu holds it, if it isn't in the menu itself */
+  guiChatMenuSubmenu?: string
   guiChatMenuStubbed?: boolean
   /** The items the chat's More menu offered last time */
   guiChatMenuItems?: string[]
@@ -23,11 +25,16 @@ export function chooseFromChatMenu(app: ElectronApplication, chat: Page, label: 
 }
 
 /**
- * Chooses `label` from the native menu a toolbar `button` opens (the viewport, the "…"), as
- * the user would. Returns what the menu offered.
+ * Chooses `label` from the native menu a toolbar `button` opens (the viewport, the "…"), or
+ * from the menu its `submenu` line opens, as the user would. Returns what the menu offered.
  */
-export function chooseFromButtonMenu(app: ElectronApplication, button: Locator, label: string) {
-  return chooseFromMenu(app, label, 'the menu', () => button.click())
+export function chooseFromButtonMenu(
+  app: ElectronApplication,
+  button: Locator,
+  label: string,
+  submenu?: string,
+) {
+  return chooseFromMenu(app, label, 'the menu', () => button.click(), submenu)
 }
 
 /** Chooses `label` from a ruler guide's menu, which `open` (a right-click on it) shows. */
@@ -73,28 +80,37 @@ async function chooseFromMenu(
   label: string,
   name: string,
   open: () => Promise<void>,
+  submenu?: string,
 ): Promise<string[]> {
-  await app.evaluate(({ Menu }, choice) => {
-    const store = globalThis as unknown as ChatMenuStore
-    store.guiChatMenuChoice = choice
-    if (store.guiChatMenuStubbed) return
-    store.guiChatMenuStubbed = true
-    const build = Menu.buildFromTemplate.bind(Menu)
-    Menu.buildFromTemplate = (template) => {
-      const menu = build(template)
-      const wanted = store.guiChatMenuChoice
-      if (!wanted || !menu.items.some((item) => item.label === wanted)) return menu
-      menu.popup = (options) => {
-        store.guiChatMenuChoice = null
-        store.guiChatMenuItems = menu.items
-          .filter((item) => item.type !== 'separator')
-          .map((item) => item.label)
-        menu.items.find((item) => item.label === wanted && item.enabled)?.click()
-        options?.callback?.()
+  await app.evaluate(
+    ({ Menu }, { choice, inside }) => {
+      const store = globalThis as unknown as ChatMenuStore
+      store.guiChatMenuChoice = choice
+      store.guiChatMenuSubmenu = inside
+      if (store.guiChatMenuStubbed) return
+      store.guiChatMenuStubbed = true
+      const build = Menu.buildFromTemplate.bind(Menu)
+      Menu.buildFromTemplate = (template) => {
+        const menu = build(template)
+        const wanted = store.guiChatMenuChoice
+        const inner = store.guiChatMenuSubmenu
+        const items = inner
+          ? (menu.items.find((item) => item.label === inner)?.submenu?.items ?? [])
+          : menu.items
+        if (!wanted || !items.some((item) => item.label === wanted)) return menu
+        menu.popup = (options) => {
+          store.guiChatMenuChoice = null
+          store.guiChatMenuItems = items
+            .filter((item) => item.type !== 'separator')
+            .map((item) => item.label)
+          items.find((item) => item.label === wanted && item.enabled)?.click()
+          options?.callback?.()
+        }
+        return menu
       }
-      return menu
-    }
-  }, label)
+    },
+    { choice: label, inside: submenu },
+  )
   await open()
   // Answered once main has built and "shown" it.
   return waitFor(

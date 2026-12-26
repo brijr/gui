@@ -167,3 +167,54 @@ test('a folder with no package.json and its index.html only in docs/ says why no
     'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
   )
 })
+
+test('the card about an unreadable package.json goes once the file is mended, app or no app', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({ 'package.json': '{ "scripts": { "start": ' })
+  const card = session.chrome.getByText('Gui couldn’t read package.json', { exact: true })
+  await expect(card).toBeVisible({ timeout: 30_000 })
+  await session.shot('unreadable-package-json')
+
+  // Mended, but with nothing Gui can run: the card says that instead.
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ scripts: { start: 'next start' } }))
+  const production = session.chrome.getByText('Your app has no dev script', { exact: true })
+  await expect(production).toBeVisible({ timeout: 15_000 })
+  await expect(card).toBeHidden()
+})
+
+test('a package.json with a syntax error is not served as plain HTML, and the app starts once it is fixed', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({
+    'index.html': '<!doctype html><h1>Unbuilt page</h1>\n',
+    'package.json': '{ "scripts": { "dev": "bun server.js" }, }\n',
+    'server.js': `const server = Bun.serve({
+  port: 0,
+  fetch: () =>
+    new Response('<!doctype html><h1>From dev script</h1>', {
+      headers: { 'content-type': 'text/html' },
+    }),
+})
+console.log('Local: ' + server.url)
+`,
+  })
+  const opened = async () => (await session.state()).project ?? null
+  const project = await waitFor(opened, 'the project to open')
+  expect(project.devCommand).toBeNull()
+  expect(project.staticSite).toBeUndefined()
+
+  await installToolAgent(session)
+  const [restarted] = await ask(session, [{ name: 'dev_server_restart' }])
+  const text = restarted.content.map((item) => item.text ?? '').join('\n')
+  expect(text).toContain("Gui couldn't read package.json to find how the app starts.")
+
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({ packageManager: 'bun@1.2.0', scripts: { dev: 'bun server.js' } }),
+  )
+  const state = await session.waitForPreview()
+  expect(state.project?.devCommand).toBe('bun run dev')
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('From dev script', { timeout: 30_000 })
+})

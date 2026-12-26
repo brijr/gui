@@ -1,4 +1,4 @@
-import { VIEWPORTS, type Viewport } from '../shared/types'
+import { VIEWPORTS, type Viewport, viewportSpec } from '../shared/types'
 
 /**
  * How long the agent's viewport stays after a width check before the user's comes back. Long
@@ -10,8 +10,11 @@ export const AGENT_VIEWPORT_HOLD_MS = 2500
 /**
  * The viewport the agent's check at `width` (CSS px) shows, as the user would pick it: the
  * device that wide (390 is Mobile), or a frame of that width as tall as the device nearest it.
+ * A touch screen the `user` is on that's that wide stays: a listed device, or one on its side.
  */
-export function viewportForWidth(width: number): Viewport {
+export function viewportForWidth(width: number, user: Viewport = 'desktop'): Viewport {
+  const own = viewportSpec(user)
+  if (own.mobile && own.size?.width === width) return user
   const devices = VIEWPORTS.flatMap(({ id, size }) => (size ? [{ id, size }] : []))
   const device = devices.find(({ size }) => size.width === width)
   if (device) return device.id

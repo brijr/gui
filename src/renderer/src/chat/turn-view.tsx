@@ -54,6 +54,7 @@ import {
   X,
 } from '../lib/icons'
 import { textPieces } from '../lib/long-text'
+import { motionMs, usePresence } from '../lib/motion'
 import { PathText } from '../lib/path-text'
 import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
@@ -188,7 +189,13 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
           ))}
           {/* Between steps only: a running step shows its own spinner and time, and a waiting
               question is its own card. */}
-          {running && !waiting && !stepRunning(blocks.at(-1)) && <Working since={turn.startedAt} />}
+          {running && !waiting && (
+            <Working
+              since={turn.startedAt}
+              shown={!stepRunning(blocks.at(-1))}
+              rowKey={`${turn.id}:working`}
+            />
+          )}
           {turn.status === 'error' && (
             <Row rowKey={end}>
               <Note
@@ -256,6 +263,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
 function CopyReply({ turnId }: { turnId: string }) {
   const [copyCount, setCopyCount] = useState(0)
   const copied = copyCount > 0
+  const confirming = usePresence(copied, motionMs('--motion-exit'))
   useEffect(() => {
     if (!copyCount) return
     const timer = setTimeout(() => setCopyCount(0), 1500)
@@ -275,21 +283,32 @@ function CopyReply({ turnId }: { turnId: string }) {
         aria-label="Copy reply"
         title={copied ? 'Copied' : 'Copy reply'}
         className={cn(
-          'no-drag -ml-0.75 inline-flex h-5 items-center justify-center gap-1 rounded-sm font-medium text-caption transition-[color,background-color,opacity,transform] motion-safe:active:scale-[0.97]',
+          'relative no-drag -ml-0.75 flex size-5 items-center justify-center rounded-sm text-subtle transition-[color,background-color,opacity,scale] motion-safe:active:scale-[0.97]',
           PRESS,
-          copied ? 'bg-fill pr-1.5 pl-1 text-fg' : 'w-5 text-subtle hover:bg-hover hover:text-fg',
+          !copied && 'hover:bg-hover hover:text-fg',
         )}
         onClick={() => {
           void gui.copyReply(turnId).then(() => setCopyCount((n) => n + 1))
         }}
       >
-        {copied ? (
-          <>
+        <Copy
+          className={cn(
+            'pointer-events-none size-3.5 shrink-0 transition-opacity',
+            copied && 'opacity-0',
+          )}
+          aria-hidden="true"
+        />
+        {/* Over the button, wider than it, so it fades in and out without the button resizing. */}
+        {confirming && (
+          <span
+            className={cn(
+              'absolute inset-y-0 left-0 flex items-center gap-1 rounded-sm bg-fill pr-1.5 pl-1 font-medium text-caption text-fg transition-opacity starting:opacity-0',
+              !copied && 'pointer-events-none opacity-0 duration-(--motion-exit)',
+            )}
+          >
             <Check className="pointer-events-none size-3 shrink-0" aria-hidden="true" />
-            <span>Copied</span>
-          </>
-        ) : (
-          <Copy className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />
+            Copied
+          </span>
         )}
       </button>
     </div>
@@ -1581,11 +1600,25 @@ function Elapsed({ since, className }: { since: number; className?: string }) {
   return text && <span className={cn('text-caption tabular-nums', className)}>{text}</span>
 }
 
-/** Between steps, while the agent thinks or writes. */
-function Working({ since }: { since: number }) {
+/**
+ * Between steps, while the agent thinks or writes. Its line stays, empty, while a step runs
+ * (`shown`): the transcript is held at its end, so a line coming and going there would move all
+ * of it with every step. It goes only once a step takes a while: one quick step after another
+ * leaves it as it was, rather than blinking. It comes in a little late, when the next step
+ * hasn't started already, and the message that starts the turn has flown past.
+ */
+function Working({ since, shown, rowKey }: { since: number; shown: boolean; rowKey: string }) {
   const text = duration(useSeconds(since) * 1000) ?? '0s'
+  const [fresh] = useState(() => isNewRow(rowKey))
+  useEffect(() => markSeen([rowKey]), [rowKey])
   return (
-    <p className="flex h-6 items-center gap-2 text-small text-subtle">
+    <p
+      className={cn(
+        'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] duration-(--motion-fade)',
+        fresh && 'starting:opacity-0',
+        shown ? 'delay-150' : 'invisible opacity-0 delay-500',
+      )}
+    >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         <Spinner />
       </span>

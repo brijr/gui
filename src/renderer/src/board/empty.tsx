@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import { cn } from '../lib/cn'
+import { useReveal } from '../lib/disclosure'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
 import { Message } from '../lib/surface'
@@ -18,7 +20,8 @@ const STARTERS = [
 /**
  * An empty canvas: what to ask for, rather than a blank void, standing on its own in the
  * middle (no card), as the canvas's other messages do. A starter goes to the chat once: the
- * starters wait while it's sending, and give way to the loading message while the agent works.
+ * starters wait while it's sending, and give way to the loading message while the agent works;
+ * each comes in where the other was, never on the way into the canvas.
  */
 export function EmptyBoard({ working }: { working: boolean }) {
   const [sending, setSending] = useState<string | null>(null)
@@ -32,7 +35,10 @@ export function EmptyBoard({ working }: { working: boolean }) {
     const timer = setTimeout(() => setSent(false), SENT_WAIT_MS)
     return () => clearTimeout(timer)
   }, [sent, working])
-  const busy = working || sent || sending !== null
+  const waiting = working || sent
+  const message = useReveal(waiting)
+  const starters = useReveal(!waiting)
+  const busy = waiting || sending !== null
   const start = async (prompt: string) => {
     if (busy) return
     setSending(prompt)
@@ -46,7 +52,7 @@ export function EmptyBoard({ working }: { working: boolean }) {
       setSending(null)
     }
   }
-  if (working || sent) {
+  if (waiting) {
     // The agent has it: only say so. The starters can't be used until it's done.
     return (
       <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8">
@@ -54,14 +60,14 @@ export function EmptyBoard({ working }: { working: boolean }) {
           icon="loading"
           role="status"
           heading="Your agent is adding frames…"
-          className="w-48"
+          className={cn('w-48', message)}
         />
       </div>
     )
   }
   return (
     <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8">
-      <div className="flex w-fit max-w-sm flex-col gap-4">
+      <div className={cn('flex w-fit max-w-sm flex-col gap-4', starters)}>
         <div className="flex flex-col gap-1">
           <h2 className="font-semibold">Start your canvas</h2>
           <p className="text-pretty text-muted">Ask for a page or a few versions to compare.</p>

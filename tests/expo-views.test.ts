@@ -685,10 +685,15 @@ describe('the view at a point', () => {
     metro.kick('[CONNECTION_LOST] Connection lost to corresponding device')
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(await look()).toMatchObject({ kind: 'view' })
+    // Counted where they're sent: one sent just before may only arrive at the server after.
+    const { connections } = metro
+    const send = spyOn(WebSocket.prototype, 'send')
     views.close()
-    const { length } = metro.asked
     await new Promise((resolve) => setTimeout(resolve, 200))
-    expect(metro.asked).toHaveLength(length)
+    const asked = send.mock.calls.length
+    send.mockRestore()
+    expect(asked).toBe(0)
+    expect(metro.connections).toBe(connections)
     expect(await look()).toEqual({ kind: 'none', taken: false })
   })
 })

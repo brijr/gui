@@ -28,7 +28,7 @@ export const MAX_TYPING_STEPS = 32
 /** Between the wheel's events, about a frame. */
 export const WHEEL_STEP_MS = 16
 
-/** The overlay's curves (styles.css --ease-in-out and --ease-out), as [x1, y1, x2, y2]. */
+/** The page's own scrolling, as [x1, y1, x2, y2]: softer than the chrome's curves (styles.css), so the eye keeps up. */
 export const EASE_IN_OUT = [0.645, 0.045, 0.355, 1] as const
 export const EASE_OUT = [0.2, 0, 0, 1] as const
 

@@ -68,15 +68,18 @@ Add any other agent that uses the Agent Client Protocol in **Settings → Agents
 
 Press ⌘O or click **Open project…** to choose a folder. Gui detects your package manager and `dev` script automatically.
 
-Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the exact scripts. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever a start script changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
+Nothing runs until you approve it. The first time you open a project, Gui shows a trust card with **What runs** listing the project's own scripts: the `dev` script, any that run before or after it (`predev`, `postdev`), and, when it installs, the install scripts of every package in a workspace. Clicking **Start dev server** (or **Install and start**) approves running the project and letting your agent edit files in it. The card comes back whenever one of them changes, including when an agent edits it, and agent-requested restarts ask for your confirmation.
 
-- For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`.
+- For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`. It also installs when packages are missing from `node_modules` or were installed on another system, and in a folder your start script goes into (`cd client && npm run dev`).
+- What Gui installs and starts can't wait for a typed answer, so Gui answers three questions for it: no usage data for Nuxt or Angular, and yes to Corepack downloading your package manager. If you set `NUXT_TELEMETRY_DISABLED`, `NG_CLI_ANALYTICS`, or `COREPACK_ENABLE_DOWNLOAD_PROMPT` yourself, your value stays. Your own terminals still ask.
 - Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js.
+- If your app needs a newer Node.js than yours (its framework, `engines`, `.nvmrc`, or `.node-version` says so), Gui runs that app on its own copy of Node.js and leaves yours as it is.
 - If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your computer has Bun and no Node.js.
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.
 - Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
 - Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
+- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
 
@@ -174,7 +177,7 @@ With Claude Code and Codex, you can also steer an active reply mid-turn:
 Use the Auto/Ask button in the composer (or press ⇧⌘A) to switch how Gui handles agent permission requests. Each project keeps its own setting.
 
 - **Auto** (default) approves each agent request once, never "always allow", covering edits, commands, reads, and opening websites. Your agent still asks its own questions, Claude Code still asks for plan approval, and Gui asks before changing start scripts.
-- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files, or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
+- **Ask** approves edits to ordinary source files in your project and asks you in chat before running commands, touching files outside the project, editing sensitive config, lockfile, or script files or the instructions agents go by (such as `AGENTS.md`), or opening websites. Press ⌘↩ to allow or ⌘⌫ to deny. After answering two requests in one turn, the next card offers **Turn on Auto**.
 
 Amp, fx, Kiro, OpenCode, and Pi use their own settings to decide when to ask, so the composer shows their name instead of Auto/Ask. When they do ask, Auto approves and Ask prompts you.
 
@@ -190,6 +193,9 @@ Switch viewport sizes from the toolbar menu or with shortcuts:
 - **Laptop** (⌃2) is 1440 × 900.
 - **Tablet** (⌃3) is 820 × 1180.
 - **Mobile** (⌃4) is 390 × 844.
+- **Devices** lists current phones and tablets, such as iPhone 18 Pro Max, Galaxy S26, and iPad mini.
+
+Choose **Rotate** (⌃5) to turn a phone, a tablet, or a size of your own on its side, and again to turn it back. The page is told which way up the device is. On a canvas, each frame keeps its own direction while the canvas is open.
 
 Choose **Custom Size…** in the viewport menu to add your own width and height (100 to 4000 CSS px) with an optional name. Custom sizes appear in every window's viewport menu and in a canvas's **Frame** menu; delete them in **Settings → General → Preview sizes**.
 
@@ -255,7 +261,9 @@ In projects you trust, Gui looks for new commits by itself when you open the pro
 - **Private repositories on GitHub, GitLab and Bitbucket over `https://`**, when git has your sign-in from the GitHub CLI (`gh auth setup-git`), the Keychain (with Apple's git), Git Credential Manager (GitHub only), Windows' own store, or git's `store` or `cache`.
 - **The same three over SSH** on macOS and Linux, with a key file that opens without a question, or on a Mac one its own SSH agent has. Not with 1Password's or another app's agent, a security key, or a proxy.
 
-Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. A click always looks for newer commits first, signing in with your own git credentials.
+Everywhere else, and behind a proxy on your local network, the button counts what git last fetched, by you or your agent. The same goes for a project whose own git config names a proxy or certificates, and where git is told not to check certificates: your own settings for all projects are fine. A click always looks for newer commits first, signing in with your own git credentials.
+
+A click stops in one case, and says so: the branch is on GitHub, GitLab or Bitbucket over HTTPS, and the project's own git config changes how certificates are checked (`http.sslVerify`, `http.sslCAInfo` and the like). In such a project, git also gets none of the sign-ins your credential helpers have for those three. A proxy in the project's config is fine, and so is anything in your own settings.
 
 ## Canvases
 
@@ -271,7 +279,7 @@ A canvas is a freeform workspace for designing pages without a project folder or
 
 Double-click a frame (or press Return) to open it live in the preview at its exact size, where design mode (⌘D), viewports, screenshots, and agent preview tools work just like in a project. Click **Canvas** or press Esc to go back.
 
-You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder.
+You can also ask the agent to screenshot a public website as a reference (`"make it feel like linear.app"`). Gui captures it in a hidden, signed-out window and can save it into the canvas's `assets/` folder. Amp, fx, Kiro, OpenCode, and Pi can't do this, because Gui can't make them ask you first.
 
 ### Exporting, git, and turning into a project
 
@@ -299,7 +307,7 @@ External agents act on Gui's front window while Gui is open and signed in:
 
 ## GitHub cloning
 
-Click **Clone…** (⇧⌘O) on the start screen to clone any repository by URL, or connect GitHub in **Settings → Connect → GitHub** to browse and clone your repositories, including private ones. Gui uses the GitHub connection only for cloning.
+Click **Clone…** (⇧⌘O) on the start screen to clone any repository by URL, or connect GitHub in **Settings → Connect → GitHub** to browse and clone your repositories, including private ones. **Cancel** or Escape stops a clone and removes the folder it was making. Gui uses the GitHub connection only for cloning.
 
 If you are building Gui from source and want GitHub OAuth cloning, you need to run the account service in `accounts/`. Cloning by URL works without it. See [accounts/README.md](../accounts/README.md).
 
@@ -326,7 +334,7 @@ Restart Gui after setting up your keyring.
 
 ## Keyboard shortcuts
 
-Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut inside Gui. Toolbar and chat tooltips also show their shortcuts. On Windows and Linux, `Ctrl` replaces `⌘`, `Alt` replaces `⌥`, and `Alt+1` to `Alt+4` switch viewports. Shortcuts live in `src/shared/shortcuts.ts`.
+Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut inside Gui. Toolbar and chat tooltips also show their shortcuts. On Windows and Linux, `Ctrl` replaces `⌘`, `Alt` replaces `⌥`, `Alt+1` to `Alt+4` switch viewports, and `Alt+5` rotates one. Shortcuts live in `src/shared/shortcuts.ts`.
 
 ### App
 
@@ -356,6 +364,7 @@ Press ⌘/ (**Help → Keyboard Shortcuts**) anytime to see every shortcut insid
 | Reload / hard reload preview | ⌘R / ⇧⌘R |
 | Go back / forward | ⌘[ / ⌘] |
 | Desktop, Laptop, Tablet, Mobile viewport | ⌃1 to ⌃4 |
+| Rotate the viewport | ⌃5 |
 | Zoom in / out / reset | ⌘+ (or ⌘=) / ⌘− / ⌘0 |
 | Design mode (Esc when done) | ⌘D or ⇧⌘C |
 | Voice mode (Esc when done, macOS 26+) | ⌥⌘V |

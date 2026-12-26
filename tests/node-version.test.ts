@@ -3,15 +3,19 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  nodeIsEnough,
+  nodeNeeds,
   nodeRanges,
   nodeVersionIn,
   oldestAllowed,
   parseNodeVersion,
+  unmetNeeds,
   wantsGuiNode,
 } from '../src/main/node-version'
 import { shellEnvLoader } from '../src/main/shell-env'
 import { writeTemplate } from '../src/main/templates'
 import { ELECTRON_EXPORTS } from './electron-stand-in'
+import { projectInfo } from './project-info'
 
 // Gui's own Node.js lives under userData (shell-env.ts looks for it); here, nowhere.
 const userData = join(tmpdir(), 'gui-node-version-no-user-data')
@@ -49,6 +53,15 @@ describe('what Node.js a project needs', () => {
     }
   })
 
+  test('reads a package.json saved with a byte order mark', async () => {
+    const root = await scratch({ 'package.json': `\uFEFF${pkg({ node: VITE })}` })
+    try {
+      expect(await nodeRanges(root, null)).toEqual([VITE])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test('no package.json, no engines, broken JSON or a range that is not one say nothing', async () => {
     const root = await scratch({
       'a/package.json': pkg(),
@@ -75,6 +88,143 @@ describe('what Node.js a project needs', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+})
+
+describe('what the framework and a version file need', () => {
+  const app = (dev: string, dependencies: Record<string, string>, engines?: unknown) =>
+    JSON.stringify({ scripts: { dev }, dependencies, ...(engines ? { engines } : {}) })
+  const needs = async (files: Record<string, string>, devScript = 'vite', appDir?: string) => {
+    const root = await scratch(files)
+    try {
+      return await nodeNeeds(projectInfo({ root, devScript, appDir: appDir ?? null }))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+
+  test('an installed framework says it itself', async () => {
+    const files = {
+      'package.json': app('next dev', { next: '^16.0.0' }),
+      'node_modules/next/package.json': pkg({ node: '>=20.9.0' }),
+    }
+    expect(await needs(files, 'next dev')).toEqual({ stated: [], framework: ['>=20.9.0'] })
+    // One installed in the monorepo's root serves the app
+    const workspace = {
+      'package.json': pkg(),
+      'node_modules/astro/package.json': pkg({ node: '>=22.23.4' }),
+      'apps/web/package.json': app('astro dev', { astro: '^7.4.2' }),
+    }
+    expect((await needs(workspace, 'astro dev', 'apps/web')).framework).toEqual(['>=22.23.4'])
+  })
+
+  test('before it is installed, by the major version asked for', async () => {
+    const asked = async (dev: string, name: string, range: string) =>
+      (await needs({ 'package.json': app(dev, { [name]: range }) }, dev)).framework
+    expect(await asked('next dev', 'next', '16.2.0')).toEqual(['>=20.9.0'])
+    expect(await asked('cross-env A=1 next dev', 'next', '~16.1')).toEqual(['>=20.9.0'])
+    expect(await asked('vite', 'vite', '^8.0.0')).toEqual([VITE])
+    expect(await asked('astro dev', 'astro', '^7.0.0')).toEqual(['>=22.12.0'])
+    expect(await asked('ng serve', '@angular/cli', '^22.0.0')).toEqual([
+      '^22.22.3 || ^24.15.0 || >=26.0.0',
+    ])
+    // An old one, one that can't be told, and one that isn't on the list say nothing.
+    for (const range of ['^12.0.0', 'latest', '*', 'catalog:', 'workspace:*', 'file:../next']) {
+      expect(await asked('next dev', 'next', range)).toEqual([])
+    }
+    expect(await asked('node server.js', 'express', '^5.0.0')).toEqual([])
+    expect(await asked('constructor', 'constructor', '^5.0.0')).toEqual([])
+  })
+
+  test('SvelteKit and SolidStart, which `vite` starts', async () => {
+    const files = { 'package.json': app('vite dev', { '@sveltejs/kit': '^3.0.0', vite: '^8.0.0' }) }
+    expect((await needs(files, 'vite dev')).framework).toEqual([VITE, '>=22.17'])
+  })
+
+  test('.nvmrc and .node-version, as the oldest that will do', async () => {
+    const said = async (text: string, file = '.nvmrc') =>
+      (await needs({ 'package.json': pkg(), [file]: text })).stated
+    expect(await said('22')).toEqual(['>=22'])
+    expect(await said('v22.11.0\n')).toEqual(['>=22'])
+    expect(await said('# for CI\r\n20.x # Iron\r\n')).toEqual(['>=20'])
+    expect(await said('lts/Jod')).toEqual(['>=22'])
+    expect(await said('24.1.0', '.node-version')).toEqual(['>=24'])
+    // Any will do, an old app's own, and what isn't a version
+    for (const text of [
+      '',
+      'node',
+      'stable',
+      'lts/*',
+      'lts/constructor',
+      '16.20.2',
+      '22 || 24',
+      'x',
+    ]) {
+      expect(await said(text)).toEqual([])
+    }
+  })
+
+  test('the app’s version file before the root’s, next to what engines says', async () => {
+    const files = {
+      'package.json': pkg({ node: '>=18' }),
+      '.nvmrc': '20',
+      'apps/web/package.json': pkg(),
+      'apps/web/.nvmrc': '24',
+    }
+    expect((await needs(files, 'vite', 'apps/web')).stated).toEqual(['>=18', '>=24'])
+    expect((await needs(files)).stated).toEqual(['>=18', '>=20'])
+  })
+
+  test('a range or a file made to be long costs nothing', async () => {
+    const long = Array.from({ length: 20_000 }, (_, i) => `^${i}.0.0`).join(' || ')
+    const spaces = `>=20${' '.repeat(100_000)}x`
+    const began = performance.now()
+    for (const range of [long, spaces, `${'1.'.repeat(50_000)}0`]) {
+      const files = {
+        'package.json': app('next dev', { next: range }, { node: range }),
+        'node_modules/next/package.json': pkg({ node: range }),
+        '.nvmrc': range,
+      }
+      expect(await needs(files, 'next dev')).toEqual({ stated: [], framework: [] })
+    }
+    expect(performance.now() - began).toBeLessThan(1000)
+  })
+
+  test('a framework that refuses the older Node.js decides, whatever engines says', () => {
+    const next = { stated: [], framework: ['>=20.9.0'] }
+    expect(unmetNeeds(next, '18.20.8', '24.24.0')).toEqual(['>=20.9.0'])
+    expect(unmetNeeds({ ...next, stated: ['18.x'] }, '18.20.8', '24.24.0')).toEqual(['>=20.9.0'])
+    // Good enough, newer than Gui's, or unknown: the user's own
+    expect(unmetNeeds(next, '20.9.0', '24.24.0')).toBeNull()
+    expect(unmetNeeds({ stated: [], framework: ['^24.15.0'] }, '26.0.0', '24.24.0')).toBeNull()
+    expect(unmetNeeds(next, null, '24.24.0')).toBeNull()
+    // Gui's wouldn't help
+    expect(unmetNeeds({ stated: [], framework: ['>=26'] }, '22.0.0', '24.24.0')).toBeNull()
+    expect(unmetNeeds({ stated: ['>=22'], framework: ['>=20'] }, '20.1.0', '24.24.0')).toEqual([
+      '>=22',
+      '>=20',
+    ])
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'the login shell is only asked when the PATH’s own isn’t enough',
+    async () => {
+      const root = await scratch({ 'bin/node': '#!/bin/sh\necho v22.14.0\n' })
+      try {
+        await chmod(join(root, 'bin/node'), 0o755)
+        const env = { PATH: join(root, 'bin') }
+        const enough = (stated: string[], framework: string[]) =>
+          nodeIsEnough({ stated, framework }, root, env)
+        expect(await enough([], ['>=20.9.0'])).toBe(true)
+        expect(await enough([], ['>=24'])).toBe(false)
+        // The project's own word is for the version its folder picks, which only a shell knows.
+        expect(await enough(['>=20'], [])).toBe(false)
+        expect(await enough([], [])).toBe(true)
+        expect(await nodeIsEnough({ stated: [], framework: ['>=20'] }, root, {})).toBe(false)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe("when a project runs on Gui's Node.js", () => {

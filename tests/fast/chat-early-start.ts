@@ -401,8 +401,10 @@ for (const when of ['at once', 'starting', 'running'] as const) {
   await until('the agent started', async () => (await one.count('start')) === 1)
   const sent = one.send()
   two.chat.draftTyped()
+  // Asked now: once that agent is up, there's nothing left to ask.
+  const warmed = two.warmed()
   assert.equal((await sent)?.status, 'done')
-  assert.equal(await two.warmed(), true)
+  assert.equal(await warmed, true)
   assert.equal(await one.count('start'), 2)
   await two.chat.dispose()
   await one.close()

@@ -5,7 +5,7 @@ import { app } from 'electron'
 import { IS_LINUX, IS_WINDOWS } from '../shared/platform'
 import { nodeBinDir, nodeExecutable } from './node-paths'
 import { DEFAULT_SHELL } from './os'
-import { execFile, scrubInheritedEnv } from './process'
+import { execFile, isElectronFlag, scrubInheritedEnv } from './process'
 
 const MARKER = '__GUI_ENV__'
 /** Printed after the env, and a NUL, which a shell that echoes its commands doesn't print. */
@@ -220,10 +220,7 @@ function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
   if (existsSync(nodeExecutable())) path.add(nodeBinDir())
   env.PATH = [...path].join(delimiter)
 
-  for (const key of Object.keys(env)) {
-    const name = IS_WINDOWS ? key.toUpperCase() : key
-    if (name.startsWith('ELECTRON_') || name === 'NODE_OPTIONS') delete env[key]
-  }
+  for (const key of Object.keys(env)) if (isElectronFlag(key)) delete env[key]
   return env
 }
 

@@ -176,6 +176,23 @@ export function actualSizePreviewCamera(viewport: Viewport, area: Rect): Preview
   })
 }
 
+/** `camera` once `from` is turned into `to`: as close in, the same part of the page in the middle. */
+export function turnPreviewCamera(
+  from: Viewport,
+  to: Viewport,
+  area: Rect,
+  camera: PreviewCamera,
+): PreviewCamera {
+  const was = pageSize(from, area)
+  const now = pageSize(to, area)
+  const half = { x: area.width / 2 / camera.zoom, y: area.height / 2 / camera.zoom }
+  return clampPreviewCamera(to, area, {
+    x: ((camera.x + half.x) / was.width) * now.width - half.x,
+    y: ((camera.y + half.y) / was.height) * now.height - half.y,
+    zoom: camera.zoom,
+  })
+}
+
 function intersect(a: Rect, b: Rect): Rect {
   const x = Math.max(a.x, b.x)
   const y = Math.max(a.y, b.y)
@@ -266,8 +283,9 @@ const same = (a: Emulation | null, b: Emulation | null) =>
  *
  * Phones and tablets are `mobile` (their `<meta name=viewport>` applies, scrollbars overlay)
  * and report a touch screen to media queries (`pointer: coarse`, `hover: none`) and
- * `maxTouchPoints`. The mouse stays a mouse: turning it into touches would take away hover
- * and break picking, which reads mouse events.
+ * `maxTouchPoints`, held upright or on its side by which side is longer. The mouse stays a
+ * mouse: turning it into touches would take away hover and break picking, which reads mouse
+ * events.
  */
 export class ViewportEmulation {
   /** What the page should have; null for none (Desktop). */
@@ -390,6 +408,12 @@ export class ViewportEmulation {
         mobile,
         scale,
         dontSetVisibleSize: true,
+        ...(mobile && {
+          screenOrientation:
+            width > height
+              ? { type: 'landscapePrimary', angle: 90 }
+              : { type: 'portraitPrimary', angle: 0 },
+        }),
       })
     } else {
       await this.inspector.command('Emulation.clearDeviceMetricsOverride')

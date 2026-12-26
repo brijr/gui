@@ -17,6 +17,7 @@ import {
 } from '../lib/icons'
 import { Banner, Card } from '../lib/surface'
 import { Button, IconButton } from '../lib/ui'
+import { useArrive } from './arrive'
 import { noteRemoveQueued, noteSteerQueued } from './store'
 import { isNewRow, markSeen } from './transitions'
 import { PromptText, textEditLabel } from './turn-view'
@@ -64,9 +65,13 @@ const REVEAL_FADE = { maskImage: 'linear-gradient(to right, transparent, #000 16
  * otherwise "Send next" moves it to the front.
  */
 export function QueuedMessages({ meta, running }: { meta: ChatMeta; running: boolean }) {
+  return meta.queue.length > 0 && <Queue meta={meta} running={running} />
+}
+
+function Queue({ meta, running }: { meta: ChatMeta; running: boolean }) {
   const [dragging, setDragging] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
-  if (meta.queue.length === 0) return null
+  const arrive = useArrive()
   const paused = meta.queuePaused
   const endDrag = () => {
     setDragging(null)
@@ -85,7 +90,7 @@ export function QueuedMessages({ meta, running }: { meta: ChatMeta; running: boo
     gui.clearQueued()
   }
   return (
-    <Card tone="inset" padding="none" className="overflow-hidden">
+    <Card tone="inset" padding="none" className={cn(arrive, 'overflow-hidden')}>
       {/* The reason can be long ("Paused: the agent hit its output limit"): it wraps. */}
       <Banner
         actions={

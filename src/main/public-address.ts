@@ -111,8 +111,31 @@ export async function isPublicHost(
 /** How long a name's addresses are reused: a page asks for the same few names many times. */
 const DNS_TTL_MS = 60_000
 const DNS_CACHE_MAX = 500
-const resolver = new Resolver({ timeout: 2500, tries: 2 })
 const dnsCache = new Map<string, { at: number; addresses: Promise<string[]> }>()
+
+/** How often the computer's name servers are read again: a page asks for dozens of names at once. */
+const SERVERS_CHECK_MS = 1000
+let resolver: Resolver | undefined
+/** The name servers the computer had when `resolver` was made (its own list reorders as they fail) */
+let resolverServers = ''
+let serversCheckedAt = 0
+
+/**
+ * A Resolver reads the computer's name servers once, when it's made. Kept after a change of
+ * network, it asked the old one's servers until each name timed out. It's replaced only when the
+ * servers differ, because it also remembers which of them don't answer.
+ */
+function currentResolver() {
+  const now = performance.now()
+  if (resolver && now - serversCheckedAt < SERVERS_CHECK_MS) return resolver
+  serversCheckedAt = now
+  const latest = new Resolver({ timeout: 2500, tries: 2 })
+  const servers = latest.getServers().join()
+  if (resolver && servers === resolverServers) return resolver
+  resolver = latest
+  resolverServers = servers
+  return latest
+}
 
 /**
  * Asks DNS directly, apart from the system's getaddrinfo. That one runs on libuv's small
@@ -120,7 +143,8 @@ const dnsCache = new Map<string, { at: number; addresses: Promise<string[]> }>()
  * A name DNS can't answer (one only the system knows) falls back to the system.
  */
 async function resolveFresh(host: string) {
-  const [v4, v6] = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)])
+  const servers = currentResolver()
+  const [v4, v6] = await Promise.allSettled([servers.resolve4(host), servers.resolve6(host)])
   const found = [
     ...(v4.status === 'fulfilled' ? v4.value : []),
     ...(v6.status === 'fulfilled' ? v6.value : []),

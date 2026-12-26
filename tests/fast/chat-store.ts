@@ -179,6 +179,48 @@ assert.deepEqual(useChat.getState().turnsById.turn, turn)
 assert.equal(useChat.getState().meta?.error, 'Metadata after second reset')
 emit('onChatTurn', resetInitial)
 assert.deepEqual(useChat.getState().turnsById.turn, turn)
+// A message rising as the floating chat grows from its message box starts once the view has
+// grown: a page resized after that drops the transition. If it never grows, nothing moves.
+await Promise.resolve()
+const resized = new Set<() => void>()
+Object.assign(globalThis, { innerHeight: 150 })
+Object.assign(window, {
+  addEventListener: (_type: string, listener: () => void) => resized.add(listener),
+  removeEventListener: (_type: string, listener: () => void) => resized.delete(listener),
+})
+const rise = (apply: () => void) =>
+  transition(apply, [{ name: 'test', from: () => null, to: () => null, enters: true }], [], 500)
+let started: (() => void) | undefined
+const { startViewTransition } = document
+Object.assign(document, {
+  startViewTransition: (apply: () => void) => {
+    started = apply
+    const done = Promise.resolve()
+    return { ready: done, updateCallbackDone: done, finished: done, skipTransition: () => {} }
+  },
+})
+const viewGrowsTo = (height: number) => {
+  Object.assign(globalThis, { innerHeight: height })
+  for (const listener of [...resized]) listener()
+  const apply = started
+  started = undefined
+  apply?.()
+  return apply !== undefined
+}
+let risen = 0
+rise(() => risen++)
+assert.equal(viewGrowsTo(175), false)
+assert.equal(viewGrowsTo(556), true)
+assert.deepEqual([risen, resized.size], [1, 0])
+await Promise.resolve()
+Object.assign(globalThis, { innerHeight: 150 })
+rise(() => risen++)
+assert.equal(risen, 1)
+await new Promise((resolve) => setTimeout(resolve, 350))
+assert.equal(viewGrowsTo(556), false)
+assert.deepEqual([risen, resized.size], [2, 0])
+await Promise.resolve()
+Object.assign(document, { startViewTransition })
 // A transient failure recovers the final buffered event even when no new events arrive.
 media.matches = true
 publisher.update(turn)
@@ -519,7 +561,8 @@ assert.equal(draftsTyped, 0)
 typeDraft(useChat.getState().draft.tr.setMeta('moved', true))
 assert.equal(draftsTyped, 0)
 const realNow = performance.now
-let now = realNow.call(performance)
+// A whole number: 900 and 100 added to a fraction can come out a hair under 1000.
+let now = Math.ceil(realNow.call(performance))
 performance.now = () => now
 type('!')
 now += 900

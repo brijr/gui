@@ -1,5 +1,5 @@
 import { IS_MAC, YOUR_COMPUTER } from './platform'
-import { type DeviceViewport, viewportKey, viewportSpec } from './types'
+import { type DeviceViewport, VIEWPORTS, viewportKey, viewportSpec } from './types'
 
 /**
  * Gui's keyboard shortcuts, in one place: the app menu (src/main/index.ts) takes its items'
@@ -224,6 +224,15 @@ export const SHORTCUTS = {
   viewportLaptop: viewportShortcut('laptop'),
   viewportTablet: viewportShortcut('tablet'),
   viewportMobile: viewportShortcut('mobile'),
+  // The key after the viewports' own (a terminal's while it has the keyboard). Not ⌥⌘O: on
+  // Windows that's AltGr+O, which types ó on a Polish keyboard.
+  rotateViewport: {
+    label: 'Rotate Viewport',
+    accelerator: `${IS_MAC ? 'Ctrl' : 'Alt'}+${VIEWPORTS.length + 1}`,
+    menu: 'view',
+    group: 'preview',
+    description: 'Turn a phone, a tablet or a size of your own on its side, or back',
+  },
   zoomIn: {
     label: 'Zoom In',
     accelerator: 'CmdOrCtrl+Plus',

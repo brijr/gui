@@ -7,18 +7,24 @@ import {
   panPreviewCamera,
   placePreview,
   resolvePreviewCamera,
+  turnPreviewCamera,
   ViewportEmulation,
   zoomPreviewCamera,
 } from '../src/main/viewport'
 import { PINCH_DELTA_MAX, wheelZoomFactor, ZOOM_MAX, ZOOM_MIN } from '../src/shared/camera'
 import { FRAME_LABEL_HEIGHT, FRAME_MARGIN } from '../src/shared/layout'
+import { TOUCH_DEVICES } from '../src/shared/touch-devices'
 import {
   customViewportOf,
   frameLabel,
   frameViewport,
   isCustomViewport,
+  isViewport,
   MAX_PRESET_NAME,
   MAX_VIEWPORT_PRESETS,
+  rotate,
+  upright,
+  type Viewport,
   type ViewportPreset,
   viewportPreset,
   viewportSpec,
@@ -72,6 +78,82 @@ describe('a preview size the user adds', () => {
     expect(viewportSpec('1280x720', presets).name).toBe('1280 × 720')
     expect(frameLabel('1280x720', 0.5, presets)).toEqual({ name: '1280 × 720', detail: ' · 50%' })
     expect(viewportSpec('412x915').name).toBe('412 × 915')
+  })
+})
+
+describe('a size on its side', () => {
+  test('phones, tablets and sizes of the user’s own turn and come back; the rest has no other way up', () => {
+    for (const id of ['mobile', 'tablet', 'pixel-10', '1280x720'] as const) {
+      const turned = rotate(id)
+      if (!turned) throw new Error(`${id} doesn't turn`)
+      const { size, mobile } = viewportSpec(id)
+      expect(viewportSpec(turned)).toMatchObject({
+        size: { width: size?.height, height: size?.width },
+        mobile,
+      })
+      expect(upright(turned)).toBe(id)
+      expect(rotate(turned)).toBe(id)
+    }
+    for (const id of ['desktop', 'laptop', '1080x1080'] as const) expect(rotate(id)).toBeNull()
+  })
+
+  test('is labelled with the size it is now', () => {
+    const presets: ViewportPreset[] = [{ name: 'Banner', viewport: '1200x628' }]
+    expect(frameLabel('mobile-rotated', 1)).toEqual({ name: 'Mobile', detail: ' · 844 × 390' })
+    expect(frameLabel('1200x628-rotated', 1, presets)).toEqual({
+      name: 'Banner',
+      detail: ' · 628 × 1200',
+    })
+    expect(frameLabel('1200x628-rotated', 1)).toEqual({ name: '628 × 1200', detail: '' })
+  })
+
+  test('zoomed in, turning keeps the same part of the page in the middle, there and back', () => {
+    const canvas = area(1000, 700)
+    const middle = (viewport: Viewport, camera: { x: number; y: number; zoom: number }) => {
+      const { size } = viewportSpec(viewport)
+      return {
+        x: (camera.x + canvas.width / 2 / camera.zoom) / (size?.width ?? 0),
+        y: (camera.y + canvas.height / 2 / camera.zoom) / (size?.height ?? 0),
+      }
+    }
+    const camera = { x: 20, y: 310, zoom: 1.6 }
+    const turned = turnPreviewCamera('mobile', 'mobile-rotated', canvas, camera)
+    expect(turned.zoom).toBe(1.6)
+    expect(middle('mobile-rotated', turned).x).toBeCloseTo(middle('mobile', camera).x)
+    expect(middle('mobile-rotated', turned).y).toBeCloseTo(middle('mobile', camera).y)
+    const back = turnPreviewCamera('mobile-rotated', 'mobile', canvas, turned)
+    expect(back.x).toBeCloseTo(camera.x)
+    expect(back.y).toBeCloseTo(camera.y)
+  })
+})
+
+describe('the listed devices', () => {
+  test('are touch screens held upright, phones first, each at a size and name of its own', () => {
+    const kinds = TOUCH_DEVICES.map(({ kind }) => kind)
+    expect(kinds).toEqual([...kinds].sort())
+    const sizes = TOUCH_DEVICES.map(({ size }) => `${size.width}x${size.height}`)
+    expect(new Set(sizes).size).toBe(sizes.length)
+    expect(new Set(TOUCH_DEVICES.map(({ name }) => name)).size).toBe(sizes.length)
+    for (const { id, name, size } of TOUCH_DEVICES) {
+      expect(size.width).toBeLessThan(size.height)
+      expect(isViewport(id)).toBe(true)
+      expect(viewportSpec(id)).toMatchObject({ name, size, mobile: true })
+      expect(frameLabel(id, 1)).toEqual({ name, detail: ` · ${size.width} × ${size.height}` })
+    }
+  })
+
+  test('are known by name: a size or a frame with the same numbers is no touch screen', () => {
+    for (const { size } of TOUCH_DEVICES) {
+      const preset = viewportPreset('My phone', size.width, size.height)
+      if (!preset) throw new Error('No preset')
+      expect(viewportSpec(preset.viewport, [preset])).toMatchObject({
+        name: 'My phone',
+        mobile: false,
+      })
+      const frame = frameViewport(size)
+      expect(isCustomViewport(frame)).toBe(true)
+      expect(viewportSpec(frame).mobile).toBe(false)
+    }
   })
 })
 
@@ -329,6 +411,39 @@ describe("the preview's emulated viewport", () => {
       dontSetVisibleSize: true,
     })
     emulation.dispose()
+  })
+
+  test('a phone says which way up it is; a laptop and a zoomed Desktop say nothing', async () => {
+    const sent: Record<string, unknown>[] = []
+    const emulation = new ViewportEmulation(
+      Object.assign(new EventEmitter(), {
+        exclusive: (fn: () => Promise<unknown>) => fn(),
+        command: async (method: string, params: Record<string, unknown>) => {
+          if (method === 'Emulation.setDeviceMetricsOverride') sent.push(params)
+        },
+      }) as unknown as Inspector,
+    )
+    const canvas = area(1600, 1000)
+    const show = async (
+      viewport: Viewport,
+      camera: { x: number; y: number; zoom: number } | null = null,
+    ) => {
+      await emulation.apply(placePreview(viewport, canvas, camera).emulation)
+      return sent.at(-1)
+    }
+    expect(await show('mobile')).toMatchObject({
+      width: 390,
+      screenOrientation: { type: 'portraitPrimary', angle: 0 },
+    })
+    expect(await show('mobile-rotated')).toMatchObject({
+      width: 844,
+      height: 390,
+      mobile: true,
+      screenOrientation: { type: 'landscapePrimary', angle: 90 },
+    })
+    expect(await show('laptop')).not.toHaveProperty('screenOrientation')
+    expect(await show('1280x720-rotated')).not.toHaveProperty('screenOrientation')
+    expect(await show('desktop', { x: 0, y: 0, zoom: 2 })).not.toHaveProperty('screenOrientation')
   })
 
   test('apply resolves once the page has the emulation, the newest winning', async () => {

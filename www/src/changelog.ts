@@ -11,6 +11,24 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.56',
+    date: '2026-12-26',
+    changes: [
+      'This version closes several security gaps, so updating is recommended. They mostly concern projects and canvases that other people made. The browser inside Gui has the security fixes of the last seven weeks. The Node.js that Gui sets up for people who have none has its security fixes, too: if that’s you, Gui asks to download it once more (about 30 MB).',
+      'The card before a project starts now also lists the scripts that run before and after the dev script, and the install scripts of a workspace’s other packages. Gui asks again when one of them changes, and always for a project you just cloned with it. In one you already trust, it may ask once more if the start command goes into a folder where Gui never installed packages.',
+      'More projects start. If your framework needs a newer Node.js than yours, Gui downloads its own copy once and runs the app on it. It also installs packages that are missing or came from another system, and answers what Nuxt, Angular and Corepack ask at the start: no to usage data, yes to downloading your package manager. When a start fails, you see the error itself.',
+      'If your Next.js, Astro or Vite app already runs in a terminal and won’t start twice, Gui says so. Click Show it to see it in the preview, or Stop it and start here to run it in Gui.',
+      'The conversation no longer jumps: it holds still while your agent works, and glides up when you send a message or a question arrives. Your first message no longer freezes the floating chat for up to 4 seconds. The sound for a finished agent is now one short, soft ping.',
+      'Claude Code uses up less of your plan or credit in long chats. After almost every reply, it read the whole chat again to guess your next message, which Gui never showed.',
+      'Cancel and Esc now stop a clone from GitHub while it copies, and remove its half-made folder. Clones from your own GitHub list no longer stop after 10 minutes.',
+      'Turn a phone, a tablet or a size of your own on its side with Rotate in the viewport menu (⌃5, or Alt+5 on Windows and Linux). Under Devices, the menu lists current ones, such as iPhone 18 Pro Max and Galaxy S26. Thanks to Paul Iannazzo.',
+      'A package.json with a mistake in it no longer opens your app as a blank page: Gui says it couldn’t read the file, and starts the app once it’s fixed. Thanks to @yobazy.',
+      'A disk that doesn’t answer, such as a network drive with the VPN off, no longer keeps Gui’s window or your other projects from opening.',
+      'In Ask mode, your agent now asks before it changes instructions for agents, such as AGENTS.md. On a canvas, Amp, fx, Kiro, OpenCode and Pi can no longer take screenshots of websites with Gui, because Gui can’t make them ask you first. Gui no longer changes a canvas’s frames or assets folder if it’s a link out of the canvas, and no longer looks for new commits by itself in a project with its own proxy or certificate settings for git.',
+      'On Linux, other accounts on the computer can no longer change the files of a Gui installed from the .deb. That Gui doesn’t update itself, so download the new .deb from usegui.com/download and install it.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.55',
     date: '2026-12-25',
     changes: [

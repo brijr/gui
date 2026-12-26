@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readlinkSync, rmSync, statSync } from 'node:fs'
-import { mkdir, readFile, realpath, stat } from 'node:fs/promises'
+import { mkdir, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   app,
@@ -123,12 +123,14 @@ import {
   removeAgentSkillFromSettings,
 } from './cli-install'
 import { cloneRepo, parseRepo } from './clone'
-import { errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
+import { appEnding, errorReport, sendCrashReport, watchAppEnding } from './crash-reports'
 import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
+import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
+import { endHalfCopies, FolderStays, orStopped } from './half-copy'
 import { flushHistorySync } from './history'
 import {
   createLegacyRegistrar,
@@ -160,6 +162,7 @@ import {
 import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
 import { isEditingText } from './page-script'
+import { folders } from './path-folders'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
@@ -310,14 +313,6 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   }
 }
 
-async function isDirectory(path: string) {
-  try {
-    return (await stat(path)).isDirectory()
-  } catch {
-    return false
-  }
-}
-
 /** Projects on their way into a tab, by real path, so a double-click can't open one twice. */
 const opening = new Map<string, ProjectTab>()
 
@@ -333,6 +328,37 @@ const isOpening = (key: string) => {
 
 const canonical = (path: string) => realpath(path).catch(() => path)
 
+/** Asked again for a folder while they still look at it, these don't look a second time. */
+const canvasIn = shared(canvasAt)
+/** Where a project opens: at its monorepo's root when it's an app of one, by its real path. */
+const projectAt = shared(async (folder) => {
+  const member = await findWorkspaceRoot(folder)
+  return { member, real: member?.root ?? (await canonical(folder)) }
+})
+
+/** Disks the user is being told about: one box each, however many clicks waited. */
+const telling = new Set<string>()
+
+/** The drive `root` is on doesn't answer (`lookAtFolder`): says so, rather than wait for good. */
+async function tellDriveSilent(target: ProjectWindow | undefined, root: string) {
+  const disk = diskOf(root)
+  if (telling.has(disk)) return
+  telling.add(disk)
+  const options = {
+    type: 'warning' as const,
+    message: `The drive with ${basename(root)} isn’t answering`,
+    detail: `Gui couldn’t open ${root}. Check that the drive is connected, then try again.`,
+  }
+  // It may have been closed during the wait.
+  const parent = target && allWindows().includes(target) ? target.win : undefined
+  try {
+    if (parent) await dialog.showMessageBox(parent, options)
+    else await dialog.showMessageBox(options)
+  } finally {
+    telling.delete(disk)
+  }
+}
+
 /**
  * Opens in the window's active tab if it's a start screen, otherwise in a new tab there. With
  * no window given, the focused one (or the one focused last) is used. A folder already open
@@ -347,11 +373,13 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
     if (win) focusWindow(win.win, { steal: true })
     return
   }
+  const look = await lookAtFolder(root)
+  if (look === 'silent') return tellDriveSilent(target, root)
   // A folder holding a canvas.json is a canvas, wherever it is (inside a project's repo too),
   // and so is the canvas.json itself.
-  const canvas = await canvasAt(root)
+  const canvas = await canvasIn(root)
   if (canvas) return openCanvasAt(target, canvas, into)
-  if (!(await isDirectory(root))) {
+  if (look === 'none') {
     if (isManifestPath(root)) notACanvas(root)
     else dialog.showErrorBox('Project not found', `${root} is not a folder.`)
     return
@@ -365,8 +393,7 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
  * agent and checkpoints work from the root.
  */
 async function openProjectInTab(root: string, place: () => ProjectTab, options?: OpeningOptions) {
-  const member = await findWorkspaceRoot(root)
-  const real = member?.root ?? (await canonical(root))
+  const { member, real } = await projectAt(root)
   if (isOpening(real)) return
   const tab = place()
   opening.set(real, tab)
@@ -434,11 +461,14 @@ const outsideOpener: OutsideOpener = {
       newWindow: () => new ProjectWindow(undefined, { inactive: true }),
       reveal: (win) => showWindowInactive(win.win),
       closeTab: (win, tab) => win.closeTab(tab.id),
-      isDirectory,
+      isDirectory: async (path) => {
+        const look = await lookAtFolder(path)
+        if (look === 'silent') throw new Error(driveSilent(path))
+        return look === 'folder'
+      },
       canvasRoot,
-      canvasAt,
-      projectRoot: async (folder) =>
-        (await findWorkspaceRoot(folder))?.root ?? (await canonical(folder)),
+      canvasAt: canvasIn,
+      projectRoot: async (folder) => (await projectAt(folder)).real,
       known: async (root) =>
         (await loadRecent()).some((project) => project.root === root) || (await isTrusted(root)),
       opening: isOpening,
@@ -483,12 +513,14 @@ function tabToOpenIn(target: ProjectWindow | undefined, into?: ProjectTab) {
 
 /** For user-initiated opens: surface failures instead of dropping them. */
 function openSafely(target: ProjectWindow | undefined, root: string, into?: ProjectTab) {
-  openProjectIn(target, root, into).catch((error: unknown) => {
-    dialog.showErrorBox(
-      'Couldn’t open project',
-      error instanceof Error ? error.message : String(error),
-    )
-  })
+  openProjectIn(target, root, into).catch(sayCouldntOpen)
+}
+
+function sayCouldntOpen(error: unknown) {
+  dialog.showErrorBox(
+    'Couldn’t open project',
+    error instanceof Error ? error.message : String(error),
+  )
 }
 
 async function pickProject(target: ProjectWindow | undefined) {
@@ -521,12 +553,47 @@ async function pickParent(target: ProjectWindow | undefined, title: string, butt
 }
 
 /** Asks where to put the repo, clones it there, and opens it. Cancelling the picker is fine. */
-async function cloneProject(target: ProjectWindow | undefined, input: string) {
+async function cloneProject(target: ProjectWindow, input: string) {
   const repo = parseRepo(input)
   if (!repo)
     throw new Error('Enter a GitHub repository, like owner/repo or its github.com address.')
-  const folder = await pickParent(target, `Clone ${repo.name} into…`, 'Clone Here')
-  if (folder) openSafely(target, await cloneRepo(repo, folder))
+  await cloneInto(target, `Clone ${repo.name} into…`, (folder, signal) =>
+    cloneRepo(repo, folder, signal),
+  )
+}
+
+/**
+ * Asks where a clone goes, has `copy` make it there, and opens it, all for the window's tab: its
+ * form's Cancel, or closing the tab, stops it wherever it is, and nothing more starts or opens.
+ */
+async function cloneInto(
+  target: ProjectWindow,
+  title: string,
+  copy: (folder: string, signal: AbortSignal) => Promise<string>,
+) {
+  const tab = target.activeTab
+  try {
+    await tab.clone(async (signal) => {
+      const folder = await orStopped(signal, pickParent(target, title, 'Clone Here'))
+      if (!folder) return
+      // Read ahead of the copy: right after Gui starts it can take seconds.
+      await orStopped(signal, getShellEnv())
+      // Opened in the step the copy is done, so a Cancel can't come between (`copyInto`).
+      openCopy(target, await copy(folder, signal))
+    })
+  } catch (error) {
+    // With the tab closed there's no form to say that the folder is still there.
+    if (!(error instanceof FolderStays) || allTabs().includes(tab) || appEnding()) throw error
+    dialog.showErrorBox('The copy’s folder is still there', error.message)
+  }
+}
+
+/**
+ * Opens a project just copied into a folder Gui made for it. What was agreed to about an earlier
+ * one there, gone since, doesn't count for this one: it asks before anything of it runs.
+ */
+function openCopy(target: ProjectWindow, root: string) {
+  untrustProject(root).then(() => openSafely(target, root), sayCouldntOpen)
 }
 
 /** Asks where to put it, makes the folder there (with the template's files), and opens it. */
@@ -561,7 +628,8 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
     bringForward(shown)
     return
   }
-  if (!(await canvasAt(root))) {
+  if ((await lookAtFolder(root)) === 'silent') return tellDriveSilent(target, root)
+  if (!(await canvasIn(root))) {
     const boards = await listBoards()
     shareBoards(boards)
     // One of the user's folders: say so, as for a project. (Gui's own just leaves the list.)
@@ -653,7 +721,7 @@ async function newBoard(target: ProjectWindow | undefined) {
   try {
     await mkdir(boardsDir(), { recursive: true, mode: 0o700 })
     const last = getPrefs().canvasFolder
-    const folder = last && (await isDirectory(last)) ? last : boardsDir()
+    const folder = last && (await lookAtFolder(last)) === 'folder' ? last : boardsDir()
     const options = {
       title: 'New Canvas',
       buttonLabel: 'Create',
@@ -694,7 +762,7 @@ async function promoteFrame(win: ProjectWindow, tab: ProjectTab, id: string) {
   try {
     const folder = await pickParent(win, `Create ${name} in…`, 'Create Here')
     if (!folder) return
-    const html = await readFile(board.framePath(id), 'utf8')
+    const html = await readFile(await board.ownPage(id), 'utf8')
     openSafely(win, await createProjectFromFrame(name, folder, html, join(board.root, 'assets')))
   } catch (error) {
     dialog.showErrorBox(
@@ -775,14 +843,15 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
 async function openOrShow(root: string, target = focusedWindow()) {
   // It opens once Gui has an account or goes without.
   if (mustSignIn()) return openSafely(windowInFront(target), root)
-  const canvas = await canvasAt(root)
+  const look = await lookAtFolder(root)
+  if (look === 'silent') return tellDriveSilent(windowInFront(target), root)
+  const canvas = await canvasIn(root)
   if (canvas) {
     const open = allTabs().some((tab) => tab.projectRoot === canvas)
     return openCanvasAt(open ? target : windowInFront(target), canvas)
   }
-  if (!(await isDirectory(root))) return openSafely(windowInFront(target), root)
-  const member = await findWorkspaceRoot(root)
-  const real = member?.root ?? (await canonical(root))
+  if (look === 'none') return openSafely(windowInFront(target), root)
+  const { member, real } = await projectAt(root)
   const tab = allTabs().find((tab) => {
     if (tab.projectRoot !== real) return false
     const appDir = tab.getState().project?.appDir ?? null
@@ -838,8 +907,7 @@ async function connectFromArgs(
   if (error) return refuse(error)
   if (!attach || !folder) return refuse('Pass a project folder with --gui-url.')
   if (await canvasAt(folder)) return refuse('Canvases don’t have a dev server to connect to.')
-  const member = await findWorkspaceRoot(folder)
-  const root = member?.root ?? (await canonical(folder))
+  const { real: root } = await projectAt(folder)
   let start: Awaited<ReturnType<typeof validateStartCommand>>
   try {
     start = await validateStartCommand(root, { mode: 'attach', ...attach })
@@ -1236,8 +1304,10 @@ function registerIpc() {
     authorize: fromAppUi,
     clone: async (event, id) => {
       const target = windowFor(event)
-      const folder = await pickParent(target, 'Clone GitHub repository', 'Clone Here')
-      if (folder) openSafely(target, await cloneGitHub(id, folder))
+      if (!target) throw new IpcRequestError('forbidden', 'Clone from the start screen.')
+      await cloneInto(target, 'Clone GitHub repository', (folder, signal) =>
+        cloneGitHub(id, folder, signal),
+      )
     },
   })
   handleLegacy(Invoke.cloneProject, (event, repo: unknown) =>
@@ -1359,6 +1429,13 @@ function registerIpc() {
       await requireTab(event).setStartCommand(start)
     }),
   )
+  handleLegacy(Invoke.replaceRunningApp, (event) =>
+    reportError(async () => {
+      // It ends a process Gui didn't start: only the window's own card asks for it.
+      const win = windowFor(event)
+      if (win?.win.webContents === event.sender) await win.activeTab.replaceRunningApp()
+    }),
+  )
   handleLegacy(Invoke.chatSetUpAgent, (event) => requireTab(event).setUpAgent())
   handleLegacy(Invoke.loadCommands, (event) => tabFor(event)?.loadCommands())
   handleLegacy(Invoke.setProvider, async (event, value: unknown) => {
@@ -1414,10 +1491,12 @@ function registerIpc() {
     windowFor,
   )
 
+  onWindow(Send.cancelClone, (win) => win.activeTab.cancelClone())
   // Starting it runs the project's command: from the window's chrome only (see `onDrawer`).
   onWindow(Send.devServerStart, (win) => win.activeTab.startDevServer())
   on(Send.devServerStop, (tab) => tab.stopDevServer())
   onWindow(Send.devServerRestart, (win) => win.activeTab.restartDevServer())
+  onWindow(Send.showRunningApp, (win) => win.activeTab.showRunningApp())
   on(Send.showDevServerMenu, (tab, at) => tab.showDevServerMenu(isPoint(at) ? at : undefined))
   ipcMain.on(Send.showTooltip, (event, req: unknown) => {
     if (isTooltipRequest(req)) tabFor(event)?.showTooltip(event.sender, req)
@@ -1645,6 +1724,7 @@ function registerIpc() {
     // checks).
     if (isViewport(viewport) || isCustomViewport(viewport)) tab.setViewport(viewport)
   })
+  on(Send.rotateViewport, (tab) => tab.rotateViewport())
   onWindow(Send.addViewportPreset, (win, name, width, height) => {
     const preset = viewportPreset(name, width, height)
     if (!preset) return
@@ -2168,6 +2248,7 @@ const ALLOW_ITEM = 'allow'
 const DONT_ALLOW_ITEM = 'dont-allow'
 const FOCUS_MODE_ITEM = 'focus-mode'
 const RULERS_ITEM = 'rulers'
+const ROTATE_ITEM = 'rotate'
 const SHOW_CHAT_ITEM = 'show-chat'
 const HIDE_CHAT_ITEM = 'hide-chat'
 const SHOW_TERMINAL_ITEM = 'show-terminal'
@@ -2225,6 +2306,7 @@ function syncedItemStates(): Record<string, SyncedItem> {
     [DETACH_SERVER_ITEM]: { visible: isAttached && serverRunning, enabled: serverRunning },
     [FOCUS_MODE_ITEM]: { checked: menuWindow()?.focusMode ?? false },
     [RULERS_ITEM]: { checked: getPrefs().rulers },
+    [ROTATE_ITEM]: { enabled: tab?.canRotate ?? false },
     [AUTO_MODE_ITEM]: { checked: tab?.autoApprove ?? false },
     [ALLOW_ITEM]: { enabled: !!tab?.permissionAnswer(true) },
     [DONT_ALLOW_ITEM]: { enabled: !!tab?.permissionAnswer(false) },
@@ -2318,7 +2400,7 @@ async function reopenClosedTab() {
     const reopened = win.reopenTab()
     if (!reopened) break
     const { closed, tab } = reopened
-    if (!(await isDirectory(closed.root))) {
+    if ((await lookAtFolder(closed.root)) === 'none') {
       if (win.tabs.includes(tab)) win.closeTab(tab.id)
       continue
     }
@@ -2581,6 +2663,11 @@ function buildMenu() {
         ...VIEWPORTS.flatMap(({ id }) =>
           item(VIEWPORT_SHORTCUTS[id], { click: withWindow((w) => w.setViewport(id)) }),
         ),
+        ...item('rotateViewport', {
+          id: ROTATE_ITEM,
+          ...synced[ROTATE_ITEM],
+          click: withWindow((w) => w.rotateViewport()),
+        }),
         ...DEVICE_KINDS.filter((kind) => !deviceUnavailable(kind)).map((kind) => ({
           label: DEVICE_NAMES[kind],
           click: withWindow((w) => w.setPreviewTarget(kind)),
@@ -2735,6 +2822,8 @@ function shutdown() {
   for (const win of allWindows()) win.destroy()
   // Terminals and dev servers stop in the background; nothing runs after this to finish it.
   finishEndingSync()
+  // A copy from GitHub not done yet is stopped, and its folder removed.
+  endHalfCopies()
   flushHistorySync()
   // A preference changed a moment ago may still be on its way to disk; after the windows,
   // which are the last thing that could change one.
@@ -2771,6 +2860,8 @@ if (!app.requestSingleInstanceLock()) {
   // Reading the login shell's environment takes about half a second. Started before `ready`,
   // it's usually done by the time the first project's dev server or agent needs it.
   void getShellEnv()
+  // Usually found before the first window, so its menus have it from the start.
+  void lookForDevices()
   app.on('second-instance', (_event, argv, cwd) => {
     const connect = connectArgs(argv, cwd)
     const path = openedWith(argv, cwd)
@@ -2805,24 +2896,30 @@ if (!app.requestSingleInstanceLock()) {
     agentHealth.on('change', onAgentHealth)
     // Pick up agents installed (or added to agents.json) while Gui was in the background.
     app.on('browser-window-focus', () => void agentHealth.onAppFocus())
-    // The login shell answered late (shell-env.ts): agents shown as not installed, git, and
-    // projects that couldn't find Node.js or their package manager look again on its PATH.
-    const devicesFound = () => {
+    // The phones there are to preview on: Android's is in the menus as soon as it's found, now
+    // or when Android Studio was installed while Gui was in the background.
+    const lookForPhones = async () => {
+      if (!(await lookForDevices())) return
       for (const tab of allTabs()) tab.devicesFound()
       buildMenu()
     }
-    onShellEnvArrived(() => {
+    void lookForPhones()
+    app.on('browser-window-focus', () => void lookForPhones())
+    // The login shell answered late (shell-env.ts), or a slow folder on its PATH did
+    // (path-folders.ts): agents shown as not installed, git, phones, and projects that couldn't
+    // find Node.js or their package manager look again.
+    const programsArrived = () => {
       void agentHealth.onAppFocus()
       void developerTools.recheck()
-      for (const tab of allTabs()) tab.shellEnvArrived()
-      devicesFound()
-    })
+      void lookForPhones()
+      for (const tab of allTabs()) tab.programsArrived()
+    }
+    onShellEnvArrived(programsArrived)
+    folders.onLate(programsArrived)
     onRecentMoved(async () => {
       const recent = await withChats(await loadRecent())
       for (const tab of allTabs()) tab.setRecent(recent)
     })
-    // The phones there are to preview on: Android's tools may be on the login shell's PATH only.
-    void lookForDevices().then(devicesFound)
     app.on('browser-window-focus', () => void developerTools.recheck())
     // Auto Mode and Move Tab follow the window and project the menu acts on.
     app.on('browser-window-focus', syncMenuItems)

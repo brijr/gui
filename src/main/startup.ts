@@ -11,7 +11,10 @@ import { fenceUntrusted } from './prompt'
 export const REPORT_LOG_LINES = 150
 
 const ESC = '\u001b'
-const ANSI = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007]*(?:\u0007|${ESC}\\\\)`, 'g')
+const ANSI = new RegExp(
+  `${ESC}\\[[0-?]*[ -/]*[@-~]|${ESC}\\][^\u0007${ESC}]*(?:\u0007|${ESC}\\\\)`,
+  'g',
+)
 
 /** Project text in a line of Gui's own: one line, so it can't fake structure. */
 const oneLine = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -55,16 +58,20 @@ export function logTail(logs: string, lines: number) {
 
 /**
  * A package manager's own line about the script it ran ("error: script "dev" exited with code
- * 1", npm's ELIFECYCLE), or a stack frame: never the cause, which came before it.
+ * 1", npm's ELIFECYCLE), a stack frame, or what Node.js and Next.js print around an error: never
+ * the cause, which is another line.
  */
 const RUNNER_LINE = [
   /^(error: )?script ".*" exited with code/i,
-  /^npm (ERR!|error) (code|path|command|errno|signal|Lifecycle|A complete log|Failed at)/i,
+  /^npm (ERR!|error) (code|path|command|errno|signal|syscall|Lifecycle|A complete log|Failed at)/i,
   /ELIFECYCLE|ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL/,
   /^error Command failed with exit code/i,
   /^info Visit https:\/\/yarnpkg\.com/i,
   /^at\s/,
-  /^\$ /,
+  /^[$>] /,
+  /^Node\.js v\d\S*$/,
+  /^Stack trace:$/i,
+  /^⨯ Failed to start server$/,
 ]
 
 export function isRunnerLine(line: string) {
@@ -73,10 +80,35 @@ export function isRunnerLine(line: string) {
 
 /** Words that mark the line saying what went wrong ("Error: Cannot find module './config'"). */
 const ERROR_LINE =
-  /\b(error|ERR!|fail(ed|ure)?|cannot|can't|could not|couldn't|not found|unexpected|EADDRINUSE|EACCES|ENOENT|exception|traceback|panic)\b/i
+  /\b(\w*error|fail(ed|ure)?|cannot|can't|could not|couldn't|not found|unexpected|EADDRINUSE|EACCES|ENOENT|exception|traceback|panic)\b|\bERR!/i
 
 export function looksLikeError(line: string) {
   return ERROR_LINE.test(line) && !isRunnerLine(line)
+}
+
+/** What a run printed, down to the line that says why it failed. */
+export class CauseReader {
+  private first = ''
+  private last = ''
+
+  read(line: string) {
+    // The marker under a line of code that Node.js shows ("throw er; // Unhandled 'error' event"):
+    // the error itself comes after it.
+    if (/^\^+$/.test(line)) {
+      if (this.first === this.last) this.first = ''
+      this.last = ''
+      return
+    }
+    if (isRunnerLine(line)) return
+    this.last = line
+    // "error when starting dev server:" only announces it.
+    if (!this.first && !line.endsWith(':') && looksLikeError(line)) this.first = line
+  }
+
+  /** The first line that reads like an error, or else the last that isn't the runner's */
+  get line() {
+    return this.first || this.last
+  }
 }
 
 /** Where getting the app running stopped; null while it's on its way or running. */
@@ -99,6 +131,9 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
   }
   if (setup?.node && setup.node.status === 'failed') return "Gui couldn't set up Node.js."
   if (setup?.dependencies === 'failed') return 'Installing dependencies failed.'
+  if (devServer.alreadyRunning) {
+    return `The app already runs outside Gui, at ${devServer.alreadyRunning.url}, so the dev server didn't start a second time. If you started that one, stop it and restart Gui's dev server. Otherwise leave it: the user can show it or stop it from Gui.`
+  }
   if (devServer.status === 'exited') {
     if (devServer.exitCode !== 0) {
       return `The dev server quit with an error (exit code ${devServer.exitCode ?? 'unknown'}).`
@@ -115,6 +150,9 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
   if (preview.error) return `The preview couldn't load the app: ${oneLine(preview.error.detail)}`
   if (!project.devCommand && project.productionScript) {
     return `Gui found no dev script to start the app. package.json's "${oneLine(project.productionScript)}" script serves a production build, so Gui doesn't run it; add a "dev" script that starts the dev server.`
+  }
+  if (!project.devCommand && project.unreadablePackageJson) {
+    return "Gui couldn't read package.json to find how the app starts. Check that it's valid JSON (no merge conflict or trailing comma), saved as UTF-8 and under 256 KB."
   }
   if (!project.devCommand && !project.staticSite && project.noPackageJson) {
     return 'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).'
@@ -155,6 +193,10 @@ export function describeServer(state: StartupState) {
   else if (devServer.status === 'running') lines.push(`Status: running at ${devServer.url}`)
   else if (devServer.status === 'starting') {
     lines.push(`Status: starting${devServer.slow ? ' (slowly: no reachable address yet)' : ''}`)
+  } else if (devServer.alreadyRunning) {
+    lines.push(
+      `Status: not started (already running outside Gui at ${devServer.alreadyRunning.url})`,
+    )
   } else if (devServer.status === 'exited') {
     lines.push(`Status: stopped (exit code ${devServer.exitCode ?? 'unknown'})`)
   } else lines.push('Status: not running')

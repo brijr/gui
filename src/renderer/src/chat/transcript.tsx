@@ -7,8 +7,10 @@ import { ErrorBoundary } from '../lib/error-boundary'
 import { readableError } from '../lib/errors'
 import { InlineError, Input } from '../lib/field'
 import { Archive, Ellipsis, MessageSquare, SquarePen } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { Banner, Card, Message } from '../lib/surface'
 import { Button, IconButton, PromptButton } from '../lib/ui'
+import { EndGlide } from './end-glide'
 import { setDraft, useChat, waitingCard } from './store'
 import { TurnLayout } from './turn-layout'
 import { TurnPresentation, TurnPresentationProvider } from './turn-presentation'
@@ -28,10 +30,6 @@ export function Transcript({ turnIds, meta }: { turnIds: string[]; meta: ChatMet
     )
   }
   return <Turns turnIds={turnIds} meta={meta} />
-}
-
-function toEnd(el: HTMLElement | null) {
-  if (el) el.scrollTop = el.scrollHeight
 }
 
 /** Within this many pixels of the end counts as at the end. */
@@ -95,10 +93,7 @@ function CanvasCommitLine({ offer }: { offer: CanvasCommit }) {
       icon={Ellipsis}
       size="sm"
       aria-haspopup="menu"
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showCanvasCommitMenu({ x: Math.round(box.left), y: Math.round(box.bottom + 4) })
-      }}
+      onClick={(event) => gui.showCanvasCommitMenu(menuPoint(event.currentTarget))}
     />
   )
   return (
@@ -177,6 +172,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const newest = turnIds.at(-1)
   const waiting = useChat((s) => waitingCard(s.turns)?.item.id ?? null)
   const running = useChat((s) => s.turnsById[newest ?? '']?.status === 'running')
+  const pieces = useChat((s) => s.turnsById[newest ?? '']?.items.length)
   // Running turns stay mounted even when the user reads far back. This also retains waiting
   // permission cards and their view-transition counterparts without mounting archived turns.
   const active = useChat((s) =>
@@ -195,6 +191,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const currentWidth = useRef(viewport.width)
   const anchor = useRef<ReturnType<TurnLayout['anchor']>>(null)
   const scrollFrame = useRef<number | null>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const [glide] = useState(() => new EndGlide(scroller, content, stick))
   const hint = turnIds.length >= LONG_CHAT && !running
 
   const readViewport = useCallback(() => {
@@ -243,7 +241,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         })
         anchor.current = null
         if (!resized) return
-        if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) toEnd(el)
+        glide.resized(widthChanged)
+        if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) glide.toEnd()
         readViewport()
       }),
   )
@@ -257,16 +256,32 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     setHeights(new Map(known.current))
   }, [presentation, turnIds])
 
+  // What comes or goes in one piece, rather than line by line as the reply streams: a message,
+  // a step, a question and its answer, the turn's ending, the lines under it. Following the
+  // end, what was there already stays where it was, and glides from there.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each of these is one such piece.
+  useLayoutEffect(() => {
+    if (!stick.current) return
+    const place = currentLayout.current.anchor(glide.shown - TRANSCRIPT_INSET)
+    if (!place) return
+    sizes.changed()
+    glide.arrived(() => {
+      const top = currentLayout.current.restore(place)
+      return top === null ? null : top + TRANSCRIPT_INSET
+    })
+  }, [glide, sizes, newest, pieces, waiting, running, hint, meta.canvasCommit?.state])
+
   // A sent/queued message must already be in view when the store's transition takes its
   // after snapshot. Layout effects restore the bottom and mounted window before paint.
   // A new message, or a new question from the agent: back to the end, wherever the user was.
   const pin = useCallback(() => {
+    if (!stick.current) glide.arrived(null)
     stick.current = true
     toggledAt.current = Number.NEGATIVE_INFINITY
     anchor.current = null
-    toEnd(scroller.current)
+    glide.toEnd()
     readViewport()
-  }, [readViewport])
+  }, [glide, readViewport])
   useLayoutEffect(() => {
     if (newest !== undefined) pin()
   }, [newest, pin])
@@ -279,15 +294,17 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     currentWidth.current = viewport.width
     const el = scroller.current
     if (!el) return
-    if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) toEnd(el)
+    if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) glide.toEnd()
     else if (anchor.current) {
       const restored = layout.restore(anchor.current)
       if (restored !== null) el.scrollTop = restored + TRANSCRIPT_INSET
     }
     anchor.current = null
     readViewport()
-  }, [layout, viewport.width, hint, meta.canvasCommit?.state, readViewport])
-  // Rows that just mounted are measured before they're painted, wherever the layout guessed.
+  }, [glide, layout, viewport.width, hint, meta.canvasCommit?.state, readViewport])
+  useEffect(() => () => glide.dispose(), [glide])
+  // Rows that just mounted, or changed at once, are measured before they're painted, wherever
+  // the layout guessed.
   useLayoutEffect(() => {
     const measured = sizes.takeMounted()
     if (measured.length > 0) remeasure(measured, false)
@@ -301,6 +318,18 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     const intend = () => {
       intentAt.current = performance.now()
     }
+    // Before the page scrolls, so that no frame of the glide comes in between. Not when it's
+    // something within that scrolls up, such as a step's output.
+    const wheel = (event: WheelEvent) => {
+      intend()
+      if (event.deltaY >= 0) return
+      let inner = event.target instanceof Element ? event.target : null
+      while (inner && inner !== el) {
+        if (inner.scrollTop > 0) return
+        inner = inner.parentElement
+      }
+      glide.letGo()
+    }
     const hold = () => {
       held.current = true
     }
@@ -308,7 +337,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
       held.current = false
     }
     const passive = { passive: true }
-    el.addEventListener('wheel', intend, passive)
+    el.addEventListener('wheel', wheel, passive)
     el.addEventListener('touchmove', intend, passive)
     el.addEventListener('keydown', intend)
     el.addEventListener('pointerdown', hold)
@@ -316,7 +345,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     window.addEventListener('pointercancel', release)
     return () => {
       stop()
-      el.removeEventListener('wheel', intend)
+      el.removeEventListener('wheel', wheel)
       el.removeEventListener('touchmove', intend)
       el.removeEventListener('keydown', intend)
       el.removeEventListener('pointerdown', hold)
@@ -324,7 +353,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
       window.removeEventListener('pointercancel', release)
       if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
     }
-  }, [sizes])
+  }, [glide, sizes])
 
   const top = stick.current
     ? Math.max(0, layout.total - viewport.height)
@@ -343,10 +372,13 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         onScroll={(event) => {
           const el = event.currentTarget
           anchor.current = null
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < STICK_SLOP) stick.current = true
-          else if (held.current || performance.now() - intentAt.current < INTENT_WINDOW) {
-            stick.current = false
-          }
+          const own = held.current || performance.now() - intentAt.current < INTENT_WINDOW
+          // By touch, a key or the scrollbar.
+          if (own && el.scrollTop < glide.shown - 1) glide.letGo()
+          glide.shown = el.scrollTop
+          const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
+          if (left < STICK_SLOP) stick.current = true
+          else if (own) stick.current = false
           if (scrollFrame.current !== null) return
           scrollFrame.current = requestAnimationFrame(() => {
             scrollFrame.current = null
@@ -359,9 +391,10 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
             stick.current = false
           }
         }}
-        className="min-h-0 flex-1 select-text overflow-y-auto scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
+        // Opaque, and its bottom padding known to EndGlide: it slides off what arrives below it.
+        className="min-h-0 flex-1 select-text overflow-y-auto bg-raised scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
       >
-        <div className="flex flex-col gap-6">
+        <div ref={content} className="flex flex-col gap-6">
           <div className="relative shrink-0" style={{ height: layout.total }}>
             {indices.map((index) => (
               <TurnRow
@@ -415,7 +448,7 @@ function Announcer() {
  */
 class RowSizes {
   private readonly observer: ResizeObserver
-  private readonly ids = new Map<Element, string>()
+  private readonly ids = new Map<HTMLElement, string>()
   private readonly mounted = new Set<HTMLElement>()
   private readonly unwatched = new Set<Element>()
   private frame: number | null = null
@@ -425,7 +458,7 @@ class RowSizes {
       const measured: [string, number][] = []
       let resized = false
       for (const entry of entries) {
-        const id = this.ids.get(entry.target)
+        const id = this.ids.get(entry.target as HTMLElement)
         if (id === undefined) resized = true
         else {
           // The layout height, not getBoundingClientRect's: while the panel grows in (morph.ts)
@@ -453,6 +486,7 @@ class RowSizes {
   add(id: string, row: HTMLElement) {
     this.ids.set(row, id)
     this.mounted.add(row)
+    this.unwatched.add(row)
     return () => {
       this.ids.delete(row)
       this.mounted.delete(row)
@@ -461,13 +495,17 @@ class RowSizes {
     }
   }
 
-  /** The rows mounted since last asked, measured now. */
+  /** Something in one of the rows came or went: they're measured with those just mounted. */
+  changed() {
+    for (const row of this.ids.keys()) this.mounted.add(row)
+  }
+
+  /** The rows mounted, or `changed`, since last asked, measured now. */
   takeMounted() {
     const measured: [string, number][] = []
     for (const row of this.mounted) {
       const id = this.ids.get(row)
       if (id !== undefined) measured.push([id, row.offsetHeight])
-      this.unwatched.add(row)
     }
     this.mounted.clear()
     this.watchSoon()

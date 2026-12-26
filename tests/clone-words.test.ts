@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cloneFailure, cloneRepo, folderTaken, parseRepo } from '../src/main/clone'
+import { cloneFailure, cloneRepo, parseRepo } from '../src/main/clone'
+import { folderTaken } from '../src/main/half-copy'
 import { createProject } from '../src/main/new-project'
 
 const root = mkdtempSync(join(tmpdir(), 'gui-clone-words-'))
@@ -66,7 +67,8 @@ describe('what the Clone form says when a clone fails', () => {
       'There’s already a folder named old-site there. Move it, or pick another place.',
     )
     mkdirSync(join(root, 'old-site'))
-    await expect(cloneRepo(repo, root)).rejects.toThrow(folderTaken('old-site'))
+    const { signal } = new AbortController()
+    await expect(cloneRepo(repo, root, signal)).rejects.toThrow(folderTaken('old-site'))
     mkdirSync(join(root, 'my-app'))
     await expect(createProject('my-app', root, 'blank')).rejects.toThrow(folderTaken('my-app'))
   })

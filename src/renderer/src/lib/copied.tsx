@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
+import { cn } from './cn'
 
-/** Stacks idle and active button labels in one grid cell so toggling Copy → Copied never shifts layout. */
+/** Stacks idle and active button labels in one grid cell, so Copy fades into Copied without shifting layout. */
 export function SwapLabel({
   active,
   idle,
@@ -11,17 +12,11 @@ export function SwapLabel({
   activeText: string
 }) {
   return (
-    <span className="inline-grid place-items-center">
-      <span
-        aria-hidden={active || undefined}
-        className={active ? 'invisible col-start-1 row-start-1' : 'col-start-1 row-start-1'}
-      >
+    <span className="inline-grid place-items-center *:col-start-1 *:row-start-1 *:transition-opacity *:duration-(--motion-pop)">
+      <span aria-hidden={active || undefined} className={cn(active && 'opacity-0')}>
         {idle}
       </span>
-      <span
-        aria-hidden={!active || undefined}
-        className={active ? 'col-start-1 row-start-1' : 'invisible col-start-1 row-start-1'}
-      >
+      <span aria-hidden={!active || undefined} className={cn(!active && 'opacity-0')}>
         {activeText}
       </span>
     </span>

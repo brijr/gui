@@ -2,7 +2,13 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button'
 import type { ComponentProps, ReactNode } from 'react'
 import { cn } from '../../lib/cn'
 import type { IconComponent } from '../../lib/icons'
-import { type ButtonVariant, buttonClass, type ControlSize, Spinner } from '../../lib/ui'
+import {
+  BusyLabel,
+  type ButtonVariant,
+  buttonClass,
+  type ControlSize,
+  SwapIcon,
+} from '../../lib/ui'
 import { useDelayedLoading } from '../../lib/use-delayed-loading'
 
 /**
@@ -51,7 +57,7 @@ function Button({
   children,
   ...props
 }: ButtonProps) {
-  const showSpinner = useDelayedLoading(loading)
+  const spinning = useDelayedLoading(loading)
   const square = size === 'icon' || size === 'icon-sm'
   return (
     <ButtonPrimitive
@@ -72,24 +78,11 @@ function Button({
       )}
       {...props}
     >
-      {Icon ? (
-        showSpinner ? (
-          <Spinner className="size-3.5" />
-        ) : (
-          <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-        )
-      ) : null}
+      {Icon && <SwapIcon icon={Icon} loading={spinning} className="size-3.5" />}
       {children !== undefined && children !== null && children !== false && (
-        <span className="relative inline-flex min-w-0 items-center justify-center">
-          <span
-            className={cn('inline-flex min-w-0 items-center', showSpinner && !Icon && 'invisible')}
-          >
-            {children}
-          </span>
-          {showSpinner && !Icon && (
-            <Spinner className="absolute top-1/2 left-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2" />
-          )}
-        </span>
+        <BusyLabel loading={spinning && !Icon} className="inline-flex min-w-0 items-center">
+          {children}
+        </BusyLabel>
       )}
       {Trailing && <Trailing className="size-3 shrink-0" aria-hidden="true" />}
     </ButtonPrimitive>

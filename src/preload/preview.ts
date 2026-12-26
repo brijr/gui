@@ -88,7 +88,7 @@ function makeHint(): HTMLElement {
   const style = document.createElement('style')
   style.textContent = `
     :host { all: initial; position: fixed; z-index: 2147483647; pointer-events: none;
-      animation: in 120ms ease-out both; }
+      animation: in 120ms cubic-bezier(0.23, 1, 0.32, 1) both; }
     div { display: flex; align-items: center; gap: 4px; height: ${HINT_HEIGHT}px;
       padding: 0 8px; border-radius: 6px; background: rgba(20, 20, 22, 0.92); color: #e6e6e8;
       font: 500 11px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;

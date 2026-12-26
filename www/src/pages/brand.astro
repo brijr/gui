@@ -144,6 +144,9 @@ const extras = [
   .formats { display:flex; gap:var(--s-2); margin-top:var(--s-4); }
   .formats a { display:flex; align-items:center; justify-content:space-between; gap:var(--s-4); padding:.375rem .75rem; border:1px solid var(--rule); border-radius:6px; text-decoration:none; font-size:var(--t-small); font-weight:400; transition:background-color 140ms cubic-bezier(0.23,1,0.32,1), transform 140ms cubic-bezier(0.23,1,0.32,1); }
   .formats a:active { transform:scale(.97); }
+  @media (prefers-reduced-motion: reduce) {
+    .download-kit:active, .formats a:active { transform:none; }
+  }
   @media (hover: hover) and (pointer: fine) {
     .formats a:hover,.extras a:hover { background:color-mix(in srgb,var(--fg) 5%,var(--bg)); }
   }

@@ -4,9 +4,9 @@ import type { BranchStatus } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { ArrowDown, Check } from '../lib/icons'
-import { animateSpring, motionMs, prefersReducedMotion, usePresence } from '../lib/motion'
-import { CONTROL, Spinner } from '../lib/ui'
-import { presence, unfold } from './tool-toggle'
+import { animateSpring, prefersReducedMotion } from '../lib/motion'
+import { CONTROL, SwapIcon } from '../lib/ui'
+import { presence, unfold, widthOf } from './tool-toggle'
 
 /*
  * New commits on the branch's remote, right after the branch's name in the project button: an
@@ -105,10 +105,6 @@ interface Motion {
   words: number
   bar: HTMLElement | null
 }
-
-/** Its width as laid out: a press scales the button, which its box would count. */
-const widthOf = (el: Element | null) =>
-  el ? Number.parseFloat(getComputedStyle(el).width) || 0 : 0
 
 /**
  * Its words open only where the address field can stay as it is (toolbar.tsx,
@@ -302,7 +298,14 @@ export function PullButton({
           >
             <span ref={clip} aria-hidden="true" className="h-full overflow-hidden">
               <span className="flex h-full w-max items-center px-1.5">
-                <PullMark phase={last.phase} />
+                {/* The arrow, the spinner while it pulls, then a check */}
+                <span className="mr-[3px]">
+                  <SwapIcon
+                    icon={last.phase === 'done' ? Check : ArrowDown}
+                    loading={last.phase === 'pulling'}
+                    className="size-3"
+                  />
+                </span>
                 <span data-pull-word="" className="w-0 shrink-0 overflow-hidden">
                   <span className="grid w-max pr-[3px] *:col-start-1 *:row-start-1">
                     <span className={cn(last.phase === 'done' && 'invisible')}>Get</span>
@@ -319,31 +322,5 @@ export function PullButton({
         </span>
       )}
     </>
-  )
-}
-
-/** The arrow, the spinner while it pulls, then a check: each fades into the next in one place. */
-function PullMark({ phase }: { phase: Pull['phase'] }) {
-  const spinning = usePresence(phase === 'pulling', motionMs('--motion-exit'))
-  const look = (shown: boolean) =>
-    cn(
-      'size-3 transition-[opacity,scale] duration-(--motion-pop)',
-      !shown && 'opacity-0 motion-safe:scale-75',
-    )
-  return (
-    <span className="mr-[3px] grid size-3 shrink-0 *:col-start-1 *:row-start-1">
-      <ArrowDown className={look(phase === 'ready')} />
-      {spinning && (
-        <span
-          className={cn(
-            'transition-opacity duration-(--motion-exit) starting:opacity-0',
-            phase !== 'pulling' && 'opacity-0',
-          )}
-        >
-          <Spinner />
-        </span>
-      )}
-      <Check className={look(phase === 'done')} />
-    </span>
   )
 }

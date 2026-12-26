@@ -7,10 +7,10 @@ import {
   VIEWPORT_SHORTCUTS,
   withShortcut,
 } from '../../../shared/shortcuts'
+import { TOUCH_DEVICES } from '../../../shared/touch-devices'
 import {
   type BoardState,
   type CustomViewport,
-  customSize,
   type DeviceViewport,
   frameViewport,
   hasDevServerConfig,
@@ -19,9 +19,13 @@ import {
   isViewport,
   type PreviewAgentState,
   type PreviewState,
+  rotate,
   type ToolbarMenuItem,
   type UpdateOffer,
+  type UprightViewport,
+  upright,
   VIEWPORTS,
+  type Viewport,
   type ViewportPreset,
   viewportSpec,
   type WindowState,
@@ -59,6 +63,8 @@ import {
   Smartphone,
   Tablet,
 } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
+import { motionMs, usePresence } from '../lib/motion'
 import { StatusDot } from '../lib/status'
 import {
   Button,
@@ -69,13 +75,14 @@ import {
   PRESS,
   SegmentedControl,
   Spinner,
+  TextButton,
 } from '../lib/ui'
 import { AppMenuButton, WindowControls } from '../lib/window-controls'
 import { barPadding, sidebarRoom, useSidebarBar, useSidebarSliding } from './layout-morph'
 import { PullButton, pullLabel, usePull } from './pull-button'
 import { RecordButton } from './record-button'
 import { appUp, serverStatus, turnRunning } from './server-status'
-import { ToolToggle } from './tool-toggle'
+import { ToolToggle, Unfold } from './tool-toggle'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
 
 const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
@@ -84,24 +91,11 @@ const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
   tablet: Tablet,
   mobile: Smartphone,
 }
-/** Named like the View menu's items, with their shortcut; the tooltip adds the size. */
-const VIEWPORT_CHOICES = VIEWPORTS.map(({ id, name, size }) => {
-  const detail = size ? `${size.width} × ${size.height}` : 'fills the window'
-  return {
-    value: id,
-    label: name,
-    title: `${name} · ${detail}`,
-    icon: VIEWPORT_ICONS[id],
-    shortcut: VIEWPORT_SHORTCUTS[id],
-  }
-})
 const BOARD_TOOLS = [
   { value: 'move', label: 'Move', title: 'Move (V)', icon: MousePointer },
   { value: 'hand', label: 'Hand', title: 'Hand (H, or hold Space)', icon: Hand },
 ] satisfies { value: BoardTool; label: string; title: string; icon: IconComponent }[]
 const SCREENSHOT_DONE = { copied: 'Copied', saved: 'Saved', attached: 'Attached' } as const
-/** Between a button and the menu it opens under it. */
-const MENU_GAP = 4
 /** Frames to wait for the address field to show, after ⇧⌘L brings the toolbar back. */
 const FOCUS_FRAMES = 10
 /** How long the screenshot button shows what it did. */
@@ -176,16 +170,9 @@ const FRAME_STEPS: FitStep[] = [
   { tool: 'select', to: 'hidden' },
 ]
 
-/** The viewports as the "…" menu lists them, with their keys. */
-const VIEWPORT_ITEMS: ToolbarMenuItem[] = VIEWPORT_CHOICES.map(({ value, label, shortcut }) => ({
-  type: 'radio',
-  id: `viewport:${value}`,
-  label,
-  shortcut,
-}))
-
 /** The size menu's way to add a size of the user's own (its sheet: viewport-sheet.tsx). */
 const CUSTOM_SIZE_ID = 'viewport:custom'
+const ROTATE_ID = 'viewport:rotate'
 
 /** The toolbar's padding at rest, and whether the chat sidebar is sliding beside it. */
 function useBar(state: WindowState, lights: boolean) {
@@ -235,7 +222,7 @@ export function Toolbar({ state }: { state: WindowState }) {
   }
   const presets = state.viewportPresets
   // A size of its own in a project that isn't one the user added is the agent's, checking a
-  // width for a moment.
+  // width for a moment. (Never on its side: Rotate makes it the user's.)
   const checking =
     isCustomViewport(preview.viewport) &&
     preview.agentViewport &&
@@ -291,10 +278,7 @@ export function Toolbar({ state }: { state: WindowState }) {
     <header
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
-      className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge && 'preview-agent-bar',
-      )}
+      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar"
       style={{ height: TOOLBAR_HEIGHT }}
     >
       {showControls && <AppMenuButton />}
@@ -347,19 +331,13 @@ export function Toolbar({ state }: { state: WindowState }) {
                 {...motion}
               />
             )}
-            {state.remote &&
-              (state.remote.pickedCount > 0 || state.remote.feedbackNotice != null) && (
-                <RemotePicksPill
-                  count={state.remote.pickedCount}
-                  feedbackListening={state.remote.feedbackListening}
-                  feedbackNotice={state.remote.feedbackNotice ?? null}
-                />
-              )}
+            <RemotePicksPill remote={state.remote} {...motion} />
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             <RecordButton
               state={state}
               unavailable={preview.target === 'web' ? uncapturable : NOT_ON_PHONE}
+              {...motion}
             />
           </div>
 
@@ -432,69 +410,91 @@ function UpdateButton({ offer, words }: { offer: UpdateOffer | null; words: bool
 /**
  * Quiet toolbar pill showing Design-mode picks on a remote preview tab (where there is no Gui
  * chat), whether an outside agent is actively listening (`Send`) or waiting to pull (`Saved`),
- * and brief confirmations when picks are resolved or delivered.
+ * and brief confirmations when picks are resolved or delivered. It opens and shuts as a
+ * toggle's name does.
  */
-function RemotePicksPill({
+function RemotePicksPill({ remote, ...motion }: { remote: WindowState['remote'] } & NameMotion) {
+  const { pickedCount = 0, feedbackListening = false, feedbackNotice = null } = remote ?? {}
+  return (
+    // Shut, it's out of the row's gap too.
+    <div className="-mr-1 flex">
+      <Unfold on={pickedCount > 0 || feedbackNotice !== null} {...motion} className="pr-1">
+        {pickedCount === 0 && feedbackNotice ? (
+          <PicksNotice key={feedbackNotice.seq} notice={feedbackNotice} />
+        ) : pickedCount > 0 ? (
+          <Picks
+            count={pickedCount}
+            listening={feedbackListening}
+            error={feedbackNotice?.kind === 'error' ? feedbackNotice.text : null}
+          />
+        ) : null}
+      </Unfold>
+    </div>
+  )
+}
+
+type FeedbackNotice = NonNullable<NonNullable<WindowState['remote']>['feedbackNotice']>
+
+function PicksNotice({ notice }: { notice: FeedbackNotice }) {
+  const isError = notice.kind === 'error'
+  return (
+    <span
+      data-remote-feedback-notice={notice.kind}
+      role="status"
+      aria-live="polite"
+      title={notice.text}
+      className={cn(
+        'no-drag flex h-6 max-w-52 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade',
+        isError ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success',
+      )}
+    >
+      {!isError && <Check className="size-3 shrink-0" aria-hidden="true" />}
+      <span className="truncate">{notice.text}</span>
+    </span>
+  )
+}
+
+function Picks({
   count,
-  feedbackListening,
-  feedbackNotice,
+  listening,
+  error,
 }: {
   count: number
-  feedbackListening: boolean
-  feedbackNotice: NonNullable<WindowState['remote']>['feedbackNotice']
+  listening: boolean
+  /** Why the last ones couldn't be delivered */
+  error: string | null
 }) {
-  if (count === 0 && feedbackNotice) {
-    const isError = feedbackNotice.kind === 'error'
-    return (
-      <span
-        key={feedbackNotice.seq}
-        data-remote-feedback-notice={feedbackNotice.kind}
-        role="status"
-        aria-live="polite"
-        title={feedbackNotice.text}
-        className={cn(
-          'no-drag inline-flex h-6 max-w-52 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade',
-          isError ? 'bg-danger-soft text-danger' : 'bg-success-soft text-success',
-        )}
-      >
-        {!isError && <Check className="size-3 shrink-0" aria-hidden="true" />}
-        <span className="truncate">{feedbackNotice.text}</span>
-      </span>
-    )
-  }
-  const deliveryError = feedbackNotice?.kind === 'error' ? feedbackNotice.text : undefined
   return (
     <span
       data-remote-picks=""
       role="status"
       aria-live="polite"
       title={
-        deliveryError ??
-        (feedbackListening
+        error ??
+        (listening
           ? 'An outside agent is listening — click Send or press Enter to deliver'
           : 'Saved for your agent to read via gui_selection')
       }
       className={cn(
-        'no-drag inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none',
-        deliveryError ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent-text',
+        'no-drag flex h-6 items-center gap-1 rounded-md px-2 text-caption font-medium whitespace-nowrap select-none transition-[color,background-color]',
+        error ? 'bg-danger-soft text-danger' : 'bg-accent-soft text-accent-text',
       )}
     >
-      {feedbackListening && !deliveryError && (
+      {listening && !error && (
         <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
       )}
       <span className="tabular-nums">{count} picked</span>
-      {feedbackListening ? (
+      {listening ? (
         <>
           <span aria-hidden="true" className="opacity-50">
             ·
           </span>
-          <button
-            type="button"
+          <TextButton
+            className="px-0.5 text-caption font-semibold text-current"
             onClick={() => gui.submitPickFeedback()}
-            className="cursor-pointer rounded-xs px-0.5 font-semibold text-current transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             Send
-          </button>
+          </TextButton>
         </>
       ) : (
         <span className="opacity-70">· Saved</span>
@@ -502,13 +502,9 @@ function RemotePicksPill({
       <span aria-hidden="true" className="opacity-50">
         ·
       </span>
-      <button
-        type="button"
-        onClick={() => gui.clearSelection()}
-        className="cursor-pointer rounded-xs px-0.5 text-current transition-[opacity,transform] hover:underline active:opacity-70 motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
-      >
+      <TextButton className="px-0.5 text-caption text-current" onClick={() => gui.clearSelection()}>
         Clear
-      </button>
+      </TextButton>
     </span>
   )
 }
@@ -527,54 +523,71 @@ function ChatButton({ visible }: { visible: boolean }) {
   )
 }
 
+/** A listed device by what it is, and any size that's no device's as one of its own. */
+function viewportIcon(viewport: UprightViewport): IconComponent {
+  if (isCustomViewport(viewport)) return Crop
+  const device = TOUCH_DEVICES.find(({ id }) => id === viewport)
+  if (device) return device.kind === 'phone' ? Smartphone : Tablet
+  return VIEWPORT_ICONS[viewport as DeviceViewport]
+}
+
 const isPreset = (presets: readonly ViewportPreset[], viewport: string) =>
   presets.some((preset) => preset.viewport === viewport)
 
 /**
  * The size menu: an open canvas frame's own size (`own`) first when it has one, and the size
- * showing when it's no other item's; then the viewports, the sizes the user added (`presets`)
- * and the phones this machine can show (a canvas has none), and last Custom Size….
+ * showing when it's no other item's; then the viewports, with their keys, the listed phones and
+ * tablets (Devices), the sizes the user added (`presets`) and the phones this machine can show
+ * (a canvas has none), and last Rotate and Custom Size….
  */
 function viewportItems(
   preview: PreviewState,
   own: CustomViewport | null,
   presets: readonly ViewportPreset[],
 ) {
-  const { viewport, target, devices } = preview
+  const { target, devices } = preview
+  const viewport = upright(preview.viewport)
+  const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
+  const listed = TOUCH_DEVICES.map(({ id, name }) => ({ id: `viewport:${id}`, label: name }))
+  const inDevices = listed.some(({ id }) => id === shown)
   // One radio group, with no separator in it: Electron checks a group's first item when none
   // is, and Windows draws every item of a group with a circle. So the size showing always has
   // an item, even when it's none of the others: one deleted in Settings as it showed, or the
-  // agent's width the user kept.
-  const items: ToolbarMenuItem[] = [...VIEWPORT_ITEMS]
-  if (
-    target === 'web' &&
-    isCustomViewport(viewport) &&
-    viewport !== own &&
-    !isPreset(presets, viewport)
-  )
-    items.unshift({ type: 'radio', id: `viewport:${viewport}`, label: viewportSpec(viewport).name })
-  if (own) items.unshift({ type: 'radio', id: `viewport:${own}`, label: viewportSpec(own).name })
-  for (const preset of presets)
-    if (preset.viewport !== own)
-      items.push({
-        type: 'radio',
-        id: `viewport:${preset.viewport}`,
-        label: viewportSpec(preset.viewport, presets).name,
-      })
-  for (const kind of devices)
-    items.push({ type: 'radio', id: `device:${kind}`, label: DEVICE_NAMES[kind] })
-  const shown = target === 'web' ? `viewport:${viewport}` : `device:${target}`
+  // agent's width the user kept. While it's one of Devices, which has the check, no group.
+  const choice = (id: string, label: string, shortcut?: ShortcutId): ToolbarMenuItem => ({
+    type: inDevices ? 'checkbox' : 'radio',
+    id,
+    label,
+    shortcut,
+    checked: id === shown,
+  })
+  const size = (id: Viewport) => choice(`viewport:${id}`, viewportSpec(id, presets).name)
+  const unlisted = isCustomViewport(viewport) && viewport !== own && !isPreset(presets, viewport)
   return [
-    ...items.map((item) =>
-      item.type === 'separator' ? item : { ...item, checked: item.id === shown },
-    ),
+    ...(own ? [choice(`viewport:${own}`, viewportSpec(own).name)] : []),
+    ...(target === 'web' && unlisted ? [size(viewport)] : []),
+    ...VIEWPORTS.map(({ id, name }) => choice(`viewport:${id}`, name, VIEWPORT_SHORTCUTS[id])),
+    {
+      type: 'submenu',
+      label: 'Devices',
+      items: listed.map((item) => ({ ...item, type: 'checkbox', checked: item.id === shown })),
+    },
+    ...presets.filter((preset) => preset.viewport !== own).map((preset) => size(preset.viewport)),
+    ...devices.map((kind) => choice(`device:${kind}`, DEVICE_NAMES[kind])),
     { type: 'separator' },
+    {
+      id: ROTATE_ID,
+      label: 'Rotate',
+      shortcut: 'rotateViewport',
+      enabled: target === 'web' && rotate(viewport) !== null,
+    },
     { id: CUSTOM_SIZE_ID, label: 'Custom Size…' },
   ] satisfies ToolbarMenuItem[]
 }
 
 function chooseViewport(id: string) {
   if (id === CUSTOM_SIZE_ID) return gui.setViewportSheetOpen(true)
+  if (id === ROTATE_ID) return gui.rotateViewport()
   const device = id.replace(/^device:/, '')
   if (isDeviceKind(device)) return gui.setPreviewTarget(device)
   const viewport = id.replace(/^viewport:/, '')
@@ -583,9 +596,15 @@ function chooseViewport(id: string) {
 
 /**
  * Quiet, steady presence pill shown while the agent is actively using the preview (in the
- * address field, a canvas frame's toolbar, and focus mode's title bar).
+ * address field, a canvas frame's toolbar, and focus mode's title bar). It fades in and out
+ * with the bar's accent; null while no agent is.
  */
-export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
+export function PreviewAgentPill({ agent: using }: { agent: PreviewAgentState | null }) {
+  // As it was last, through its fade out.
+  const [agent, setAgent] = useState(using)
+  if (using && using !== agent) setAgent(using)
+  const shown = usePresence(using !== null, motionMs('--motion-exit'))
+  if (!shown || !agent) return null
   return (
     <span
       data-preview-agent=""
@@ -595,7 +614,10 @@ export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
       title={
         agent.outside ? 'An external agent is using the preview' : 'Your agent is using the preview'
       }
-      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none motion-safe:animate-fade-in motion-reduce:animate-row-fade"
+      className={cn(
+        'inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none transition-opacity starting:opacity-0',
+        using ? 'duration-(--motion-pop)' : 'opacity-0 duration-(--motion-exit)',
+      )}
     >
       <Spinner className="size-3 text-accent-text" />
       <span>{agent.label}</span>
@@ -605,8 +627,9 @@ export function PreviewAgentPill({ agent }: { agent: PreviewAgentState }) {
 
 /**
  * The preview's size: the viewport showing, as its icon, which opens a menu of the others
- * (⌃1–⌃4 pick one straight away), and of the phones. A native menu, as it opens over the preview. `own` is a
- * size of its own: an open canvas frame's, or a width the agent is checking (`ownTitle` says which).
+ * (⌃1–⌃4 pick one straight away, ⌃5 turns it), and of the phones. A native menu, as it opens
+ * over the preview. `own` is a size of its own: an open canvas frame's, or a width the agent is
+ * checking (`ownTitle` says which).
  */
 function ViewportButton({
   preview,
@@ -623,42 +646,29 @@ function ViewportButton({
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
-  const { viewport, target } = preview
+  const { target } = preview
+  const viewport = upright(preview.viewport)
   const isPhone = isDeviceKind(target)
-  const isOwn = !isPhone && Boolean(own && viewport === own)
-  // A size the user added, by its name, with its size in the tooltip.
-  const added = !isPhone && !isOwn ? customSize(viewport) : null
-  const addedName = viewportSpec(viewport, presets).name
-  const addedSize = added && `${added.width} × ${added.height}`
+  const isOwn = !isPhone && viewport === own
+  const { name, size } = viewportSpec(preview.viewport, isOwn ? [] : presets)
+  // Named, with its size in the tooltip: a size no one named by what it is.
+  const detail = size ? `${size.width} × ${size.height}` : 'fills the window'
+  const sizeTitle = `${name === detail ? 'Custom size' : name} · ${detail}`
   const current = isPhone
-    ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target], icon: Smartphone }
-    : isOwn && own
-      ? {
-          label: viewportSpec(own).name,
-          title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${viewportSpec(own).name}`,
-          icon: Crop,
-        }
-      : added
-        ? {
-            label: addedName,
-            title: `${addedName === addedSize ? 'Custom size' : addedName} · ${addedSize}`,
-            icon: Crop,
-          }
-        : (VIEWPORT_CHOICES.find((choice) => choice.value === viewport) ?? VIEWPORT_CHOICES[0])
-  const title =
-    agentChecking && !isPhone && !isOwn && current
-      ? `The agent’s check · ${current.title}`
-      : current?.title
+    ? { label: DEVICE_NAMES[target], title: DEVICE_NAMES[target] }
+    : isOwn
+      ? { label: name, title: `${agentChecking ? 'The agent’s check' : ownTitle} · ${name}` }
+      : { label: name, title: `${agentChecking ? 'The agent’s check · ' : ''}${sizeTitle}` }
   return (
     <Button
       ref={button}
       variant="ghost"
-      icon={current?.icon}
+      icon={isPhone ? Smartphone : viewportIcon(viewport)}
       trailingIcon={ChevronDown}
       aria-haspopup="menu"
       aria-expanded={open}
-      aria-label={`Viewport: ${current?.label}`}
-      title={title}
+      aria-label={`Viewport: ${current.label}`}
+      title={current.title}
       // An icon tool like its neighbours: their quiet color, and on while its menu is open.
       className={cn(
         HIT_AREA,
@@ -667,11 +677,10 @@ function ViewportButton({
         agentChecking ? 'text-accent-text' : 'text-subtle',
       )}
       onClick={async () => {
-        const box = button.current?.getBoundingClientRect()
-        if (!box) return
+        if (!button.current) return
         setOpen(true)
         const items = viewportItems(preview, own, presets)
-        const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
+        const id = await gui.showToolbarMenu(items, menuPoint(button.current))
         setOpen(false)
         if (id) chooseViewport(id)
       }}
@@ -702,10 +711,9 @@ function MoreButton({
       aria-expanded={open}
       className={cn(HIT_AREA, OPEN)}
       onClick={async () => {
-        const box = button.current?.getBoundingClientRect()
-        if (!box) return
+        if (!button.current) return
         setOpen(true)
-        const id = await gui.showToolbarMenu(items, { x: box.left, y: box.bottom + MENU_GAP })
+        const id = await gui.showToolbarMenu(items, menuPoint(button.current))
         setOpen(false)
         if (id) onChoose(id, button.current)
       }}
@@ -736,7 +744,6 @@ function BoardToolbar({
   // The open frame's own size, a choice of its own when it's no device's (tab.ts fitFrame).
   const opened = open ? frameViewport(open) : null
   const own = isCustomViewport(opened) ? opened : null
-  const frameButton = useRef<HTMLButtonElement>(null)
   const boardView = useBoardView()
   const boardTool = useBoardTool()
   const [renaming, setRenaming] = useState(false)
@@ -873,10 +880,7 @@ function BoardToolbar({
     <header
       ref={header}
       data-agent-active={agentEdge ? '' : undefined}
-      className={cn(
-        'drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface transition-colors duration-(--motion-pop)',
-        agentEdge && 'preview-agent-bar',
-      )}
+      className="drag flex shrink-0 items-center gap-2 border-b-hairline border-line bg-surface preview-agent-bar"
       style={{ height: TOOLBAR_HEIGHT }}
     >
       {showControls && <AppMenuButton />}
@@ -912,10 +916,7 @@ function BoardToolbar({
           aria-label={nameShown ? undefined : 'Canvas menu'}
           title="Canvas menu"
           className={cn(HIT_AREA, 'max-w-64')}
-          onClick={(event) => {
-            const box = event.currentTarget.getBoundingClientRect()
-            gui.showBoardMenu({ x: box.left, y: box.bottom + MENU_GAP })
-          }}
+          onClick={(event) => gui.showBoardMenu(menuPoint(event.currentTarget))}
         >
           {nameShown && (
             <span title={board.name} className="min-w-0 truncate text-fg">
@@ -944,7 +945,7 @@ function BoardToolbar({
               {open.name}
             </span>
           </p>
-          {preview.agent && <PreviewAgentPill agent={preview.agent} />}
+          <PreviewAgentPill agent={preview.agent} />
           {shown('reload') && (
             <IconButton
               label="Reload frame"
@@ -995,16 +996,12 @@ function BoardToolbar({
       ) : (
         <>
           <Button
-            ref={frameButton}
             variant="ghost"
             icon={Plus}
             trailingIcon={ChevronDown}
             aria-haspopup="menu"
             className={cn(HIT_AREA, 'shrink-0')}
-            onClick={() => {
-              const box = frameButton.current?.getBoundingClientRect()
-              if (box) gui.showAddFrameMenu({ x: box.left, y: box.bottom + MENU_GAP })
-            }}
+            onClick={(event) => gui.showAddFrameMenu(menuPoint(event.currentTarget))}
           >
             Frame
           </Button>
@@ -1168,10 +1165,7 @@ function ProjectMenuButton({
         // The room PullButton takes before the chevron, on top of what the names may.
         'max-w-[calc(--spacing(120)+var(--pull-room,0px))] *:last:ml-(--pull-room)',
       )}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showProjectMenu({ x: box.left, y: box.bottom + MENU_GAP })
-      }}
+      onClick={(event) => gui.showProjectMenu(menuPoint(event.currentTarget))}
     >
       {(shown.name || shown.branch) && (
         // One line that ends in "…" once, where it runs out: the branch gives way before the
@@ -1236,18 +1230,14 @@ function WorktreeButton({ branch }: { branch: string | null }) {
         'absolute inset-y-0 left-[calc(anchor(--project-branch_left)-4px)] right-[calc(max(anchor(--project-branch_right),anchor(--project-line_right))-4px)] hover:bg-hover',
         'before:absolute before:inset-x-0 before:-inset-y-1 before:no-drag',
       )}
-      onClick={(event) => {
-        const box = event.currentTarget.getBoundingClientRect()
-        gui.showWorktreeMenu({ x: box.left, y: box.bottom + MENU_GAP })
-      }}
+      onClick={(event) => gui.showWorktreeMenu(menuPoint(event.currentTarget))}
     />
   )
 }
 
 /** Opens the screenshot menu under `button`; resolves with what was done, or null. */
 async function screenshotUnder(button: HTMLElement | null) {
-  const box = button?.getBoundingClientRect()
-  const result = await gui.takeScreenshot(box && { x: box.left, y: box.bottom + MENU_GAP })
+  const result = await gui.takeScreenshot(button ? menuPoint(button) : undefined)
   return result && SCREENSHOT_DONE[result]
 }
 
@@ -1287,7 +1277,7 @@ function captureBlocked(
 const toggled = (preview: PreviewState) =>
   `${preview.rulers}:${preview.selecting}:${preview.voice}:${preview.target}`
 
-/** How a toggle's name follows the toolbar (ToolToggle's `instant` and `scene`). */
+/** How what opens beside a tool follows the toolbar (Unfold's `instant` and `scene`). */
 interface NameMotion {
   instant: boolean
   scene: string
@@ -1562,7 +1552,6 @@ function AddressBar({ state }: { state: WindowState }) {
   const reloadable = phone ? preview.device.status === 'running' : !!preview.url || website !== null
   // While focused, the field shows the user's draft; otherwise it follows navigation.
   const [draft, setDraft] = useState<string | null>(null)
-  const serverButton = useRef<HTMLButtonElement>(null)
   // The address of what's on screen, or being loaded, or failed to load: the website the agent
   // opened over the app, while it's there.
   const url = phone
@@ -1639,7 +1628,7 @@ function AddressBar({ state }: { state: WindowState }) {
           }}
           trailing={
             <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
-              {preview.agent && draft === null && <PreviewAgentPill agent={preview.agent} />}
+              <PreviewAgentPill agent={draft === null ? preview.agent : null} />
               {website ? (
                 <BackToApp />
               ) : (
@@ -1692,15 +1681,11 @@ function AddressBar({ state }: { state: WindowState }) {
             // A compact menu button around the status dot + chevron so the dev-server menu
             // (restart, stop, logs) reads clearly as clickable while staying quiet beside the URL.
             <button
-              ref={serverButton}
               type="button"
               aria-label={state.remote ? `Remote preview: ${label}` : `Dev server: ${label}`}
               aria-haspopup="menu"
               title={tooltip}
-              onClick={() => {
-                const box = serverButton.current?.getBoundingClientRect()
-                gui.showDevServerMenu(box ? { x: box.left, y: box.bottom + MENU_GAP } : undefined)
-              }}
+              onClick={(event) => gui.showDevServerMenu(menuPoint(event.currentTarget))}
               className={`group no-drag flex h-full shrink-0 items-center pr-1.5 pl-1 outline-none ${PRESS}`}
             >
               <span className="flex h-5 items-center gap-0.5 rounded-sm pr-1 pl-1.5 text-subtle transition-[color,background-color,opacity] group-hover:bg-hover group-hover:text-fg group-focus-visible:outline-2 group-focus-visible:outline-offset-0 group-focus-visible:outline-muted">

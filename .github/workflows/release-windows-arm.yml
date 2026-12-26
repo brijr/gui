@@ -1,0 +1,230 @@
+# Builds, signs, checks and publishes Gui for Windows on ARM from a release's tag.
+# release-windows.yml starts it once Gui for x64 is published. It can't hold that back or change it:
+# scripts/publish-windows.sh writes only ARM's files here, and refuses a version that x64's feed
+# doesn't name. When this fails, copies for ARM stay on the version they have.
+#
+# To run it again: re-run its failed jobs in Actions, or
+# `gh workflow run release-windows-arm.yml -f tag=v<version>`, for the newest release only.
+#
+# Signing and publishing are as in release-windows.yml. It checks the version, the credentials and
+# the unit tests for the same tag first, so they aren't repeated here.
+name: Release Windows ARM
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and publish, such as v0.1.0-alpha.56
+        required: true
+        type: string
+
+permissions: {}
+
+# One publish at a time, so an older tag can't write the feed after a newer one.
+concurrency:
+  group: release-windows-arm
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  # On an x64 machine, where release-windows.yml signs too.
+  build:
+    name: Build and sign (ARM)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # ARM's speech engine as well as what this x64 machine builds with.
+      - run: bun install --frozen-lockfile --cpu x64 --cpu arm64
+
+      # Official: asks for a Gui account, takes updates and sends crash reports
+      # (src/main/official-build.ts).
+      - name: Build
+        env:
+          GUI_OFFICIAL_BUILD: '1'
+        run: bun run build
+
+      - name: Package and sign
+        timeout-minutes: 20
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT || secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT || secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE || secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER || secrets.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          bun x --bun electron-builder --win --arm64 --publish never `
+            "-c.forceCodeSigning=true" `
+            "-c.win.azureSignOptions.endpoint=$env:AZURE_SIGNING_ENDPOINT" `
+            "-c.win.azureSignOptions.codeSigningAccountName=$env:AZURE_SIGNING_ACCOUNT" `
+            "-c.win.azureSignOptions.certificateProfileName=$env:AZURE_SIGNING_PROFILE" `
+            "-c.win.azureSignOptions.publisherName=$env:AZURE_SIGNING_PUBLISHER"
+
+      # What this x64 machine could get wrong: the terminal library and the speech engine are there
+      # for ARM, and not for x64.
+      - name: Check package contents
+        shell: bash
+        run: |
+          modules=release/win-arm64-unpacked/resources/app.asar.unpacked/node_modules
+          ls "$modules/node-pty/prebuilds/win32-arm64/conpty.node" "$modules/sherpa-onnx-win-arm64/sherpa-onnx.node"
+          x64=$(ls -d "$modules/node-pty/prebuilds/win32-x64" "$modules/sherpa-onnx-win-x64" 2>/dev/null || true)
+          [ -z "$x64" ] || { echo "The package for ARM has what is for x64: $x64" >&2; exit 1; }
+
+      # Gui.exe and the installer are signed and timestamped, and an installed copy will accept the
+      # installer as an update (electron-updater's own check, with the name in app-update.yml).
+      - name: Verify signature and update config
+        run: |
+          $setup = "release\Gui-$($env:TAG.Substring(1))-arm64-setup.exe"
+          foreach ($target in @('release\win-arm64-unpacked\Gui.exe', $setup)) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $target
+            if ($sig.Status -ne 'Valid') { throw "$target Authenticode signature is $($sig.Status): $($sig.StatusMessage)" }
+            if ($null -eq $sig.TimeStamperCertificate) { throw "$target has no RFC 3161 timestamp." }
+          }
+          node -e '
+            const yaml = require("js-yaml");
+            const { verifySignature } = require("electron-updater/out/windowsExecutableCodeSignatureVerifier");
+            const config = yaml.load(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            const names = [config.publisherName].flat().filter(Boolean);
+            if (names.length === 0) throw new Error("app-update.yml has no publisherName, so updates would not be verified.");
+            verifySignature(names, require("node:path").resolve(process.argv[2]), console).then((error) => {
+              if (error != null) throw new Error(`electron-updater refuses the signature: ${error}`);
+            });
+          ' release\win-arm64-unpacked\resources\app-update.yml $setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-arm64
+          path: |
+            release/Gui-*-arm64-setup.exe
+            release/Gui-*-arm64-setup.exe.blockmap
+            release/*.yml
+            !release/builder-*.yml
+          if-no-files-found: error
+          retention-days: 7
+
+  check:
+    name: Check (ARM)
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+
+      # The integration checks' batch shim runs `node`, as npm's do.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - run: bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-arm64
+          path: dist
+
+      - name: Install
+        id: install
+        run: |
+          $setup = (Get-Item dist\Gui-*-arm64-setup.exe).FullName
+          Start-Process -Wait -FilePath $setup -ArgumentList '/S'
+          # A one-click installer may start Gui when it's done; the checks start their own.
+          Get-Process Gui -ErrorAction SilentlyContinue | Stop-Process -Force
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Gui\Gui.exe'
+          if (-not (Test-Path $exe)) { throw "Gui.exe isn't at $exe" }
+          "setup=$setup", "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Check update
+        run: bun scripts/check-windows-update.ts "${{ steps.install.outputs.setup }}" "${{ steps.install.outputs.exe }}"
+
+      - name: Check launch
+        run: bun scripts/check-launch.ts "${{ steps.install.outputs.exe }}"
+
+      - name: Windows checks
+        timeout-minutes: 30
+        run: |
+          bun build scripts/windows-checks.ts --target=node --format=esm --external electron --external node-pty --outfile out/windows-checks/main.mjs
+          node node_modules/electron/install.js
+          $electron = node -p "require('electron')"
+          & $electron out/windows-checks/main.mjs "${{ steps.install.outputs.exe }}" | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Windows checks log
+        if: always()
+        run: if (Test-Path out/windows-checks/log.txt) { Get-Content out/windows-checks/log.txt }
+
+  publish:
+    name: Publish (ARM)
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # gh release upload
+      id-token: write # build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-arm64
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.exe
+
+      # In a file of its own: SHA256SUMS-windows is x64's, and already on the release.
+      - name: Checksums
+        run: |
+          mkdir attach
+          cp "dist/Gui-${TAG#v}-arm64-setup.exe" "attach/Gui-arm64-setup.exe"
+          cd attach && sha256sum -- Gui-arm64-setup.exe | tee SHA256SUMS-windows-arm64
+
+      - name: Publish to usegui.com
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: sh scripts/publish-windows.sh dist "${TAG#v}" arm64
+
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" attach/* --clobber --repo "$GITHUB_REPOSITORY"

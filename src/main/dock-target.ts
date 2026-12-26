@@ -12,8 +12,8 @@ const rgba = ({ r, g, b, a }: { r: number; g: number; b: number; a: number }) =>
 
 /**
  * The page: an area drawn as the pick overlay draws one (border-accent, bg-accent-soft,
- * rounded-xl), fading in over --motion-pop with --ease-out and out over --motion-exit with
- * --ease-in. Opacity only, which reduced motion keeps, as the app's cross-fades do.
+ * rounded-xl), fading in over --motion-pop and out over --motion-exit, both with --ease-out.
+ * Opacity only, which reduced motion keeps, as the app's cross-fades do.
  */
 const PAGE = `<!doctype html><meta charset="utf-8"><style>
 :root { color-scheme: light dark; --accent: ${ACCENT.light}; --accent-soft: ${rgba(ACCENT_SOFT.light)} }
@@ -24,9 +24,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: transparent;
 div {
   position: fixed; inset: ${INSET}px; box-sizing: border-box; border-radius: 12px;
   border: 1px solid var(--accent); background: var(--accent-soft);
-  opacity: 0; transition: opacity 100ms cubic-bezier(0.4, 0, 1, 1);
+  opacity: 0; transition: opacity 100ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-body.shown div { opacity: 1; transition: opacity 160ms cubic-bezier(0.2, 0, 0, 1) }
+body.shown div { opacity: 1; transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1) }
 body.reset div { transition: none }
 </style><body><div></div></body>`
 

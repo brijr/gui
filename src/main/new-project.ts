@@ -1,7 +1,7 @@
 import { cp, lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ProjectTemplate } from '../shared/types'
-import { folderTaken } from './clone'
+import { folderTaken } from './half-copy'
 import { writeTemplate } from './templates'
 import { trust } from './trust'
 

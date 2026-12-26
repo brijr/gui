@@ -249,6 +249,33 @@ function macCopy(file: string, node: unknown): void {
   }
 }
 
+// Tailwind's scale-*, translate-* and rotate-* set the properties of those names, not
+// `transform`: a list naming that one instead leaves them out, and the change snaps.
+const TRANSITION_LIST = /transition-\[([^\]]*)\]/g
+const TRANSFORM_UTILITY = /(?:^|[\s:])-?(scale|translate|rotate)-(?!none)/g
+
+function snappingTransforms(file: string, node: unknown): void {
+  if (!node || typeof node !== 'object') return
+  const ast = node as { type?: string; value?: unknown; loc?: { start: { line: number } } }
+  const text = copyText(ast)
+  const listed = [...(text ?? '').matchAll(TRANSITION_LIST)].flatMap((match) =>
+    (match[1] ?? '').split(','),
+  )
+  if (text && listed.includes('transform')) {
+    const used = new Set([...text.matchAll(TRANSFORM_UTILITY)].map((match) => match[1] ?? ''))
+    for (const property of used)
+      if (!listed.includes(property))
+        failures.push(
+          `${name(file)}:${ast.loc?.start.line ?? '?'} transitions \`transform\`, which leaves out ${property}-*; name \`${property}\` in the list`,
+        )
+  }
+  for (const [key, child] of Object.entries(node)) {
+    if (['loc', 'start', 'end', 'comments', 'tokens'].includes(key)) continue
+    if (Array.isArray(child)) for (const item of child) snappingTransforms(file, item)
+    else snappingTransforms(file, child)
+  }
+}
+
 for (const file of files) graph.set(file, new Set())
 const atomicFile = join(source, 'main', 'atomic-file.ts')
 const fsModule = /^(?:node:)?fs(?:\/promises)?$/
@@ -291,6 +318,7 @@ for (const file of files) {
   childStdin(file, tree.program)
   macCopy(file, tree.program)
   ownRenames(file, tree.program)
+  snappingTransforms(file, tree.program)
 }
 
 const visited = new Set<string>()
@@ -361,5 +389,5 @@ if (failures.length) {
   process.exitCode = 1
 } else
   console.log(
-    `Architecture boundaries, spawn, renderer clipboard, child stdin, Mac wording, file renames, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
+    `Architecture boundaries, spawn, renderer clipboard, child stdin, Mac wording, file renames, snapping transforms, e2e waits, and runtime import cycles checked across ${files.length} TypeScript modules and ${specs.length} e2e specs.`,
   )

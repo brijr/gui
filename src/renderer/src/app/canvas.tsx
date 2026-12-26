@@ -18,6 +18,7 @@ import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   type ConsentLine,
+  type DevServerState,
   frameLabel,
   hasDevServerConfig,
   isAttachedProject,
@@ -63,6 +64,7 @@ import {
   Wrench,
   X,
 } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { displayPath, PathText } from '../lib/path-text'
 import { Banner, Card, GroupLabel, List, ListRow, Message } from '../lib/surface'
 import { timeAgo } from '../lib/time'
@@ -381,6 +383,8 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
+  if (devServer.alreadyRunning) return <RunningCard running={devServer.alreadyRunning} env={env} />
+
   // Ahead of a load error: with its server gone the page can't load, and starting it is the fix.
   if (devServer.status === 'exited') {
     const failed = crashed(state)
@@ -452,6 +456,22 @@ function CanvasMessage({ state }: { state: WindowState }) {
         }
         env={env}
         start={project}
+      />
+    )
+  }
+
+  // The app shown from outside Gui ("Show it") went away: it may come back, or start here.
+  if (!connected && devServer.attached && devServer.status === 'starting') {
+    return (
+      <SetupCard
+        icon="loading"
+        heading="Waiting for your app…"
+        detail={
+          <span>
+            Gui shows it again once it answers at <span className={ADDRESS}>{devServer.url}</span>
+          </span>
+        }
+        actions={<Button onClick={() => gui.restartDevServer()}>Start it here</Button>}
       />
     )
   }
@@ -533,18 +553,29 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (!hasDevServerConfig(project) && !project.staticSite && !preview.url) {
+  // An unreadable package.json is why nothing runs even after an app was shown: there's no
+  // command left for "Start dev server" to run.
+  const unread = project.unreadablePackageJson && !preview.visible
+  if (!hasDevServerConfig(project) && !project.staticSite && (!preview.url || unread)) {
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript
     return (
       <SetupCard
         icon={Info}
-        heading={production ? 'Your app has no dev script' : 'Start building your app'}
+        heading={
+          production
+            ? 'Your app has no dev script'
+            : project.unreadablePackageJson
+              ? 'Gui couldn’t read package.json'
+              : 'Start building your app'
+        }
         detail={
           production
             ? `Its “${production}” script runs a production build, which doesn’t update as you edit. Ask your agent to add a “dev” script, or set a dev server command.`
-            : 'Describe your app in chat. Gui will preview it when it’s ready.'
+            : project.unreadablePackageJson
+              ? 'Look for a merge conflict or a stray comma, or ask your agent to fix it. Gui will preview your app when it’s fixed.'
+              : 'Describe your app in chat. Gui will preview it when it’s ready.'
         }
         actions={
           <>
@@ -684,6 +715,50 @@ function ConsentCard({
       }
       env={env}
     />
+  )
+}
+
+/**
+ * The app didn't start because it already runs, outside Gui (main/running-app.ts): it's a click
+ * away as it is. Stopping it is offered only when it's sure to be this project's.
+ */
+function RunningCard({
+  running,
+  env,
+}: {
+  running: NonNullable<DevServerState['alreadyRunning']>
+  env: EnvSetup | null
+}) {
+  const stop = useAction()
+  return (
+    <SetupCard
+      icon={Info}
+      heading="Your app is already running"
+      role="status"
+      detail={
+        <span>
+          It was started outside Gui, at <span className={ADDRESS}>{running.url}</span>
+        </span>
+      }
+      actions={
+        <>
+          <Button variant="primary" onClick={() => gui.showRunningApp()}>
+            Show it
+          </Button>
+          {running.canStop && (
+            <Button
+              loading={stop.pending}
+              onClick={() => void stop.run(() => gui.replaceRunningApp())}
+            >
+              Stop it and start here
+            </Button>
+          )}
+        </>
+      }
+      env={env}
+    >
+      {stop.error && <InlineError>{stop.error}</InlineError>}
+    </SetupCard>
   )
 }
 
@@ -1485,9 +1560,9 @@ type CloneSource = 'typed' | number
  * New project or Clone, in the start screen's place: a heading, the field (for a new project,
  * what it starts from first), the buttons under it, and for Clone the user's GitHub
  * repositories under those. Main asks where to put the folder, then opens it like any
- * project. Clone keeps room for the repositories from the start (eight rows, the line saying
- * how many more, and an error under one row: 480px), so its field doesn't move when they come
- * or while typing narrows them.
+ * project; until then Cancel and Escape stop a clone. Clone keeps room for the repositories from
+ * the start (eight rows, the line saying how many more, and an error under one row: 480px), so
+ * its field doesn't move when they come or while typing narrows them.
  */
 function ProjectForm({
   form,
@@ -1536,14 +1611,22 @@ function ProjectForm({
     }
   }
 
+  // Making a new project takes a moment, and is waited for. A clone can take long, and be stopped.
+  const locked = busy !== null && !clone
+  /** Cancel and Escape: stops a clone, leaving the form as it was filled in; once more leaves it. */
+  const cancel = (pointer: boolean) => {
+    if (busy === null) onClose(pointer)
+    else gui.cancelClone()
+  }
+
   const typed = problem?.about === 'typed' ? cloneError(problem.message) : null
   return (
     <form
       className={cn('flex w-full max-w-lg flex-col gap-4', clone && 'min-h-120', className)}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && busy === null) {
+        if (event.key === 'Escape' && !locked) {
           event.preventDefault()
-          onClose(false)
+          cancel(false)
         }
       }}
       onSubmit={(event) => {
@@ -1611,11 +1694,7 @@ function ProjectForm({
         >
           {spec.submit}
         </Button>
-        <Button
-          variant="ghost"
-          disabled={busy !== null}
-          onClick={(event) => onClose(event.detail > 0)}
-        >
+        <Button variant="ghost" disabled={locked} onClick={(event) => cancel(event.detail > 0)}>
           Cancel
         </Button>
       </div>
@@ -1871,10 +1950,9 @@ function StartScreen({ state }: { state: WindowState }) {
                       size="sm"
                       aria-haspopup="menu"
                       className={TIGHT_HIT_AREA}
-                      onClick={(event) => {
-                        const box = event.currentTarget.getBoundingClientRect()
-                        gui.showRecentBoardMenu(board.id, { x: box.left, y: box.bottom + 4 })
-                      }}
+                      onClick={(event) =>
+                        gui.showRecentBoardMenu(board.id, menuPoint(event.currentTarget))
+                      }
                     />
                   }
                 />

@@ -18,8 +18,9 @@ export function showToolbarMenu(
   at: { x: number; y: number },
 ): Promise<string | null> {
   return new Promise((resolve) => {
-    const template = items.map((item): MenuItemConstructorOptions => {
+    const option = (item: ToolbarMenuItem): MenuItemConstructorOptions => {
       if (item.type === 'separator') return { type: 'separator' }
+      if (item.type === 'submenu') return { label: item.label, submenu: item.items.map(option) }
       return {
         type: item.type ?? 'normal',
         label: item.label,
@@ -32,8 +33,8 @@ export function showToolbarMenu(
         }),
         click: () => resolve(item.id),
       }
-    })
-    popupMenu(template, {
+    }
+    popupMenu(items.map(option), {
       window: win,
       x: Math.round(at.x),
       y: Math.round(at.y),

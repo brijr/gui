@@ -871,7 +871,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
       return formatSelection(result.picks, result.cursor)
     },
   )
-  // Project descriptions (a canvas's tools say where they differ); never preview_open_website.
+  // Project descriptions (a canvas's tools say where they differ); never one that loads a website.
   registerPreviewTools(
     tools,
     activeBackend('tools'),
@@ -882,7 +882,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
       callTarget.getStore()?.target.backends.onActivity?.({ ...options, outside: true }) ??
       (() => {}),
   )
-  registerBoardTools(tools, activeBackend('board'))
+  registerBoardTools(tools, activeBackend('board'), false)
   return server
 }
 

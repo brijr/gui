@@ -1,11 +1,13 @@
 import {
   type ComponentProps,
   type ReactNode,
+  type Ref,
   type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
   useRef,
+  useState,
 } from 'react'
 import {
   ariaShortcut,
@@ -35,7 +37,8 @@ import { useDelayedLoading } from './use-delayed-loading'
 /**
  * Press feedback: dims the moment it's pressed, with no transition in, and eases back over
  * the press duration when released (the transition that applies is the one in effect after
- * the change). Pair with a transition that includes opacity.
+ * the change). Pair with a transition that includes opacity, and `scale` for one that shrinks:
+ * Tailwind's scale-* sets that property, which a list naming `transform` leaves out.
  */
 export const PRESS = 'active:not-aria-disabled:opacity-70 active:transition-none'
 
@@ -43,7 +46,7 @@ export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 export type ControlSize = 'sm' | 'md' | 'lg'
 
 /** Every control's base: a rounded inline row, its colors easing, the press (PRESS) at once. */
-export const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
+export const CONTROL = `no-drag inline-flex items-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,opacity,scale] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.97] ${PRESS}`
 
 /** Disabled, a control fades; a primary one goes neutral instead (VARIANT), as a pale accent still reads as live. */
 export const FADE = 'disabled:opacity-50 aria-disabled:opacity-50'
@@ -148,6 +151,109 @@ export function buttonClass({
   )
 }
 
+/** Out of sight in its place, a touch smaller, while something else shows there. */
+const SWAPPED_OUT = 'opacity-0 motion-safe:scale-75 duration-(--motion-exit)'
+/** Past a spinner's fade out (--motion-exit), when it can go. */
+const SPINNER_GONE = 200
+
+/** A spinner that fades in where it's wanted and out again, and turns only that long. */
+function FadingSpinner({ shown, className }: { shown: boolean; className?: string }) {
+  const [present, setPresent] = useState(shown)
+  if (shown && !present) setPresent(true)
+  useEffect(() => {
+    if (shown) return
+    const timer = setTimeout(() => setPresent(false), SPINNER_GONE)
+    return () => clearTimeout(timer)
+  }, [shown])
+  return (
+    present && (
+      <span
+        className={cn(
+          'flex transition-opacity duration-(--motion-exit) starting:opacity-0',
+          !shown && 'opacity-0',
+          className,
+        )}
+      >
+        <Spinner className="size-full" />
+      </span>
+    )
+  )
+}
+
+interface SwapIconProps {
+  icon: IconComponent
+  /** A spinner takes its place */
+  loading?: boolean
+  /** Turns, whichever icon shows */
+  turning?: boolean
+  /** What the icon itself takes: its size */
+  className?: string
+  ref?: Ref<HTMLSpanElement>
+}
+
+/**
+ * A control's icon. When it changes (Camera to a check once that's done) or gives way to a
+ * spinner, the one fades into the other in its place. What it shows first is simply there.
+ */
+export function SwapIcon({ icon, loading = false, turning, className, ref }: SwapIconProps) {
+  // The one showing, and the one before it, kept unseen for when it comes back. In the order
+  // they came: moving one in the page would cut its fade short.
+  const [{ icons, shown }, setIcons] = useState({ icons: [{ id: 0, icon }], shown: 0 })
+  const current = icons.find(({ id }) => id === shown)
+  if (current && current.icon !== icon) {
+    const id = Math.max(...icons.map((each) => each.id)) + 1
+    const before = icons.find((each) => each.icon === icon)
+    setIcons(before ? { icons, shown: before.id } : { icons: [current, { id, icon }], shown: id })
+  }
+  return (
+    <span
+      ref={ref}
+      className={cn('grid shrink-0 *:col-start-1 *:row-start-1', turning && 'animate-spin')}
+    >
+      {icons.map(({ id, icon: Icon }) => (
+        <Icon
+          key={id}
+          className={cn(
+            'pointer-events-none transition-[opacity,scale] duration-(--motion-pop)',
+            id > 0 && 'starting:opacity-0 motion-safe:starting:scale-75',
+            (id !== shown || loading) && SWAPPED_OUT,
+            className,
+          )}
+          aria-hidden="true"
+        />
+      ))}
+      <FadingSpinner shown={loading} className={className} />
+    </span>
+  )
+}
+
+interface BusyLabelProps extends ComponentProps<'span'> {
+  /** A spinner takes the words' place, in the middle of the room they keep */
+  loading: boolean
+}
+
+/** A button's words, where it has no icon for the spinner to take the place of. */
+export function BusyLabel({ loading, className, children, ...props }: BusyLabelProps) {
+  return (
+    <span className="relative min-w-0">
+      <span
+        {...props}
+        className={cn(
+          'transition-opacity duration-(--motion-exit)',
+          loading && 'opacity-0',
+          className,
+        )}
+      >
+        {children}
+      </span>
+      <FadingSpinner
+        shown={loading}
+        className="absolute top-1/2 left-1/2 size-3 -translate-x-1/2 -translate-y-1/2"
+      />
+    </span>
+  )
+}
+
 /** Ghost, for an icon alone: the quietest text color at rest. */
 const ICON_GHOST = `text-subtle enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-fg ${FADE}`
 
@@ -182,7 +288,7 @@ interface ButtonProps extends ComponentProps<'button'> {
   icon?: IconComponent
   /** Trailing glyph, 12px: a menu's chevron, an external link */
   trailingIcon?: IconComponent
-  /** Working: a spinner replaces the icon and the button is disabled */
+  /** Working: disabled, and after a moment a spinner in place of the icon, or of the words */
   loading?: boolean
   /** Its keyboard shortcut, named in the tooltip */
   shortcut?: ShortcutId
@@ -210,6 +316,7 @@ export function Button({
   // Shortcut-only controls still need a tooltip naming the action. Native titles can
   // appear over the preview's WebContentsView, where an HTML tooltip would be covered.
   const labelId = useId()
+  const spinning = useDelayedLoading(loading)
   const iconOnly = Icon && (children === undefined || children === null || children === false)
   // With a shortcut, a labelled button's tooltip is its label and keys.
   const tooltip =
@@ -248,23 +355,12 @@ export function Button({
         onClick?.(event)
       }}
     >
-      {Icon ? (
-        loading ? (
-          <Spinner className="size-3.5" />
-        ) : (
-          <Icon className="pointer-events-none size-3.5 shrink-0" aria-hidden="true" />
-        )
-      ) : null}
+      {Icon && <SwapIcon icon={Icon} loading={spinning} className="size-3.5" />}
       {!iconOnly && (
         // Shrinks with the button and ends in "…" where it runs out (min-w-0, block truncate).
-        <span className="relative min-w-0">
-          <span id={labelId} className={cn('block truncate', loading && !Icon && 'invisible')}>
-            {children}
-          </span>
-          {loading && !Icon && (
-            <Spinner className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
-          )}
-        </span>
+        <BusyLabel id={labelId} loading={spinning && !Icon} className="block truncate">
+          {children}
+        </BusyLabel>
       )}
       {shortcut && keys && (
         // On a filled button the keys take its text color. Out of the button's name:
@@ -302,6 +398,32 @@ interface IconButtonProps extends Omit<ComponentProps<'button'>, 'children'> {
   filled?: boolean
 }
 
+/**
+ * Whether the icon in `mark` turns: while something loads and, that done, until it has come
+ * round to upright from where it was. Stopped there, it would snap.
+ */
+function useTurning(mark: RefObject<HTMLElement | null>, loading: boolean) {
+  const [turning, setTurning] = useState(false)
+  if (loading && !turning) setTurning(true)
+  useEffect(() => {
+    const spin = turning && mark.current?.getAnimations().at(-1)
+    if (!spin) return
+    if (loading) {
+      // Loading again before it came to rest, it turns on from upright
+      spin.currentTime = 0
+      return
+    }
+    const turned = spin.effect?.getComputedTiming().progress ?? 0
+    const landing = mark.current?.animate(
+      { transform: [`rotate(${turned}turn)`, 'rotate(1turn)'] },
+      { duration: 300, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'forwards' },
+    )
+    landing?.addEventListener('finish', () => setTurning(false))
+    return () => landing?.cancel()
+  }, [mark, turning, loading])
+  return turning
+}
+
 /** An action shown as an icon alone. Toolbars, panel headers, remove buttons in rows. */
 export function IconButton({
   label,
@@ -319,7 +441,8 @@ export function IconButton({
   className,
   ...props
 }: IconButtonProps) {
-  const showSpin = useDelayedLoading(loading)
+  const mark = useRef<HTMLSpanElement>(null)
+  const turning = useTurning(mark, useDelayedLoading(loading))
   // A `title` of its own (what it just did) stands in for the label and keys for a moment.
   const tooltip = title ?? (shortcut ? withShortcut(label, shortcut) : label)
   return (
@@ -348,13 +471,11 @@ export function IconButton({
         onClick?.(event)
       }}
     >
-      <Icon
-        className={cn(
-          'pointer-events-none size-3.5',
-          showSpin && 'animate-spin',
-          filled && 'fill-current',
-        )}
-        aria-hidden="true"
+      <SwapIcon
+        ref={mark}
+        icon={Icon}
+        turning={turning}
+        className={cn('size-3.5', filled && 'fill-current')}
       />
     </button>
   )
@@ -657,6 +778,7 @@ export function TextButton({
   className,
   ...props
 }: TextButtonProps) {
+  const spinning = useDelayedLoading(loading)
   return (
     <button
       type="button"
@@ -678,13 +800,7 @@ export function TextButton({
         onClick?.(event)
       }}
     >
-      {/* Over the label rather than before it, so the button keeps its width while it loads */}
-      <span className="relative">
-        <span className={loading ? 'invisible' : undefined}>{children}</span>
-        {loading && (
-          <Spinner className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
-        )}
-      </span>
+      <BusyLabel loading={spinning}>{children}</BusyLabel>
     </button>
   )
 }
@@ -728,13 +844,14 @@ export function PromptButton({
   ...props
 }: PromptButtonProps) {
   const labelId = useId()
+  const spinning = useDelayedLoading(loading)
   return (
     <button
       type="button"
       disabled={disabled && !loading}
       aria-busy={loading || undefined}
       className={cn(
-        'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,transform] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
+        'no-drag inline-flex max-w-full cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1.5 text-left text-small font-medium transition-[color,background-color,border-color,opacity,scale] motion-safe:active:not-aria-disabled:not-disabled:scale-[0.985]',
         PRESS,
         VARIANT.secondary,
       )}
@@ -752,14 +869,9 @@ export function PromptButton({
         onClick?.(event)
       }}
     >
-      <span className="relative">
-        <span id={labelId} className={loading ? 'invisible' : undefined}>
-          {children}
-        </span>
-        {loading && (
-          <Spinner className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" />
-        )}
-      </span>
+      <BusyLabel id={labelId} loading={spinning}>
+        {children}
+      </BusyLabel>
     </button>
   )
 }
@@ -771,6 +883,13 @@ interface ProgressProps {
   label: string
   className?: string
 }
+
+/**
+ * Where a meter's bar sits for `value` (0 to 1): as wide as its track, which clips it, and slid
+ * back by what's left, so its end stays round where scaling would squash it.
+ */
+export const filledTo = (value: number) =>
+  `translateX(${(Math.max(0, Math.min(1, value)) - 1) * 100}%)`
 
 /** How far along something is: a 4px neutral bar on a fill track. */
 export function Progress({ value, label, className }: ProgressProps) {
@@ -788,11 +907,11 @@ export function Progress({ value, label, className }: ProgressProps) {
         // Remounted when it becomes known, so the sweep doesn't slide into the value.
         key={known ? 'known' : 'unknown'}
         className={cn(
-          'h-full origin-left rounded-full bg-muted transition-transform duration-(--motion-panel) motion-reduce:transition-none',
+          'h-full rounded-full bg-muted transition-transform duration-(--motion-panel) motion-reduce:transition-none',
           // Unknown: a third of the bar sweeps across; with reduced motion it pulses in place.
           !known && 'w-1/3 animate-sweep motion-reduce:w-full motion-reduce:animate-pulse',
         )}
-        style={known ? { transform: `scaleX(${Math.max(0, Math.min(1, value))})` } : undefined}
+        style={known ? { transform: filledTo(value) } : undefined}
       />
     </div>
   )

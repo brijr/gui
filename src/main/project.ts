@@ -113,7 +113,7 @@ const PRODUCTION_BINS = new Set(['remix-serve', 'react-router-serve', 'serve', '
 const BUILD_OUTPUT = /^(?:\.\/)?(?:\.output|\.next|build|dist|out)(?:\/|$)/
 const PACKAGE_MANAGERS = new Set(['bun', 'pnpm', 'yarn', 'npm'])
 /** Package manager flags that fan a script out to workspaces (`pnpm -r dev`, `bun --filter`). */
-const WORKSPACE_FLAG = /^(?:--filter|-F|-r|--recursive|--workspaces?|-ws|-w)(?:=|$)/
+export const WORKSPACE_FLAG = /^(?:--filter|-F|-r|--recursive|--workspaces?|-ws|-w)(?:=|$)/
 
 export interface PackageJson {
   name?: string
@@ -122,6 +122,7 @@ export interface PackageJson {
   scripts?: Record<string, string>
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
+  optionalDependencies?: Record<string, string>
   workspaces?: unknown
   main?: unknown
   module?: unknown
@@ -149,7 +150,7 @@ export const exists = (path: string) =>
   )
 
 /** A regular file of at most MAX_PROJECT_FILE; a FIFO or a huge file must not stall detection. */
-async function readProjectFile(path: string) {
+export async function readProjectFile(path: string) {
   const info = await stat(path)
   if (!info.isFile() || info.size > MAX_PROJECT_FILE) throw new Error(`${path} is not a small file`)
   return readFile(path, 'utf8')
@@ -172,12 +173,21 @@ export async function realRelative(root: string, path: string): Promise<string |
 
 export async function readPackageJson(dir: string): Promise<PackageJson | null> {
   try {
-    const parsed: unknown = JSON.parse(await readProjectFile(join(dir, 'package.json')))
+    const text = await readProjectFile(join(dir, 'package.json'))
+    // Some Windows editors save a byte order mark, which npm and Bun skip and JSON.parse doesn't.
+    const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
     return parsed && typeof parsed === 'object' ? (parsed as PackageJson) : null
   } catch {
     return null
   }
 }
+
+/** Whether `dir` has a package.json at all, readable or not (a link leading nowhere is one too). */
+export const hasPackageJson = (dir: string) =>
+  lstat(join(dir, 'package.json')).then(
+    () => true,
+    () => false,
+  )
 
 /**
  * The package manager of a project that names none, or how to find it: a function is only
@@ -294,7 +304,7 @@ function unwrapped(words: string[]): string[] {
 }
 
 /** What a command runs that only runs another; null for one that doesn't. */
-function wrappedBy([bin = '', ...rest]: string[]): string[] | null {
+export function wrappedBy([bin = '', ...rest]: string[]): string[] | null {
   const name = binName(bin)
   const from = (at: number) => (at < 0 ? null : rest.slice(at))
   if (name === 'env' || name === 'cross-env')
@@ -456,8 +466,18 @@ export function dependencyNames(value: unknown): string[] {
   return value && typeof value === 'object' && !Array.isArray(value) ? Object.keys(value) : []
 }
 
+/** The version range the first of `folders` to depend on `name` asks for; null when none does. */
+export async function dependencyRange(name: string, folders: string[]): Promise<string | null> {
+  for (const folder of new Set(folders)) {
+    const pkg = await readPackageJson(folder)
+    const range = pkg?.dependencies?.[name] ?? pkg?.devDependencies?.[name]
+    if (typeof range === 'string') return range
+  }
+  return null
+}
+
 /** `./node_modules/.bin/next` → `next` */
-const binName = (word: string) => word.slice(word.lastIndexOf('/') + 1)
+export const binName = (word: string) => word.slice(word.lastIndexOf('/') + 1)
 
 /** A script's commands, split into words with quotes and leading `VAR=value`s dropped. */
 function commands(script: string): string[][] {
@@ -615,7 +635,7 @@ function trimTrailingSlashes(path: string) {
  * `*` and `?` wildcards against a name. Not a regex: workspace globs come from the project,
  * and `*a*a*a…` would backtrack exponentially. This only ever returns to the last `*`.
  */
-function matchesGlob(pattern: string, name: string): boolean {
+export function matchesGlob(pattern: string, name: string): boolean {
   let p = 0
   let n = 0
   let star = -1
@@ -739,12 +759,15 @@ export async function detectProject(
   fallback: PackageManagerFallback = 'npm',
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
+  // One that's there but can't be read (a merge conflict, a stray comma) may well name a dev
+  // script: serving its index.html as a plain page would only hide what's wrong.
+  const unreadable = !pkg && (await hasPackageJson(root))
   const packageManager = await detectPackageManager(root, pkg, fallback)
   const base = {
     root,
     name: pkg?.name || basename(root),
     packageManager,
-    ...(pkg ? {} : { noPackageJson: true }),
+    ...(pkg ? {} : unreadable ? { unreadablePackageJson: true } : { noPackageJson: true }),
   }
   const rootChoice = chooseDevScript(pkg)
   const run = (
@@ -782,7 +805,11 @@ export async function detectProject(
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
     const staticSite =
-      !rootScript && !rootExpo && !rootChoice.production && (await hasStaticIndex(root))
+      !unreadable &&
+      !rootScript &&
+      !rootExpo &&
+      !rootChoice.production &&
+      (await hasStaticIndex(root))
     return { project: run(rootScript, null, rootExpo, null, staticSite), apps: [], choosing: false }
   }
 

@@ -1,21 +1,26 @@
 import { Database as SQLite } from 'bun:sqlite'
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test'
 import {
   AGENT_FAILURES,
   AGENT_UNAVAILABLE,
+  APP_START_CAUSES,
   FRAMEWORKS,
   SIGN_IN_RESULTS,
   TURN_STAGES,
   UPDATE_FAILURES,
+  usageQueue,
 } from '../src/main/analytics-queue.ts'
 import { DEVICE_KINDS, DEVICE_REASONS } from '../src/shared/device.ts'
 import worker from './worker.js'
 
 const migrations = async () =>
   Promise.all(
-    ['0001_waitlist_downloads.sql', '0002_crashes.sql'].map((name) =>
-      Bun.file(new URL(`./migrations/${name}`, import.meta.url)).text(),
-    ),
+    [
+      '0001_waitlist_downloads.sql',
+      '0002_crashes.sql',
+      '0003_daily_totals.sql',
+      '0004_drop_waitlist.sql',
+    ].map((name) => Bun.file(new URL(`./migrations/${name}`, import.meta.url)).text()),
   )
 
 /** @type {SQLite} */
@@ -457,6 +462,25 @@ test('/download/Gui-x64-setup.exe is the stable installer once a stable release 
   expect(await counted()).toEqual([{ file: 'Gui-x64-setup.exe' }])
 })
 
+test('/download/Gui-arm64-setup.exe is the installer for Windows on ARM, never the one for x64', async () => {
+  files['Gui-alpha-x64-setup.exe'] = 'alpha win'
+  expect((await get('/download/Gui-arm64-setup.exe')).status).toBe(404)
+  files['Gui-alpha-arm64-setup.exe'] = 'alpha arm'
+  const response = await get('/download/Gui-arm64-setup.exe', { 'user-agent': WINDOWS })
+  expect(response.headers.get('content-disposition')).toBe(
+    'attachment; filename="Gui-ARM-setup.exe"',
+  )
+  expect(await response.text()).toBe('alpha arm')
+  // ARM is published after x64, and may miss a release: then it's the older one.
+  files['Gui-x64-setup.exe'] = 'stable win'
+  expect(await (await get('/download/Gui-arm64-setup.exe')).text()).toBe('alpha arm')
+  expect((await get('/releases/alpha-arm64.yml')).status).toBe(404)
+  expect(await counted()).toEqual([
+    { file: 'Gui-alpha-arm64-setup.exe' },
+    { file: 'Gui-alpha-arm64-setup.exe' },
+  ])
+})
+
 test('a Linux download is the alpha copy until a stable release uploads its own', async () => {
   files['Gui-alpha-x86_64.AppImage'] = 'alpha appimage'
   const response = await get('/download/Gui-x86_64.AppImage', { 'user-agent': LINUX_CHROME })
@@ -748,7 +772,11 @@ test('the failure, turn and framework events keep only the values on their lists
       { event: 'project_opened', props: { framework: 'astro' } },
       { event: 'project_opened', props: { framework: 'my-secret-framework', root: '/Users/x' } },
       { event: 'app_start_failed', props: { reason: 'install_failed' } },
-      { event: 'app_start_failed', props: { reason: 'npm ERR! code E404', command: 'npm i' } },
+      { event: 'app_start_failed', props: { reason: 'exited', cause: 'already_running' } },
+      {
+        event: 'app_start_failed',
+        props: { reason: 'npm ERR! code E404', cause: 'secret-package', command: 'npm i' },
+      },
       { event: 'agent_unavailable', props: { agent: 'gemini', reason: 'too_old' } },
       { event: 'agent_unavailable', props: { agent: 'claude', reason: 'not_installed' } },
       { event: 'update_failed', props: { stage: 'download' } },
@@ -782,6 +810,7 @@ test('the failure, turn and framework events keep only the values on their lists
     { event: 'project_opened', framework: 'astro' },
     { event: 'project_opened' },
     { event: 'app_start_failed', reason: 'install_failed' },
+    { event: 'app_start_failed', reason: 'exited', cause: 'already_running' },
     { event: 'app_start_failed' },
     { event: 'agent_unavailable', agent: 'gemini', reason: 'too_old' },
     { event: 'agent_unavailable', agent: 'claude' },
@@ -936,41 +965,6 @@ test('the update feed is served when counting it fails, and counts nothing witho
   expect(await sent()).toEqual([])
 })
 
-/** @param {Record<string, string>} fields A form, and the address it comes from as `ip`. */
-const signUp = ({ ip, ...fields }) => {
-  const body = new FormData()
-  for (const [key, value] of Object.entries(fields)) body.set(key, value)
-  return worker.fetch(
-    new Request('https://usegui.com/waitlist', {
-      method: 'POST',
-      body,
-      headers: { accept: 'application/json', ...(ip ? { 'cf-connecting-ip': ip } : {}) },
-    }),
-    env,
-    ctx,
-  )
-}
-
-test('/waitlist keeps a Windows address, the only platform the page offers', async () => {
-  const response = await signUp({ email: 'qa@example.invalid', platform: 'windows' })
-  expect(await response.json()).toEqual({ ok: true })
-  expect(db.query('SELECT email, platform FROM waitlist').all()).toEqual([
-    { email: 'qa@example.invalid', platform: 'windows' },
-  ])
-})
-
-test('/waitlist still keeps linux from a page cached before Linux came out', async () => {
-  const response = await signUp({ email: 'old@example.invalid', platform: 'linux' })
-  expect(await response.json()).toEqual({ ok: true })
-  expect(db.query('SELECT platform FROM waitlist').all()).toEqual([{ platform: 'linux' }])
-})
-
-test('/waitlist refuses another platform', async () => {
-  const response = await signUp({ email: 'qa@example.invalid', platform: 'mac' })
-  expect(response.status).toBe(400)
-  expect(db.query('SELECT * FROM waitlist').all()).toEqual([])
-})
-
 test("every failure and framework the app can send is on the site's lists", async () => {
   posthog()
   env.POSTHOG_KEY = 'phc_test'
@@ -999,6 +993,21 @@ test("every failure and framework the app can send is on the site's lists", asyn
   expect(turns.map((e) => e.properties.reason)).toEqual(reasons)
   expect(projects.map((e) => e.properties.framework)).toEqual(frameworks)
   expect(failures.map((e) => e.properties.reason)).toEqual(updates)
+})
+
+test("every cause of an app that didn't start is on the site's list", async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const response = await sendUsage({
+    installId: INSTALL,
+    events: APP_START_CAUSES.map((cause) => ({
+      event: 'app_start_failed',
+      props: { reason: 'exited', cause },
+    })),
+  })
+  expect(response.status).toBe(204)
+  const events = await sent()
+  expect(events.map((e) => e.properties.cause)).toEqual([...APP_START_CAUSES])
 })
 
 test("every stage a failed turn can name is on the site's list; one off it is dropped", async () => {
@@ -1184,32 +1193,237 @@ test('/crash refuses a body that says it is too large before reading it', async 
   expect(crashes()).toEqual([])
 })
 
-test('/crash keeps at most 2000 reports a day and removes none it kept', async () => {
+/** `n` reports already kept today, after one from two days ago. */
+const keptToday = (/** @type {number} */ n) => {
   const now = Math.floor(Date.now() / 1000)
   const insert = db.prepare(
     "INSERT INTO crashes (kind, message, version, created_at) VALUES ('main', ?, 'v', ?)",
   )
   db.transaction(() => {
     insert.run('old', now - 2 * 86_400)
-    for (let i = 0; i < 1999; i++) insert.run('today', now - 60)
+    for (let i = 0; i < n; i++) insert.run('today', now - 60)
   })()
-  expect((await report(CRASH)).status).toBe(204)
-  const refused = await report(CRASH)
+}
+
+test('/crash keeps 2000 reports a day at any rate, then only from addresses that send slowly', async () => {
+  keptToday(1999)
+  env.CRASH_SLOW_LIMITER = limiter(1)
+  const fast = { 'cf-connecting-ip': '203.0.113.7' }
+  const slow = { 'cf-connecting-ip': '198.51.100.1' }
+  env.CRASH_SLOW_LIMITER.limit({ key: 'crash:203.0.113.7' })
+  // The day's 2000th is kept from an address that sends fast; its next one isn't.
+  expect((await report(CRASH, fast)).status).toBe(204)
+  const refused = await report(CRASH, fast)
   expect(refused.status).toBe(429)
   expect(await refused.text()).toBe('')
-  expect(db.query('SELECT COUNT(*) AS n FROM crashes').get()).toEqual({ n: 2001 })
+  expect((await report(CRASH, slow)).status).toBe(204)
+  expect(crashes()).toHaveLength(2002)
+})
+
+test('/crash keeps at most 10000 reports a day from everyone and removes none it kept', async () => {
+  keptToday(9999)
+  expect((await report(CRASH)).status).toBe(204)
+  expect((await report(CRASH)).status).toBe(429)
+  expect(db.query('SELECT COUNT(*) AS n FROM crashes').get()).toEqual({ n: 10_001 })
   expect(db.query("SELECT COUNT(*) AS n FROM crashes WHERE message = 'old'").get()).toEqual({
     n: 1,
   })
+  // Once today's are a day old there is room again.
+  db.exec('UPDATE crashes SET created_at = created_at - 86400')
+  expect((await report(CRASH)).status).toBe(204)
 })
 
-test('/waitlist refuses an address past its limit with a bare 429 and keeps nothing', async () => {
-  env.WAITLIST_LIMITER = limiter(1)
-  expect((await signUp({ email: 'a@example.invalid', platform: 'windows' })).status).toBe(200)
-  const refused = await signUp({ email: 'b@example.invalid', platform: 'windows' })
-  expect(refused.status).toBe(429)
-  expect(await refused.text()).toBe('')
-  expect(db.query('SELECT email FROM waitlist').all()).toEqual([{ email: 'a@example.invalid' }])
+/** A limit for each key and minute, on the test's clock. */
+const perMinute = (/** @type {number} */ limit) => {
+  let minute = 0
+  let current = limiter(limit)
+  return {
+    limit(/** @type {{ key: string, delta?: number }} */ options) {
+      const at = Math.floor(Date.now() / 60_000)
+      if (at !== minute) current = limiter(limit)
+      minute = at
+      return current.limit(options)
+    },
+  }
+}
+/** The limits as they are deployed. */
+const deployedLimits = async () => {
+  const text = await Bun.file(new URL('./wrangler.jsonc', import.meta.url)).text()
+  const { ratelimits } = Bun.JSONC.parse(text)
+  for (const { name, simple } of ratelimits) {
+    expect(simple.period).toBe(60)
+    env[name] = perMinute(simple.limit)
+  }
+}
+const MIDNIGHT = Date.UTC(2026, 11, 26)
+const at = (/** @type {number} */ minute) => setSystemTime(new Date(MIDNIGHT + minute * 60_000))
+afterEach(() => {
+  setSystemTime()
+})
+
+test('one address sending all day leaves room for everyone else’s crash reports', async () => {
+  await deployedLimits()
+  const busy = { 'cf-connecting-ip': '203.0.113.7' }
+  const real = { 'cf-connecting-ip': '198.51.100.1' }
+  for (let minute = 0; minute < 1440; minute++) {
+    at(minute)
+    for (let i = 0; i < 31; i++) await report(CRASH, busy)
+    if (minute % 60 === 59) expect((await report(CRASH, real)).status).toBe(204)
+  }
+  // The first 2000 at 30 a minute, then 2 a minute.
+  const kept = crashes().length
+  expect(kept).toBeGreaterThan(4500)
+  expect(kept).toBeLessThan(5000)
+})
+
+test('one address sending events all day leaves room for everyone else’s', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  await deployedLimits()
+  const events = (/** @type {number} */ n) => ({ installId: INSTALL, events: batchOf(n).events })
+  let passed = 0
+  for (let minute = 0; minute < 1440; minute++) {
+    at(minute)
+    const sizes = [20, ...Array(7).fill(100)]
+    for (const size of sizes) {
+      const reply = await sendUsage(events(size), { 'cf-connecting-ip': '203.0.113.7' })
+      if (reply.status === 204) passed += size
+    }
+    if (minute % 60 === 59) {
+      const reply = await sendUsage(events(20), { 'cf-connecting-ip': '198.51.100.1' })
+      expect(reply.status).toBe(204)
+    }
+  }
+  expect(passed).toBeGreaterThan(50_000)
+  expect(passed).toBeLessThan(80_000)
+  // The next day starts again.
+  at(1440)
+  const next = await sendUsage(events(100), { 'cf-connecting-ip': '203.0.113.7' })
+  expect(next.status).toBe(204)
+})
+
+test('an office of 200 behind one address loses no crash report and no event', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  await deployedLimits()
+  const office = { 'cf-connecting-ip': '203.0.113.7' }
+  let tracked = 0
+  const copies = Array.from({ length: 200 }, (_, i) => ({
+    // Everyone opens Gui within ten minutes, and each copy has the same crash.
+    opens: 540 + (i % 10),
+    queue: usageQueue({
+      official: true,
+      enabled: () => true,
+      installId: () => crypto.randomUUID(),
+      post: (body) => sendUsage(body, office),
+    }),
+  }))
+  const count = (/** @type {typeof copies[number]} */ copy, /** @type {number} */ n) => {
+    for (let i = 0; i < n; i++) copy.queue.track('canvas_created')
+    tracked += n
+  }
+  for (let minute = 540; minute < 660; minute++) {
+    at(minute)
+    for (const copy of copies) {
+      const open = minute - copy.opens
+      if (open === 0) {
+        expect((await report(CRASH, office)).status).toBe(204)
+        count(copy, 6)
+      }
+      if (open > 0 && open % 5 === 0) {
+        count(copy, 3)
+        await copy.queue.flush()
+      }
+    }
+  }
+  expect(crashes()).toHaveLength(200)
+  expect(copies.every((copy) => copy.queue.size === 0)).toBe(true)
+  expect(await sent()).toHaveLength(tracked)
+})
+
+test('/crash and /t/v1 take what Gui sends, and nothing a web page sends', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  // What Electron 44 adds to a request from Gui's main process, and a request without it.
+  const gui = { 'sec-fetch-site': 'none', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'empty' }
+  for (const headers of [gui, {}]) {
+    expect((await report(CRASH, headers)).status).toBe(204)
+    expect((await sendUsage(batchOf(1), headers)).status).toBe(204)
+  }
+  for (const headers of [
+    { ...gui, 'sec-fetch-site': 'cross-site', origin: 'https://example.com' },
+    { ...gui, 'sec-fetch-site': 'same-origin' },
+    { origin: 'null' },
+    { origin: 'https://usegui.com' },
+  ]) {
+    expect((await report(CRASH, headers)).status).toBe(403)
+    expect((await sendUsage(batchOf(1), headers)).status).toBe(403)
+  }
+  expect(crashes()).toHaveLength(2)
+  expect(await sent()).toHaveLength(2)
+})
+
+/** What today's total of `what` is. */
+const total = (/** @type {string} */ what) =>
+  db.query('SELECT total FROM daily_totals WHERE what = ?').get(what)?.total ?? 0
+const setTotal = (/** @type {string} */ what, /** @type {number} */ n) =>
+  db
+    .query('INSERT INTO daily_totals (day, what, total) VALUES (?, ?, ?)')
+    .run(new Date().toISOString().slice(0, 10), what, n)
+
+test('/t/v1 past 50000 events takes small batches from slow addresses, and stops at 200000', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  setTotal('usage', 49_950)
+  // One batch that would pass the mark isn't split: Gui keeps it.
+  expect((await sendUsage(batchOf(51))).status).toBe(429)
+  expect((await sendUsage(batchOf(50))).status).toBe(204)
+  expect((await sendUsage(batchOf(21))).status).toBe(429)
+  expect((await sendUsage(batchOf(20))).status).toBe(204)
+  env.USAGE_SLOW_LIMITER = limiter(0)
+  expect((await sendUsage(batchOf(1))).status).toBe(429)
+  env.USAGE_SLOW_LIMITER = undefined
+  db.exec('UPDATE daily_totals SET total = 199999')
+  expect((await sendUsage(batchOf(1))).status).toBe(204)
+  expect((await sendUsage(batchOf(1))).status).toBe(429)
+  expect(total('usage')).toBe(200_000)
+  expect(await sent()).toHaveLength(71)
+})
+
+test('only events that go on count toward the day', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const events = [{ event: 'canvas_created' }, { event: 'not_one' }]
+  expect((await sendUsage({ installId: INSTALL, events })).status).toBe(204)
+  expect((await sendUsage({ installId: INSTALL, events: [{ event: 'not_one' }] })).status).toBe(204)
+  expect(total('usage')).toBe(1)
+})
+
+test('when the day’s total can’t be kept, Gui is told to try again and nothing is sent on', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  db.exec('DROP TABLE daily_totals')
+  const error = console.error
+  console.error = () => {}
+  try {
+    expect((await sendUsage(batchOf(1))).status).toBe(429)
+    expect((await get('/releases/alpha-mac.yml')).status).toBe(200)
+    expect(await sent()).toEqual([])
+  } finally {
+    console.error = error
+  }
+})
+
+test('update checks stop counting at 100000 a day, and the feed is still sent', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  setTotal('update_check', 99_999)
+  for (let i = 0; i < 2; i++) {
+    expect(await (await get('/releases/alpha-mac.yml')).text()).toBe('version: 0.1.0-alpha.15')
+    await Promise.all(pending)
+  }
+  expect(await sent()).toHaveLength(1)
+  expect(total('update_check')).toBe(100_000)
 })
 
 const batchOf = (/** @type {number} */ n) => ({
@@ -1238,16 +1452,16 @@ test('/t/v1 counts events toward the limit, and past it says 429 and sends nothi
 })
 
 test('an IPv6 address is limited by its /64, however it is written', async () => {
-  env.WAITLIST_LIMITER = limiter(100)
+  env.CRASH_LIMITER = limiter(100)
   for (const ip of ['2001:db8:0:1::1', '2001:0DB8:0000:0001:ffff::9', '2001:db8::1', '::1']) {
-    await signUp({ email: 'a@example.invalid', platform: 'windows', ip })
+    await report(CRASH, { 'cf-connecting-ip': ip })
   }
-  const keys = env.WAITLIST_LIMITER.calls.map((call) => call.key)
+  const keys = env.CRASH_LIMITER.calls.map((call) => call.key)
   expect(keys).toEqual([
-    'waitlist:2001:db8:0:1::/64',
-    'waitlist:2001:db8:0:1::/64',
-    'waitlist:2001:db8:0:0::/64',
-    'waitlist:0:0:0:0::/64',
+    'crash:2001:db8:0:1::/64',
+    'crash:2001:db8:0:1::/64',
+    'crash:2001:db8:0:0::/64',
+    'crash:0:0:0:0::/64',
   ])
 })
 

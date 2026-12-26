@@ -19,6 +19,11 @@ import {
 import { SharpTextures } from '../src/renderer/src/board/sharp-textures'
 import { type BoardFrameLayout, MID_THUMB_WIDTH, SMALL_THUMB_WIDTH } from '../src/shared/board'
 import type { BoardFrame, ProjectInfo } from '../src/shared/types'
+import { ELECTRON_EXPORTS } from './electron-stand-in'
+
+// On Windows for ARM, dependencyStamp looks for Gui's own Node.js; another file's stand-in may
+// have no getPath.
+mock.module('electron', () => ELECTRON_EXPORTS)
 
 const tempDirs: string[] = []
 

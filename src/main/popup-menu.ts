@@ -77,6 +77,7 @@ export type MenuIconName =
   | 'popout'
   | 'redo'
   | 'refresh'
+  | 'rotate'
   | 'ruler'
   | 'save'
   | 'scissors'
@@ -144,7 +145,8 @@ export function menuIconFor({
   if (lower === 'laptop' || lower.startsWith('laptop ')) return 'laptop'
   if (lower === 'tablet' || lower.startsWith('tablet ')) return 'tablet'
   if (lower === 'mobile' || lower.startsWith('mobile ')) return 'mobile'
-  if (lower === 'iphone' || lower === 'android') return 'mobile'
+  if (lower === 'iphone' || lower === 'android' || lower === 'devices') return 'mobile'
+  if (lower.startsWith('rotate')) return 'rotate'
   if (lower.startsWith('custom size')) return 'crop'
 
   // Recent projects carry their path as sublabel
@@ -539,6 +541,11 @@ const ICON_PATHS: Record<MenuIconName, readonly string[]> = {
   popout: ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'],
   redo: ['M21 7v6h-6', 'M3 17a9 9 0 0 1 15-6.7L21 13'],
   refresh: ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5'],
+  rotate: [
+    'M20 10V7a2 2 0 0 0-2-2h-5',
+    'M16 2l-3 3 3 3',
+    'M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
+  ],
   ruler: ['M3 7h18v10H3z', 'M7 7v4', 'M11 7v3', 'M15 7v4', 'M19 7v3'],
   save: ['M5 3h11l4 4v14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M7 21v-7h10v7', 'M7 3v5h8'],
   scissors: [

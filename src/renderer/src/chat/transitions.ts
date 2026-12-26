@@ -53,9 +53,10 @@ export function forgetSeen() {
   seen.clear()
 }
 
-/** Every row a turn has now: its message, each block of items, and its ending. */
+/** Every row a turn has now: its message, each block of items, its Working line, its ending. */
 export function rowKeys(turn: Turn) {
-  return [`${turn.id}:user`, `${turn.id}:end`, ...turn.items.map((item) => item.id)]
+  const own = ['user', 'working', 'end'].map((part) => `${turn.id}:${part}`)
+  return [...own, ...turn.items.map((item) => item.id)]
 }
 
 let current: ViewTransition | null = null
@@ -64,6 +65,11 @@ let current: ViewTransition | null = null
  * transition is skipped so the updates waiting on it apply.
  */
 const UPDATE_DEADLINE_MS = 500
+/**
+ * The longest a transition waits for the view to grow (`whenTall`): a frame as a rule, 0.1 s on
+ * a slow Mac. After that its update applies without it.
+ */
+const GROW_DEADLINE_MS = 300
 /** Updates that came in while a transition waited to apply its own; applied right after it. */
 let deferred: (() => void)[] | null = null
 
@@ -88,12 +94,33 @@ function inSight(el: Element) {
 }
 
 /**
+ * Runs `start` once the view is `height` tall: now, or as it grows; `late` if it doesn't. A page
+ * that changes size once a transition has taken its first pictures drops it, so what would have
+ * moved jumps, or draws nothing more until the browser gives up on it, 4 s later.
+ */
+function whenTall(height: number, start: () => void, late: () => void) {
+  if (height === 0 || innerHeight >= height) return start()
+  const grown = () => {
+    if (innerHeight < height) return
+    clearTimeout(timer)
+    window.removeEventListener('resize', grown)
+    start()
+  }
+  const timer = setTimeout(() => {
+    window.removeEventListener('resize', grown)
+    late()
+  }, GROW_DEADLINE_MS)
+  window.addEventListener('resize', grown)
+}
+
+/**
  * Applies `update` (store changes) inside a view transition that carries each move's element
  * to its counterpart, or straight away when there's nothing in sight to move, a transition is
  * already running, the page can't show one, or the user asks for reduced motion (new rows
  * still fade in). `rows` are rows the transition shows arriving, which mustn't fade too.
+ * `height` is what the view is about to grow to for this update, which it waits for.
  */
-export function transition(update: () => void, moves: Move[], rows: string[] = []) {
+export function transition(update: () => void, moves: Move[], rows: string[] = [], height = 0) {
   const supported = typeof document.startViewTransition === 'function'
   // Only while the panel's transcript and composer are drawn (not the bubble or the
   // pull-request sheet): elsewhere there's nothing to move, and a transition would only hold
@@ -119,6 +146,30 @@ export function transition(update: () => void, moves: Move[], rows: string[] = [
   for (const { el, move } of named) name(el, move)
   markSeen(rows)
   deferred = []
+  whenTall(
+    height,
+    () => start(update, moves, named),
+    () => applyStill(update, named),
+  )
+}
+
+/** An element a transition moves, named for it already. */
+interface Named {
+  el: Element
+  move: Move
+}
+
+/** Applies a transition's update, and those that waited on it, with nothing moving. */
+function applyStill(update: () => void, named: Named[]) {
+  for (const { el } of named) name(el, null)
+  const queued = deferred ?? []
+  deferred = null
+  update()
+  for (const run of queued) run()
+}
+
+/** Starts the transition `transition` set up. */
+function start(update: () => void, moves: Move[], named: Named[]) {
   const after: HTMLElement[] = []
   try {
     current = document.startViewTransition(() => {
@@ -137,11 +188,7 @@ export function transition(update: () => void, moves: Move[], rows: string[] = [
       }
     })
   } catch {
-    for (const { el } of named) name(el, null)
-    const queued = deferred ?? []
-    deferred = null
-    update()
-    for (const run of queued) run()
+    applyStill(update, named)
     return
   }
   const transition = current

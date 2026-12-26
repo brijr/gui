@@ -254,6 +254,39 @@ test("the user's viewport pick during the agent's checks stays", async ({ launch
   expect((await recorded(session, 'tablet')).viewports).toEqual(['tablet', 'mobile', 'tablet'])
 })
 
+test("a phone the user turned on its side comes back on its side after the agent's check", async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await setup(session)
+  await session.chrome.evaluate(() => window.gui.setViewport('mobile'))
+  await waitFor(async () => (await viewport(session)) === 'mobile', 'Mobile')
+  await session.chrome.evaluate(() => window.gui.rotateViewport())
+  await waitFor(
+    async () => (await viewport(session)) === 'mobile-rotated' && (await resting(session)),
+    'the phone on its side',
+  )
+  await record(session)
+  const [context] = await ask(session, [
+    { context: 'The user is viewing the preview' },
+    { name: 'preview_screenshot', args: { width: 390 } },
+  ])
+  // It's told the size as it stands.
+  expect(context.content[0]?.text).toContain('its Mobile viewport (844×390 CSS px)')
+  await waitFor(async () => (await viewport(session)) === 'mobile-rotated', 'their phone again')
+  expect((await recorded(session, 'mobile-rotated')).viewports).toEqual([
+    'mobile-rotated',
+    'mobile',
+    'mobile-rotated',
+  ])
+  await waitFor(async () => {
+    const page = await session.previewPage()
+    return page.evaluate(
+      () => innerWidth === 844 && screen.orientation.type.startsWith('landscape'),
+    )
+  }, 'the page on its side again')
+})
+
 // Chromium's capture draws the live page at the capture's own offset and scale until it's
 // done: each screenshot, and each frame of a filming, flashed the preview small into a corner.
 // The page in sight is copied as it's drawn instead.

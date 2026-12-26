@@ -6,7 +6,7 @@ import TextPage from '../components/TextPage.astro'
   title="Privacy"
   description="What Gui collects, why, and how to remove it."
   path="/privacy"
-  updated="December 25, 2026"
+  updated="December 26, 2026"
 >
   <p>
     Work In Progress LLC (“WIP”) makes Gui. This page tells you what Gui collects about you, why,
@@ -70,8 +70,11 @@ import TextPage from '../components/TextPage.astro'
     <li>Your app opens in the preview.</li>
     <li>
       Your app does not start. The event contains the reason from a fixed list: the install failed,
-      a command is missing, the start command stopped, or other. Gui sends each reason one time
-      each time that you open the project.
+      a command is missing, the start command stopped, or other. The event also contains the cause
+      from a fixed list: your app already runs, another program uses its port, Node.js is too old,
+      packages are missing, a program is missing, the command ended without an error, something
+      outside Gui stopped it, or other. Gui sends each reason one time each time that you open the
+      project.
     </li>
     <li>
       A phone preview starts, needs to be set up, or fails. The event contains the type of phone
@@ -154,11 +157,6 @@ import TextPage from '../components/TextPage.astro'
 
   <h2>The website</h2>
   <p>
-    If you sign up for the Windows waitlist on usegui.com, we keep your email address, the
-    platform, your country, and the date. We use your address only to tell you when Gui is
-    available for that platform.
-  </p>
-  <p>
     When you download Gui from usegui.com, we count the download. We keep the date, your country,
     and the website that sent you (only its name, not the full address). We do not keep your IP
     address, and we cannot use this record to identify you.
@@ -166,9 +164,10 @@ import TextPage from '../components/TextPage.astro'
 
   <h2>Claude Code, Codex and Node.js</h2>
   <p>
-    When you install Claude Code or Codex from Gui, or let Gui set up Node.js, Gui downloads it from
-    npm or nodejs.org. These requests contain nothing about you or your project. npm and nodejs.org
-    see your IP address, as a website does, and process it under their own privacy policies.
+    When you install Claude Code or Codex from Gui, let Gui set up Node.js, or start a project that
+    needs a newer Node.js than yours, Gui downloads it from npm or nodejs.org. These requests contain
+    nothing about you or your project. npm and nodejs.org see your IP address, as a website does, and
+    process it under their own privacy policies.
   </p>
 
   <h2>New commits</h2>
@@ -211,8 +210,7 @@ import TextPage from '../components/TextPage.astro'
   <p>
     To delete your Gui account and all the data above, send an email to{' '}
     <a href="mailto:hello@usegui.com">hello@usegui.com</a> from the address on your account. Signing
-    out in Gui removes the sign-in from that computer only. To remove your address from the waitlist,
-    send an email to the same address.
+    out in Gui removes the sign-in from that computer only.
   </p>
 
   <h2>Changes</h2>

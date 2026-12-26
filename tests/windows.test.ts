@@ -63,9 +63,15 @@ describe('Windows environment names', () => {
     )
     expect(env).toEqual({
       PATH: 'C:\\bin',
+      node_options: '-r x',
       BROWSER: 'none',
       NoDefaultCurrentDirectoryInExePath: '1',
     })
+  })
+
+  test("the user's NODE_OPTIONS, however spelled, don't reach Electron run as Node", () => {
+    const env = childEnv({ node_options: '-r x' }, { ELECTRON_RUN_AS_NODE: '1' }, { windows: true })
+    expect(env).toEqual({ ELECTRON_RUN_AS_NODE: '1', NoDefaultCurrentDirectoryInExePath: '1' })
   })
 
   test('an extra variable replaces every spelling of it', () => {

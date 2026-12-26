@@ -254,7 +254,7 @@ const narrow = '(min-width: 48rem) 38rem, calc(100vw - 3rem)'
   <!-- Phones are sent here by the worker when there is no script to open the dialog. -->
   <p class="target-note" id="mac-only">Gui runs on Mac, Windows, and Linux. Open usegui.com on your computer to download it.</p>
 
-  <section class="waitlist">
+  <section class="download-links">
     <p>
       <span data-mac-intel hidden><a href="/download/Gui-x64.dmg" data-intel-download>Intel Mac</a> · </span><a href="/download">All downloads</a> · Gui is{' '}
       <a href={github} target="_blank" rel="noopener">open source</a>.
@@ -812,12 +812,12 @@ const narrow = '(min-width: 48rem) 38rem, calc(100vw - 3rem)'
   .target-note:target {
     display: block;
   }
-  .waitlist {
+  .download-links {
     margin-top: var(--s-4);
     color: var(--muted);
     font-size: 1rem;
   }
-  .waitlist [hidden] {
+  .download-links [hidden] {
     display: none;
   }
 
@@ -1008,6 +1008,13 @@ const narrow = '(min-width: 48rem) 38rem, calc(100vw - 3rem)'
   }
   .try-button:active {
     transform: scale(0.97);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dialog-close:active,
+    .dialog-button:active:not(:disabled),
+    .try-button:active {
+      transform: none;
+    }
   }
   .try-button:focus-visible {
     outline: 2px solid var(--fg);

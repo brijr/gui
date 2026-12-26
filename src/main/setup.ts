@@ -5,6 +5,8 @@ import { THIS_COMPUTER } from '../shared/platform'
 import type { PackageManager, ProjectInfo, ProjectSetup, WorkspaceApp } from '../shared/types'
 import { findExecutable } from './executables'
 import { installedStamps, recordInstall } from './install-state'
+import { hasPackages, hasProgram } from './installed-packages'
+import { hasArmNode } from './node-paths'
 import {
   detectPackageManager,
   exists,
@@ -16,6 +18,7 @@ import {
   realRelative,
   workspacePatterns,
 } from './project'
+import { packageOf, startPrograms } from './start-programs'
 
 export const ENV_EXAMPLES = ['.env.example', '.env.sample', '.env.template']
 /** Any of these means the env is already set up. */
@@ -81,7 +84,7 @@ function declaresDependencies(pkg: PackageJson) {
   return has(pkg.dependencies) || has(pkg.devDependencies) || pkg.workspaces !== undefined
 }
 
-/** A folder Gui installs dependencies in: the (workspace) root, or an app with its own. */
+/** A folder Gui installs dependencies in: the (workspace) root, or another with its own. */
 export interface InstallTarget {
   /** Relative to the project root, POSIX; '' for the root */
   dir: string
@@ -123,7 +126,8 @@ const fileStampCache = new Map<
 /**
  * Where the project installs: its root when that declares dependencies, and the folder its
  * app runs in when that has a package.json of its own outside the root's workspaces (an
- * app in `web/` next to a backend). Each comes with its stamp.
+ * app in `web/` next to a backend), as well as those its start command goes into
+ * (`cd client && npm run dev`). Each comes with its stamp.
  */
 export async function installTargets(
   project: ProjectInfo,
@@ -140,25 +144,70 @@ export async function installTargets(
     ])
     targets.push({ dir: '', packageManager, stamp })
   }
-  if (appDir && !workspaces.includes(appDir) && (await realRelative(root, join(root, appDir)))) {
-    const appPkg = await readPackageJson(join(root, appDir))
-    if (appPkg && declaresDependencies(appPkg)) {
-      const dir = join(root, appDir)
-      const [packageManager, stamp] = await Promise.all([
-        detectPackageManager(dir, appPkg, fallback),
-        dependencyStamp(dir, appPkg, []),
-      ])
-      targets.push({ dir: appDir, packageManager, stamp })
-    }
+  const started = (await startPrograms(project)).map((program) => program.dir)
+  for (const inside of new Set([appDir, ...started])) {
+    if (!inside || workspaces.includes(inside)) continue
+    const dir = join(root, inside)
+    if (!(await realRelative(root, dir))) continue
+    const pkg = await readPackageJson(dir)
+    if (!pkg || !declaresDependencies(pkg)) continue
+    const [packageManager, stamp] = await Promise.all([
+      detectPackageManager(dir, pkg, fallback),
+      dependencyStamp(dir, pkg, []),
+    ])
+    targets.push({ dir: inside, packageManager, stamp })
   }
   return targets
 }
 
 /**
+ * After the stamp of an install that didn't bring the program the app starts with (one that
+ * leaves out devDependencies, say): another like it won't either.
+ */
+const NO_PROGRAM = ' without the program'
+
+/**
+ * The targets whose install brings a program the app starts with (`vite`) that isn't there: a
+ * node_modules with only a cache in it, one from Windows, or an install that was cut short.
+ */
+async function withoutProgram(project: ProjectInfo, targets: InstallTarget[]) {
+  const without = new Set<InstallTarget>()
+  for (const { dir, bin } of await startPrograms(project)) {
+    const name = packageOf(bin)
+    for (const from of new Set([dir, ''])) {
+      const pkg = await readPackageJson(join(project.root, from))
+      if (!pkg?.dependencies?.[name] && !pkg?.devDependencies?.[name]) continue
+      // One of the root's workspaces is installed with it.
+      const target = targets.find((t) => t.dir === from) ?? targets.find((t) => t.dir === '')
+      if (target && !(await hasProgram(join(project.root, dir), bin))) without.add(target)
+      break
+    }
+  }
+  return without
+}
+
+/** Whether each package asked for is there, by the target itself and what starts within it. */
+async function packagesThere(project: ProjectInfo, target: InstallTarget, all: InstallTarget[]) {
+  const within = [project.appDir ?? '', ...(await startPrograms(project)).map((p) => p.dir)]
+  const others = all.map((t) => t.dir).filter((dir) => dir !== target.dir)
+  const dirs = target.dir ? [target.dir] : ['', ...within.filter((dir) => !others.includes(dir))]
+  for (const dir of new Set(dirs)) {
+    const pkg = await readPackageJson(join(project.root, dir))
+    if (pkg && !(await hasPackages(join(project.root, dir), pkg))) return false
+  }
+  return true
+}
+
+/** Yarn's own way to install, without a node_modules. */
+const isPlugAndPlay = (project: ProjectInfo, target: InstallTarget) =>
+  exists(join(project.root, target.dir, '.pnp.cjs'))
+
+/**
  * The install folders that need an install before the app starts: one with no node_modules
- * (a fresh clone), or whose dependencies or lockfile changed since Gui last installed them
- * (a `git pull`, the agent adding a package). One Gui never installed but that has its
- * node_modules is taken as installed, and its stamp recorded from then on.
+ * (a fresh clone) or without the program the app starts with, or whose dependencies or lockfile
+ * changed since Gui last installed them (a `git pull`, the agent adding a package). One Gui
+ * never installed is taken as installed when every package is there, and its stamp recorded from
+ * then on.
  */
 export async function installsNeeded(
   project: ProjectInfo,
@@ -168,18 +217,40 @@ export async function installsNeeded(
     installTargets(project, fallback),
     installedStamps(project.root),
   ])
+  const without = await withoutProgram(project, targets)
   const needed: InstallTarget[] = []
   for (const target of targets) {
-    const dir = join(project.root, target.dir)
-    const installed =
-      (await exists(join(dir, 'node_modules'))) || (await exists(join(dir, '.pnp.cjs')))
     const saved = recorded[target.dir]
-    if (!installed || (saved !== undefined && saved !== target.stamp)) needed.push(target)
+    const same = saved === target.stamp || saved === target.stamp + NO_PROGRAM
+    let installed = await isPlugAndPlay(project, target)
+    if (!installed && (await exists(join(project.root, target.dir, 'node_modules')))) {
+      installed = !without.has(target) || saved === target.stamp + NO_PROGRAM
+      if (saved === undefined) installed &&= await packagesThere(project, target, targets)
+    }
+    if (!installed || (saved !== undefined && !same)) needed.push(target)
     else if (saved === undefined) {
       await recordInstall(project.root, target.dir, target.stamp).catch(() => undefined)
     }
   }
   return needed
+}
+
+/**
+ * What to install again after the app failed to start: the folders whose packages aren't all
+ * there, or all of them when a package said it's installed for another system.
+ */
+export async function installsToRepair(
+  project: ProjectInfo,
+  otherSystem: boolean,
+  fallback: PackageManagerFallback = 'npm',
+): Promise<InstallTarget[]> {
+  const targets = await installTargets(project, fallback)
+  const broken: InstallTarget[] = []
+  for (const target of targets) {
+    if (await isPlugAndPlay(project, target)) continue
+    if (otherSystem || !(await packagesThere(project, target, targets))) broken.push(target)
+  }
+  return broken
 }
 
 /** After an install succeeds: what it installed from (lockfiles change as it runs). */
@@ -188,13 +259,19 @@ export async function recordInstalled(
   dir: string,
   fallback: PackageManager = 'npm',
 ) {
-  const target = (await installTargets(project, fallback)).find((t) => t.dir === dir)
-  if (target) await recordInstall(project.root, dir, target.stamp)
+  const targets = await installTargets(project, fallback)
+  const target = targets.find((t) => t.dir === dir)
+  if (!target) return
+  const without = (await withoutProgram(project, targets)).has(target)
+  const usable = !without || (await isPlugAndPlay(project, target))
+  await recordInstall(project.root, dir, usable ? target.stamp : target.stamp + NO_PROGRAM)
 }
 
 /**
  * A hash of what an install in `dir` reads: package.json's dependency fields (and its
- * workspaces' too), the lockfile, and package manager settings that change the result.
+ * workspaces' too), the lockfile, and package manager settings that change the result. Also
+ * whether Gui's Node.js for ARM is there (Windows on ARM): packages like esbuild bring a program
+ * for one processor, and don't start with a Node.js for another, so they're installed again then.
  */
 export async function dependencyStamp(
   dir: string,
@@ -216,6 +293,7 @@ export async function dependencyStamp(
   for (let i = 0; i < files.length; i++) {
     hash.update(`\0${files[i]}\0${fileStamps[i]}`)
   }
+  if (hasArmNode()) hash.update('\0node\0arm64')
   return hash.digest('hex')
 }
 

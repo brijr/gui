@@ -9,7 +9,21 @@
 // With an installed Gui.exe, the ACP adapter and node-pty are started from that install,
 // exactly as Gui starts them; without, from this checkout. Gui's data folder is a new
 // temporary one, so a person's own Gui is never read or changed. Exits 1 if any check fails.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -33,7 +47,7 @@ function log(line: string) {
   console.log(line)
   appendFileSync(logFile, `${line}\n`)
 }
-log(`Windows checks: Electron ${process.versions.electron}, data in ${data}`)
+log(`Windows checks: Electron ${process.versions.electron} ${process.arch}, data in ${data}`)
 
 function within<T>(ms: number, what: string, promise: Promise<T>) {
   return Promise.race([
@@ -59,6 +73,16 @@ async function check(name: string, run: () => Promise<string>) {
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
+}
+
+/** Throws unless `exe` is made for this computer's processor: ARM runs x64 programs too, slowly. */
+function assertNative(exe: string) {
+  const header = Buffer.alloc(4096)
+  const file = openSync(exe, 'r')
+  readSync(file, header)
+  closeSync(file)
+  const machine = header.readUInt16LE(header.readUInt32LE(0x3c) + 4)
+  assert(machine === (process.arch === 'arm64' ? 0xaa64 : 0x8664), `${exe} isn't ${process.arch}`)
 }
 
 async function until<T>(what: string, ms: number, attempt: () => T | null | Promise<T | null>) {
@@ -245,6 +269,77 @@ async function main() {
     return `${git}: ${(await run(git, ['--version'])).trim()}`
   })
 
+  // GitHub accepts the connection and goes silent, as when it, or the internet, is down.
+  for (const how of ['Cancel', 'quitting'] as const) {
+    await check(
+      `${how} ends a clone's git and all it started, and removes its folder`,
+      async () => {
+        const { cloneRepo } = await import('../src/main/clone')
+        const { CloneStopped, endHalfCopies } = await import('../src/main/half-copy')
+        let connected = false
+        const silent = createServer((socket) => {
+          connected = true
+          socket.on('error', () => undefined)
+        })
+        await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve))
+        const { port } = silent.address() as AddressInfo
+        const parent = mkdtempSync(join(data, 'clone-'))
+        const folder = join(parent, 'site')
+        const repo = {
+          url: `http://127.0.0.1:${port}/ada/site.git`,
+          name: 'site',
+          fullName: 'ada/site',
+        }
+        try {
+          const stop = new AbortController()
+          const over = cloneRepo(repo, parent, stop.signal).then(
+            () => 'it opened',
+            (error: unknown) => error,
+          )
+          await until('git to connect', 30_000, () => connected || null)
+          // Git, and its helper that downloads, are given the address.
+          const listed = await run('powershell.exe', [
+            '-NoProfile',
+            '-Command',
+            `(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'git*' -and $_.CommandLine -like '*:${port}/ada/*' }).ProcessId`,
+          ])
+          const started = (listed.match(/\d+/g) ?? []).map(Number)
+          assert(started.length >= 2, `git and its helper run: ${started.length}`)
+          // As git leaves a half download: Windows won't delete a file like that as it is.
+          const pack = join(folder, '.git', 'objects', 'pack')
+          mkdirSync(pack, { recursive: true })
+          writeFileSync(join(pack, 'tmp_pack_check'), 'half', { mode: 0o444 })
+          // A link goes, and what it points to stays as it is.
+          const outside = mkdtempSync(join(data, 'outside-'))
+          const kept = join(outside, 'kept.txt')
+          writeFileSync(kept, 'kept', { mode: 0o444 })
+          symlinkSync(outside, join(folder, '.git', 'link'), 'junction')
+          // Electron takes a file with this name for a folder.
+          process.noAsar = true
+          writeFileSync(join(folder, '.git', 'some.asar'), 'x')
+          process.noAsar = false
+          const begun = performance.now()
+          if (how === 'quitting') {
+            endHalfCopies()
+            assert(!existsSync(folder), 'the folder is still there when quitting goes on')
+          }
+          stop.abort()
+          const error = await within(15_000, 'stopping', over)
+          const ms = Math.round(performance.now() - begun)
+          assert(error instanceof CloneStopped, `it ended with ${error}`)
+          assert(!existsSync(folder), 'the folder is still there')
+          const left = started.filter(alive)
+          assert(left.length === 0, `${left.length} processes are left`)
+          assert(readFileSync(kept, 'utf8') === 'kept', 'what a link points to changed')
+          assert((statSync(kept).mode & 0o200) === 0, 'what a link points to can be written now')
+          return `${started.length} processes and the folder gone in ${ms} ms`
+        } finally {
+          silent.close()
+        }
+      },
+    )
+  }
+
   // Claude Code and Codex: downloaded from npm, checked against bun.lock, unpacked, run.
   const agentBinaries_ = await import('../src/main/agent-binaries')
   const cliPaths: Partial<Record<'claude' | 'codex', string>> = {}
@@ -261,6 +356,7 @@ async function main() {
         cliPaths[id] = status.binary.path
         const version = (await run(status.binary.path, ['--version'])).trim()
         assert(version.includes(status.binary.version), `--version said ${version}`)
+        assertNative(status.binary.path)
         return `${status.binary.path} → ${version} (install ${installMs} ms)`
       },
     )
@@ -277,6 +373,7 @@ async function main() {
     const npm = await findExecutable('npm', dir)
     assert(node, 'not found')
     assert(node.endsWith('node.exe'), `node: ${node}`)
+    assertNative(node)
     assert(npm, 'not found')
     assert(npm.endsWith('npm.cmd'), `npm: ${npm}`)
     const env = { ...(await getShellEnv()), PATH: `${dir};${process.env.SystemRoot}\\System32` }
@@ -366,6 +463,63 @@ async function main() {
       }
     },
   )
+
+  await check('an app already running outside Gui is stopped, and starts in Gui', async () => {
+    const { DevServer } = await import('../src/main/dev-server')
+    const { stopAppAt } = await import('../src/main/running-app')
+    // Letters that no one code page has all of.
+    const folder = join(data, 'café 東京')
+    mkdirSync(folder)
+    // Refuses to start twice, in Vite's words.
+    writeFileSync(
+      join(folder, 'dev.cjs'),
+      `const fs = require('fs'), http = require('http')
+const page = () => http.createServer((q, s) => s.end('ok')).listen(0, '127.0.0.1', function () {
+  const url = 'http://localhost:' + this.address().port + '/'
+  fs.writeFileSync('url.txt', url)
+  console.log('  Local:   ' + url)
+})
+const first = fs.existsSync('url.txt') && fs.readFileSync('url.txt', 'utf8')
+if (!first) page()
+else http.get(first.replace('localhost', '127.0.0.1'), () => {
+  console.log('error when starting dev server:\\nError: Found another Vite dev process for this project at ' + first + ' (PID 1).')
+  process.exit(1)
+}).on('error', page)`,
+    )
+    const outside = process_.spawnProcess('node', [join(folder, 'dev.cjs')], { cwd: folder })
+    const server = new DevServer(folder)
+    try {
+      const file = join(folder, 'url.txt')
+      const url = await until('the app outside Gui', 30_000, () =>
+        existsSync(file) ? readFileSync(file, 'utf8') || null : null,
+      )
+      const started = performance.now()
+      await server.start('node dev.cjs')
+      const found = await until('the start to end', 60_000, () =>
+        server.state.status === 'exited' ? { ...server.state } : null,
+      )
+      const foundMs = Math.round(performance.now() - started)
+      assert(found.alreadyRunning, `not seen as already running: ${server.logs()}`)
+      const { canStop } = found.alreadyRunning
+      assert(found.alreadyRunning.url === url && canStop, JSON.stringify(found.alreadyRunning))
+      const stopStarted = performance.now()
+      assert(!(await stopAppAt(url, join(data, 'café'))), 'stopped for another folder')
+      assert(outside.pid && alive(outside.pid), 'the app outside Gui is gone too soon')
+      assert(await stopAppAt(url, folder), 'not stopped')
+      const stopMs = Math.round(performance.now() - stopStarted)
+      assert(!alive(outside.pid), 'the app outside Gui still runs')
+      await server.start('node dev.cjs')
+      const own = await until('the app to come up in Gui', 60_000, () => {
+        if (server.state.status === 'exited') throw new Error(`exited: ${server.logs()}`)
+        return server.state.status === 'running' ? server.state.url : null
+      })
+      assert(server.state.alreadyRunning === null, 'still said to run outside Gui')
+      return `seen in ${foundMs} ms, stopped in ${stopMs} ms, then up at ${own}`
+    } finally {
+      await server.dispose()
+      if (outside.pid && alive(outside.pid)) await process_.killProcessTree(outside.pid)
+    }
+  })
 
   await check('an install that worked is over at once, with all it printed', async () => {
     const { DevServer } = await import('../src/main/dev-server')
@@ -576,6 +730,7 @@ async function main() {
 
   if (installed) {
     await check("node-pty from the installed Gui starts a PTY on Gui's Electron", async () => {
+      assertNative(installed)
       const pty = join(
         dirname(installed),
         'resources',

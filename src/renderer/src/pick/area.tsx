@@ -197,7 +197,7 @@ export function PickedOutline({
             event.stopPropagation()
             onEditNote()
           }}
-          className="pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised ring-2 ring-knob transition-[transform,opacity] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+          className="pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-accent text-caption font-medium text-accent-fg tabular-nums shadow-raised ring-2 ring-knob transition-[scale,opacity] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
         >
           {number}
         </button>
@@ -222,7 +222,7 @@ export function PickedOutline({
               onDraw()
             }}
             className={cn(
-              'pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-raised ring-2 ring-knob transition-[transform,background-color,border-color] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
+              'pointer-events-auto flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full shadow-raised ring-2 ring-knob transition-[scale,background-color,border-color] motion-safe:[@media(hover:hover)_and_(pointer:fine)]:hover:scale-110 motion-safe:active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent',
               drawing || drawn
                 ? 'bg-accent text-accent-fg'
                 : 'border border-line bg-overlay text-fg hover:border-line-strong hover:bg-raised',
@@ -244,7 +244,7 @@ export function PickedOutline({
               event.stopPropagation()
               onEditNote()
             }}
-            className="pointer-events-auto max-w-44 cursor-pointer truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised transition-[background-color,border-color,transform] hover:border-line-strong hover:bg-raised motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
+            className="pointer-events-auto max-w-44 cursor-pointer truncate rounded-md border border-line bg-overlay px-1.5 py-0.5 text-caption font-medium text-fg shadow-raised transition-[background-color,border-color,scale] hover:border-line-strong hover:bg-raised motion-safe:active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent"
           >
             {note}
           </button>

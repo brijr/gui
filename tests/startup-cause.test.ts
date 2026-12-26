@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  CauseReader,
   describeServer,
   isRunnerLine,
   looksLikeError,
@@ -47,6 +48,79 @@ describe('the line a failed start shows', () => {
   })
 })
 
+describe('the cause, out of a whole output', () => {
+  const cause = (output: string) => {
+    const reader = new CauseReader()
+    for (const line of output.split('\n')) if (line.trim()) reader.read(line.trim())
+    return reader.line
+  }
+
+  test('a port in use: the error, not Node.js’s own code that threw it', () => {
+    expect(
+      cause(`> node server.js
+node:events:487
+      throw er; // Unhandled 'error' event
+      ^
+
+Error: listen EADDRINUSE: address already in use 127.0.0.1:47313
+    at Server.setupListenHandle [as _listen2] (node:net:1940:16)
+Emitted 'error' event on Server instance at:
+    at emitErrorNT (node:net:1919:8) {
+  code: 'EADDRINUSE',
+}
+
+Node.js v24.24.0`),
+    ).toBe('Error: listen EADDRINUSE: address already in use 127.0.0.1:47313')
+  })
+
+  test('an app’s own check: what it says, not the code that says it', () => {
+    expect(
+      cause(`/shop/env.js:3
+if(!process.env.DATABASE_URL){throw new Error('Invalid environment variables')}
+                              ^
+
+Error: Invalid environment variables
+    at Object.<anonymous> (/shop/env.js:3:37)`),
+    ).toBe('Error: Invalid environment variables')
+  })
+
+  test('Vite and Next.js announce it on one line and say it on the next', () => {
+    expect(cause('error when starting dev server:\nError: Port 5173 is already in use')).toBe(
+      'Error: Port 5173 is already in use',
+    )
+    expect(
+      cause('⨯ Failed to start server\nError: listen EADDRINUSE: address already in use :::3000'),
+    ).toBe('Error: listen EADDRINUSE: address already in use :::3000')
+  })
+
+  test('an old Node.js, and what npm says about it', () => {
+    expect(
+      cause(`file:///shop/node_modules/rolldown/dist/cli.mjs:3
+import { styleText } from "node:util";
+         ^^^^^^^^^
+SyntaxError: The requested module 'node:util' does not provide an export named 'styleText'
+    at ModuleJob._instantiate (node:internal/modules/esm/module_job:123:21)
+
+Node.js v18.20.8`),
+    ).toBe(
+      "SyntaxError: The requested module 'node:util' does not provide an export named 'styleText'",
+    )
+    expect(
+      cause(`npm error code ERESOLVE
+npm error syscall open
+npm error ERESOLVE unable to resolve dependency tree`),
+    ).toBe('npm error ERESOLVE unable to resolve dependency tree')
+    expect(cause('npm ERR! code ENOTFOUND\nnpm ERR! request to https://registry.npmjs.org')).toBe(
+      'npm ERR! request to https://registry.npmjs.org',
+    )
+  })
+
+  test('nothing like an error: the last thing it said', () => {
+    expect(cause('> node build.js\nBuilt 12 files in 80ms')).toBe('Built 12 files in 80ms')
+    expect(cause('Checking:\nWhat now:')).toBe('What now:')
+  })
+})
+
 describe('attached external dev server descriptions', () => {
   const attachedProject = (logFile: string | null = null): ProjectInfo => ({
     root: '/app',
@@ -69,6 +143,7 @@ describe('attached external dev server descriptions', () => {
     slow: false,
     cameUp: true,
     attached: true,
+    alreadyRunning: null,
     ...patch,
   })
 

@@ -40,6 +40,7 @@ import {
   SquareArrowOutDownLeft,
   SquarePen,
 } from '../lib/icons'
+import { menuPoint } from '../lib/menu-point'
 import { animateFade, animateSpring, motionMs, prefersReducedMotion } from '../lib/motion'
 import { createPostDragClickGuard, dragWithSlop, trackDrag } from '../lib/pointer-drag'
 import { Badge, StatusDot } from '../lib/status'
@@ -230,7 +231,7 @@ function Sidebar({
         )}
         {...drop.handlers}
       >
-        {drop.dropping && <ImageDropOverlay />}
+        <ImageDropOverlay dropping={drop.dropping} />
         {!meta.popped && !shaping && (
           <ResizeHandle edge={side === 'left' ? 'right' : 'left'} docked />
         )}
@@ -445,7 +446,7 @@ function FloatingPanel({
         )}
         {...drop.handlers}
       >
-        {drop.dropping && <ImageDropOverlay />}
+        <ImageDropOverlay dropping={drop.dropping} />
         <div
           ref={upper}
           inert={float.collapsed}
@@ -821,10 +822,7 @@ function MoreButton() {
         label="More"
         icon={Ellipsis}
         aria-haspopup="menu"
-        onClick={(event) => {
-          const box = event.currentTarget.getBoundingClientRect()
-          gui.showChatMenu({ x: Math.round(box.left), y: Math.round(box.bottom + 4) })
-        }}
+        onClick={(event) => gui.showChatMenu(menuPoint(event.currentTarget))}
       />
       <ArchivePopover
         open={archive}

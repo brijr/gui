@@ -50,7 +50,7 @@ const merge = extendTailwindMerge<'scroll-stable' | 'scroll-fade'>({
       text: ['caption', 'small', 'body', 'title'],
       shadow: ['raised', 'popover', 'panel', 'sheet', 'control'],
       radius: ['sm', 'md', 'lg', 'xl'],
-      ease: ['out', 'in', 'spring'],
+      ease: ['out', 'in-out', 'spring'],
       animate: ['spin', 'row-in', 'row-fade', 'place-in', 'click-ring', 'sweep', 'fade-in'],
     },
   },

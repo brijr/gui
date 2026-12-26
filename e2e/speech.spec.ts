@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -205,6 +205,74 @@ test('Record with Voice offers the speech model it needs, then writes down whatâ
     await expect(sheet.getByRole('button', { name: 'Download 3 MB' })).toBeVisible()
   } finally {
     server.close()
+    rmSync(doors, { recursive: true, force: true })
+  }
+})
+
+// The model loads while they talk (main/speech.ts `prepareSpeech`). Its process has to end with
+// the recording, however that ends: it holds 0.8 GB.
+test('the speech process that waits for a recording ends with its window, and with Gui', async ({
+  launch,
+}) => {
+  const doors = mkdtempSync(join(tmpdir(), 'gui-speech-e2e-'))
+  try {
+    writeFileSync(join(doors, 'engine.cjs'), ENGINE)
+    const sha256 = createHash('sha256').update(TOKENS).digest('hex')
+    const model = {
+      source: 'http://127.0.0.1:9',
+      files: [{ name: 'tokens.txt', bytes: TOKENS.length, sha256 }],
+      engine: join(doors, 'engine.cjs'),
+      locale: 'en-US',
+    }
+    const recording = async () => {
+      const session = await launch({
+        fixture: 'vite',
+        args: ['--use-fake-device-for-media-stream'],
+        env: { GUI_E2E_SPEECH_MODEL: JSON.stringify(model) },
+      })
+      const folder = join(session.fixture.userData, 'speech', 'parakeet-tdt-0.6b-v3')
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'tokens.txt'), TOKENS)
+      await session.app.evaluate(({ systemPreferences }) => {
+        systemPreferences.getMediaAccessStatus = () => 'granted'
+        // As on a computer with memory to spare, whatever this one has
+        process.getBuiltinModule('os').freemem = () => 8 * 1024 ** 3
+        process.getBuiltinModule('module').syncBuiltinESMExports()
+      })
+      await session.waitForPreview()
+      const record = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+      await chooseFromButtonMenu(session.app, record, 'Record with Voice')
+      const stop = session.chrome.getByRole('button', {
+        name: 'Stop preview recording',
+        exact: true,
+      })
+      await expect(stop).toHaveText(/0:0[1-9]/)
+      const pids = await session.app.evaluate(({ app }) =>
+        app.getAppMetrics().flatMap(({ name, pid }) => (name === 'Gui Speech' ? [pid] : [])),
+      )
+      expect(pids).toHaveLength(1)
+      return { session, pid: pids[0] }
+    }
+    const gone = (pid: number) => () => {
+      try {
+        process.kill(pid, 0)
+        return false
+      } catch {
+        return true
+      }
+    }
+
+    const closed = await recording()
+    await closed.session.app.evaluate(({ BrowserWindow }) => {
+      for (const win of BrowserWindow.getAllWindows()) win.close()
+    })
+    await waitFor(gone(closed.pid), 'the speech process to end with the window')
+    await closed.session.close()
+
+    const quit = await recording()
+    await quit.session.close()
+    await waitFor(gone(quit.pid), 'the speech process to end with Gui')
+  } finally {
     rmSync(doors, { recursive: true, force: true })
   }
 })

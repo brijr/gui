@@ -69,6 +69,24 @@ export type AgentUnavailable = (typeof AGENT_UNAVAILABLE)[number]
 export type AppStartFailure = 'install_failed' | 'command_missing' | 'exited' | 'other'
 
 /**
+ * What was behind it, as far as Gui can tell from what its command printed (start-cause.ts): the
+ * app already runs, another program has its port, Node.js is too old for it, a package it needs
+ * isn't installed, a program isn't on the computer, its command ended without an error, or
+ * something outside Gui stopped it.
+ */
+export const APP_START_CAUSES = [
+  'already_running',
+  'port_taken',
+  'old_node',
+  'packages_missing',
+  'tool_missing',
+  'ended_normally',
+  'stopped_outside',
+  'other',
+] as const
+export type AppStartCause = (typeof APP_START_CAUSES)[number]
+
+/**
  * The framework a project's start command runs (project.ts `startFramework`): `none` with no
  * start command, `unknown` while a monorepo's app is still to be picked.
  */
@@ -152,7 +170,7 @@ export interface UsageEvents {
   canvas_created: undefined
   preview_opened: undefined
   /** The user's app didn't start; once per reason each time a project is opened */
-  app_start_failed: { reason: AppStartFailure }
+  app_start_failed: { reason: AppStartFailure; cause: AppStartCause }
   /** A phone preview came up (device/session.ts) */
   phone_preview_started: { kind: DeviceKind }
   /** A phone preview needs setting up or failed, before it ran or since, and why */
