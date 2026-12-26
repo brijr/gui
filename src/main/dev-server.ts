@@ -18,7 +18,7 @@ import {
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
 } from './app-address'
-import { EXPO_ENV, expoServerAt, takeExpoPort } from './expo-server'
+import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { commandShell } from './os'
 import { Output } from './output'
 import {
@@ -271,7 +271,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     expectListeners()
     let proc: IPty
     try {
-      proc = this.spawn(command, this.cwd, env, run, false, expo ? EXPO_ENV : {})
+      proc = this.spawn(command, this.cwd, env, run, false, expo ? expoEnv(env) : {})
     } catch (error) {
       taken?.release()
       const message = error instanceof Error ? error.message : String(error)

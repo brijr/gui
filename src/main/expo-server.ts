@@ -6,12 +6,13 @@ import { portOpen } from './ports'
  * What an Expo project's server is started with: it opens nothing, asks nothing and hears hot
  * reload (which `CI` turns off), and `localhost` is 127.0.0.1, the one Expo Go can reach.
  */
-export const EXPO_ENV: Record<string, string | undefined> = {
+export const expoEnv = (env: NodeJS.ProcessEnv): Record<string, string | undefined> => ({
   CI: undefined,
   EXPO_UNSTABLE_HEADLESS: '1',
   EXPO_NO_TELEMETRY: '1',
-  NODE_OPTIONS: '--dns-result-order=ipv4first',
-}
+  // Last, so it wins; with the user's own options, such as Metro's memory limit.
+  NODE_OPTIONS: [env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' '),
+})
 
 /** The port Expo takes by default, and how far to look for a free one after it */
 const FIRST_PORT = 8081

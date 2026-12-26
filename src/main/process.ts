@@ -92,10 +92,31 @@ function scrubAppImage(env: NodeJS.ProcessEnv) {
   }
 }
 
+/** What a project's install reads, not Electron itself: where to get it, and where it's kept. */
+const ELECTRON_INSTALL_VARS = new Set([
+  'ELECTRON_MIRROR',
+  'ELECTRON_NIGHTLY_MIRROR',
+  'ELECTRON_CUSTOM_DIR',
+  'ELECTRON_CUSTOM_FILENAME',
+  'ELECTRON_CACHE',
+  'ELECTRON_GET_USE_PROXY',
+  'ELECTRON_SKIP_BINARY_DOWNLOAD',
+  'ELECTRON_BUILDER_BINARIES_MIRROR',
+  'ELECTRON_BUILDER_CACHE',
+])
+
+/** A flag for a running Electron (ELECTRON_RUN_AS_NODE), which would reach the user's own. */
+export const isElectronFlag = (key: string, windows = IS_WINDOWS) => {
+  const name = envName(key, windows)
+  return name.startsWith('ELECTRON_') && !ELECTRON_INSTALL_VARS.has(name)
+}
+
 /**
- * Drops leftover session markers, Electron and Node flags, and the AppImage's runtime env from
- * `env`. Keys in `extra` are applied after, so an adapter can set CODEX_PATH /
- * CLAUDE_CODE_EXECUTABLE.
+ * Drops leftover session markers, Electron flags, and the AppImage's runtime env from `env`.
+ * NODE_OPTIONS stays when the user's profile set it (their project may need its memory limit),
+ * but not Gui's own, nor for a Node that is Electron: that one ends at once on an option it
+ * doesn't have (`--openssl-legacy-provider`). Keys in `extra` are applied after, so an adapter
+ * can set CODEX_PATH / CLAUDE_CODE_EXECUTABLE.
  */
 export function childEnv(
   base: NodeJS.ProcessEnv,
@@ -103,11 +124,13 @@ export function childEnv(
   options: { browser?: 'none' | false; windows?: boolean } = {},
 ): NodeJS.ProcessEnv {
   const { windows = IS_WINDOWS } = options
+  const nodeOptions = base !== process.env && !extra.ELECTRON_RUN_AS_NODE
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(base)) {
     if (value === undefined) continue
     const name = envName(key, windows)
-    if (AGENT_MARKERS.has(name) || name.startsWith('ELECTRON_') || name === 'NODE_OPTIONS') continue
+    if (AGENT_MARKERS.has(name) || isElectronFlag(key, windows)) continue
+    if (name === 'NODE_OPTIONS' && !nodeOptions) continue
     env[key] = value
   }
   scrubAppImage(env)
@@ -129,12 +152,14 @@ export function childEnv(
 }
 
 /**
- * Inherited process.env before the login shell runs: parent-agent session vars and the
- * AppImage's runtime env don't leak in, nor into what the shell env falls back to.
+ * Inherited process.env before the login shell runs: parent-agent session vars, the
+ * AppImage's runtime env and the NODE_OPTIONS Gui was started with don't leak in, nor into what
+ * the shell env falls back to. On Windows no shell runs, and NODE_OPTIONS is the user's own.
  */
 export function scrubInheritedEnv(env: NodeJS.ProcessEnv, windows = IS_WINDOWS): NodeJS.ProcessEnv {
   const next = { ...env }
   for (const key of Object.keys(next)) if (isInheritedAgentMarker(key, windows)) delete next[key]
+  if (!windows) delete next.NODE_OPTIONS
   scrubAppImage(next)
   return next
 }

@@ -32,7 +32,6 @@ describe('child process env', () => {
         CLAUDECODE: '1',
         CLAUDE_CODE_USE_BEDROCK: '1',
         ELECTRON_RUN_AS_NODE: '1',
-        NODE_OPTIONS: '--inspect',
       },
       { CODEX_PATH: '/opt/codex' },
       { browser: 'none' },
@@ -41,9 +40,38 @@ describe('child process env', () => {
     expect(env.CLAUDECODE).toBeUndefined()
     expect(env.CLAUDE_CODE_USE_BEDROCK).toBe('1')
     expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined()
-    expect(env.NODE_OPTIONS).toBeUndefined()
     expect(env.CODEX_PATH).toBe('/opt/codex')
     expect(env.BROWSER).toBe('none')
+  })
+
+  test("the profile's NODE_OPTIONS reach a project; Gui's own don't, nor Electron run as Node", () => {
+    const profile = { NODE_OPTIONS: '--max-old-space-size=8192' }
+    expect(childEnv(profile).NODE_OPTIONS).toBe('--max-old-space-size=8192')
+    expect(childEnv(profile, { ELECTRON_RUN_AS_NODE: '1' }).NODE_OPTIONS).toBeUndefined()
+    expect(scrubInheritedEnv(profile, false).NODE_OPTIONS).toBeUndefined()
+    // No login shell there: what Gui has is what the user set.
+    expect(scrubInheritedEnv(profile, true).NODE_OPTIONS).toBe('--max-old-space-size=8192')
+    const saved = process.env.NODE_OPTIONS
+    process.env.NODE_OPTIONS = '--inspect'
+    try {
+      expect(childEnv(process.env).NODE_OPTIONS).toBeUndefined()
+    } finally {
+      if (saved === undefined) delete process.env.NODE_OPTIONS
+      else process.env.NODE_OPTIONS = saved
+    }
+  })
+
+  test("what Electron's installer reads stays: where to download it from, and its cache", () => {
+    const env = childEnv({
+      ELECTRON_MIRROR: 'https://mirror.example/electron/',
+      ELECTRON_CACHE: '/caches/electron',
+      ELECTRON_ENABLE_LOGGING: '1',
+    })
+    expect(env).toMatchObject({
+      ELECTRON_MIRROR: 'https://mirror.example/electron/',
+      ELECTRON_CACHE: '/caches/electron',
+    })
+    expect(env.ELECTRON_ENABLE_LOGGING).toBeUndefined()
   })
 
   test('AppImage runtime env and mount paths reach neither children nor the login shell', () => {
