@@ -841,6 +841,16 @@ html.transparent body {
   animation: none;
 }
 
+/* What only comes or goes (a queued message removed) fades as anything else does, not for as
+   long as things take to move. */
+::view-transition-new(*):only-child {
+  animation-duration: var(--motion-pop);
+}
+
+::view-transition-old(*):only-child {
+  animation-duration: var(--motion-exit);
+}
+
 /* Clicks go to the real elements, already where they're going, while things move. */
 ::view-transition {
   pointer-events: none;

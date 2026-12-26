@@ -1,11 +1,9 @@
 import {
-  createContext,
   type DragEvent,
   type FormEvent,
   type PointerEvent,
   type ReactNode,
   type Ref,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -43,6 +41,7 @@ import {
   withCode,
 } from '../lib/ui'
 import { AgentSetup, shouldShowAgentSetup } from './agent-setup'
+import { ComposerSettled, useArrive, useArrives } from './arrive'
 import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
 import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
@@ -211,6 +210,9 @@ export function Composer({
     running && meta.canSteer && (meta.whileWorking === 'steer') !== other
   const steering = steers(false)
   const otherKeys = shortcutText('sendOther')
+  // Between a reply and the queued message that goes next, it's still at work: what says so
+  // stays rather than blink.
+  const working = running || (meta.queue.length > 0 && !meta.queuePaused)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
@@ -437,7 +439,7 @@ export function Composer({
               ...commands.inputAttributes,
             }}
             placeholder={
-              running
+              working
                 ? steering
                   ? 'Steer the agent…'
                   : 'Queue a message…'
@@ -496,9 +498,10 @@ export function Composer({
                 reply under way (Settings, ⌘↩ for the other). */}
             <IconButton
               type="submit"
-              className={HIT_AREA}
+              // Over Stop, while they pass (StopButton).
+              className={cn(HIT_AREA, 'z-1')}
               variant="primary"
-              label={running ? (steering ? 'Steer message' : 'Queue message') : 'Send'}
+              label={working ? (steering ? 'Steer message' : 'Queue message') : 'Send'}
               shortcut="send"
               title={
                 !canSend
@@ -512,26 +515,64 @@ export function Composer({
               icon={ArrowUp}
               disabled={!canSend}
             />
-            {/* Stop stays at the end while the agent works. */}
-            {running && (
-              <IconButton
-                variant="secondary"
-                className={HIT_AREA}
-                label="Stop"
-                shortcut="stop"
-                icon={Square}
-                filled
-                onClick={() => {
-                  // Stop goes once the agent has stopped: the keyboard stays in the message box.
-                  input.current?.focus({ preventScroll: true })
-                  gui.cancel()
-                }}
-              />
-            )}
+            <StopButton
+              working={working}
+              onStop={() => {
+                // Stop goes once the agent has stopped: the keyboard stays in the message box.
+                input.current?.focus({ preventScroll: true })
+                gui.cancel()
+              }}
+            />
           </div>
         </div>
       </form>
     </ComposerSettled>
+  )
+}
+
+/**
+ * Stop, at the end while the agent works. It fades where it stands: in once Send has glided
+ * off it, out as Send comes back over it. Every reply starts and ends with this, so nothing
+ * jumps under the pointer.
+ */
+function StopButton({ working, onStop }: { working: boolean; onStop: () => void }) {
+  const present = usePresence(working, motionMs('--motion-panel'))
+  return present && <Stop leaving={!working} onStop={onStop} />
+}
+
+function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
+  const arrives = useArrives()
+  return (
+    // Out, its margin takes back the room it adds (28px and the gap), and that's what moves
+    // Send and the model: real layout, in one row of a few controls.
+    <span
+      inert={leaving}
+      className={cn(
+        'shrink-0 ease-spring motion-safe:transition-[margin-left]',
+        leaving ? '-ml-8 duration-(--motion-panel)' : 'duration-(--motion-spring)',
+        arrives && 'starting:-ml-8',
+      )}
+    >
+      <span
+        className={cn(
+          'block transition-opacity',
+          leaving
+            ? 'opacity-0 duration-(--motion-exit)'
+            : 'duration-(--motion-fade) motion-safe:delay-100',
+          arrives && 'starting:opacity-0',
+        )}
+      >
+        <IconButton
+          variant="secondary"
+          className={HIT_AREA}
+          label="Stop"
+          shortcut="stop"
+          icon={Square}
+          filled
+          onClick={onStop}
+        />
+      </span>
+    </span>
   )
 }
 
@@ -544,18 +585,6 @@ function problemsTitle(problems: Problem[]) {
   return `${errors} in the preview and dev server`
 }
 
-/** What arrives above the message box (a notice, the problems) rises in as a transcript row does. */
-const ARRIVE = 'motion-safe:animate-row-in motion-reduce:animate-row-fade'
-
-/** True once the composer has been on screen a frame (Composer's `settled`). */
-const ComposerSettled = createContext(true)
-
-/** ARRIVE, for something that shows up after the composer did; nothing if it came with it. */
-function useArrive() {
-  const settled = useContext(ComposerSettled)
-  const [arrives] = useState(settled)
-  return arrives ? ARRIVE : undefined
-}
 /** An image placed among the attachments settles in from slightly smaller. */
 const PLACE = 'motion-safe:animate-place-in motion-reduce:animate-row-fade'
 

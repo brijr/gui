@@ -10,6 +10,7 @@ import { Archive, Ellipsis, MessageSquare, SquarePen } from '../lib/icons'
 import { menuPoint } from '../lib/menu-point'
 import { Banner, Card, Message } from '../lib/surface'
 import { Button, IconButton, PromptButton } from '../lib/ui'
+import { EndGlide } from './end-glide'
 import { setDraft, useChat, waitingCard } from './store'
 import { TurnLayout } from './turn-layout'
 import { TurnPresentation, TurnPresentationProvider } from './turn-presentation'
@@ -29,10 +30,6 @@ export function Transcript({ turnIds, meta }: { turnIds: string[]; meta: ChatMet
     )
   }
   return <Turns turnIds={turnIds} meta={meta} />
-}
-
-function toEnd(el: HTMLElement | null) {
-  if (el) el.scrollTop = el.scrollHeight
 }
 
 /** Within this many pixels of the end counts as at the end. */
@@ -193,6 +190,10 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const currentWidth = useRef(viewport.width)
   const anchor = useRef<ReturnType<TurnLayout['anchor']>>(null)
   const scrollFrame = useRef<number | null>(null)
+  const content = useRef<HTMLDivElement>(null)
+  /** A message or a question just came into view, which moved everything already. */
+  const arrived = useRef(false)
+  const [glide] = useState(() => new EndGlide(scroller, content, stick))
   const hint = turnIds.length >= LONG_CHAT && !running
 
   const readViewport = useCallback(() => {
@@ -241,7 +242,9 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         })
         anchor.current = null
         if (!resized) return
-        if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) toEnd(el)
+        glide.resized(arrived.current || widthChanged)
+        arrived.current = false
+        if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) glide.toEnd()
         readViewport()
       }),
   )
@@ -260,11 +263,12 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   // A new message, or a new question from the agent: back to the end, wherever the user was.
   const pin = useCallback(() => {
     stick.current = true
+    arrived.current = true
     toggledAt.current = Number.NEGATIVE_INFINITY
     anchor.current = null
-    toEnd(scroller.current)
+    glide.toEnd()
     readViewport()
-  }, [readViewport])
+  }, [glide, readViewport])
   useLayoutEffect(() => {
     if (newest !== undefined) pin()
   }, [newest, pin])
@@ -277,14 +281,15 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     currentWidth.current = viewport.width
     const el = scroller.current
     if (!el) return
-    if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) toEnd(el)
+    if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) glide.toEnd()
     else if (anchor.current) {
       const restored = layout.restore(anchor.current)
       if (restored !== null) el.scrollTop = restored + TRANSCRIPT_INSET
     }
     anchor.current = null
     readViewport()
-  }, [layout, viewport.width, hint, meta.canvasCommit?.state, readViewport])
+  }, [glide, layout, viewport.width, hint, meta.canvasCommit?.state, readViewport])
+  useEffect(() => () => glide.dispose(), [glide])
   // Rows that just mounted are measured before they're painted, wherever the layout guessed.
   useLayoutEffect(() => {
     const measured = sizes.takeMounted()
@@ -341,7 +346,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         onScroll={(event) => {
           const el = event.currentTarget
           anchor.current = null
-          if (el.scrollHeight - el.scrollTop - el.clientHeight < STICK_SLOP) stick.current = true
+          const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
+          if (left < STICK_SLOP) stick.current = true
           else if (held.current || performance.now() - intentAt.current < INTENT_WINDOW) {
             stick.current = false
           }
@@ -359,7 +365,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         }}
         className="min-h-0 flex-1 select-text overflow-y-auto scroll-fade pt-4 pb-7 pl-3 scroll-stable-3"
       >
-        <div className="flex flex-col gap-6">
+        <div ref={content} className="flex flex-col gap-6">
           <div className="relative shrink-0" style={{ height: layout.total }}>
             {indices.map((index) => (
               <TurnRow
