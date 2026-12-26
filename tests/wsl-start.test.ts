@@ -70,6 +70,9 @@ const custom = (project: ProjectInfo, command: string): ProjectInfo => ({
   custom: { mode: 'spawn', command, dir: null, url: null },
 })
 
+/** On Windows ROOT is a real address: these would write in the Linux of whoever runs them. */
+const inFiles = test.skipIf(process.platform === 'win32')
+
 describe('a project inside WSL', () => {
   test('is never installed or started by Windows, whoever asks', async () => {
     const server = new DevServer(ROOT)
@@ -99,7 +102,7 @@ describe('a project inside WSL', () => {
     await server.dispose()
   })
 
-  test('says what to run in WSL, with the install while its packages are missing', async () => {
+  inFiles('says what to run in WSL, with the install while its packages are missing', async () => {
     write({ 'package.json': app, 'pnpm-lock.yaml': '' })
     expect(await detectSetup(await detect(), null)).toEqual({
       apps: null,
@@ -109,28 +112,31 @@ describe('a project inside WSL', () => {
     })
   })
 
-  test('leaves the install out once Linux’s packages are there, whatever Gui noted', async () => {
-    write({ 'package.json': app, 'package-lock.json': '{}' })
-    const project = await detect()
-    // An older Gui noted its failed install.
-    await recordInstall(ROOT, '', '')
-    write({ 'node_modules/vite/package.json': {}, 'node_modules/.bin/vite': '' })
-    const command = 'cd /home/dev/app && npm run dev'
-    expect((await wslStart(project))?.command).toBe(command)
-    expect(await installedStamps(ROOT)).toEqual({ '': '' })
-    // A package added since.
-    write({ 'package.json': { ...app, dependencies: { react: '^19' } } })
-    expect((await wslStart(project))?.command).toContain('npm install && npm run dev')
-  })
+  inFiles(
+    'leaves the install out once Linux’s packages are there, whatever Gui noted',
+    async () => {
+      write({ 'package.json': app, 'package-lock.json': '{}' })
+      const project = await detect()
+      // An older Gui noted its failed install.
+      await recordInstall(ROOT, '', '')
+      write({ 'node_modules/vite/package.json': {}, 'node_modules/.bin/vite': '' })
+      const command = 'cd /home/dev/app && npm run dev'
+      expect((await wslStart(project))?.command).toBe(command)
+      expect(await installedStamps(ROOT)).toEqual({ '': '' })
+      // A package added since.
+      write({ 'package.json': { ...app, dependencies: { react: '^19' } } })
+      expect((await wslStart(project))?.command).toContain('npm install && npm run dev')
+    },
+  )
 
-  test('takes npm where the project doesn’t say, not what Windows happens to have', async () => {
+  inFiles('takes npm where the project doesn’t say, not what Windows happens to have', async () => {
     write({ 'package.json': app })
     expect((await wslStart(await detect()))?.command).toBe(
       'cd /home/dev/app && npm install && npm run dev',
     )
   })
 
-  test('uses the start command set in Gui, and leaves one of WSL’s own to run', async () => {
+  inFiles('uses the start command set in Gui, and leaves one of WSL’s own to run', async () => {
     write({ 'package.json': { scripts: {} } })
     const project = await detect()
     expect((await wslStart(custom(project, 'make dev')))?.command).toBe(
@@ -139,7 +145,7 @@ describe('a project inside WSL', () => {
     expect(await wslStart(custom(project, 'wsl -d Ubuntu -- make dev'))).toBeNull()
   })
 
-  test('has nothing to say while there’s nothing to start, or it’s connected', async () => {
+  inFiles('has nothing to say while there’s nothing to start, or it’s connected', async () => {
     // Said here rather than found: on Linux, Bun can't resolve a folder with a name like ROOT's.
     write({ 'index.html': '<p>hi</p>' })
     const project = { ...(await detect()), staticSite: true }
@@ -147,7 +153,7 @@ describe('a project inside WSL', () => {
     expect(await wslStart({ ...project, devCommand: null })).toBeNull()
   })
 
-  test('the agent hears why, and what to do instead', async () => {
+  inFiles('the agent hears why, and what to do instead', async () => {
     write({ 'package.json': app })
     const project = await detect()
     const setup = (await detectSetup(project, null)) as ProjectSetup
