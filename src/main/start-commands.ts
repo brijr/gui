@@ -51,6 +51,7 @@ export async function getStartCommand(root: string): Promise<StartCommand | null
   const saved = await load()
   const path = await canonical(root)
   if (Object.hasOwn(saved, path)) return saved[path] ?? null
+  if (Object.keys(saved).length === 0) return null
   const main = mainWorktreeRoot(path)
   const inherited = main ? (saved[main] ?? null) : null
   if (!inherited || isAttachStartCommand(inherited)) return null

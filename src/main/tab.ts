@@ -1540,7 +1540,6 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const mainRoot = mainWorktreeRoot(root)
       const [{ project, apps, choosing }, saved, branch] = await Promise.all([
         resolveProject(root, lookupProjectSetting(getPrefs().apps, root) ?? null, defaultPm),
         loadHistory(file),
@@ -1549,7 +1548,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       // Brand-new linked worktree tab: inherit the main worktree's active agent if enabled.
       let inheritedAgent: AgentId | null = null
-      if (!saved && mainRoot) {
+      const mainRoot = saved ? null : mainWorktreeRoot(root)
+      if (mainRoot) {
         const mainSaved = await loadHistory(await historyFile(mainRoot)).catch(() => null)
         if (mainSaved?.agentId && !getPrefs().disabledAgents.includes(mainSaved.agentId)) {
           inheritedAgent = mainSaved.agentId
