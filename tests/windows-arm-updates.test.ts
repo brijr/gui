@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -91,4 +91,15 @@ test('it takes no older version, and no installer for x64', async () => {
   expect((await check('0.1.0-alpha.2', 'arm64')).update).toBe(false)
   named = setup('0.1.0-alpha.3', 'x64')
   expect((await check('0.1.0-alpha.2', 'arm64')).update).toBe(false)
+})
+
+test("on ARM, the look at an update's signature names each command's module", () => {
+  // patches/electron-updater@*.patch is for one version. Without it the look takes too long on
+  // ARM, and an update signed by somebody else is installed.
+  const file = 'electron-updater/out/windowsExecutableCodeSignatureVerifier.js'
+  const code = readFileSync(join(import.meta.dirname, '../node_modules', file), 'utf8')
+  const bare = code
+    .replaceAll(/^\s*\/\/.*$/gm, '')
+    .match(/(?<!inModule\("\w+"\)\})(Get-AuthenticodeSignature -|ConvertTo-Json (-|test))/g)
+  expect(bare).toBeNull()
 })
