@@ -7,14 +7,14 @@ import { pipeline } from 'node:stream/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 
 /** As much of Electron's `ClientRequest` as this uses. */
-interface Request {
+export interface Request {
   on(event: 'error', listener: (error: Error) => void): unknown
   emit(event: 'error', error: Error): unknown
   end(): void
   abort(): void
 }
 
-type Response = Readable & {
+export type Response = Readable & {
   statusCode: number
   headers: Record<string, string | string[] | undefined>
 }
@@ -31,9 +31,9 @@ export interface UpdateExecutor {
 }
 
 /** How long a server may send nothing: electron-updater's own limit, which Electron never starts. */
-const SILENCE = 60 * 1000
+export const SILENCE = 60 * 1000
 /** Waits before asking for the rest, one after the other until PROGRESS more has arrived */
-const WAITS = [2000, 10 * 1000, 30 * 1000]
+export const WAITS = [2000, 10 * 1000, 30 * 1000]
 const PROGRESS = 1024 * 1024
 
 /**
@@ -138,8 +138,12 @@ function isDiskError(error: unknown) {
 }
 
 /** Calls `stop` when a server sends nothing for `limit`; the result ends the watch. */
-function onSilence(limit: number, file: () => WriteStream | null, stop: () => void) {
-  let before = 0
+export function onSilence(
+  limit: number,
+  file: () => Pick<WriteStream, 'bytesWritten' | 'writableLength'> | null,
+  stop: () => void,
+) {
+  let before = file()?.bytesWritten ?? 0
   const timer = setInterval(() => {
     const written = file()?.bytesWritten ?? 0
     // Bytes still to be written are a slow disk, not a silent server.
@@ -151,7 +155,7 @@ function onSilence(limit: number, file: () => WriteStream | null, stop: () => vo
 }
 
 /** The server answered, but not with the rest of the file: asking again wouldn't help. */
-class Refused extends Error {}
+export class Refused extends Error {}
 
 /** Asks for the rest of the file until it's all there, and checks the whole of it. */
 async function addRest(
@@ -201,7 +205,9 @@ function append(
       if (response.statusCode !== 206 || !range?.startsWith(`bytes ${size}-`)) {
         response.on('error', () => undefined)
         request.abort()
-        reject(new Refused(`The server answered ${response.statusCode} (${range})`))
+        const message = `The server answered ${response.statusCode} (${range})`
+        // A server error may be over in a moment.
+        reject(response.statusCode >= 500 ? new Error(message) : new Refused(message))
         return
       }
       file = createWriteStream(destination, { flags: 'a' })
