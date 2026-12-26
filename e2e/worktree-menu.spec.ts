@@ -35,6 +35,7 @@ test('the branch opens the worktrees, each in its own tab, trusted by the user f
     worktrees: false,
     behind: 0,
     pulling: false,
+    got: false,
   })
   await expect(project).toHaveAccessibleName(new RegExp(`, branch ${before.branch?.branch}$`))
   await expect(switcher(session)).toHaveCount(0)
@@ -78,6 +79,7 @@ test('the branch opens the worktrees, each in its own tab, trusted by the user f
     worktrees: false,
     behind: 0,
     pulling: false,
+    got: false,
   })
   await expect(switcher(session)).toHaveCount(0)
 

@@ -360,6 +360,8 @@ export interface BranchStatus {
   behind: number
   /** The user clicked to pull them, and git is at it */
   pulling: boolean
+  /** The last pull brought commits in, rather than finding none to get any more */
+  got: boolean
 }
 
 /** An archived chat, as a project's list of them shows it */

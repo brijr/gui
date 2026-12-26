@@ -14,6 +14,7 @@ import {
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
   nativeImage,
+  net,
   screen,
   shell,
   View,
@@ -145,7 +146,7 @@ import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
 import { availableModels, type BoardLayout, ChatController } from './chat'
 import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
-import { Checkpoints } from './checkpoints'
+import { Checkpoints, holdCheckout, inCheckout } from './checkpoints'
 import { openExternal } from './desktop-open'
 import { anyLoopbackOpen, DevServer } from './dev-server'
 import { type DeveloperToolsStatus, developerTools } from './developer-tools'
@@ -196,7 +197,7 @@ import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './projec
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
 import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
-import { fetchUpstream, type PullOutcome, pullFastForward, upstreamStatus } from './pull'
+import { checkRemote, type PullOutcome, pullFastForward, upstreamStatus } from './pull'
 import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
 import { RecordingTrace } from './recording-trace'
@@ -379,8 +380,6 @@ const CHROME_ESC_FREE = `(() => {
 })()`
 /** What the setup card shows to agree to, before main gives it an id */
 type ShownConsent = Omit<SetupConsent, 'id'>
-/** How often a project's remote is asked for new commits, at most. */
-const FETCH_EVERY_MS = 5 * 60_000
 /** The worktree menu opens within this, saying so when the list isn't there (a dead network disk) */
 const WORKTREES_WAIT_MS = 6000
 /** Why the agent working in a folder needs the user's agreement, for what's in it. */
@@ -832,8 +831,8 @@ export class ProjectTab implements ChatPanelOwner {
   private canvasInRepo = false
   /** The latest `refreshBranch`: an earlier one that ends after it is out of date */
   private branchReads = 0
-  /** When the project's remote was last asked for new commits, and which project's */
-  private fetched: { root: string; at: number } | null = null
+  /** The latest count of the commits it's behind by, likewise */
+  private branchCounts = 0
   /** The worktree menu is on its way: a second click waits for that one */
   private listingWorktrees = false
   /** The project's menu is on its way, once its canvases are found. */
@@ -5748,80 +5747,110 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * The toolbar's branch, from the HEAD file: on open, focus and a turn's end. How far behind it
-   * is follows once git has counted (`countBehind`).
+   * is follows once git has counted (`countBehind`). `inUse`: the user is at this window.
    */
-  async refreshBranch() {
+  async refreshBranch(inUse = this.host.win.isFocused()) {
     const root = this.state.project?.root
     if (!root || this.resources.board || this.state.remote) return
+    const { resources } = this
     const read = ++this.branchReads
     const branch = await this.readBranch(root)
     if (this.disposed || this.state.project?.root !== root || read !== this.branchReads) return
     if (!isDeepStrictEqual(this.state.branch, branch)) this.patch({ branch })
-    if (branch?.branch) await this.countBehind(root)
+    if (branch?.branch) await this.countBehind(root, resources, inUse)
   }
 
   /**
-   * Counts the commits the branch is behind by, asking its remote first when that was a while
-   * ago. Only in a project the user trusts, and only for a branch with an upstream.
+   * Counts the commits the branch is behind by, then asks its remote for newer ones when it's
+   * time to (`checkRemote`): only for a user who's there to see it, and online.
    */
-  private async countBehind(root: string) {
+  private async countBehind(root: string, resources: ProjectResources, inUse: boolean) {
+    const generation = resources.generation
     if (!(await isTrusted(root)) || !(await developerTools.gitAvailable())) return
     const env = await getShellEnv()
     const show = async () => {
       const counted = this.state.branch?.branch
+      const count = ++this.branchCounts
       const status = await upstreamStatus(root, env)
-      const { branch, project } = this.state
+      const { branch } = this.state
       // Another project or branch now, which counts for itself.
-      if (this.disposed || project?.root !== root || !branch || branch.branch !== counted)
-        return null
+      if (this.disposed || !resources.stillCurrent(generation)) return null
+      if (!branch || branch.branch !== counted) return null
       const behind = status?.behind ?? 0
-      if (branch.behind !== behind) this.patch({ branch: { ...branch, behind } })
+      // One that began later knows better, and so does a pull.
+      if (count === this.branchCounts && !branch.pulling && branch.behind !== behind)
+        this.patch({ branch: { ...branch, behind } })
       return status
     }
-    if (!(await show())) return
-    const { fetched } = this
-    if (fetched?.root === root && Date.now() - fetched.at < FETCH_EVERY_MS) return
-    this.fetched = { root, at: Date.now() }
-    // Offline, or no saved credentials: the count stays as it was last known.
-    if ((await fetchUpstream(root, env)).ok) await show()
+    if (!(await show()) || !inUse || !net.isOnline()) return
+    if (await checkRemote(root, env, resources.signal)) await show()
   }
 
-  /** The toolbar's "3 behind": the branch moves forward to its upstream, or the user hears why not. */
-  async pullBranch() {
+  /**
+   * The toolbar's "Get 3 commits": the branch moves forward to its upstream, or the user hears
+   * why not. `tabs` are the open ones: an agent in any of them may be at work on the same files.
+   */
+  async pullBranch(tabs: () => ProjectTab[]) {
     const root = this.state.project?.root
     const { branch } = this.state
     if (!root || !branch?.behind || branch.pulling || this.agentWorking) return
     const { resources } = this
     const generation = resources.generation
-    this.patch({ branch: { ...branch, pulling: true } })
+    const current = () => !this.disposed && resources.stillCurrent(generation)
+    const show = (changed: Partial<BranchStatus>) => {
+      if (this.state.branch) this.patch({ branch: { ...this.state.branch, ...changed } })
+    }
+    show({ pulling: true, got: false })
     let outcome: PullOutcome
     try {
       // Trust can be taken back in Settings while the project is open.
-      if (!(await isTrusted(root))) throw new Error('This project isn’t trusted.')
+      if (!(await isTrusted(root))) throw new Error('Gui only does this in projects you trust.')
       await developerTools.requireGit()
-      outcome = await pullFastForward(root, await getShellEnv(), () =>
-        this.agentWorking ? 'Your agent started working. Pull again when it’s done.' : null,
-      )
-      this.fetched = { root, at: Date.now() }
+      outcome = await pullFastForward(root, await getShellEnv(), {
+        branch: branch.branch,
+        signal: resources.signal,
+        // There can be more than the button said: it's what comes in that counts.
+        found: (behind) => current() && show({ behind }),
+        alone: (top, work) => {
+          const there = tabs().filter((tab) => tab.isIn(top))
+          if (!current() || there.some((tab) => tab.agentWorking || tab.resources.chat?.busy))
+            return null
+          // Until it's done, no turn, undo or redo starts there, nor in a tab opened meanwhile.
+          const release = holdCheckout(top)
+          if (!release) return null
+          const pull = work().finally(release)
+          resources.pulling = pull
+          return pull
+        },
+      })
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
-      outcome = { ok: false, message: 'Couldn’t pull', detail }
+      outcome = { ok: false, message: 'Couldn’t get the new commits', detail }
     }
     // Another project showed meanwhile.
-    if (this.disposed || !resources.stillCurrent(generation)) return
-    if (this.state.branch) this.patch({ branch: { ...this.state.branch, pulling: false } })
-    await this.refreshBranch()
-    if (outcome.ok || this.disposed || !this.host.isActive(this)) return
-    void dialog.showMessageBox(this.host.win, {
-      type: 'warning',
-      message: outcome.message,
-      detail: outcome.detail,
-    })
+    if (!current()) return
+    this.branchCounts++
+    // In one step. When it didn't work the count stays for now.
+    show(outcome.ok ? { pulling: false, behind: 0, got: outcome.got } : { pulling: false })
+    if (!outcome.ok && this.host.isActive(this)) {
+      await dialog.showMessageBox(this.host.win, {
+        type: 'warning',
+        message: outcome.message,
+        detail: outcome.detail,
+      })
+    }
+    if (current()) await this.refreshBranch()
   }
 
   /** Files may be changing under an agent's hands: Gui's own, or one outside it. */
   private get agentWorking() {
     return this.resources.chat?.turnRunning === true || this.presence.outsideActive
+  }
+
+  /** Whether the open project is the checkout `top`, or in it. */
+  private isIn(top: string) {
+    const root = this.state.project?.root
+    return !!root && !this.state.remote && inCheckout(top, root)
   }
 
   private async readBranch(root: string): Promise<BranchStatus | null> {
@@ -5837,6 +5866,7 @@ export class ProjectTab implements ChatPanelOwner {
       worktrees,
       behind: same ? known.behind : 0,
       pulling: known?.pulling ?? false,
+      got: same && known.got,
     }
   }
 

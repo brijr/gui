@@ -194,7 +194,7 @@ export class ProjectWindow implements TabHost {
     this.win.on('focus', () => {
       lastFocused = this
       // A branch switched in Terminal meanwhile shows in the toolbar.
-      void this.active.refreshBranch()
+      void this.active.refreshBranch(true)
     })
     // Minimized or hidden (⌘H), nobody sees the chat in it: its page rests until it's back.
     // (On macOS show and hide follow what's really on screen; focus, in case one is missed.)
