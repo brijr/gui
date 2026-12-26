@@ -9,6 +9,8 @@ const userData = join(tmpdir(), 'gui-shell-env-no-user-data')
 const app = { isPackaged: false, getPath: () => userData }
 mock.module('electron', () => ({ app }))
 const { loginShellPath, readLoginShell, shellEnvLoader } = await import('../src/main/shell-env')
+const { nodeBinDir, nodeExecutable } = await import('../src/main/node-paths')
+const { readRegistryPath, registryPath } = await import('../src/main/windows-processes')
 
 /** What `$SHELL -ilc` prints: profile noise, the marker, then the env, NUL-separated. */
 const shellOutput = (env: Record<string, string>) =>
@@ -296,4 +298,180 @@ describe.skipIf(process.platform === 'win32')('running the login shell', () => {
     await useShell('echo Bye\nexit 0')
     expect(await readLoginShell(10_000)).toBeNull()
   })
+})
+
+describe('reading it again for a program that was missing', () => {
+  const dir = (name: string) => join(home, name)
+  /** What a read answers for these folders: on Windows the PATH itself, from the registry. */
+  const answer = (dirs: string[], env: Record<string, string> = {}) => {
+    const path = dirs.join(delimiter)
+    return IS_WINDOWS ? path : shellOutput({ PATH: path, ...env })
+  }
+  const has = (name: string) => async (env: NodeJS.ProcessEnv) =>
+    (env.PATH ?? '').split(delimiter).includes(dir(name))
+  let savedPath: string | undefined
+  beforeEach(() => {
+    savedPath = process.env.PATH
+  })
+  afterEach(() => {
+    process.env.PATH = savedPath
+  })
+  /** A loader whose environment was read, with these folders. */
+  async function ready(dirs: string[], env: Record<string, string> = {}) {
+    process.env.PATH = dirs.map(dir).join(delimiter)
+    const shell = fakeShell()
+    const loader = shellEnvLoader(shell.read, home)
+    const pending = loader.get()
+    if (!IS_WINDOWS) shell.calls.shift()?.answer(answer(dirs.map(dir), env))
+    let arrived = 0
+    loader.onArrived(() => arrived++)
+    return { loader, calls: shell.calls, env: await pending, arrived: () => arrived }
+  }
+
+  test('its folder comes first, in the same env object, and nothing there was is lost', async () => {
+    const { loader, calls, env, arrived } = await ready(['old', 'only-before'], { KEPT: 'yes' })
+    await loader.addToPath(dir('added'))
+    const done = loader.refresh(has('new'), false)
+    await tick()
+    calls[0].answer(answer([dir('new'), dir('old')], { NEW: '1' }))
+    await done
+    expect(await loader.get()).toBe(env)
+    const path = env.PATH?.split(delimiter) ?? []
+    expect(path.slice(0, 2)).toEqual([dir('new'), dir('old')])
+    expect(path).toContain(dir('only-before'))
+    expect(path).toContain(dir('added'))
+    expect(new Set(path).size).toBe(path.length)
+    if (!IS_WINDOWS) expect([env.KEPT, env.NEW]).toEqual(['yes', '1'])
+    expect(loginShellPath(env)).toBe(IS_WINDOWS ? null : (env.PATH ?? null))
+    expect(arrived()).toBe(1)
+  })
+
+  test('an answer without the program, or none, changes nothing and tells no one', async () => {
+    const { loader, calls, env, arrived } = await ready(['old'], { KEPT: 'yes' })
+    const before = { ...env }
+    const outputs = [null, answer([dir('other')], { KEPT: 'no' })]
+    for (const output of outputs) {
+      const done = loader.refresh(has('new'), false)
+      await tick()
+      calls.shift()?.answer(output)
+      await done
+    }
+    expect(env).toEqual(before)
+    expect(arrived()).toBe(0)
+  })
+
+  test('a check that fails leaves the others theirs', async () => {
+    const { loader, calls, env } = await ready(['old'])
+    const all = [
+      loader.refresh(async () => {
+        throw new Error('project gone')
+      }, false),
+      loader.refresh(has('new'), false),
+    ]
+    await tick()
+    calls[0].answer(answer([dir('new')]))
+    await Promise.all(all)
+    expect(await has('new')(env)).toBe(true)
+  })
+
+  test('one read at a time, and none so soon after the last unless asked for', async () => {
+    const { loader, calls } = await ready(['old'])
+    // Straight after the first read; Windows has read nothing yet.
+    if (!IS_WINDOWS) {
+      await loader.refresh(has('new'), true)
+      expect(calls).toHaveLength(0)
+    }
+    const all = Array.from({ length: 60 }, () => loader.refresh(has('new'), false))
+    await tick()
+    expect(calls).toHaveLength(1)
+    calls[0].answer(null)
+    await Promise.all(all)
+    await loader.refresh(has('new'), true)
+    expect(calls).toHaveLength(1)
+    const clicked = loader.refresh(has('new'), false)
+    await tick()
+    expect(calls).toHaveLength(2)
+    calls[1].answer(null)
+    await clicked
+    const now = performance.now()
+    spyOn(performance, 'now').mockImplementation(() => now + 3100)
+    void loader.refresh(has('new'), true)
+    await tick()
+    expect(calls).toHaveLength(3)
+  })
+
+  test.skipIf(IS_WINDOWS)('joins the first read when that one is late', async () => {
+    const shell = fakeShell()
+    const loader = shellEnvLoader(shell.read, home)
+    const pending = loader.get()
+    shell.calls[0].answer(null)
+    const env = await pending
+    const done = loader.refresh(has('new'), false)
+    await tick()
+    expect(shell.calls).toHaveLength(2)
+    // The shell's own is better than the fallback, with the program or without.
+    shell.calls[1].answer(answer([dir('other')]))
+    await done
+    expect(await has('other')(env)).toBe(true)
+  })
+
+  test("Gui's own Node.js stays behind every folder of the user's", async () => {
+    const own = nodeBinDir()
+    const { loader, calls, env } = await ready(['old'])
+    await loader.addToPath(own)
+    const exe = nodeExecutable()
+    await mkdir(join(exe, '..'), { recursive: true })
+    await writeFile(exe, '')
+    try {
+      const done = loader.refresh(has('new'), false)
+      await tick()
+      calls[0].answer(answer([dir('new')]))
+      await done
+      expect(env.PATH?.split(delimiter).at(-1)).toBe(own)
+    } finally {
+      await rm(userData, { recursive: true, force: true })
+    }
+  })
+})
+
+describe("the PATH in Windows' registry", () => {
+  const lines = (entries: string[]) =>
+    entries.map((entry) => [...entry].map((c) => c.charCodeAt(0)).join(' ')).join('\r\n')
+
+  test("the computer's folders, then the user's, with the names in them filled in", () => {
+    const path = registryPath(
+      lines([
+        'NVM_SYMLINK=C:\\old',
+        'Path=C:\\Windows;C:\\Program Files\\nodejs\\',
+        'PSPath=Microsoft.PowerShell.Core\\Registry',
+        'NVM_SYMLINK=C:\\nvm4w\\nodejs',
+        'Path=C:\\Users\\Jürgen 東\\bin;%NVM_Symlink%;%LocalAppData%\\pnpm;%NOBODY%\\x;C:\\100%',
+      ]),
+      { LOCALAPPDATA: 'C:\\Local' },
+    )
+    expect(path?.split(';')).toEqual([
+      'C:\\Windows',
+      'C:\\Program Files\\nodejs\\',
+      'C:\\Users\\Jürgen 東\\bin',
+      'C:\\nvm4w\\nodejs',
+      'C:\\Local\\pnpm',
+      '%NOBODY%\\x',
+      'C:\\100%',
+    ])
+  })
+
+  test('is null when there is none', () => {
+    expect(registryPath('', {})).toBeNull()
+    expect(registryPath(lines(['TEMP=C:\\Temp']), {})).toBeNull()
+  })
+
+  test.skipIf(!IS_WINDOWS)(
+    'is read from the real one',
+    async () => {
+      const path = await readRegistryPath(60_000)
+      expect(path?.toLowerCase()).toContain('\\windows\\system32')
+      expect(path).not.toContain('%SystemRoot%')
+    },
+    90_000,
+  )
 })

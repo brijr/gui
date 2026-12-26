@@ -96,6 +96,7 @@ import {
   isTerminalId,
   type MorphKind,
   type NodeSetup,
+  type PackageManager,
   type PageCommentOptions,
   type PanelEdge,
   type PhonePicks,
@@ -158,6 +159,7 @@ import { ExpoViews } from './device/expo-views'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
+import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { Guides } from './guides'
 import { CloneStopped } from './half-copy'
@@ -226,7 +228,7 @@ import {
   settleSetup,
 } from './setup'
 import type { StillView } from './sheet-stills'
-import { getShellEnv } from './shell-env'
+import { getShellEnv, refreshShellEnv } from './shell-env'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -948,10 +950,10 @@ export class ProjectTab implements ChatPanelOwner {
   /** Getting the app going again from the top (`retryStartup`), so it runs once at a time */
   private retrying: Promise<void> | null = null
   /**
-   * The last start stopped because its package manager wasn't on the PATH: tried again when
-   * the login shell's PATH arrives (`programsArrived`).
+   * The package manager the last start stopped for, as it wasn't on the PATH: tried again once
+   * it's there (`lookForPrograms`).
    */
-  private missingCommand = false
+  private missingTool: PackageManager | null = null
   /**
    * The agent's dev_server_restart (or set_start_command) is getting the app going: its
    * trust prompt doesn't agree on Return.
@@ -3140,6 +3142,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.consent = null
     this.startedSignature = null
     this.startedBroken = false
+    this.missingTool = null
     this.restartAfterTurn = false
     this.staticReload = null
     this.staticReloadQueued = false
@@ -3222,7 +3225,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** From the UI; an untrusted project still shows its scripts on the card and waits. */
   startDevServer() {
-    void this.setUpAndStart()
+    void this.setUpAndStart().then(() => this.lookForPrograms('now'))
   }
 
   /**
@@ -3261,6 +3264,7 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     if (!devServer) return
     this.outsideApp = null
+    this.missingTool = null
     void this.stillPreview(() => devServer.stopAndWait())
   }
 
@@ -3317,7 +3321,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** Restart, from the UI: from the top, so changed scripts, packages and settings are used. */
   restartDevServer() {
-    void this.retryStartup()
+    void this.retryStartup().then(() => this.lookForPrograms('now'))
   }
 
   resizeLogs(cols: number, rows: number) {
@@ -6020,7 +6024,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The canvas's button for a project that isn't set up yet, and "Try again" after a failure. */
   installDependencies() {
-    void this.setUpAndStart()
+    void this.setUpAndStart().then(() => this.lookForPrograms('now'))
   }
 
   async createEnvFile() {
@@ -6069,7 +6073,7 @@ export class ProjectTab implements ChatPanelOwner {
     void developerTools.gitAvailable()
     if (this.settingUp === devServer || setup?.dependencies === 'installing') return
     this.settingUp = devServer
-    this.missingCommand = false
+    this.missingTool = null
     try {
       if (isAttachedProject(project)) {
         if (this.state.setup?.node) this.patchSetup({ node: null })
@@ -6138,7 +6142,7 @@ export class ProjectTab implements ChatPanelOwner {
       const missing = tool && (await missingPackageManager(tool, await getShellEnv()))
       if (devServer !== this.resources.devServer) return
       if (missing) {
-        this.missingCommand = true
+        this.missingTool = tool
         this.countStartFailure('command_missing', 'tool_missing')
         return devServer.fail(missing)
       }
@@ -6176,19 +6180,47 @@ export class ProjectTab implements ChatPanelOwner {
     return 'installing'
   }
 
+  /** Whether the project is stopped for want of Node.js or its package manager. */
+  private get needsProgram() {
+    const { project, setup, devServer } = this.state
+    if (this.disposed || !project || setup?.apps) return false
+    if (devServer.status === 'running' || devServer.status === 'starting') return false
+    const node = setup?.node
+    // Gui's own failed to download: the card says to install one. Not when there's one already,
+    // too old for the project (`newer`).
+    const nodeMissing = node?.status === 'missing' || (node?.status === 'failed' && !node.newer)
+    return nodeMissing || this.missingTool !== null
+  }
+
+  /** Whether the program it's stopped for is on the PATH of `env`, for the project as it is now. */
+  private async hasProgram(env: NodeJS.ProcessEnv) {
+    if (this.missingTool) return (await missingPackageManager(this.missingTool, env)) === null
+    const root = this.state.project?.root
+    if (!root) return false
+    const app = lookupProjectSetting(getPrefs().apps, root) ?? null
+    const fallback = () => defaultPackageManagerForPath(env.PATH)
+    const { project } = await resolveProject(root, app, fallback)
+    return !(await nodeRuntime.missingFor(project.packageManager, env))
+  }
+
   /**
-   * The login shell's environment arrived after a fallback PATH stood in (shell-env.ts), or a
-   * slow folder on it answered (path-folders.ts): a start that stopped for want of Node.js or its
-   * package manager tries again. Nothing that's running or starting is touched.
+   * A project that's stopped for want of Node.js or its package manager tries again once the
+   * program is there: the user came back to Gui, the login shell's environment changed
+   * (shell-env.ts) or a slow folder on its PATH answered (path-folders.ts). When it isn't on the
+   * PATH, `read` has the environment read again, as an installer may have added a folder: 'soon'
+   * unless it just was. Nothing that's running or starting is touched.
    */
-  programsArrived() {
-    if (this.disposed) return
-    const { setup, devServer } = this.state
-    const nodeMissing = setup?.node?.status === 'missing'
-    if (!nodeMissing && !this.missingCommand) return
-    if (devServer.status === 'running' || devServer.status === 'starting') return
-    this.missingCommand = false
-    void this.retryStartup()
+  async lookForPrograms(read?: 'soon' | 'now') {
+    if (!this.needsProgram) return
+    const { resources } = this
+    const { generation } = resources
+    const has = async (env: NodeJS.ProcessEnv) =>
+      resources.stillCurrent(generation) && this.needsProgram && (await this.hasProgram(env))
+    const found = await has(await getShellEnv()).catch(() => false)
+    if (!resources.stillCurrent(generation) || !this.needsProgram) return
+    if (found) void this.retryStartup()
+    // Once it's found that way, this runs again (index.ts).
+    else if (read) await refreshShellEnv(has, read === 'soon')
   }
 
   /** Android's tools turned up: another phone to preview on, shown if the project was left on it. */
@@ -6247,7 +6279,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (missing) {
         devServer.print(missing)
         this.patchSetup({ dependencies: 'failed' })
-        this.missingCommand = true
+        this.missingTool = target.packageManager
         this.countStartFailure('command_missing', 'tool_missing')
         return false
       }

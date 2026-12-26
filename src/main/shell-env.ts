@@ -6,6 +6,7 @@ import { IS_LINUX, IS_WINDOWS } from '../shared/platform'
 import { nodeBinDir, nodeExecutable } from './node-paths'
 import { DEFAULT_SHELL } from './os'
 import { execFile, isElectronFlag, scrubInheritedEnv } from './process'
+import { readRegistryPath } from './windows-processes'
 
 const MARKER = '__GUI_ENV__'
 /** Printed after the env, and a NUL, which a shell that echoes its commands doesn't print. */
@@ -14,6 +15,8 @@ const END = '__GUI_ENV_END__'
 const WAIT_MS = 8000
 /** What a slow shell gets in all (first run of nvm, oh-my-zsh), in the background after that. */
 const READ_MS = 60_000
+/** `refresh` as the user comes back to Gui: not again this soon after the last read. */
+const AGAIN_MS = 3000
 const FALLBACK_PATHS = [
   '/opt/homebrew/bin',
   // Not on a Mac: there `/home` is an automount point, and looking for a file in it takes 10 ms+.
@@ -43,11 +46,18 @@ const USER_BIN_DIRS = [
 /** Envs whose PATH the login shell gave, rather than the fallback (`loginShellPath`). */
 const fromLoginShell = new WeakSet<NodeJS.ProcessEnv>()
 
-/** Runs the login shell and resolves with its output, or null if it failed or hit the limit. */
+/**
+ * Runs the login shell and resolves with its output, or null if it failed or hit the limit. On
+ * Windows, reads the PATH new programs get (`readRegistryPath`).
+ */
 export type ShellRead = (timeoutMs: number) => Promise<string | null>
 
+/** Whether an environment has the program that's looked for. */
+type HasProgram = (env: NodeJS.ProcessEnv) => Promise<boolean>
+
 /**
- * The user's login-shell environment, read once. When the shell doesn't answer in time, a
+ * The user's login-shell environment, read once, and again only for a program that's missing
+ * (`refresh`). When the shell doesn't answer in time, a
  * fallback (Gui's own environment and the usual tool folders) stands in while the shell goes
  * on in the background: ended there, it could leave a first run's setup half done. One that
  * failed is read again. When the answer comes, the same env object becomes the real one, so
@@ -59,16 +69,22 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
   const listeners = new Set<() => void>()
   /** Folders `addToPath` added, kept when the real env replaces the fallback. */
   const added: string[] = []
+  /** The read in the background, if any: never two at once. */
+  let reading: Promise<void> | null = null
+  let readAt = Number.NEGATIVE_INFINITY
+  /** What that read is for (`refresh`) */
+  const wanted = new Set<HasProgram>()
 
   async function load() {
     if (IS_WINDOWS) return buildEnv(null, home)
-    const reading = read(READ_MS)
+    const first = read(READ_MS)
     let timer: NodeJS.Timeout | undefined
     const late = new Promise<undefined>((resolve) => {
       timer = setTimeout(resolve, WAIT_MS, undefined)
     })
-    const output = await Promise.race([reading, late])
+    const output = await Promise.race([first, late])
     clearTimeout(timer)
+    readAt = performance.now()
     if (typeof output === 'string') {
       const env = buildEnv(output, home)
       fromLoginShell.add(env)
@@ -80,24 +96,44 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
         : `[gui] the login shell didn't answer within ${WAIT_MS / 1000}s; using a fallback PATH until it does`,
     )
     const env = buildEnv(null, home)
-    void replace(env, output === null ? read(READ_MS) : reading)
+    void replaceOnce(env, output === null ? read(READ_MS) : first)
     return env
   }
 
-  /** Makes `env`, a fallback, the real one once `reading` has it. */
-  async function replace(env: NodeJS.ProcessEnv, reading: Promise<string | null>) {
-    const output = await reading
+  function replaceOnce(env: NodeJS.ProcessEnv, answer: Promise<string | null>) {
+    reading = replace(env, answer).finally(() => {
+      reading = null
+      readAt = performance.now()
+      wanted.clear()
+    })
+    return reading
+  }
+
+  /**
+   * Makes `env` the real one once `answer` has it: whole when `env` is a fallback. A real one
+   * only changes for a program that's wanted, and loses nothing: a profile that's being edited,
+   * or failed halfway, can give less than it did.
+   */
+  async function replace(env: NodeJS.ProcessEnv, answer: Promise<string | null>) {
+    const real = IS_WINDOWS || fromLoginShell.has(env)
+    const output = await answer
     if (output === null) {
-      console.warn("[gui] the login shell didn't answer; keeping the fallback PATH")
+      console.warn("[gui] the login shell didn't answer; keeping the PATH there was")
       return
     }
     const next = buildEnv(output, home)
+    if (real) {
+      const found = await Promise.all([...wanted].map((has) => has(next).catch(() => false)))
+      if (!found.includes(true)) return
+    }
     const path = (next.PATH ?? '').split(delimiter)
-    for (const dir of added) if (!path.includes(dir)) path.push(dir)
-    next.PATH = path.filter(Boolean).join(delimiter)
-    for (const key of Object.keys(env)) delete env[key]
+    const before = real ? (env.PATH ?? '').split(delimiter) : []
+    // Gui's own Node.js stays behind every folder of the user's.
+    const own = path.filter((dir) => dir !== nodeBinDir())
+    next.PATH = [...new Set([...own, ...before, ...path, ...added])].filter(Boolean).join(delimiter)
+    if (!real) for (const key of Object.keys(env)) delete env[key]
     Object.assign(env, next)
-    fromLoginShell.add(env)
+    if (!IS_WINDOWS) fromLoginShell.add(env)
     console.log("[gui] read the login shell's environment; using it from now on")
     for (const listener of listeners) {
       try {
@@ -113,7 +149,22 @@ export function shellEnvLoader(read: ShellRead, home = homedir()) {
       cached ??= load()
       return cached
     },
-    /** Runs `listener` when the real env replaces a fallback; returns how to stop. */
+    /**
+     * Reads the environment again for a program that isn't on the PATH, which its installer may
+     * have changed since. It's taken only when `has` finds the program in it; then the
+     * `onArrived` listeners run. `soon`: not when it was read a moment ago.
+     */
+    async refresh(has: HasProgram, soon: boolean) {
+      const env = await this.get()
+      if (!reading && soon && performance.now() - readAt < AGAIN_MS) return
+      wanted.add(has)
+      await (reading ??
+        replaceOnce(
+          env,
+          read(READ_MS).catch(() => null),
+        ))
+    },
+    /** Runs `listener` when another env replaces the one there was; returns how to stop. */
     onArrived(listener: () => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)
@@ -192,7 +243,8 @@ function windowsEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
   const base = scrubInheritedEnv(process.env)
   const env: NodeJS.ProcessEnv = IS_WINDOWS ? windowsEnv(base) : { ...base }
-  if (output !== null) {
+  if (output !== null && IS_WINDOWS) env.PATH = output
+  else if (output !== null) {
     const start = output.lastIndexOf(MARKER)
     for (const entry of output.slice(start + MARKER.length).split('\0')) {
       const eq = entry.indexOf('=')
@@ -224,7 +276,7 @@ function buildEnv(output: string | null, home: string): NodeJS.ProcessEnv {
   return env
 }
 
-const loader = shellEnvLoader(readLoginShell)
+const loader = shellEnvLoader(IS_WINDOWS ? readRegistryPath : readLoginShell)
 
 /**
  * Apps launched from Finder get a minimal PATH. Resolve the user's login-shell
@@ -234,9 +286,14 @@ export function getShellEnv(): Promise<NodeJS.ProcessEnv> {
   return loader.get()
 }
 
+/** Reads the environment again for a program that's missing (`shellEnvLoader`). */
+export function refreshShellEnv(has: HasProgram, soon: boolean) {
+  return loader.refresh(has, soon)
+}
+
 /**
- * Runs `listener` once the login shell's environment arrives after a fallback stood in
- * (`shellEnvLoader`): what found nothing on the fallback PATH can look again.
+ * Runs `listener` once the login shell's environment arrives after a fallback stood in, or
+ * brings a program that was missing (`shellEnvLoader`): what found nothing can look again.
  */
 export function onShellEnvArrived(listener: () => void) {
   return loader.onArrived(listener)
