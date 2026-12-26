@@ -61,6 +61,30 @@ describe('PATH filtering', () => {
   })
 })
 
+describe('NODE_OPTIONS', () => {
+  const saved = process.env.NODE_OPTIONS
+  beforeEach(() => {
+    process.env.NODE_OPTIONS = '--inspect'
+  })
+  afterEach(() => {
+    if (saved === undefined) delete process.env.NODE_OPTIONS
+    else process.env.NODE_OPTIONS = saved
+  })
+  const options = async (output: string | null) =>
+    (await shellEnvLoader(async () => output, home).get()).NODE_OPTIONS
+
+  test.skipIf(IS_WINDOWS)("is the profile's, never the one Gui was started with", async () => {
+    const own = '--max-old-space-size=8192'
+    expect(await options(shellOutput({ NODE_OPTIONS: own }))).toBe(own)
+    expect(await options(shellOutput({ PATH: '/usr/bin' }))).toBeUndefined()
+    expect(await options(null)).toBeUndefined()
+  })
+
+  test.skipIf(!IS_WINDOWS)('on Windows is what the user set for every program', async () => {
+    expect(await options(null)).toBe('--inspect')
+  })
+})
+
 describe('GUI_E2E_AGENT_ENV', () => {
   const inherited = { CODEX_HOME: '/Users/me/.codex', GUI_E2E_AGENT_ENV: '{"CODEX_HOME":"/test"}' }
   const saved = Object.keys(inherited).map((key) => [key, process.env[key]] as const)
