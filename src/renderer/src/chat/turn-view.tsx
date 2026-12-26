@@ -1603,8 +1603,9 @@ function Elapsed({ since, className }: { since: number; className?: string }) {
 /**
  * Between steps, while the agent thinks or writes. Its line stays, empty, while a step runs
  * (`shown`): the transcript is held at its end, so a line coming and going there would move all
- * of it with every step. It fades late, so a step over in a moment leaves it as it was, and
- * the message that starts the turn has flown past it.
+ * of it with every step. It goes only once a step takes a while: one quick step after another
+ * leaves it as it was, rather than blinking. It comes in a little late, when the next step
+ * hasn't started already, and the message that starts the turn has flown past.
  */
 function Working({ since, shown, rowKey }: { since: number; shown: boolean; rowKey: string }) {
   const text = duration(useSeconds(since) * 1000) ?? '0s'
@@ -1613,9 +1614,9 @@ function Working({ since, shown, rowKey }: { since: number; shown: boolean; rowK
   return (
     <p
       className={cn(
-        'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] delay-150 duration-(--motion-fade)',
+        'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] duration-(--motion-fade)',
         fresh && 'starting:opacity-0',
-        !shown && 'invisible opacity-0',
+        shown ? 'delay-150' : 'invisible opacity-0 delay-500',
       )}
     >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
