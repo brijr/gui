@@ -1540,12 +1540,25 @@ describe.skipIf(WINDOWS)('a pull git stops halfway', () => {
     expect(named).toEqual(expect.arrayContaining(['a.css', 'folder', 'old.js']))
   })
 
-  test('when only the branch couldn’t move, says so too', async () => {
+  // The next try finds the new files staged. Git goes on from there only where it's set to ignore
+  // case, as it sets itself up on a Mac: elsewhere it won't have `kept`, a file where the last
+  // commit has a folder.
+  test.each([true, false])('when only the branch couldn’t move (ignoreCase: %p)', async (on) => {
     const { mine } = halfway()
+    git(mine, 'config', 'core.ignoreCase', String(on))
     const lock = join(mine, '.git/refs/heads/main.lock')
     writeFileSync(lock, '')
-    expect((await namesWhatChanged(mine)).after).toMatchObject(NEXT)
+    const { after } = await namesWhatChanged(mine)
+    expect(after).toMatchObject(NEXT)
     rmSync(lock)
+    if (!on) {
+      expect(() => git(mine, 'merge', '--quiet', '--ff-only', '@{upstream}')).toThrow(/\tkept\n/)
+      const outcome = await pullFastForward(mine, env)
+      expect(outcome).toMatchObject({ message: 'Your own changes are in the way' })
+      expect(detail(outcome)).toContain('\n\n  kept\n\nNothing in your files changed.')
+      expect(files(mine)).toEqual(after)
+      git(mine, 'reset', '--quiet', '--hard')
+    }
     expect(await pullFastForward(mine, env)).toEqual(GOT)
     expect(git(mine, 'status', '--porcelain')).toBe('?? notes.txt')
   })
