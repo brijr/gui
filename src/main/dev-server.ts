@@ -25,7 +25,9 @@ import {
   expectListeners,
   listenersOf,
   listenersOn,
+  loopbackBeside,
   loopbackFor,
+  type PortListener,
   portOpen,
   processGroups,
 } from './ports'
@@ -787,11 +789,30 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         this.wakeFind()
       })
     }
+    /** The processes of this server's that have listened on a port */
+    const ours = new Set<number>()
+    /** Where to ask what listens on each port that more than one program can have on a Mac */
+    const hosts = new Map<number, string>()
+    const hostOf = (own: PortListener) => {
+      if (!own.six) return loopbackFor(own.host)
+      const host = hosts.get(own.port) ?? loopbackFor(own.host)
+      if (!hosts.has(own.port)) {
+        hosts.set(own.port, host)
+        // Asked meanwhile where it usually is: hardly ever is anyone else there.
+        void listenersOn(own.port).then((all) => {
+          const others = all?.filter((l) => !ours.has(l.pid)) ?? []
+          hosts.set(own.port, loopbackBeside(own, others))
+          if (hosts.get(own.port) !== host) this.wakeFind()
+        })
+      }
+      return host
+    }
     let noted = false
     while (live()) {
       const pid = this.proc?.pid
       const listeners = pid ? await listenersOf(pid) : null
       if (!live()) return
+      for (const listener of listeners ?? []) ours.add(listener.pid)
       const now = Date.now()
       const elapsed = now - started
       const seen = new Map<number, { url: string; printed: number | null; host: string }>()
@@ -801,7 +822,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         const own = listeners?.find((l) => l.port === port)
         // Ours, or (after a while, or without lsof) anything answering there.
         const trusted = listeners === null || elapsed > OWNERSHIP_GRACE_MS
-        if (own) seen.set(port, { url, printed: index, host: loopbackFor(own.host) })
+        if (own) seen.set(port, { url, printed: index, host: hostOf(own) })
         else if (trusted && (await anyLoopbackOpen(port))) {
           seen.set(port, { url, printed: index, host: '127.0.0.1' })
         }
@@ -809,7 +830,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       for (const listener of listeners ?? []) {
         if (seen.has(listener.port)) continue
         const url = `http://localhost:${listener.port}/`
-        seen.set(listener.port, { url, printed: null, host: loopbackFor(listener.host) })
+        seen.set(listener.port, { url, printed: null, host: hostOf(listener) })
       }
       if (!live()) return
 
@@ -873,7 +894,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   /**
    * Another project's server can hold the same port on the other address family
    * (e.g. [::1]:3000 vs 0.0.0.0:3000), and `localhost` may resolve to it: then the
-   * address names our listener's loopback host instead.
+   * address names the loopback host our listener answers at instead.
    */
   private async pinnedUrl(url: string, port: number, pid: number | undefined) {
     const parsed = new URL(url)
@@ -882,8 +903,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (!listeners) return url
     const groups = await processGroups([...new Set(listeners.map((l) => l.pid))])
     const ours = listeners.find((l) => groups.get(l.pid) === pid)
-    if (!ours || !listeners.some((l) => groups.get(l.pid) !== pid)) return url
-    parsed.hostname = loopbackFor(ours.host)
+    const others = listeners.filter((l) => groups.get(l.pid) !== pid)
+    if (!ours || others.length === 0) return url
+    parsed.hostname = loopbackBeside(ours, others)
     return parsed.toString()
   }
 
@@ -955,10 +977,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const groups = await processGroups([...new Set(listeners.map((l) => l.pid))])
     const ours = listeners.find((l) => groups.get(l.pid) === pid)
     if (!ours) return null
-    const shadowed = listeners.some((l) => groups.get(l.pid) !== pid)
-    if (url.hostname !== 'localhost' || !shadowed) return url.toString()
+    const others = listeners.filter((l) => groups.get(l.pid) !== pid)
+    if (url.hostname !== 'localhost' || others.length === 0) return url.toString()
     const pinned = new URL(url)
-    pinned.hostname = loopbackFor(ours.host)
+    pinned.hostname = loopbackBeside(ours, others)
     return pinned.toString()
   }
 

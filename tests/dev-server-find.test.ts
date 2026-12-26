@@ -19,6 +19,8 @@ const realAddress = { ...appAddress }
 const realPorts = { ...ports }
 let driven = false
 let listening: ports.PortListener[] = []
+/** All that listens on any port, others' included; null when the system won't say */
+let everyone: ports.PortListener[] | null = null
 let asked: Asked[] = []
 
 mock.module('../src/main/app-address', () => ({
@@ -41,7 +43,10 @@ mock.module('../src/main/app-address', () => ({
 mock.module('../src/main/ports', () => ({
   ...realPorts,
   listenersOf: async (pid: number) => (driven ? [...listening] : realPorts.listenersOf(pid)),
-  listenersOn: async (port: number) => (driven ? null : realPorts.listenersOn(port)),
+  listenersOn: async (port: number) =>
+    driven ? (everyone?.filter((l) => l.port === port) ?? null) : realPorts.listenersOn(port),
+  processGroups: async (pids: number[]) =>
+    driven ? new Map(pids.map((pid) => [pid, pid])) : realPorts.processGroups(pids),
 }))
 
 const { DevServer } = await import('../src/main/dev-server')
@@ -91,6 +96,7 @@ const wait = (ms: number) => setSystemTime(new Date(Date.now() + ms))
 beforeEach(() => {
   driven = true
   listening = []
+  everyone = null
   asked = []
   setSystemTime(new Date(START))
 })
@@ -167,6 +173,45 @@ test('an answer from IPv4 says nothing about IPv6', async () => {
   expect(server.found()).toBeNull()
   await asked[1]?.answer('page')
   expect(server.found()).toBe('http://localhost:3000/')
+})
+
+test("on a Mac, another program on the port's 127.0.0.1 isn't taken for the app", async () => {
+  const own = { ...listener(3000, '*'), six: true as const }
+  const other = { ...listener(3000), pid: 2 }
+  const server = await starting()
+  listening = [own]
+  everyone = [own, other]
+  await server.look()
+  await server.look()
+  expect(asked.map((a) => a.host)).toEqual(['127.0.0.1', '[::1]'])
+  // The other program's page.
+  await asked[0]?.answer('page')
+  await server.look()
+  expect(server.found()).toBeNull()
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe('http://[::1]:3000/')
+})
+
+test('a port of its own is asked where it always was, whoever else has [::1]', async () => {
+  const own = { ...listener(3000, '*'), six: true as const }
+  const server = await starting()
+  listening = [own]
+  everyone = [own]
+  await server.look()
+  await server.look()
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+  expect(asked.map((a) => a.host)).toEqual(['127.0.0.1'])
+  stop()
+
+  asked = []
+  const beside = await starting()
+  everyone = [own, { ...listener(3000, '[::1]'), pid: 2 }]
+  await beside.look()
+  await beside.look()
+  await asked[0]?.answer('page')
+  expect(beside.found()).toBe('http://127.0.0.1:3000/')
+  expect(asked.map((a) => a.host)).toEqual(['127.0.0.1'])
 })
 
 test('a port that closed takes its answer with it, even one still on its way', async () => {

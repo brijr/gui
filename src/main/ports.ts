@@ -14,7 +14,16 @@ export interface Listener {
   pid: number
   /** Host part of the bound address, e.g. '127.0.0.1', '*', '[::1]', '[::]' */
   host: string
+  /** On a Mac: `*` is every address, IPv6 ones too, rather than every IPv4 one */
+  six?: true
 }
+
+/**
+ * lsof, for TCP listeners. Without `-b` it looks at every mounted disk before it answers, and one
+ * that doesn't respond (a NAS asleep, a VPN's share) holds it up past `run`'s limit; `-w` leaves
+ * out its warning about that.
+ */
+const LSOF = ['-b', '-w', '-nP', '-sTCP:LISTEN', '-Fpnt']
 
 /** Its output; null when it couldn't run or timed out. */
 function run(command: string, args: string[]) {
@@ -42,18 +51,8 @@ export async function listenersOn(
     return all.filter((listener) => listener.port === port)
   }
   if (!IS_MAC) return procListeners('all', { unowned: true, port, contested })
-  const out = await run('/usr/sbin/lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fpn'])
-  if (out === null) return null
-  const listeners: Listener[] = []
-  let pid = 0
-  for (const line of out.split('\n')) {
-    if (line.startsWith('p')) pid = Number(line.slice(1))
-    else if (line.startsWith('n') && pid) {
-      const name = line.slice(1)
-      listeners.push({ pid, host: name.slice(0, name.lastIndexOf(':')) })
-    }
-  }
-  return listeners
+  const out = await run('/usr/sbin/lsof', [...LSOF, `-iTCP:${port}`])
+  return out === null ? null : lsofListeners(out)
 }
 
 export interface PortListener extends Listener {
@@ -67,6 +66,23 @@ function parseAddress(name: string) {
   return colon > 0 && Number.isInteger(port) && port > 0
     ? { host: name.slice(0, colon), port }
     : null
+}
+
+/** What lsof found: a process, then its sockets, each as its type and its address. */
+function lsofListeners(out: string) {
+  const listeners: PortListener[] = []
+  let pid = 0
+  let six = false
+  for (const line of out.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('t')) six = line === 'tIPv6'
+    else if (line.startsWith('n') && pid) {
+      const address = parseAddress(line.slice(1))
+      if (!address) continue
+      listeners.push({ pid, ...address, ...(six && address.host === '*' ? { six } : {}) })
+    }
+  }
+  return listeners
 }
 
 /** Before a server starts: on Windows, has `listenersOf` answer sooner while it does. */
@@ -83,19 +99,8 @@ export async function listenersOf(root: number): Promise<PortListener[] | null> 
   const table = await run('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid='])
   const pids = table === null ? [root] : descendants(table, root)
   if (!IS_MAC) return procListeners(pids, { unowned: false })
-  const args = ['-nP', '-a', '-iTCP', '-sTCP:LISTEN', '-Fpn']
-  const out = await run('/usr/sbin/lsof', [...args, '-p', pids.join(',')])
-  if (out === null) return null
-  const listeners: PortListener[] = []
-  let pid = 0
-  for (const line of out.split('\n')) {
-    if (line.startsWith('p')) pid = Number(line.slice(1))
-    else if (line.startsWith('n') && pid) {
-      const address = parseAddress(line.slice(1))
-      if (address) listeners.push({ pid, ...address })
-    }
-  }
-  return listeners
+  const out = await run('/usr/sbin/lsof', [...LSOF, '-a', '-iTCP', '-p', pids.join(',')])
+  return out === null ? null : lsofListeners(out)
 }
 
 export interface ProcReader {
@@ -256,6 +261,16 @@ export async function processGroups(pids: number[]): Promise<Map<number, number>
 /** Loopback host that reaches a listener bound to `host`. */
 export function loopbackFor(host: string) {
   return host.startsWith('[') ? '[::1]' : '127.0.0.1'
+}
+
+/**
+ * The same for `ours` beside the `others` on its port. A Mac lets a program take 127.0.0.1 on a
+ * port that another has for every address, and then it's the one that answers there: ours still
+ * does at [::1].
+ */
+export function loopbackBeside(ours: Listener, others: Listener[]) {
+  const taken = others.some((l) => l.host === '127.0.0.1' || (l.host === '*' && !l.six))
+  return ours.six && taken ? '[::1]' : loopbackFor(ours.host)
 }
 
 export function portOpen(host: string, port: number) {
