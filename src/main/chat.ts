@@ -3099,7 +3099,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       )
       for (const path of changed) {
         paths.add(path)
-        if (!recorded) inferred.add(path)
+        if (!recorded || !r.after) inferred.add(path)
       }
       if (!r.before) continue
       turns.push({ before: r.before, after: r.after ?? next ?? current, paths: changed })

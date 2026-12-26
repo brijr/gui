@@ -247,6 +247,7 @@ Official releases ask for a Gui account before a project opens, until the user s
 `src/main/checkpoints.ts` snapshots the working tree before and after every turn into a shadow git repository inside Gui's app data folder, never touching your `.git`.
 
 - **Undo** restores files changed by that turn (and any later turns for **Undo to here**), leaving files you edited manually untouched.
+- Undo asks before it replaces changes made outside Gui to one of those files: what differs between the end of one undone turn and the start of the next, or since the last (`ownEdits` in `checkpoints.ts`). Changes during a turn count as the turn's. If Gui can't work out whether to ask, nothing is undone and the message shows the error.
 - **Redo** reverses an undo until the next message or direct text edit clears it. `⌘Z` and `⇧⌘Z` operate on the latest turn while chat is visible.
 - Nested git repositories inside a project are recorded only as commit links, left untouched on undo and redo, and noted on the message.
 - Files Gui can't read (no permission, or held open by another program) and files over the size limit are left out of a snapshot; the rest of the project is still recorded. With an ignore file it can't read there is no snapshot, since it could hold what the project ignores.

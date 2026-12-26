@@ -441,6 +441,58 @@ describe.skipIf(!gitRuns)('undoing a turn and the ones after it', () => {
     const redone = { 'a.ts': 'first\n', 'b.ts': 'second\n', 'new.ts': 'second\n' }
     expect(state(root, all)).toEqual(redone)
   })
+
+  // Which changes count is in tests/fast/chat-undo.ts. These are about finding them.
+  describe('the warning lists what the user did between them that Undo would take', () => {
+    test('between any two of very many turns', async () => {
+      const root = project('between-many', { 'a.ts': 'start\n', 'b.ts': 'start\n' })
+      const points = new Checkpoints(root, store, env)
+      const turns = [await turn(points, root, { 'a.ts': 'first\n', 'b.ts': 'first\n' })]
+      put(root, 'a.ts', 'mine\n')
+      while (turns.length < 28) {
+        turns.push(await turn(points, root, { 'c.ts': `${turns.length}\n` }))
+      }
+      put(root, 'b.ts', 'mine\n')
+      turns.push(await turn(points, root, { 'c.ts': 'last\n' }))
+      const undone = await undo(points, turns)
+      expect(undone.warned).toEqual(['a.ts', 'b.ts'])
+      expect(state(root, ['a.ts', 'b.ts', 'c.ts'])).toEqual({
+        'a.ts': 'start\n',
+        'b.ts': 'start\n',
+        'c.ts': null,
+      })
+    }, 60_000)
+
+    test('also to a file too large to record for a while, unless it’s as the turn left it', async () => {
+      for (const [name, last, warned] of [
+        ['compacted', 'compacted\n', ['big.db']],
+        ['back', 'agent\n', []],
+      ] as const) {
+        const root = project(`between-large-${name}`, { 'a.ts': 'old\n', 'big.db': 'old\n' })
+        const points = new Checkpoints(root, store, env)
+        const first = await turn(points, root, { 'big.db': 'agent\n' })
+        truncateSync(join(root, 'big.db'), MAX_CHECKPOINT_FILE_BYTES + 1)
+        const second = await turn(points, root, { 'a.ts': 'agent\n' })
+        const third = await turn(points, root, { 'big.db': last })
+        const undone = await undo(points, [first, second, third])
+        expect(undone.warned).toEqual([...warned])
+        expect(get(root, 'big.db')).toBe('old\n')
+      }
+    })
+
+    test('not what it puts back: the first turn’s version can’t say how the file was', async () => {
+      const start = { '.gitignore': 'data/\n', 'data/a.txt': 'old\n' }
+      const root = project('between-unignored', start)
+      const points = new Checkpoints(root, store, env)
+      const first = await turn(points, root, { '.gitignore': '' })
+      expect(first.paths).toEqual(['.gitignore', 'data/a.txt'])
+      put(root, 'data/a.txt', 'mine\n')
+      const second = await turn(points, root, { 'data/a.txt': 'second\n' })
+      const undone = await undo(points, [first, second])
+      expect(undone.warned).toEqual([])
+      expect(state(root, Object.keys(start))).toEqual({ ...start, 'data/a.txt': 'mine\n' })
+    })
+  })
 })
 
 describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
@@ -1019,6 +1071,17 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
     await points.restore(current, paths, { since: turns[0].before, redo: turns })
     expect(started()).toBe(3)
     expect(get(root, 'src/app.ts')).toBe('three\n')
+
+    // Changes of the user's between two of them take one more to find, and one to follow.
+    put(root, 'src/app.ts', 'mine\n')
+    turns.push(await turn(points, root, { 'src/b.ts': 'four\n' }))
+    await aWhile(50)
+    await points.snapshot('before restoring')
+    started()
+    const how = { since: turns[3].after, undo: turns }
+    const { edited } = await points.changes(turns[0].before, paths, how)
+    expect(edited).toEqual(['src/app.ts'])
+    expect(started()).toBe(4)
   })
 })
 

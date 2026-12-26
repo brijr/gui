@@ -89,6 +89,8 @@ const PATH_CHUNK = 200
 const LINKS_AT_ONCE = 4
 /** How many of them are recorded at once: Windows allows a command 32,767 characters. */
 const LINK_CHUNK = 50
+/** How many times between two turns are compared at once: each may name every file (a `git pull`). */
+const GAP_CHUNK = 25
 const SHA_RE = /^[0-9a-f]{4,64}$/i
 /**
  * Bigger new or changed files aren't kept: a video or database rewritten every turn would
@@ -189,6 +191,8 @@ interface Entry {
 interface Recorded {
   /** When it was taken (never later than it was), in ms */
   at: number
+  /** The same in two checkpoints that have the same files */
+  tree: string
   left: LeftOut
   /** Those files, and what isn't a folder among the folders above them */
   entries: Map<string, Entry>
@@ -208,12 +212,15 @@ type OnDisk =
 interface Plan {
   /** Files to put back, each with the checkpoint that has it so */
   write: Map<string, Entry & { source: string }>
-  remove: Set<string>
+  /** Files to delete, each with the checkpoint that doesn't have it */
+  remove: Map<string, string>
   left: Map<string, Omit<LeftAlone, 'files'>>
   /** Files to drop from the index: no longer the project's to record once this is done */
   forget: Set<string>
   /** Files that aren't as Gui last left them */
   edited: Set<string>
+  /** What the checkpoints it looked at say */
+  recorded: Map<string, Recorded>
 }
 
 interface GitOptions {
@@ -454,7 +461,7 @@ export class Checkpoints {
 
       // Delete first so a path that flipped between file and directory can be checked out.
       // Remove shallowest paths first so a link that is itself being removed goes before its children.
-      const removals = [...remove].sort((a, b) => a.split('/').length - b.split('/').length)
+      const removals = [...remove.keys()].sort((a, b) => a.split('/').length - b.split('/').length)
       for (const file of removals) {
         await removeFile(repo.root, file, keep)
       }
@@ -487,7 +494,8 @@ export class Checkpoints {
 
   /**
    * Which of `paths` `restore` would change with the same arguments, and which of those were
-   * `edited` since Gui left them (`RestoreOptions.since`, or an undone turn's start).
+   * `edited` since Gui left them (`RestoreOptions.since`, or an undone turn's start). For an
+   * undo of several turns, also those edited between two of them (`ownEdits`).
    */
   changes(
     sha: string,
@@ -497,13 +505,83 @@ export class Checkpoints {
     return this.enqueue(async () => {
       assertSha(sha)
       const repo = await this.ready()
-      const { write, remove, edited } = await this.plan(repo, sha, paths, options)
+      const plan = await this.plan(repo, sha, paths, options)
+      const { write, remove } = plan
       const all = paths.filter((path) => {
         const file = toRepoPath(repo.root, path)
         return write.has(file) || remove.has(file)
       })
+      const undo = options.undo ?? []
+      const edited = undo.length > 1 ? await this.ownEdits(repo, plan, undo) : plan.edited
       return { all, edited: all.filter((path) => edited.has(toRepoPath(repo.root, path))) }
     })
+  }
+
+  /**
+   * The files a planned undo would take something of the user's from (`holdsTheirs`): what they
+   * did between two of the turns, and since the last. Only what came after the version a file
+   * goes back to, which has the rest.
+   */
+  private async ownEdits(
+    repo: Repo,
+    { write, remove, recorded }: Plan,
+    undo: UndoneTurn[],
+  ): Promise<Set<string>> {
+    const { sha: now } = this.last ?? (await this.take('before restoring'))
+    // By turns: what a turn did, and what was done from its end to the next one's start.
+    const steps = undo.flatMap(({ before, after }, i) => [
+      { from: before, to: after },
+      { from: after, to: undo[i + 1]?.before ?? now },
+    ])
+    const args = ['diff-tree', '--stdin', '--always', '-r', '-z']
+    const pairs = (some: typeof steps) => some.map(({ from, to }) => `${to} ${from}\n`).join('')
+
+    // Mostly there's nothing: the same tree, or git names other files, without reading much.
+    const treeOf = (sha: string) => recorded.get(sha)?.tree ?? sha
+    const gaps = steps.filter(({ from, to }, i) => i % 2 === 1 && treeOf(from) !== treeOf(to))
+    const touched = new Set<string>()
+    for (const batch of chunk(gaps, GAP_CHUNK)) {
+      const options = { workTree: false, input: pairs(batch) }
+      const out = await this.git(repo, [...args, '--name-only'], options)
+      for (const path of splitNul(out)) touched.add(path)
+    }
+    const missed = new Map([...recorded].map(([sha, { left }]) => [sha, new Set(left.paths)]))
+    const files = [...write.keys(), ...remove.keys()].filter(
+      (file) => touched.has(file) || [...missed.values()].some((paths) => within(file, paths)),
+    )
+
+    // What the steps that changed a file made of it: its mode and contents, or '' for none.
+    const became = new Map(files.map((file) => [file, new Map<number, string>()]))
+    for (const batch of chunk(files)) {
+      const options = { workTree: false, input: pairs(steps) }
+      const fields = splitNul(await this.git(repo, [...args, '--raw', '--', ...batch], options))
+      let step = -1
+      for (let i = 0; i < fields.length; i++) {
+        // Each step starts with the version's name.
+        if (!fields[i].startsWith(':')) {
+          step++
+          continue
+        }
+        const [, mode, , blob, status] = fields[i].split(' ')
+        became.get(fields[++i])?.set(step, status === 'D' ? '' : `${mode} ${blob}`)
+      }
+      if (step !== steps.length - 1) throw new Error('git diff-tree failed: an answer is missing')
+    }
+
+    return new Set(
+      files.filter((file) => {
+        const back = write.get(file)
+        const source = back?.source ?? remove.get(file)
+        const first = undo.findIndex(({ before }) => before === source)
+        let held = back ? `${back.mode} ${back.blob}` : ''
+        const states: (string | null)[] = [held]
+        for (let i = Math.max(first, 0) * 2; i < steps.length; i++) {
+          held = became.get(file)?.get(i) ?? held
+          states.push(within(file, missed.get(steps[i].to) ?? new Set()) ? null : held)
+        }
+        return holdsTheirs(states)
+      }),
+    )
   }
 
   /**
@@ -528,10 +606,11 @@ export class Checkpoints {
   ): Promise<Plan> {
     const plan: Plan = {
       write: new Map(),
-      remove: new Set(),
+      remove: new Map(),
       left: new Map(),
       forget: new Set(),
       edited: new Set(),
+      recorded: new Map(),
     }
     const files = [...new Set(paths.map((path) => toRepoPath(repo.root, path)))]
     if (files.length === 0 && undo.length === 0) return plan
@@ -561,6 +640,7 @@ export class Checkpoints {
     for (const from of sources.values()) if (from.length === 0) from.push(sha)
 
     const recorded = await this.recorded(repo, asked)
+    plan.recorded = recorded
     const at = (from: string, file: string) => recorded.get(from)?.entries.get(file)
     const nested = await this.nested(repo, files, (file, path) =>
       [sha, last.sha, sources.get(file)?.[0] ?? sha].some((from) => at(from, path)?.mode === LINK),
@@ -678,7 +758,7 @@ export class Checkpoints {
         write.set(file, { source, ...entry })
         if (now?.kind === 'folder') folders.push(file)
         if (now?.kind === 'taken') needs.set(file, now.file)
-      } else if (now && ['file', 'link', 'behind-link'].includes(now.kind)) remove.add(file)
+      } else if (now && ['file', 'link', 'behind-link'].includes(now.kind)) remove.set(file, source)
     })
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
@@ -699,7 +779,7 @@ export class Checkpoints {
     const going = (file: string) => remove.has(file) && work.some((from) => isAt(from, file))
     for (const folder of folders) {
       if (await holdsOnly(repo.root, folder, going)) continue
-      for (const file of [...write.keys(), ...remove]) {
+      for (const file of [...write.keys(), ...remove.keys()]) {
         if (file === folder || file.startsWith(`${folder}/`)) leave(file, folder, 'added')
       }
     }
@@ -859,7 +939,8 @@ export class Checkpoints {
       const at = Number(/^committer .* (\d+) [+-]\d+$/m.exec(commit)?.[1] ?? 0) * 1000
       const note = commit.split('\n').findLast((line) => line.startsWith(LEFT_OUT))
       const left: LeftOut = note ? JSON.parse(utf8(note.slice(LEFT_OUT.length))) : { paths: [] }
-      found.set(sha, { at, left, entries })
+      const tree = commit.slice('tree '.length, commit.indexOf('\n'))
+      found.set(sha, { at, tree, left, entries })
     }
     return found
   }
@@ -1664,6 +1745,35 @@ function ignoredBy(path: string, ignored: Set<string>): string | null {
   const named = (each: string) =>
     [each, kindInFolder(each), kindAnywhere(each)].some((name) => ignored.has(name))
   return upTo(path).find(named) ?? null
+}
+
+/**
+ * Whether a file has something of the user's in it. `states` is what it was before a turn, after
+ * it, before the next one, and so on up to now: '' for not there, null when that isn't known.
+ * Whatever changed after one turn and before the next is the user's (an editor, a `git pull`).
+ *
+ * It no longer counts once they put the file back as it was before they changed it, or a turn
+ * did away with it: it deleted the file, put back what the turns alone had made of it, or wrote
+ * it anew after the user deleted it. A turn that only changed the file may have built on theirs.
+ */
+function holdsTheirs(states: (string | null)[]): boolean {
+  let [state] = states
+  let theirs = false
+  // Whether what the file has been so far had something of theirs in it.
+  const seen = new Map([[state, theirs]])
+  // What it was before they changed it, until a turn builds on that.
+  let base = state
+  for (const [i, next] of states.entries()) {
+    const byTurn = i % 2 === 1
+    if (byTurn && next !== null && next !== state) {
+      theirs = next !== '' && (seen.get(next) ?? (theirs && state !== ''))
+      base = theirs ? null : next
+    }
+    if (!byTurn && (next === null || next !== state)) theirs = next === null || next !== base
+    state = next
+    if (state !== null && !seen.has(state)) seen.set(state, theirs)
+  }
+  return theirs
 }
 
 const sameEntry = (a: Entry | null | undefined, b: Entry | null | undefined) =>
