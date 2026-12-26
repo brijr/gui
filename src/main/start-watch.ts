@@ -9,6 +9,10 @@ import { ENV_EXAMPLES, fileStamp } from './setup'
 /** Changes come in bursts (an install, a save that writes twice): one restart after them. */
 const DEBOUNCE_MS = 1000
 
+/** At most this many automatic restarts in RESTART_WINDOW_MS, so a loop can't run on. */
+const MAX_RESTARTS = 3
+const RESTART_WINDOW_MS = 60_000
+
 /** Config files a dev server reads once, at its start. */
 const CONFIG =
   /^(?:vite|next|astro|nuxt|svelte|remix|react-router|webpack|vue|craco|gatsby-config|gatsby-node|rsbuild|rspack|metro)\.config\.[cm]?[jt]s$|^angular\.json$/
@@ -135,14 +139,14 @@ export class StartWatch {
     return `${dirs.join('\0')}\0${selfReloading}`
   }
 
-  /** Runs `onChange` after DEBOUNCE_MS, starting over on each change meanwhile. */
-  schedule() {
+  /** Runs `onChange` after `delay`, starting over on each change meanwhile. */
+  schedule(delay = DEBOUNCE_MS) {
     if (this.closed) return
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => {
       this.timer = null
       if (!this.closed) this.onChange()
-    }, DEBOUNCE_MS)
+    }, delay)
   }
 
   close() {
@@ -151,5 +155,49 @@ export class StartWatch {
     this.timer = null
     for (const watcher of this.watchers) watcher.close()
     this.watchers = []
+  }
+}
+
+interface RestartStep {
+  /** Leaving it means the user restarts the app when they want to */
+  do: 'restart' | 'wait' | 'leave'
+  /** How long to wait before looking again */
+  ms: number
+  /** The same as the last time, so the user has been told */
+  again: boolean
+}
+
+/**
+ * How often Gui may restart the app by itself. Changes past the limit wait for one more
+ * restart, which starts from the last of them. An app whose own start rewrites these files
+ * looks just like a user who goes on changing them, so what changes after that restart is
+ * left to the user, until nothing was restarted for a whole window.
+ */
+export class RestartLimit {
+  private restarts: number[] = []
+  /** Set once the limit was reached: a change waits, or the restart for it has been */
+  private late: 'waiting' | 'done' | null = null
+  private last: RestartStep['do'] | null = null
+
+  /** What to do about a change that came, or that waited, now. */
+  next(): RestartStep {
+    const now = Date.now()
+    this.restarts = this.restarts.filter((at) => now - at < RESTART_WINDOW_MS)
+    if (!this.restarts.length) this.late = null
+    let step: RestartStep['do'] = 'restart'
+    let ms = 0
+    if (this.late === 'done') {
+      step = 'leave'
+    } else if (this.restarts.length >= MAX_RESTARTS) {
+      step = 'wait'
+      this.late = 'waiting'
+      ms = Math.min(this.restarts[0] + RESTART_WINDOW_MS - now, RESTART_WINDOW_MS)
+    } else {
+      if (this.late) this.late = 'done'
+      this.restarts.push(now)
+    }
+    const again = step === this.last
+    this.last = step
+    return { do: step, ms, again }
   }
 }
