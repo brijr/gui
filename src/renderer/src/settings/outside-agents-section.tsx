@@ -154,6 +154,11 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
   const [target, setTarget] = useState<SetupTarget>(
     tailscale && tailscaleHost ? 'tailscale' : 'local',
   )
+  const trustAvailable = tailscaleTrustSelfAvailable && !!tailscaleUserLogin
+  // What a switch turns on comes in under it; what it turns off is gone at once.
+  const rows = useReveal(on)
+  const tailscaleLines = useReveal(tailscale && !error)
+  const trustRow = useReveal(trustAvailable)
   return (
     <SettingsGroup heading="Other agents">
       <List>
@@ -179,6 +184,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         </ListItem>
         {on && (
           <ListItem
+            className={rows}
             heading={<label htmlFor="outside-agents-tailscale">Allow over Tailscale</label>}
             detail="Use Gui from your other devices on your Tailscale network. It stops when you quit Gui or turn this off."
             trailing={
@@ -197,18 +203,21 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
             }
           >
             {tailscale && !error && (
-              <TailscaleState
-                port={port}
-                tailscaleHost={tailscaleHost}
-                tailscaleServeActive={tailscaleServeActive}
-                tailscaleServeError={tailscaleServeError}
-              />
+              <div className={cn('flex min-w-0 flex-col gap-0.5', tailscaleLines)}>
+                <TailscaleState
+                  port={port}
+                  tailscaleHost={tailscaleHost}
+                  tailscaleServeActive={tailscaleServeActive}
+                  tailscaleServeError={tailscaleServeError}
+                />
+              </div>
             )}
             {tailscaleToggle.error && <InlineError>{tailscaleToggle.error}</InlineError>}
           </ListItem>
         )}
-        {tailscaleTrustSelfAvailable && tailscaleUserLogin && (
+        {trustAvailable && (
           <ListItem
+            className={trustRow}
             heading={
               <label className="wrap-anywhere" htmlFor="outside-agents-tailscale-trust-self">
                 Trust my Tailscale account ({tailscaleUserLogin})
@@ -235,6 +244,7 @@ export function OutsideAgentsSection({ settings }: { settings: SettingsState }) 
         )}
         {on && (
           <Setup
+            className={rows}
             port={port}
             tailscale={tailscale}
             tailscaleHost={tailscaleHost}
@@ -343,6 +353,7 @@ function TailscaleState({
  * line about where it goes; the setup itself; then Copy, Copy token and, at the end, New token.
  */
 function Setup({
+  className,
   port,
   tailscale,
   tailscaleHost,
@@ -351,6 +362,7 @@ function Setup({
   target,
   onTargetChange,
 }: {
+  className?: string
   port: number
   tailscale: boolean
   tailscaleHost: string | null
@@ -369,6 +381,7 @@ function Setup({
   const [renewed, setRenewed] = useState(false)
   const remoteAvailable = tailscale && tailscaleHost !== null
   const remote = remoteAvailable && target === 'tailscale'
+  const connection = useReveal(remoteAvailable)
   const tokenless = remote && tailscaleTrustSelf
   const { where } = CLIENTS.find((item) => item.value === client) ?? CLIENTS[0]
   const trustedAs = tailscaleUserLogin ?? 'your Tailscale account'
@@ -379,7 +392,7 @@ function Setup({
     : `${where} Copy includes your token; anyone with it can use Gui while it’s open.`
 
   return (
-    <li className="flex flex-col gap-2 p-3">
+    <li className={cn('flex flex-col gap-2 p-3', className)}>
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl
           aria-label="Agent"
@@ -398,6 +411,7 @@ function Setup({
         </SegmentedControl>
         {remoteAvailable && (
           <SegmentedControl
+            className={connection}
             aria-label="Connection"
             value={remote ? 'tailscale' : 'local'}
             onValueChange={(value) => {
