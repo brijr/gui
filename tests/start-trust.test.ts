@@ -16,7 +16,7 @@ const {
   startChanged,
   startLines,
 } = await import('../src/main/start-scripts')
-const { startFilesBroken, startSignature, isStartFile } = await import('../src/main/start-watch')
+const { startFiles, startSignature, isStartFile } = await import('../src/main/start-watch')
 
 const dirs: string[] = []
 const scratch = () => {
@@ -510,13 +510,33 @@ describe('restarting when what the app starts from changes', () => {
     const root = scratch()
     const project = info(root, { appDir: 'apps/web' })
     write(root, { 'apps/web/package.json': { scripts: { dev: 'vite' } } })
-    expect(await startFilesBroken(project)).toBe(false)
+    expect((await startFiles(project)).broken).toBe(false)
     write(root, { 'package.json': '{ "workspaces": ["apps/*"], }' })
-    expect(await startFilesBroken(project)).toBe(true)
+    expect((await startFiles(project)).broken).toBe(true)
     write(root, { 'package.json': { workspaces: ['apps/*'] } })
-    expect(await startFilesBroken(project)).toBe(false)
+    expect((await startFiles(project)).broken).toBe(false)
     write(root, { 'apps/web/package.json': '' })
-    expect(await startFilesBroken(project)).toBe(true)
+    expect((await startFiles(project)).broken).toBe(true)
+  })
+
+  test('a package.json mended while Gui looks at it is broken or as it was, never just different', async () => {
+    const root = scratch()
+    const good = JSON.stringify({ scripts: { dev: 'node server.js' }, dependencies: { a: '1' } })
+    write(root, { 'package.json': good })
+    const project = info(root)
+    const before = await startSignature(project)
+    let needless = 0
+    for (let i = 0; i < 400; i++) {
+      write(root, { 'package.json': `<<<<<<< HEAD\n${good}` })
+      const look = startFiles(project)
+      // Mended a little later each time, so that every step of the look has it happen once.
+      for (let turn = i % 20; turn > 0; turn--) await new Promise(setImmediate)
+      write(root, { 'package.json': good })
+      const { signature, broken } = await look
+      // This is what restarts a running app.
+      if (signature !== before && !broken) needless++
+    }
+    expect(needless).toBe(0)
   })
 
   test('env and config files count unless the dev server reloads them itself', async () => {
