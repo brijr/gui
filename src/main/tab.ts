@@ -918,7 +918,12 @@ export class ProjectTab implements ChatPanelOwner {
    * shows HUNG_FRAME; otherwise a hung page the open frame was stuck behind, which loads again,
    * or the project's page that held back the one asked for, which `again` asks for.
    */
-  private stopping: { hung: boolean; again?: () => void } | null = null
+  private stopping: {
+    hung: boolean
+    again?: () => void
+    /** The view of Gui's own with the keyboard, which the page's view takes as it starts over */
+    keyboard?: WebContents | null
+  } | null = null
   /** Watches for that in a project, once a page was asked for (`ask`) */
   private stuckPage: StuckPage | null = null
   /** The open frame loading again after that (`stopping`): its cancelled first load isn't a failure */
@@ -2365,19 +2370,41 @@ export class ProjectTab implements ChatPanelOwner {
   /** Ends the preview's process, which a page has stopped from answering (see `stopping`). */
   private stopPreview(hung: boolean, again?: () => void) {
     if (this.stopping) return
-    this.stopping = { hung, again }
+    this.stopping = { hung, again, keyboard: this.keyboardOwner() }
     this.preview.webContents.forcefullyCrashRenderer()
   }
 
   /**
-   * Asks the preview for a page, with `load`: again in a new process if the page that's there
-   * is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
+   * Asks the preview for a page, with `load`: with `again`, in a new process, if the page that's
+   * there is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
    */
-  private ask(load: () => void) {
+  private ask(load: () => void, again = load) {
     load()
     if (this.resources.board) return
-    if (this.stopping?.again) this.stopping.again = load
-    else this.stuckPage?.asked(load)
+    if (this.stopping?.again) this.stopping.again = again
+    else this.stuckPage?.asked(again)
+  }
+
+  /**
+   * Loads the preview's page again. In a new process it would be back at its top: Chromium
+   * keeps where a page is scrolled to in the page itself.
+   */
+  private reloadPage(how: 'reload' | 'reloadIgnoringCache' = 'reload') {
+    const wc = this.preview.webContents
+    this.ask(
+      () => wc[how](),
+      () => {
+        const url = wc.getURL()
+        const { x, y } = this.guides.scrolled
+        wc[how]()
+        // As a reload does: not over where the page went itself, nor in one that sees to it.
+        const putBack = `if (history.scrollRestoration === 'auto' && !scrollX && !scrollY)
+          scrollTo({ left: ${x}, top: ${y}, behavior: 'instant' })`
+        wc.once('did-stop-loading', () => {
+          if ((x || y) && wc.getURL() === url) void inPage(wc, putBack)
+        })
+      },
+    )
   }
 
   /**
@@ -2439,7 +2466,7 @@ export class ProjectTab implements ChatPanelOwner {
       devOrigin: () => this.devOrigin(),
       currentUrl: () => this.state.preview.url,
       navigate: (url) => this.loadPreview(url),
-      reload: () => this.ask(() => this.preview.webContents.reload()),
+      reload: () => this.reloadPage(),
       loaded: () => this.pageFailure(),
       openFrame: board ? (url) => this.navigateToFrame(board, url) : undefined,
       logs: () => this.getLogs(),
@@ -3567,7 +3594,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.ask(() => this.preview.webContents.reload())
+    } else this.reloadPage()
     this.showReloading()
   }
 
@@ -3578,7 +3605,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.ask(() => this.preview.webContents.reloadIgnoringCache())
+    } else this.reloadPage('reloadIgnoringCache')
     this.showReloading()
   }
 
@@ -4261,6 +4288,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (stopping?.again) {
         // The page asked for was stuck behind one that hung: it loads in a new process.
         stopping.again()
+        this.keyboardBeforeLoad = stopping.keyboard ?? null
+        this.keepKeyboard()
         return
       }
       this.clearFrameCheck()
@@ -6419,7 +6448,7 @@ export class ProjectTab implements ChatPanelOwner {
       wc.once('did-fail-load', onFail)
       wc.once('destroyed', onFail)
     })
-    this.ask(() => wc.reloadIgnoringCache())
+    this.reloadPage('reloadIgnoringCache')
     const ok = await loaded
     if (
       !ok ||

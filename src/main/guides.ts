@@ -161,6 +161,11 @@ export class Guides {
     this.sendRulers()
   }
 
+  /** How far the page last said it was scrolled, in its CSS pixels */
+  get scrolled(): Point {
+    return this.scroll
+  }
+
   /** The page scrolled (its preload says); its guides move with its content. */
   setScroll(x: number, y: number) {
     if (this.scroll.x === x && this.scroll.y === y) return
