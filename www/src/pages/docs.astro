@@ -179,6 +179,11 @@ const shortcuts = [
       branch name in the toolbar.
     </li>
     <li>
+      When your branch has new commits, a small button after the branch name shows how many. Click
+      it to bring them into your project. Gui only moves the branch forward and leaves files you
+      changed alone.
+    </li>
+    <li>
       Any local web app works. For React (Vite and Next.js), Astro, and Expo, Gui also maps every
       element back to its source file and line.
     </li>
@@ -339,8 +344,8 @@ const shortcuts = [
     </li>
     <li>Click <strong>Follow up</strong> to ask for another tweak on that change.</li>
     <li>
-      Gui powers Undo with local copies in its app data folder and never touches a project’s git
-      history, commits, or branches. (Canvases inside a git repository can commit their own folder;
+      Undo uses local copies in Gui’s app data folder and never touches the project’s git history,
+      commits, or branches. (Canvases inside a git repository can commit their own folder;
       see <a href="#canvases">Canvases</a>.)
     </li>
   </ul>

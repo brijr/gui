@@ -8,7 +8,7 @@ One word per concept across every user-facing string. Internal code names can di
 - **Ellipsis (`…`):** means "asks for more input first". Use the single `…` character only on actions that open a dialog, sheet, or picker before acting.
 - **Quotation marks:** use curly quotes (`’`, `“`, `”`) in UI prose, menus, and messages. Keep straight quotes in commands, code, and agent-only text.
 - **Name what the user sees:** say `"your app"`, `"the preview"`, and `"this chat"`, not underlying mechanisms (`process`, `session`, `PATH`, `ACP`).
-- **Plain words over git and dev jargon:** Gui leaves git to the agent and terminal. Where git terms appear (branch indicator, `Clone…`), use the plain GitHub words below.
+- **Plain words over git and dev jargon:** Gui leaves most git to the agent and terminal. Where git terms appear (branch indicator, `Clone…`), use the plain GitHub words below.
 - **Labels describe the next action:** say `"Show chat"` or `"Hide chat"`, never `"Toggle chat"`. Status words describe current state; buttons name the next action.
 - **Stop vs. Cancel:** **Stop** interrupts running work. **Cancel** closes a dialog without acting and shows no message. Never display `"Cancelled."` as an error.
 - **Contractions, no "please":** write `"Couldn't save the recording"`, not `"Could not"` or `"Please try again"`. Errors say what happened and what to do next.
