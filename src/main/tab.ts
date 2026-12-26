@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { type FSWatcher, watch } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
@@ -254,6 +255,7 @@ import {
 } from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
+import { StuckPage } from './stuck-page'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
   appRoot,
@@ -913,9 +915,12 @@ export class ProjectTab implements ChatPanelOwner {
   private frameCheck: NodeJS.Timeout | null = null
   /**
    * Gui is ending the preview's process: `hung`, a frame that stopped responding, which then
-   * shows HUNG_FRAME; otherwise a hung page the open frame was stuck behind, which loads again.
+   * shows HUNG_FRAME; otherwise a hung page the open frame was stuck behind, which loads again,
+   * or the project's page that held back the one asked for, which `again` asks for.
    */
-  private stopping: { hung: boolean } | null = null
+  private stopping: { hung: boolean; again?: () => void } | null = null
+  /** Watches for that in a project, once a page was asked for (`ask`) */
+  private stuckPage: StuckPage | null = null
   /** The open frame loading again after that (`stopping`): its cancelled first load isn't a failure */
   private reloadingFrame: string | null = null
   /**
@@ -2358,10 +2363,21 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** Ends the preview's process, which a page has stopped from answering (see `stopping`). */
-  private stopPreview(hung: boolean) {
+  private stopPreview(hung: boolean, again?: () => void) {
     if (this.stopping) return
-    this.stopping = { hung }
+    this.stopping = { hung, again }
     this.preview.webContents.forcefullyCrashRenderer()
+  }
+
+  /**
+   * Asks the preview for a page, with `load`: again in a new process if the page that's there
+   * is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
+   */
+  private ask(load: () => void) {
+    load()
+    if (this.resources.board) return
+    if (this.stopping?.again) this.stopping.again = load
+    else this.stuckPage?.asked(load)
   }
 
   /**
@@ -2423,6 +2439,7 @@ export class ProjectTab implements ChatPanelOwner {
       devOrigin: () => this.devOrigin(),
       currentUrl: () => this.state.preview.url,
       navigate: (url) => this.loadPreview(url),
+      reload: () => this.ask(() => this.preview.webContents.reload()),
       loaded: () => this.pageFailure(),
       openFrame: board ? (url) => this.navigateToFrame(board, url) : undefined,
       logs: () => this.getLogs(),
@@ -3136,6 +3153,9 @@ export class ProjectTab implements ChatPanelOwner {
     this.clearFeedbackWaiters()
     this.stopWatchingForApp()
     this.appWait.stop()
+    this.stuckPage?.over()
+    // Its process is going already: nothing of this project's loads after it.
+    if (this.stopping?.again) this.stopping.again = () => undefined
     this.declinedStart = null
     this.consent = null
     this.startedSignature = null
@@ -3525,13 +3545,13 @@ export class ProjectTab implements ChatPanelOwner {
   back() {
     if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
-    if (this.canNavigateHistory(-1)) history.goBack()
+    if (this.canNavigateHistory(-1)) this.ask(() => history.goBack())
   }
 
   forward() {
     if (this.website || this.showsPhone) return
     const history = this.preview.webContents.navigationHistory
-    if (this.canNavigateHistory(1)) history.goForward()
+    if (this.canNavigateHistory(1)) this.ask(() => history.goForward())
   }
 
   private canNavigateHistory(offset: -1 | 1) {
@@ -3547,7 +3567,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.preview.webContents.reload()
+    } else this.ask(() => this.preview.webContents.reload())
     this.showReloading()
   }
 
@@ -3558,7 +3578,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.state.preview.url) return
     if (this.preview.webContents.getURL() === 'about:blank') {
       void this.loadPreview(this.state.preview.url)
-    } else this.preview.webContents.reloadIgnoringCache()
+    } else this.ask(() => this.preview.webContents.reloadIgnoringCache())
     this.showReloading()
   }
 
@@ -4027,10 +4047,16 @@ export class ProjectTab implements ChatPanelOwner {
     // behind it.
     this.appWait.stop()
     this.patchPreview({ url, error: null })
-    try {
-      await this.preview.webContents.loadURL(url)
-    } catch {
+    let loading: Promise<void> | undefined
+    this.ask(() => {
       // did-fail-load reports the error state
+      loading = this.preview.webContents.loadURL(url).catch(() => undefined)
+    })
+    // Stuck behind a page that hung, that one ends with its process, and the page loads again.
+    for (let last: typeof loading; last !== loading; ) {
+      last = loading
+      await last
+      if (this.stopping?.again) await once(this.preview.webContents, 'render-process-gone')
     }
   }
 
@@ -4100,6 +4126,12 @@ export class ProjectTab implements ChatPanelOwner {
 
   private bindPreview() {
     const wc = this.preview.webContents
+    this.stuckPage?.over()
+    this.stuckPage = new StuckPage(
+      wc,
+      (pid) => app.getAppMetrics().find((it) => it.pid === pid)?.cpu.cumulativeCPUUsage,
+      (again) => this.stopPreview(false, again),
+    )
     const activeWc = () => !this.disposed && wc === this.preview.webContents
     // Edit → Find's matches, for the find bar to count.
     wc.on('found-in-page', (_event, { activeMatchOrdinal, matches }) => {
@@ -4174,6 +4206,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc()) return
       this.committedUrl = url
       this.scriptFailure = null
+      this.stuckPage?.over()
       // A page committed: the process Gui was ending, if it was, is a new one by now.
       this.stopping = null
       this.reloadingFrame = null
@@ -4192,6 +4225,7 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED, which fires for superseded navigations.
       if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
+      this.stuckPage?.over()
       this.loadFailed = true
       // Its server was stopped, or started over, meanwhile: the canvas says so.
       if (this.loadDropped) return
@@ -4212,6 +4246,7 @@ export class ProjectTab implements ChatPanelOwner {
       const stopping = this.stopping
       this.stopping = null
       this.committedUrl = null
+      this.stuckPage?.over()
       const board = this.resources.board
       const open = board?.openId
       if (board && open && stopping && !stopping.hung) {
@@ -4221,6 +4256,11 @@ export class ProjectTab implements ChatPanelOwner {
         this.frameLoading = url
         this.watchFrame(open)
         void this.loadPreview(url)
+        return
+      }
+      if (stopping?.again) {
+        // The page asked for was stuck behind one that hung: it loads in a new process.
+        stopping.again()
         return
       }
       this.clearFrameCheck()
@@ -6379,7 +6419,7 @@ export class ProjectTab implements ChatPanelOwner {
       wc.once('did-fail-load', onFail)
       wc.once('destroyed', onFail)
     })
-    wc.reloadIgnoringCache()
+    this.ask(() => wc.reloadIgnoringCache())
     const ok = await loaded
     if (
       !ok ||
