@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import type { ChatTurnUpdate } from '../src/shared/chat-transport'
 import type { Turn } from '../src/shared/types'
+import { dropsFrames } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -139,6 +140,14 @@ async function wheelToTop(page: Page) {
   await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0)
 }
 
+/**
+ * A slow machine holds the page up longer with the same work. How much work it is, the rows and
+ * elements drawn say on any machine.
+ */
+const SLOWER = dropsFrames ? 5 : 1
+const LONGEST_TASK = 200 * SLOWER
+const LONG_TASKS = 4 * SLOWER
+
 async function publish(session: GuiSession, update: ChatTurnUpdate) {
   await session.app.evaluate(({ webContents }, message) => {
     const chat = webContents
@@ -166,7 +175,7 @@ test('a 300-turn history mounts a bounded window and retains disclosure choices 
   })
   expect(initial.mountedRows).toBeLessThan(30)
   expect(initial.descendants).toBeLessThan(2500)
-  expect(initial.longestTask).toBeLessThan(200)
+  expect(initial.longestTask).toBeLessThan(LONGEST_TASK)
 
   const transcript = session.chat.locator('[data-transcript]')
   await wheelToTop(session.chat)
@@ -177,13 +186,9 @@ test('a 300-turn history mounts a bounded window and retains disclosure choices 
   await expect(first.getByRole('list', { name: 'Steps' })).toBeVisible()
   await first.getByRole('button', { name: /1 file changed/ }).click()
   await expect(first.getByRole('list', { name: 'Changed files' })).toBeVisible()
-  await transcript.evaluate((el) => {
-    el.scrollTop = el.scrollHeight / 2
-  })
+  await session.chat.mouse.wheel(0, await transcript.evaluate((el) => el.scrollHeight / 2))
   await expect(first).toHaveCount(0)
-  await transcript.evaluate((el) => {
-    el.scrollTop = 0
-  })
+  await wheelToTop(session.chat)
   await expect(first.getByRole('list', { name: 'Steps' })).toBeVisible()
   await expect(first.getByRole('button', { name: /1 step/ })).toHaveAttribute(
     'aria-expanded',
@@ -298,8 +303,8 @@ test('large revisioned Markdown updates stay responsive, retain permission/redo 
     contentType: 'application/json',
   })
   expect(metrics.mountedRows).toBeLessThan(20)
-  expect(metrics.longTasks.length).toBeLessThanOrEqual(4)
-  expect(metrics.longestTask).toBeLessThan(200)
+  expect(metrics.longTasks.length).toBeLessThanOrEqual(LONG_TASKS)
+  expect(metrics.longestTask).toBeLessThan(LONGEST_TASK)
   expect(inputElapsedMs).toBeLessThan(1000)
   await expect(session.chat.locator('[data-composer]')).toHaveText('The composer still works.')
 
@@ -404,8 +409,8 @@ test('one large completed table renders between input frames with a single table
     body: JSON.stringify({ characters: text.length, ...metrics }, null, 2),
     contentType: 'application/json',
   })
-  expect(metrics.longTasks.length).toBeLessThanOrEqual(4)
-  expect(metrics.longestTask).toBeLessThan(200)
+  expect(metrics.longTasks.length).toBeLessThanOrEqual(LONG_TASKS)
+  expect(metrics.longestTask).toBeLessThan(LONGEST_TASK)
 })
 
 test('a completed reply renders through the deferred small-message parser', async ({ launch }) => {
