@@ -225,6 +225,17 @@ for (const [name, end] of [
   })
 }
 
+test('one in a frame is read without it, as a Windows terminal prints it', async () => {
+  const server = await starting()
+  listening = [listener(6007)]
+  // Storybook's.
+  const over = (spaces: number) => `\u001b[${spaces}C`
+  await server.print(`│${over(3)}- Local:${over(12)}http://localhost:6007/${over(9)}│`)
+  expect(asked.at(-1)?.url).toBe('http://localhost:6007/')
+  await asked.at(-1)?.answer('page')
+  expect(server.found()).toBe('http://localhost:6007/')
+})
+
 test('an answer over http says nothing about https on the same port', async () => {
   const server = await starting()
   listening = [listener(3000)]
