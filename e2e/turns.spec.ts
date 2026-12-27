@@ -87,6 +87,15 @@ const prompt = async ({ sessionId, prompt }) => {
     await ask('session/request_permission', { sessionId, toolCall, options })
     done('build-1')
     say('The build passes.')
+  } else if (text.includes('OWN WORDS')) {
+    const toolCall = { toolCallId: 'search-1', title: 'Search the web', kind: 'fetch', status: 'pending' }
+    notify(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
+    const options = [
+      { optionId: 'always', name: 'Allow search via Exa, Firecrawl, Tavily and Parallel for every chat in this project', kind: 'allow_always' },
+      { optionId: 'never', name: 'Never search the web in this project, whatever is asked of me here', kind: 'reject_always' },
+    ]
+    await ask('session/request_permission', { sessionId, toolCall, options })
+    done('search-1')
   } else if (text.includes('PLAN')) {
     const plan = (status) => notify(sessionId, { sessionUpdate: 'plan', entries: [
       { content: 'Find the button', status: 'completed', priority: 'medium' },
@@ -370,6 +379,44 @@ test('a turn reads as steps, permission cards ask in macOS order, effort levels 
   await expect(
     answered.getByText('I’m checking token usage, shared component coverage before answering.'),
   ).toBeVisible()
+})
+
+test('a permission card’s options in the agent’s own long words wrap inside their buttons', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session)
+  const { chat } = session
+  await chat.evaluate(() => window.gui.setAutoApprove(false))
+  await waitFor(async () => !(await session.chatSnapshot()).meta.autoApprove, 'Ask mode')
+
+  expect(await send(chat, 'OWN WORDS Look it up.')).toBe(true)
+  const card = chat.locator('[data-permission]')
+  const options = card.getByRole('button', { name: /search/i })
+  await expect(options).toHaveCount(2)
+  const boxes = await options.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const text = document.createRange()
+      text.selectNodeContents(button)
+      const edges = ({ left, right, top, bottom }: DOMRect) => ({ left, right, top, bottom })
+      return {
+        button: edges(button.getBoundingClientRect()),
+        text: edges(text.getBoundingClientRect()),
+      }
+    }),
+  )
+  for (const { button, text } of boxes) {
+    expect(text.left).toBeGreaterThanOrEqual(button.left)
+    expect(text.right).toBeLessThanOrEqual(button.right)
+    expect(text.top).toBeGreaterThanOrEqual(button.top)
+    expect(text.bottom).toBeLessThanOrEqual(button.bottom)
+  }
+  // Each on a line of its own.
+  const [first, second] = boxes
+  expect(second?.button.top).toBeGreaterThanOrEqual(first?.button.bottom ?? Number.NaN)
+  await options.first().click()
+  expect((await session.waitForTurn(0)).turn.status).toBe('done')
 })
 
 test('the transcript stays at its newest line as the queue appears; a re-logged error counts once', async ({

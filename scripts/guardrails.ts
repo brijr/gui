@@ -310,6 +310,23 @@ export const rules: Rule[] = [
       source.nodes.filter((node) => /\bcursor-(progress|wait)\b/.test(words(node) ?? '')),
   },
   {
+    name: 'native-colors',
+    instead:
+      'A color written here stays as it is when the theme changes. Use surfaceColor() (theme.ts) or a color of src/shared/theme.ts.',
+    fixed: ['4335770e'],
+    // templates.ts writes the user's own files, which have no theme of Gui's.
+    files: /^src\/main\/(?!templates\.ts$)/,
+    bad: [`new BrowserWindow({ backgroundColor: dark ? '#141414' : '#f5f5f4' })`],
+    good: [
+      `new BrowserWindow({ backgroundColor: surfaceColor() })`,
+      `view.setBackgroundColor('#00000000')`,
+    ],
+    find: (source) =>
+      source.nodes.filter(
+        (node) => node.type === 'StringLiteral' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(node.value),
+      ),
+  },
+  {
     name: 'still-with-reduced-motion',
     instead:
       'With Reduce Motion on the list goes and the length stays, so everything on it animates. Add `motion-reduce:transition-none`, or `motion-safe:` on the duration.',
