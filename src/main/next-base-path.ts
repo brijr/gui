@@ -59,12 +59,14 @@ export class NextBasePath {
     const port = portOf(url)
     const at = probeKey(url, host)
     if (this.asks.get(port)?.at === at) return
-    const ask: Ask = { at, path: null, busy: true, held: false }
+    const ask: Ask = { at, path: null, busy: false, held: false }
     this.asks.set(port, ask)
     const current = () => this.live() && this.asks.get(port) === ask
     const path = await nextBasePath(this.folder)
+    if (!path || !current()) return
+    ask.busy = true
     let page = false
-    for (let tries = 0; path && tries < TRIES && current(); tries++) {
+    for (let tries = 0; tries < TRIES && current(); tries++) {
       const kind = await probePage(url, host, path)
       page = kind === 'page'
       if (kind !== 'slow') break

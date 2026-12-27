@@ -69,6 +69,17 @@ describe('choosing the dev script', () => {
     })
   })
 
+  test('start:dev counts after them', () => {
+    const nest = { scripts: { start: 'nest start', 'start:dev': 'nest start --watch' } }
+    expect(chooseDevScript(nest).script?.name).toBe('start')
+    const next = { scripts: { start: 'next start', 'start:dev': 'next dev' } }
+    expect(chooseDevScript(next).script?.name).toBe('start:dev')
+    expect(chooseDevScript({ scripts: { 'start:dev': 'next start' } })).toEqual({
+      script: null,
+      production: 'start:dev',
+    })
+  })
+
   test('production servers', () => {
     const framework = { dependencies: { nuxt: '4' } }
     for (const script of [
@@ -129,6 +140,55 @@ describe('detecting a project', () => {
     expect((await detectProject(declared)).project.devCommand).toBe('pnpm run dev')
     const locked = project({ 'package.json': { scripts: { dev: 'vite' } }, 'bun.lock': '' })
     expect((await detectProject(locked)).project.devCommand).toBe('bun run dev')
+  })
+
+  test('a component library with nothing else to start runs its Storybook', async () => {
+    const storybook = 'storybook dev -p 6006'
+    const root = project({ 'package.json': { scripts: { build: 'tsup', storybook } } })
+    const { project: info, choosing } = await detectProject(root)
+    expect(info.devCommand).toBe('npm run storybook')
+    expect(info.devScript).toBe(storybook)
+    expect(choosing).toBe(false)
+  })
+
+  test('a Storybook is never picked over anything else, nor to run a whole repo’s', async () => {
+    const storybook = 'storybook dev -p 6006'
+    const picked = async (files: Record<string, unknown>) => {
+      const { project: info, apps } = await detectProject(project(files))
+      return [info.devCommand, info.appDir, info.staticSite ?? false, apps.length]
+    }
+    const scripts = { storybook }
+    expect(await picked({ 'package.json': { scripts: { ...scripts, dev: 'vite' } } })).toEqual([
+      'npm run dev',
+      null,
+      false,
+      0,
+    ])
+    expect(await picked({ 'package.json': { scripts }, 'index.html': '<h1>hi</h1>' })).toEqual([
+      null,
+      null,
+      true,
+      0,
+    ])
+    expect(
+      await picked({ 'package.json': { scripts: { ...scripts, start: 'next start' } } }),
+    ).toEqual([null, null, false, 0])
+    expect(await picked({ 'package.json': { scripts: { storybook: 'turbo storybook' } } })).toEqual(
+      [null, null, false, 0],
+    )
+    const repo = {
+      'package.json': { workspaces: ['packages/*'], scripts },
+      'packages/ui/package.json': { scripts, devDependencies: { vite: '7' } },
+      'packages/web/package.json': { scripts: { dev: 'vite' }, devDependencies: { vite: '7' } },
+    }
+    expect(await picked(repo)).toEqual(['npm run dev', 'packages/web', false, 1])
+    const phone = {
+      scripts: { storybook: 'STORYBOOK=1 expo start' },
+      main: 'expo-router/entry',
+      dependencies: { expo: '54' },
+    }
+    const expo = ['npx expo start --localhost', null, false, 0]
+    expect(await picked({ 'package.json': phone })).toEqual(expo)
   })
 
   test('only a production start: nothing runs, and it says which script it passed over', async () => {

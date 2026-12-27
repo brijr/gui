@@ -17,14 +17,14 @@ export const LOCKFILES: [string, PackageManager][] = [
 
 /**
  * Scripts that start a dev server, best first. `dev:web` and the like stand in for a plain
- * `dev` in a repo whose `dev` (absent here) would start everything. `start` and `serve` come
- * last and only count when they don't serve a production build (`next start`).
+ * `dev` in a repo whose `dev` (absent here) would start everything. `start`, `serve` and
+ * `start:dev` come last and only count when they don't serve a production build (`next start`).
  */
 const DEV_SCRIPTS = ['dev', 'develop']
 const WEB_DEV_SCRIPTS = ['web', 'app', 'frontend', 'client', 'site', 'www', 'ui'].flatMap(
   (part) => [`dev:${part}`, `${part}:dev`],
 )
-const FALLBACK_SCRIPTS = ['start', 'serve']
+const FALLBACK_SCRIPTS = ['start', 'serve', 'start:dev']
 /** Detection reads project files before the project is trusted, so it only reads small ones. */
 const MAX_PROJECT_FILE = 256 * 1024
 
@@ -220,7 +220,7 @@ function scriptOf(pkg: PackageJson | null, name: string): DevScript | null {
 
 /**
  * The package's dev server script: `dev` (or `develop`), else a web app's own (`dev:web`),
- * else `start` or `serve` unless they serve a production build.
+ * else `start`, `serve` or `start:dev` unless they serve a production build.
  */
 export function chooseDevScript(pkg: PackageJson | null): ScriptChoice {
   for (const name of [...DEV_SCRIPTS, ...WEB_DEV_SCRIPTS]) {
@@ -751,6 +751,18 @@ export interface DetectedProject {
 }
 
 /**
+ * The Storybook of a component library, for a project with nothing else to show: not one whose
+ * packages may hold an app, that is an Expo app or a plain page, or that has a production start.
+ */
+async function onlyStorybook(root: string, pkg: PackageJson | null) {
+  const script = scriptOf(pkg, 'storybook')
+  if (!script || isWorkspaceRunner(script.body) || isExpoApp(pkg)) return null
+  if (chooseDevScript(pkg).production || (await workspacePatterns(root, pkg)).length > 0)
+    return null
+  return (await hasStaticIndex(root)) ? null : script
+}
+
+/**
  * Finds what to run. A monorepo can hold several apps: workspace packages with a dev
  * script, plus the root's own app when its dev script isn't one that starts every
  * package at once (turbo, `pnpm -r`). Gui runs the remembered `preferredApp`, the only
@@ -791,7 +803,7 @@ export async function detectProject(
     ...(expo && expoStart(expo, script, packageManager)),
   })
 
-  const rootScript = rootChoice.script
+  const rootScript = rootChoice.script ?? (await onlyStorybook(root, pkg))
   const rootExpo = isExpoApp(pkg) && (pkg ?? false)
   const rootApp: Workspace | null =
     rootExpo || (rootScript && !isWorkspaceRunner(rootScript.body))

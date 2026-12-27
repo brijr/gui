@@ -186,7 +186,7 @@ export interface ProjectInfo {
   /** The start command set in Gui, in place of what it found; null when it runs what it found */
   custom: StartCommand | null
   /**
-   * With no dev script: the `start` (or `serve`) script Gui passed over because it serves a
+   * With no dev script: the `start` (or `serve`, `start:dev`) script Gui passed over because it serves a
    * production build (`next start`), to say why nothing starts. Null otherwise.
    */
   productionScript: string | null
