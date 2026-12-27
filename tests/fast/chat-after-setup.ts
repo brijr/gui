@@ -258,7 +258,13 @@ for (const held of [false, true]) {
   assert.equal(turns()[0]?.status, 'done')
   assert.equal(await prompts(), 1)
   await close()
-  await rm(late, { force: true })
+  // Windows doesn't delete a program that's still ending.
+  await until('the agent ended', () =>
+    rm(late, { force: true }).then(
+      () => true,
+      () => false,
+    ),
+  )
 }
 
 /** There all along, as it turns out: news of another agent, whenever that is, doesn't send it. */
