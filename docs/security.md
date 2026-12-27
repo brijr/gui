@@ -66,6 +66,7 @@ Agents access Gui's preview tools over a loopback MCP server that requires a tok
 - Public websites load in a view with no preload, inside a separate signed-out in-memory session that is wiped when closed. Only public addresses are allowed, with no permissions, downloads, or form posts.
 - Everything returned from a page or dev server (element data, console output, logs) is fenced and marked as untrusted, the same as selected-element context.
 - Claude's preview tools are pre-allowed by exact name, except the two website-opening tools (which carry a Claude `ask` rule so **Ask** mode leaves them to you). Nothing is auto-approved by matching a tool's title.
+- Codex decides by the marks each tool carries. In Gui's own chats it is told, for the six tools that act on the page (`preview_click`, `preview_hover`, `preview_type`, `preview_press`, `preview_scroll`, `preview_motion`; `PAGE_ACTIONS` in `src/main/mcp-server.ts`), that they stay in the preview, so its reviewer (Auto) and you (Ask) aren't asked about each one, as with Claude. What a click sets off is up to your app: one connected to live data can send, pay, or delete. Opening a website, deleting canvas frames, and changing canvas sections still ask. Other agents, and Codex outside Gui, get the tools marked as able to destroy and to reach outside.
 - Chat history is stored owner-only (`0600`), without URL query strings.
 
 ## Outside agents (MCP and Tailscale)

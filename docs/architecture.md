@@ -171,6 +171,8 @@ Claude Code gets MCP tools by name only and looks one up, a whole step, before i
 
 Claude Code runs calls marked read-only side by side, and the others one at a time, in order. `preview_wait` only reads but isn't marked so, or the look an agent asks for right after it, in the same step, would come before the wait is over. In Claude's plan mode, which refuses unmarked tools, it's refused with the clicks.
 
+Codex asks about a tool, or has its reviewer (a second model request) judge it, when it's marked destructive or open-world. Its sessions are served at an address of their own (`/mcp/codex`), where the page actions (`PAGE_ACTIONS` in `mcp-server.ts`) go without those marks; `tests/tool-marks.test.ts` holds every tool's marks by name. Codex's own per-tool setting can't be used: `codex-acp` replaces `mcp_servers` with the session's, and settings sent by dotted name are applied in no fixed order.
+
 Agents are instructed to edit, view, exercise, and recheck before replying; resumed sessions receive updated instructions once when guidance changes.
 
 ## Websites in the preview
