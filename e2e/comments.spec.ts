@@ -151,6 +151,11 @@ test('Design Mode picks focus the chat box without auto-opening a popover; badge
     .poll(async () => sameBox(await hover.boundingBox(), drawnButton), { timeout: 10_000 })
     .toBe(true)
   await session.shot('field-see-through')
+  // Option still measures, from the heading to what's pointed at, with the field open.
+  await overlay.keyboard.down('Alt')
+  await expect(overlay.locator('[data-measure-overlay]')).toBeVisible()
+  await overlay.keyboard.up('Alt')
+  await expect(overlay.locator('[data-measure-overlay]')).toHaveCount(0)
   await session.overlayPointer(centerOf(heading))
   await expect.poll(() => opacityOf(field)).toBe(1)
   await session.overlayPointer(button)
