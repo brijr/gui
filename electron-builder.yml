@@ -196,6 +196,25 @@ linux:
     - target: AppImage
     - target: deb
 
+deb:
+  # What apt installs along with Gui. A list here replaces electron-builder's own, so all of that
+  # comes first (tests/deb-depends.test.ts compares them). After it, two libraries that Gui doesn't
+  # start without, and that a system without a full desktop lacks.
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    # The new name first. On Ubuntu 24.04 only other packages provide the old one, and apt can
+    # pick liboss4-salsa-asound2, with which Gui doesn't start.
+    - libasound2t64 | libasound2
+
 # Windows (x64 and ARM): a per-user NSIS installer that installs into %LOCALAPPDATA%\Programs\Gui with no
 # administrator prompt and updates itself (src/main/updates.ts). build/installer.nsh says what an
 # update shows and which shortcuts it leaves. .github/workflows/windows.yml

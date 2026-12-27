@@ -4419,6 +4419,10 @@ export class ProjectTab implements ChatPanelOwner {
       this.appWait.stop()
       this.showLoadFailure(url, description)
     })
+    // A page that asks "Leave site?" (an editor, a form, a router) can't hold back Reload, a link,
+    // the app's own reload or the project's closing: nothing can ask here, and Electron would
+    // stay on the old page without a word.
+    wc.on('will-prevent-unload', (event) => event.preventDefault())
     wc.on('render-process-gone', (_event, details) => {
       if (!activeWc()) return
       const stopping = this.stopping

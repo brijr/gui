@@ -6,6 +6,7 @@ import {
   type TooltipPlacement,
   type TooltipRequest,
 } from '../shared/tooltip'
+import { smallPage } from './small-page'
 
 /**
  * The tooltip view's own document: one small pill drawn in Gui's font and tokens, styled for
@@ -108,6 +109,7 @@ class WindowTooltip {
     webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
   })
   private ready = false
+  private readonly keepPage: () => void
   private seq = 0
   private pending: { seq: number; req: TooltipRequest; placement: TooltipPlacement } | null = null
   private disposed = false
@@ -138,7 +140,10 @@ class WindowTooltip {
         void this.paint(next.seq, next.req, next.placement)
       }
     })
-    wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`).catch(() => undefined)
+    this.keepPage = smallPage(wc, PAGE, () => {
+      this.ready = false
+      this.hide()
+    })
   }
 
   /** Shows `req` in window content coordinates, clamped inside the window and clear of its anchor. */
@@ -146,6 +151,7 @@ class WindowTooltip {
     if (this.disposed || this.win.isDestroyed()) return
     const [width = 0, height = 0] = this.win.getContentSize()
     if (width <= 0 || height <= 0) return
+    this.keepPage()
     const placement = placeTooltip(req.anchor, req.size, { width, height }, req.barBottom)
     const seq = ++this.seq
     if (!this.ready) {

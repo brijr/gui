@@ -2,6 +2,7 @@
 # Installs Gui on Linux, or replaces it with the newest version:
 #
 #   curl -fsSL https://usegui.com/install.sh | sh
+#   wget -qO- https://usegui.com/install.sh | sh    (without curl)
 #
 # It puts the AppImage at ~/.local/share/gui/Gui.AppImage (the AppImage updates itself there,
 # keeping the name), adds Gui to the app launcher, and writes nothing outside your home folder.
@@ -106,6 +107,28 @@ same() {
   fi
 }
 
+# How to install FUSE, which opens the AppImage, with this computer's package manager.
+fuse_step() {
+  for step in 'apt-get:sudo apt install fuse3' 'dnf:sudo dnf install fuse3' \
+    'pacman:sudo pacman -S fuse3' 'zypper:sudo zypper install fuse3'; do
+    if has "${step%%:*}"; then
+      say "First install FUSE, which Gui needs to open: ${step#*:}"
+      return
+    fi
+  done
+  say "First install the fuse3 package, which Gui needs to open."
+}
+
+# True on a NixOS that opens no AppImages: it has no loader where other systems' programs look
+# for one. With programs.appimage.binfmt on, it opens them like any other system.
+nixos_alone() {
+  [ -e /etc/NIXOS ] || return 1
+  for entry in /proc/sys/fs/binfmt_misc/appimage*; do
+    [ -e "$entry" ] && return 1
+  done
+  return 0
+}
+
 install_gui() {
   case $(uname -s) in
     Linux) ;;
@@ -117,6 +140,10 @@ install_gui() {
     aarch64 | arm64) arch=arm64 feed=alpha-linux-arm64.yml ;;
     *) fail "Gui runs on x86_64 and arm64 processors, and this computer has $(uname -m)." ;;
   esac
+  if nixos_alone; then
+    file=Gui-$arch.AppImage
+    fail "NixOS can't open an AppImage by itself. To open Gui, run: nix-shell -p appimage-run curl --run 'curl -fLO https://usegui.com/download/$file && appimage-run $file'"
+  fi
   has curl || has wget || fail "install curl or wget, then run this again."
 
   site=${GUI_INSTALL_URL:-https://usegui.com}
@@ -210,15 +237,17 @@ install_gui() {
   has update-desktop-database && update-desktop-database "$apps" >/dev/null 2>&1 || true
 
   say "Installed Gui $version."
-  say "Open it from your app launcher, or run: $(shell_path "$app")"
+  open=Open
+  if ! has fusermount3 && ! has fusermount; then
+    fuse_step
+    open='Then open'
+  fi
+  say "$open it from your app launcher, or run: $(shell_path "$app")"
   if [ "$was_running" = yes ] && [ "$changed" = yes ]; then
     say "Restart Gui to use the new version."
   fi
   [ "$checked" = no ] && say "The download's checksum wasn't checked: this computer has no sha512sum."
   [ "$icon" = yes ] || say "Gui's icon couldn't be added, so the launcher shows a generic one."
-  if ! has fusermount3 && ! has fusermount; then
-    say "Gui needs FUSE to start: install the fuse3 package."
-  fi
   return 0
 }
 
