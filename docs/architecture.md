@@ -127,6 +127,7 @@ Agents communicate over the [Agent Client Protocol](https://agentclientprotocol.
 - **OpenCode:** runs `opencode acp` (minimum 1.0.0). 0.15.0 and older have no `acp` command and take the word as a folder to open.
 - **Cursor:** runs `cursor-agent`, or `agent` only when its resolved path belongs to Cursor (`src/main/executables.ts`). Plan approvals appear in chat; custom question forms are skipped with a prompt to ask in normal chat.
 - **Amp:** chats resume across restarts (`amp-acp` 0.12). Runs tools without prompts by default unless Amp's own permissions are configured.
+- **Pi:** `pi-acp` is patched (`patches/`) to leave out its greeting, which Gui drops: to write it, the adapter asked npm for the latest Pi before it answered a new session.
 - **Pi and jcode:** do not receive Gui's preview tools (`pi-acp` does not forward MCP servers; `jcode` uses only MCP servers from its own config). `jcode` has no login; until running `jcode` in a terminal creates `~/.jcode/config.json`, sessions fail, so Gui offers that setup as sign-in.
 
 ### Permission modes and auto-approval
