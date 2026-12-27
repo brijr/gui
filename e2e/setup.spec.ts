@@ -276,7 +276,13 @@ test('a web app in a folder of a project with nothing else to start is installed
   await expect((await session.previewPage()).locator('h1')).toHaveText('Gui fresh fixture')
 
   // Restart runs the same one; an app of the root's own takes over.
+  const before = devServerPids(join(root, 'frontend'))
   await session.chrome.evaluate(() => window.gui.restartDevServer())
+  // The one before runs on for a moment.
+  await waitFor(() => {
+    const now = devServerPids(join(root, 'frontend'))
+    return now.length > 0 && !now.some((pid) => before.includes(pid))
+  }, 'another one to run')
   await waitForUp(session)
   expect((await session.state()).project?.appDir).toBe('frontend')
   writeFileSync(
