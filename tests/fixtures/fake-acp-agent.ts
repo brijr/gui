@@ -39,6 +39,9 @@ export interface FakePlan {
   }
   /** The agent answers a message with an error */
   fails?: boolean
+  /** It isn't signed in, and says so as the chat starts or once it has a message, after `says` */
+  signedOut?: 'start' | 'turn'
+  says?: string
   /** Once it has a session it reads no more, until the test says so ('hear') */
   deaf?: boolean
   /**
@@ -310,9 +313,14 @@ if (import.meta.main) {
       if (plan.hang) continue
       await sleep(plan.startMs ?? 0)
       const _meta = { steering: { supported: plan.claude?.steers === true } }
-      write({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, _meta } })
+      const agentCapabilities = { loadSession: true, promptCapabilities: { image: true } }
+      write({ id, result: { protocolVersion: 1, agentCapabilities, _meta } })
     } else if (method === 'session/new') {
       if (plan.crash) process.exit(1)
+      if (plan.signedOut === 'start') {
+        write({ id, error: { code: -32000, message: 'Authentication required' } })
+        continue
+      }
       log('new')
       write({ id, result: { sessionId: `session-${process.pid}` } })
       if (plan.claude) void listen(`session-${process.pid}`)
@@ -327,6 +335,15 @@ if (import.meta.main) {
     } else if (method === 'session/prompt') {
       log('prompt')
       plan = read()
+      writeFileSync(`${process.env.FAKE_PLAN}.got`, JSON.stringify(params.prompt))
+      if (plan.says) {
+        const content = { type: 'text', text: plan.says }
+        update(params.sessionId, { sessionUpdate: 'agent_message_chunk', content })
+      }
+      if (plan.signedOut) {
+        write({ id, error: { code: -32000, message: 'Authentication required' } })
+        continue
+      }
       const { claude } = plan
       if (claude) {
         const take = (id: unknown, cancelled: boolean) =>

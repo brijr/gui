@@ -227,6 +227,8 @@ interface TurnRecord {
   steered: string[]
   /** The user said the message aloud (`sendComment`): its prompt says a word may be misheard */
   spoken?: boolean
+  /** Gui sent it again by itself (`sendAfterSetup`), which it does once */
+  again?: true
   /**
    * The subagents the agent last said are at work. One it only announced isn't here: it may never
    * say that one has finished.
@@ -264,6 +266,8 @@ interface QueuedPayload {
   steered?: string[]
   /** Said aloud (`sendComment`): the prompt says a word may be misheard */
   spoken?: boolean
+  /** The failed turn it takes the place of (`sendAfterSetup`) */
+  again?: string
 }
 
 interface RedoPoint {
@@ -299,6 +303,11 @@ const ALIVE_MS = 5000
  * to arrive: agents report them just after the session starts, not with it.
  */
 const COMMANDS_WAIT_MS = 2000
+/**
+ * How long a message that failed for want of an agent may go out by itself once there is one:
+ * time to install one and sign in to it, and short enough that the user still expects a reply.
+ */
+const SEND_AFTER_SETUP_MS = 10 * 60_000
 /** An agent started for a message being typed stops this long after the typing does. */
 const UNSENT_AGENT_MS = 2 * 60_000
 /** And this long after the message is emptied; sending empties it too, a moment before. */
@@ -467,6 +476,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
     fix: Fix | null
     payload: QueuedPayload
   } | null = null
+  /**
+   * The latest turn, when its message failed only because the agent was missing or signed out:
+   * until when, and with which of the agent's settings, it goes out by itself (`sendAfterSetup`).
+   */
+  private afterSetup: { record: TurnRecord; until: number; settings: string } | null = null
   /** The turn whose prompt the agent has now: a message can be steered into it (`steer`). */
   private prompting: { record: TurnRecord; agent: AgentSession; info: AgentInfo } | null = null
   /** Queued messages on their way into the reply: they can't be edited or removed meanwhile. */
@@ -1161,6 +1175,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     steer = false,
     spoken = false,
   ): boolean {
+    this.afterSetup = null
     if (this.lock && !this.disposed) {
       const entry = this.queueEntry(text, images, recordings, followUp, textEdit, spoken)
       if (!entry) return false
@@ -1230,6 +1245,38 @@ export class ChatController extends EventEmitter<ChatEvents> {
     }
     if (this.meta.queuePaused) this.patchMeta({ queuePaused: false, queuePauseReason: null })
     return this.startTurn(sent.text, sent.fix, sent.payload.images, sent.payload)
+  }
+
+  /**
+   * Remembers a message that failed only because the agent was missing or signed out, and that
+   * nothing came of: no word, no step, no changed file. Gui's own fixes say how things were then.
+   */
+  private awaitSetup(record: TurnRecord, failure: unknown) {
+    const { items, changes } = record.turn
+    if (!(failure instanceof AgentAuthError || failure instanceof AgentMissingError)) return
+    if (record.again || record.fix) return
+    if (items.length > 0 || changes?.length) return
+    const settings = JSON.stringify(savedAgentSettings(this.meta.agentId))
+    this.afterSetup = { record, until: Date.now() + SEND_AFTER_SETUP_MS, settings }
+  }
+
+  /**
+   * The agent has just been installed or signed in: the message that failed for want of it goes
+   * out, in its own place in the chat. Not once the user has done anything else here meanwhile.
+   */
+  private sendAfterSetup() {
+    const waits = this.afterSetup
+    this.afterSetup = null
+    const sent = this.lastSent
+    if (!waits || this.lock || Date.now() > waits.until) return
+    const { id } = waits.record.turn
+    if (sent?.turnId !== id || this.records.at(-1) !== waits.record) return
+    if (this.meta.queue.length > 0 || !this.meta.agent?.enabled) return
+    if (JSON.stringify(savedAgentSettings(this.meta.agentId)) !== waits.settings) return
+    this.records.pop()
+    // The agent had a session, but no message ever got through: there's nothing it forgot.
+    if (this.records.length === 0) this.hadSession = false
+    this.startTurn(sent.text, null, sent.payload.images, { ...sent.payload, again: id })
   }
 
   /** The latest turn, when Gui closed while the agent worked on it (`ChatMeta.resumeTurnId`). */
@@ -1573,6 +1620,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /** Nothing else is changing the files that an undo or redo is about to. */
   private requireRest() {
+    this.afterSetup = null
     if (this.lock) throw new Error('Wait for the agent to finish first.')
     if (this.checkpoints.pulling) throw new Error('Wait for the new commits to come in first.')
   }
@@ -1816,7 +1864,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const viewport = queued?.viewport ?? this.options.viewport()
     const record: TurnRecord = {
       turn: {
-        id: randomUUID(),
+        id: queued?.again ?? randomUUID(),
         index: this.records.length,
         prompt,
         context: withoutScreenshots(selection),
@@ -1832,6 +1880,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         items: [],
         status: 'running',
         error: null,
+        errorDetail: null,
         startedAt: Date.now(),
         endedAt: null,
         changes: null,
@@ -1853,6 +1902,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       steered: queued?.steered ?? [],
       atWork: new Set(),
       ...(spoken ? { spoken } : {}),
+      ...(queued?.again ? { again: true } : {}),
     }
     this.records.push(record)
     this.setActive(record)
@@ -2332,7 +2382,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const retryable = unsent && this.lastSent?.turnId === record.turn.id
       if (!retryable && this.lastSent?.turnId === record.turn.id) this.lastSent = null
       this.flushTurn(record)
-      if (retryable && live()) this.patchMeta({ retryTurnId: record.turn.id })
+      if (retryable && live()) {
+        this.patchMeta({ retryTurnId: record.turn.id })
+        this.awaitSetup(record, failure)
+      }
       if (live()) {
         if (this.meta.status === 'working') this.patchMeta({ status: 'ready' })
         this.emit('turnEnd', record.turn)
@@ -2846,7 +2899,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   /**
    * Follows the agent's install and sign-in state; once it's ready, held messages go out.
    * Signed in again (its login expired mid-chat), the session that still holds the old login
-   * ends, so the next message starts one that has it.
+   * ends, so the next message picks the conversation back up in one that has it.
    */
   private refreshAgent = () => {
     // An agent from agents.json is only known once the first scan has found it.
@@ -2857,8 +2910,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
     // Installed, signed in or switched on or off in Settings since: the picker lists them so.
     this.refreshPicker()
     const signedIn = (was === 'signed-out' || was === 'signing-in') && agent?.status === 'ready'
-    if (signedIn && this.agent && !this.active) this.stopAgent()
+    if (signedIn && this.agent && !this.active) {
+      this.stopAgent()
+      this.resumeSessionId = this.sessionId
+    }
     if (this.meta.queuePauseReason === 'setup' && agent?.status === 'ready') this.sendQueuedNow()
+    else if (was !== 'ready' && agent?.status === 'ready') this.sendAfterSetup()
   }
 
   private refreshModels = () => {
