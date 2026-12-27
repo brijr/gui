@@ -38,8 +38,13 @@ export async function sourceLines(projectRoot: string, file: string): Promise<st
 export function sourceFrom(lines: string[], line: number, column: number): string {
   const first = lines[line - 1]
   if (first === undefined || column < 1) return ''
-  const rest = [first.slice(column - 1), ...lines.slice(line, line + MAX_TAG_LINES)]
-  return rest.join('\n').slice(0, MAX_TAG)
+  // No more than is read: a file's lines can be huge.
+  let rest = first.slice(column - 1, column - 1 + MAX_TAG)
+  for (const next of lines.slice(line, line + MAX_TAG_LINES)) {
+    if (rest.length >= MAX_TAG) break
+    rest += `\n${next.slice(0, MAX_TAG)}`
+  }
+  return rest.slice(0, MAX_TAG)
 }
 
 /** Whether `<tag` starts at `at`, the name in full. */
