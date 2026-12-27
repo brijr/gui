@@ -351,6 +351,19 @@ describe('listeners read from /proc', () => {
     expect(listeners).toEqual([{ pid: 1, host: '127.0.0.1', port: 3000 }])
   })
 
+  // A dev server Gui starts holds open what Gui listens on itself.
+  test('a socket a process has from Gui is not its own', async () => {
+    const inherits: ProcReader = {
+      ...reader,
+      readdir: (path) =>
+        path === '/proc/1/fd' ? Promise.resolve(['3', '4']) : reader.readdir(path),
+      readlink: (path) =>
+        path === '/proc/1/fd/4' ? Promise.resolve('socket:[333]') : reader.readlink(path),
+    }
+    const listeners = await procListeners([1], { unowned: false, reader: inherits, self: 99 })
+    expect(listeners).toEqual([{ pid: 1, host: '127.0.0.1', port: 3000 }])
+  })
+
   test('a port nothing listens on reads no process', async () => {
     const read: string[] = []
     const watched: ProcReader = {

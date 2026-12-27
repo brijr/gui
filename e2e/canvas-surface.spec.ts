@@ -123,7 +123,13 @@ test('a GPU context lost and never given back says the canvas can’t be shown',
 })
 
 test('the canvas follows the appearance and the display’s scale', async ({ launch }) => {
-  const session = await launch({ fixture: 'vite', open: 'recent' })
+  // The same start on every display. From 1×, zooming in would put frames out of sight, and those
+  // keep the thumbnails they have.
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    args: ['--force-device-scale-factor=2'],
+  })
   const { chrome } = session
   await openBoard(session)
 

@@ -149,6 +149,7 @@ import { nameGuard } from './name-guard'
 import { createProject, createProjectFromFrame, projectName } from './new-project'
 import { nodeRuntime } from './node-runtime'
 import { pathFromArgs } from './open-args'
+import { Openings } from './openings'
 import {
   copyOutsideSetup,
   copyOutsideTailscaleCommand,
@@ -321,18 +322,7 @@ if (!app.commandLine.hasSwitch('user-data-dir')) {
   }
 }
 
-/** Projects on their way into a tab, by real path, so a double-click can't open one twice. */
-const opening = new Map<string, ProjectTab>()
-
-/**
- * Whether `real` is on its way into a tab that still wants it. An opening whose tab was
- * closed meanwhile takes a moment to wind down, and must not swallow the next request for
- * the same project.
- */
-const isOpening = (key: string) => {
-  const tab = opening.get(key)
-  return tab?.projectRoot === key || tab?.remoteOrigin === key
-}
+const openings = new Openings<ProjectTab>()
 
 const canonical = (path: string) => realpath(path).catch(() => path)
 
@@ -402,39 +392,35 @@ async function openProjectIn(target: ProjectWindow | undefined, root: string, in
  */
 async function openProjectInTab(root: string, place: () => ProjectTab, options?: OpeningOptions) {
   const { member, real } = await projectAt(root)
-  if (isOpening(real)) return
+  if (openings.has(real)) return
   const tab = place()
-  opening.set(real, tab)
   try {
-    // The tab reads the app to run from prefs as it opens.
-    if (member) setPrefs({ apps: { ...getPrefs().apps, [real]: member.appDir } })
-    await tab.openProject(real, options)
+    await openings.during(real, tab, () => {
+      // The tab reads the app to run from prefs as it opens.
+      if (member) setPrefs({ apps: { ...getPrefs().apps, [real]: member.appDir } })
+      return tab.openProject(real, options)
+    })
   } finally {
-    if (opening.get(real) === tab) opening.delete(real)
     syncMenuItems()
   }
 }
 
 /** A canvas in `tab`, unless it's on its way into one already. */
 async function openBoardInTab(root: string, tab: ProjectTab, options?: OpeningOptions) {
-  if (isOpening(root)) return
-  opening.set(root, tab)
+  if (openings.has(root)) return
   try {
-    await tab.openBoard(root, options)
+    await openings.during(root, tab, () => tab.openBoard(root, options))
   } finally {
-    if (opening.get(root) === tab) opening.delete(root)
     syncMenuItems()
   }
 }
 
 /** A remote preview URL in `tab`, unless its origin is already opening. */
 async function openRemoteInTab(spec: RemoteOpenSpec, tab: ProjectTab) {
-  if (isOpening(spec.origin)) return
-  opening.set(spec.origin, tab)
+  if (openings.has(spec.origin)) return
   try {
-    await tab.openRemoteUrl(spec)
+    await openings.during(spec.origin, tab, () => tab.openRemoteUrl(spec))
   } finally {
-    if (opening.get(spec.origin) === tab) opening.delete(spec.origin)
     syncMenuItems()
   }
 }
@@ -479,7 +465,7 @@ const outsideOpener: OutsideOpener = {
       projectRoot: async (folder) => (await projectAt(folder)).real,
       known: async (root) =>
         (await loadRecent()).some((project) => project.root === root) || (await isTrusted(root)),
-      opening: isOpening,
+      opening: openings.has,
       open: (tab, kind, path) =>
         kind === 'canvas'
           ? openBoardInTab(path, tab, { holdChat: true })
@@ -645,18 +631,16 @@ async function openCanvasAt(target: ProjectWindow | undefined, root: string, int
     if (gone) await canvasGone(target, gone.id, root)
     return
   }
-  if (isOpening(root)) return
+  if (openings.has(root)) return
   const tab = tabToOpenIn(target, into)
-  opening.set(root, tab)
   try {
-    await tab.openBoard(root)
+    await openings.during(root, tab, () => tab.openBoard(root))
   } catch (error) {
     dialog.showErrorBox(
       'Couldn’t open the canvas',
       error instanceof Error ? error.message : String(error),
     )
   } finally {
-    if (opening.get(root) === tab) opening.delete(root)
     syncMenuItems()
   }
 }

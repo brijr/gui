@@ -37,6 +37,9 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.2
+      # GitHub's Ubuntu comes with it. It finds what a shell only trips over once it gets there,
+      # like a name that's never set in the release script.
+      - run: shellcheck --severity=warning scripts/*.sh www/public/install.sh .githooks/*
       - run: bun install --frozen-lockfile
       - run: bun run check
 

@@ -134,6 +134,14 @@ describe('project lifetime', () => {
     expect(finished).toBe(true)
   })
 
+  test('long work such as a website capture is told to stop as the project closes', async () => {
+    const { resources } = fixture()
+    const { signal } = resources
+    expect(signal.aborted).toBe(false)
+    await resources.dispose()
+    expect(signal.aborted).toBe(true)
+  })
+
   test('late async work is dropped after dispose bumps the generation', async () => {
     const { resources } = fixture()
     const generation = resources.generation

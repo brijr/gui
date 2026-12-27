@@ -23,13 +23,13 @@ const real = {
 let driven = false
 
 class FakePty {
-  private exits: ((exit: { exitCode: number }) => void)[] = []
+  private exits: ((exit: { exitCode: number; signal?: number }) => void)[] = []
   private data: ((chunk: string) => void)[] = []
   constructor(
     readonly pid: number,
     readonly commandLine: string,
   ) {}
-  onExit(handler: (exit: { exitCode: number }) => void) {
+  onExit(handler: (exit: { exitCode: number; signal?: number }) => void) {
     this.exits.push(handler)
   }
   onData(handler: (chunk: string) => void) {
@@ -40,8 +40,8 @@ class FakePty {
     for (const handler of [...this.data]) handler(chunk)
   }
   /** node-pty's own word that it ended. */
-  tell(exitCode: number) {
-    for (const handler of this.exits) handler({ exitCode })
+  tell(exitCode: number, signal?: number) {
+    for (const handler of this.exits) handler({ exitCode, signal })
   }
 }
 
@@ -534,4 +534,14 @@ test('what taskkill ended, in any language', () => {
     'ERFOLGREICH: Der Prozess mit PID 5120 (untergeordneter Prozess von PID 912) wurde beendet.\r\n'
   expect(endedPids(german, 44)).toEqual([5120, 912])
   expect(endedPids('', 44)).toEqual([])
+})
+
+// node-pty gives exit code 0 for one ended by a signal: a crash, or too little memory.
+test('a server killed by a signal has crashed, and says so', async () => {
+  setWindows(false)
+  const { server } = await running()
+  alive.clear()
+  pty(0).tell(0, 9)
+  await wait(40)
+  expect(server.state).toMatchObject({ status: 'exited', exitCode: 137 })
 })

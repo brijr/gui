@@ -24,26 +24,48 @@ afterEach(() => {
 
 /** What every system has, as the script uses it. */
 const BASICS = 'sh cat chmod cut grep head mkdir mktemp mv od readlink rm sed tr cp'.split(' ')
-/** Stands in for the download tools: the feed, or an AppImage whose --appimage-extract fails. */
+/** An AppImage with the icon electron-builder puts in it, which is all --appimage-extract finds. */
+const APPIMAGE = `#!/bin/sh
+icon=squashfs-root/usr/share/icons/hicolor/1024x1024/apps
+mkdir -p $icon
+echo icon >$icon/gui.png
+`
+/** Stands in for the download tools: the feed, or the AppImage. */
 const SITE = `for url; do :; done
 case $url in
   *.yml) echo 'version: 1.2.3' ;;
   *) out=
     while [ $# -gt 0 ]; do case $1 in -o | -O) out=$2 ;; esac; shift; done
-    printf '#!/bin/sh\\nexit 1\\n' >"$out" ;;
+    printf '%s' '${APPIMAGE}' >"$out" ;;
 esac
 echo "$url" >>"$HOME/asked"`
 
-function install(has: string[], system: { nixos?: boolean; opensAppImages?: boolean } = {}) {
+interface System {
+  nixos?: boolean
+  opensAppImages?: boolean
+  /** Gui is installed and open: the version the site has, or an earlier one */
+  running?: 'same' | 'older'
+}
+
+function install(has: string[], system: System = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gui-install-'))
   folders.push(home)
   const bin = join(home, 'bin')
   mkdirSync(bin)
+  const data = join(home, '.local/share')
+  const app = join(data, 'gui/Gui.AppImage')
+  const proc = join(home, 'proc')
+  if (system.running) {
+    mkdirSync(join(data, 'gui'), { recursive: true })
+    writeFileSync(app, system.running === 'same' ? APPIMAGE : 'an earlier one')
+    mkdirSync(join(proc, '42'), { recursive: true })
+    symlinkSync(app, join(proc, '42/exe'))
+  }
   const command = (name: string, body: string) => {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`)
     chmodSync(join(bin, name), 0o755)
   }
-  for (const name of BASICS) {
+  for (const name of [...BASICS, ...has.filter((tool) => tool === 'cmp')]) {
     const path = (process.env.PATH ?? '')
       .split(delimiter)
       .map((folder) => join(folder, name))
@@ -53,6 +75,7 @@ function install(has: string[], system: { nixos?: boolean; opensAppImages?: bool
   }
   command('uname', 'if [ "$1" = -m ]; then echo x86_64; else echo Linux; fi')
   for (const name of has) {
+    if (name === 'cmp') continue
     command(name, name === 'curl' || name === 'wget' ? SITE : `echo ${name} >>"$HOME/ran"`)
   }
   // The two places it looks at outside PATH.
@@ -64,7 +87,10 @@ function install(has: string[], system: { nixos?: boolean; opensAppImages?: bool
   const path = join(home, 'install.sh')
   writeFileSync(
     path,
-    script.replace('/etc/NIXOS', etc).replace('/proc/sys/fs/binfmt_misc', formats),
+    script
+      .replace('/etc/NIXOS', etc)
+      .replace('/proc/sys/fs/binfmt_misc', formats)
+      .replace('/proc/[0-9]', `${proc}/[0-9]`),
   )
   const run = spawnSync(join(bin, 'sh'), [path], {
     env: { HOME: home, PATH: bin, TMPDIR: home },
@@ -77,6 +103,8 @@ function install(has: string[], system: { nixos?: boolean; opensAppImages?: bool
     installed: existsSync(join(home, '.local/share/gui/Gui.AppImage')),
     left: existsSync(join(home, '.local')) ? readdirSync(join(home, '.local/share')) : [],
     asked: existsSync(join(home, 'asked')),
+    /** Icon sizes it added for app launchers. */
+    icons: existsSync(join(data, 'icons/hicolor')) ? readdirSync(join(data, 'icons/hicolor')) : [],
     /** Package managers and sudo it ran, which must be none. */
     ran: existsSync(join(home, 'ran')),
   }
@@ -95,6 +123,18 @@ for (const tool of ['curl', 'wget']) {
     expect(result.said.join('\n')).not.toContain('FUSE')
   })
 }
+
+// Launchers only look in the sizes hicolor's index.theme lists, which end at 512.
+it('puts the icon where app launchers look for it', () => {
+  expect(install(['curl', 'fusermount3']).icons).toEqual(['512x512'])
+})
+
+it('asks to restart an open Gui only when it put another version there', () => {
+  const restart = 'Restart Gui to use the new version.'
+  const has = ['curl', 'fusermount3', 'cmp']
+  expect(install(has, { running: 'older' }).said).toContain(restart)
+  expect(install(has, { running: 'same' }).said).not.toContain(restart)
+})
 
 it('says what to install when there is neither curl nor wget', () => {
   const result = install(['fusermount3'])

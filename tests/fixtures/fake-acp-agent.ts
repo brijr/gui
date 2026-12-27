@@ -19,6 +19,8 @@ export interface FakePlan {
   startMs?: number
   /** Never answers `initialize` */
   hang?: boolean
+  /** Says this by itself as a chat starts, before its first reply, as Pi's adapter does */
+  greets?: string
   /** Exits instead of answering `session/new` */
   crash?: boolean
   /** Has forgotten every earlier session */
@@ -329,7 +331,12 @@ if (import.meta.main) {
         continue
       }
       log('new')
-      write({ id, result: { sessionId: `session-${process.pid}` } })
+      const _meta = plan.greets ? { piAcp: { startupInfo: plan.greets } } : undefined
+      write({ id, result: { sessionId: `session-${process.pid}`, _meta } })
+      if (plan.greets) {
+        const content = { type: 'text', text: plan.greets }
+        update(`session-${process.pid}`, { sessionUpdate: 'agent_message_chunk', content })
+      }
       if (plan.claude) void listen(`session-${process.pid}`)
       if (plan.deaf) void goDeaf()
     } else if (method === 'session/load') {

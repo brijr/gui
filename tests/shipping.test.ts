@@ -75,6 +75,21 @@ describe('what an installed copy updates from', () => {
     expect(settings.generateUpdatesFilesForAllChannels).toBe(true)
   })
 
+  // An AppImage with a version in its name renames itself when it updates, and a launcher then
+  // points at a file that's gone.
+  test('the Linux files on a GitHub Release have no version in their name', () => {
+    const { jobs } = yaml.load(read('.github/workflows/release-linux.yml')) as {
+      jobs: Record<string, { steps: { run?: string }[] }>
+    }
+    const runs = Object.values(jobs).flatMap((job) => job.steps.map((step) => step.run ?? ''))
+    const uploads = runs.filter((run) => run.includes('gh release upload'))
+    expect(uploads.length).toBeGreaterThan(0)
+    for (const upload of uploads) expect(upload).not.toMatch(/dist\/\S*\.(AppImage|deb)/)
+    const copy = runs.find((run) => run.includes('mkdir attach')) ?? ''
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's own.
+    expect(copy).toContain('"attach/Gui-${file#"dist/Gui-${TAG#v}-"}"')
+  })
+
   test('Linux releases publish one at a time, whatever their tag', () => {
     const { concurrency } = yaml.load(read('.github/workflows/release-linux.yml')) as {
       concurrency: { group: string }
@@ -102,6 +117,18 @@ describe('scripts/release.sh', () => {
 
   test('asks for one byte range, and reads the feed back, before it tags', () => {
     inOrder('-r 0-0', '"$feed" text/yaml', '"$body" | grep -qxF "version: $version"', 'git tag')
+  })
+
+  test('leaves work in progress on the site out of what has to be committed', () => {
+    const looks = script.split('\n').filter((line) => line.includes('git status --porcelain'))
+    expect(looks.length).toBeGreaterThan(0)
+    for (const look of looks) expect(look).toContain("':!www'")
+  })
+
+  test('says why Apple refuses to notarize', () => {
+    const ask = script.split('\n').find((line) => line.includes('notarytool history'))
+    expect(ask).toContain('said=$(')
+    expect(script).toContain('"$said"')
   })
 
   test('packages with Bun, never the Node.js of whoever runs it', () => {

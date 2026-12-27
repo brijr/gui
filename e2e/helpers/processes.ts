@@ -26,22 +26,32 @@ export function pidsInDirectory(root: string): number[] {
   return pids
 }
 
-function listeningPids(): Set<number> {
-  const pids = new Set<number>()
-  for (const line of lsof(['-nP', '-iTCP', '-sTCP:LISTEN', '-Fp']).split('\n')) {
-    if (line.startsWith('p')) pids.add(Number(line.slice(1)))
+/** Which processes listen on each TCP address. */
+function listeners(): Map<string, Set<number>> {
+  const found = new Map<string, Set<number>>()
+  let pid = 0
+  for (const line of lsof(['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn']).split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n')) {
+      const address = line.slice(1)
+      found.set(address, (found.get(address) ?? new Set()).add(pid))
+    }
   }
-  return pids
+  return found
 }
 
 /**
  * Dev servers that were started from `root`: processes living in that directory that
  * accept TCP connections. The app runs the dev script with the project as its cwd, so
- * this finds Vite and Next (and any child they fork) without knowing their argv.
+ * this finds Vite and Next (and any child they fork) without knowing their argv. On Linux what
+ * Gui starts also holds open what Gui listens on itself, which makes it no server.
  */
 export function devServerPids(root: string): number[] {
-  const listening = listeningPids()
-  return pidsInDirectory(root).filter((pid) => listening.has(pid))
+  const here = pidsInDirectory(root)
+  const own = [...listeners().values()].filter((pids) =>
+    [...pids].every((pid) => here.includes(pid)),
+  )
+  return here.filter((pid) => own.some((pids) => pids.has(pid)))
 }
 
 export function killAll(pids: number[]): void {
