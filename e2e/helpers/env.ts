@@ -23,6 +23,9 @@ export function electronExecutable(): string {
  * the window you're working in.
  */
 export const takesFocus = !process.env.CI && process.env.GUI_E2E_FOCUS !== '1'
+/** GitHub's Macs draw a window's frames too far apart to follow a motion through each of them. */
+export const dropsFrames = process.env.GITHUB_ACTIONS === 'true'
+export const DROPS_FRAMES = 'Needs a Mac that draws every frame'
 export const TAKES_FOCUS = 'Brings Gui to the front; set GUI_E2E_FOCUS=1 to run it locally'
 
 export function holdsIdleSleep(pid: number | undefined): boolean {

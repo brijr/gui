@@ -13,17 +13,7 @@ const overlayMade = (session: GuiSession) =>
 
 /** Brings Gui to the front, with the cursor in the chat's message box. */
 async function writeInChat(session: GuiSession) {
-  await session.app.evaluate(({ app, BrowserWindow }) => {
-    // The tests' Gui isn't let come to the front (src/main/window-presentation.ts).
-    if (process.platform === 'darwin') app.setActivationPolicy('regular')
-    app.focus({ steal: true })
-    BrowserWindow.getAllWindows()[0]?.focus()
-  })
-  await waitFor(
-    () =>
-      session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isFocused()),
-    'the window to be focused',
-  )
+  await session.bringToFront()
   await session.chat.getByRole('textbox').focus()
   await session.app.evaluate(({ webContents }) => {
     webContents

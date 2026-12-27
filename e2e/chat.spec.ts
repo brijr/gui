@@ -92,11 +92,7 @@ test('a full reload of the preview leaves the keyboard in the message box', asyn
         .some((wc) => wc.getURL().endsWith('chat.html') && wc.isFocused()),
     }))
   // The keyboard only goes anywhere in the key window; the pick gave it to the chat.
-  await session.app.evaluate(({ app, BrowserWindow }) => {
-    app.focus({ steal: true })
-    BrowserWindow.getAllWindows()[0]?.focus()
-  })
-  await waitFor(async () => (await keyboard()).window, 'the window to be focused')
+  await session.bringToFront()
   await session.app.evaluate(({ webContents }) => {
     webContents
       .getAllWebContents()

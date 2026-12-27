@@ -682,15 +682,7 @@ test('⌘B shows and hides the chat; ⌘L puts the cursor in its message box', a
 
   // Where the keyboard is depends on Gui being the active app, as it is when the user presses
   // ⌘L; a script's Gui may be behind another app.
-  await session.app.evaluate(({ app, BrowserWindow }) => {
-    app.focus({ steal: true })
-    BrowserWindow.getAllWindows()[0]?.focus()
-  })
-  await waitFor(
-    () =>
-      session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isFocused()),
-    'the window to be focused',
-  )
+  await session.bringToFront()
 
   const visible = async () => (await session.state()).chatVisible
   /** The chat panel has the keyboard, and in it the message box. */

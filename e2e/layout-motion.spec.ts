@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { FOCUS_BAR_HEIGHT } from '../src/shared/layout'
 import type { Rect, Viewport } from '../src/shared/types'
-import { sleep, waitFor } from './helpers/env'
+import { DROPS_FRAMES, dropsFrames, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -519,6 +519,7 @@ test('a change mid-morph carries on from where the view is', async ({ launch }) 
 })
 
 test('the drawer slides with the preview it pushes, and both land exactly', async ({ launch }) => {
+  test.skip(dropsFrames, DROPS_FRAMES)
   const session = await launch({ fixture: 'vite' })
   const { view: desktop } = await ready(session)
 

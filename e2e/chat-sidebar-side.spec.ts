@@ -83,6 +83,12 @@ test('chat sidebar switches sides, resizes from its inner edge, and saves the ch
   console.log('[resize] 20 live width updates: 0 sidebar state patches during drag, 1 on release')
   layout = await bounds()
   expect(layout.chat.x + layout.chat.width).toBe(layout.width)
+  // Its edge takes the arrow keys too, 16 px a press.
+  const edge = session.chat.getByRole('separator')
+  await edge.press('ArrowRight')
+  await expect.poll(async () => (await bounds()).chat.width).toBe(before + 24)
+  await edge.press('ArrowLeft')
+  await expect.poll(async () => (await bounds()).chat.width).toBe(before + 40)
 
   await session.chrome.evaluate(() => window.gui.openSettings('general'))
   await expect

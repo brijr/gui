@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Rect } from '../src/shared/types'
-import { sleep, waitFor } from './helpers/env'
+import { DROPS_FRAMES, dropsFrames, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -364,6 +364,7 @@ async function setSelecting(session: GuiSession, on: boolean) {
 test('picking morphs the panel into its bubble and back along the same path', async ({
   launch,
 }, testInfo) => {
+  test.skip(dropsFrames, DROPS_FRAMES)
   const session = await launch({ fixture: 'vite', prefs: BOTTOM_LEFT_PREFS })
   const start = await ready(session)
   const panelWidth = start.chat.width
@@ -382,8 +383,7 @@ test('picking morphs the panel into its bubble and back along the same path', as
   const shrinking = into.filter(
     (f) => f.width === panelWidth && f.panel && f.panel.scale < 0.95 && f.panel.scale > 0.15,
   )
-  // A slow machine (GitHub's Macs) draws few of them.
-  expect(shrinking.length).toBeGreaterThan(2)
+  expect(shrinking.length).toBeGreaterThan(3)
   // The panel went smaller and fainter frame by frame, never back.
   for (let i = 1; i < shrinking.length; i++) {
     expect(shrinking[i]?.panel?.scale).toBeLessThanOrEqual(shrinking[i - 1]?.panel?.scale ?? 1)

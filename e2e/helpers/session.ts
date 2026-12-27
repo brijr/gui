@@ -341,6 +341,20 @@ export class GuiSession {
     return state
   }
 
+  /** Makes Gui the active app, for a test about where the keyboard goes (`takesFocus`). */
+  async bringToFront() {
+    await this.app.evaluate(({ app, BrowserWindow }) => {
+      // The tests' Gui isn't let come to the front (src/main/window-presentation.ts).
+      if (process.platform === 'darwin') app.setActivationPolicy('regular')
+      app.focus({ steal: true })
+      BrowserWindow.getAllWindows()[0]?.focus()
+    })
+    await waitFor(
+      () => this.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isFocused()),
+      'the window to be focused',
+    )
+  }
+
   /**
    * Grows the floating chat from its message box to the full panel (its Show conversation)
    * and waits for it to settle there. The panel starts as the box alone until there's a
