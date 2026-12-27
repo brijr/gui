@@ -269,10 +269,11 @@ describe('a start that finds the app running', () => {
     server.on('change', (state) => states.push(state))
     started = true
     await server.start(`"${process.execPath}" start.mjs`)
-    started = false
     const over = () => server.state.status === 'exited' || server.state.status === 'idle'
     for (const at = Date.now(); Date.now() - at < SLOW && !over(); )
       await new Promise((r) => setTimeout(r, 25))
+    // Not before: looking for the app asks for the shell's environment too.
+    started = false
     return { server, states }
   }
   const refusal = (url: string) => [
