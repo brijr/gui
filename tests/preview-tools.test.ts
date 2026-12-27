@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { EncodableImage } from '../src/main/agent-image'
 
 // The agent's page tools against a stand-in page: what they refuse and what they return.
@@ -419,7 +420,7 @@ describe('input the user watches goes at a pace they can follow', () => {
       .then(() => (over = true))
     // All of it, with the pointer still on its way.
     await wheel(wheelPlan(0, 600).deltas.length)
-    await Bun.sleep(30)
+    await sleep(30)
     expect(wheeled().reduce((sum, delta) => sum + delta, 0)).toBeCloseTo(600, 6)
     expect(pointerMoves).toEqual([
       { at: { x: 400, y: 300 }, options: { ms: scrollMs(600), passing: true } },
@@ -435,7 +436,7 @@ describe('input the user watches goes at a pace they can follow', () => {
   test('scrolling inside an element, the pointer is there before the page moves', async () => {
     const { tools, wheeled, pointerMoves, wheel, land } = gliding()
     const scrolling = tools.shown().input((interactions) => interactions.scroll(600, 0, '#list'))
-    await Bun.sleep(100)
+    await sleep(100)
     expect(pointerMoves).toHaveLength(1)
     // It rests there, and takes its own time.
     expect(pointerMoves[0].options).toBeUndefined()
@@ -454,7 +455,7 @@ describe('input the user watches goes at a pace they can follow', () => {
   test('with nothing paced, the pointer is there before the one wheel', async () => {
     const { tools, wheeled, pointerMoves, land } = gliding({ paced: false })
     const scrolling = tools.shown().input((interactions) => interactions.scroll(600))
-    await Bun.sleep(100)
+    await sleep(100)
     expect(pointerMoves).toEqual([{ at: { x: 400, y: 300 }, options: { passing: true } }])
     expect(wheeled()).toEqual([])
     land()
@@ -475,13 +476,13 @@ describe('input the user watches goes at a pace they can follow', () => {
       await wheel(3)
       live = false
       const sent = count()
-      await Bun.sleep(100)
+      await sleep(100)
       expect(count()).toBeLessThanOrEqual(sent + 1)
       // The pointer is still on its way: nothing else may reach the page yet.
       expect(ended).toBe(false)
       land()
       await expect(scrolling).rejects.toThrow(/project was closed/)
-      await Bun.sleep(20)
+      await sleep(20)
       expect(unhandled).toEqual([])
       expect(tools.inputting).toBe(false)
     } finally {
