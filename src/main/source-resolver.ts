@@ -18,6 +18,7 @@ export interface SourceLocation {
   line: number // 1-based
   column?: number // 1-based if known
   approximate: boolean // true when no real source map was applied
+  atTag?: true // the element's own tag starts right there, in the file as it is now
 }
 
 /** The picked element as React drew it last; what its own source spells out has to fit. */
@@ -348,7 +349,7 @@ export async function resolveServed(
       if (file === null) continue
       const { line, column } = mapped
       const path = relative(projectRoot, join(root, file)).split(sep).join('/')
-      return { file: path, line, column, approximate: false }
+      return { file: path, line, column, approximate: false, atTag: true }
     }
     return null
   }

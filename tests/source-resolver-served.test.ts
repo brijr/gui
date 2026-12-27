@@ -101,7 +101,7 @@ async function resolveWith(
   return { found, asked }
 }
 const names = (asked: string[]) => asked.map((url) => new URL(url).searchParams.get('filename'))
-const HERE = { file: 'src/card.tsx', ...at('<h2>'), approximate: false } as const
+const HERE = { file: 'src/card.tsx', ...at('<h2>'), approximate: false, atTag: true } as const
 
 describe('an element a server component drew', () => {
   test('names its own source, at the tag', async () => {

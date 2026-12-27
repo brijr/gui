@@ -284,7 +284,7 @@ import {
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
-import { collapseText, rewriteText } from './text-edit'
+import { collapseText, rewriteText, writtenAt } from './text-edit'
 import { openAsText } from './text-editor'
 import { thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
@@ -5278,39 +5278,33 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project || !chat) return
     this.queuePick(async () => {
       const node = await edit.node
-      let element =
+      const inspected = (served: boolean) =>
         node === null
           ? null
-          : await this.inspectElement(node, project, { screenshot: false, served: false }).catch(
-              () => null,
-            )
+          : this.inspectElement(node, project, { screenshot: false, served }).catch(() => null)
+      const element = await inspected(true)
+      // Where the element's own tag is known to start, only its text may change; else it goes by
+      // what the page itself says of the source.
+      const source = element?.source?.atTag ? element.source : (await inspected(false))?.source
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const file = board?.openId
         ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-        : element?.source
-          ? await resolveEditableSource(project.root, element.source.file)
+        : source
+          ? await resolveEditableSource(project.root, source.file)
           : null
       if (chat !== this.resources.chat) return
-      const line = board?.openId ? null : (element?.source?.line ?? null)
+      const { line, column } = writtenAt(board?.openId ? null : source)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
       const written = { before, after: collapseText(after) }
-      const write = () => rewriteText(file || '', before, after, line)
+      const write = () => rewriteText(file || '', before, after, line, column)
       if (file && (await chat.writeTextEdit(written, file, write))) {
         // The chat's line for it is the only sign a file changed, and holds its Undo.
         if (chat === this.resources.chat && this.panel.untuck()) this.layout()
         return
       }
       if (chat !== this.resources.chat) return
-      // Gui writes only by what the page itself says of the source. The agent gets what the app's
-      // server says too, as with a pick.
-      const known =
-        node === null
-          ? null
-          : await this.inspectElement(node, project, { screenshot: false }).catch(() => null)
-      if (chat !== this.resources.chat) return
-      element = known ?? element
       // It goes with the edited element; the user's own picks stay for their next message.
       // Both texts came from the page: they go as page data, never as the message's words.
       const edited: Picked[] = node !== null && element ? [{ ...element, kind: 'element' }] : []
