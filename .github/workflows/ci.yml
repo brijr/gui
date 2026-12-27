@@ -96,6 +96,7 @@ jobs:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
       - run: node node_modules/electron/install.js
+      - run: scripts/ci-mac-screen.sh
       - run: bun run build
       - run: bunx playwright test --shard=${{ matrix.part }}/4 --retries=2
         env:
@@ -184,6 +185,7 @@ jobs:
         with:
           bun-version: 1.4.2
       - run: bun install --frozen-lockfile
+      - run: scripts/ci-mac-screen.sh
       - name: Re-run changed e2e specs
         env:
           CI: '1'
