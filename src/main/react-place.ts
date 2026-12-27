@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Build } from './source-map-protocol'
 import { isBuiltFrom, type SourceLocation, type StackFrame } from './source-resolver'
-import { findWritten, type Look, lineAndColumn } from './written-tag'
+import { findInTemplate, findWritten, type Look, lineAndColumn } from './written-tag'
 
 /** What the page says beside a place in the code: how far to trust it. Untrusted. */
 export interface PlaceFacts {
@@ -64,9 +64,8 @@ export async function placeNow(
     const info = await stat(path)
     // When the page got the code the place is of; Vite names a hot update by its time. Got just
     // after a save, it can still be the code of before.
-    const stamp = Number(/[?&]t=(\d{13})(?!\d)/.exec(frame?.url ?? '')?.[1] ?? 0)
     const loaded = scripts.flatMap(({ url, at }) => (url === frame?.url ? at : []))
-    const got = Math.max(since, stamp, ...loaded)
+    const got = Math.max(since, stampOf(frame?.url), ...loaded)
     const isNew = got - SERVER_NOTICES_MS >= info.ctimeMs
     const mapped = frame !== null && !found.approximate
     if (isNew && last && mapped) return found
@@ -78,8 +77,15 @@ export async function placeNow(
     const isCurrent = async (has = /(?:)/) => {
       if (isNew) return true
       if (!origin || !code || !has.test(code) || (last && frame && got < info.ctimeMs)) return false
-      const served = scripts.find(({ url }) => pathOf(url).endsWith(`/${found.file}`))?.url
-      const script = new URL(served ?? encodeURI(`/${found.file}`), origin)
+      const of = (file: string) => scripts.filter(({ url }) => pathOf(url).endsWith(`/${file}`))
+      // Nuxt serves what's in `app` without it.
+      const [served, ...again] = [of(found.file), of(found.file.replace(/^app\//, ''))].flat()
+      // Vue keeps attributes outside of that code. Only an update named by a time after the save
+      // has the new ones, once a second save or an import can't have confused the server.
+      const updated = [served, ...again].some((script) => stampOf(script?.url) >= info.ctimeMs)
+      const settled = updated && Date.now() - SERVER_NOTICES_MS >= info.ctimeMs
+      if (/\b_hoisted_\d/.test(code) && !settled) return false
+      const script = new URL(served?.url ?? encodeURI(`/${found.file}`), origin)
       return (
         script.origin === origin &&
         isBuilt(script.href, { code, source: text }, info.ctimeMs, builtFrom)
@@ -94,6 +100,11 @@ export async function placeNow(
         const exact = await isCurrent(holds(place.of))
         return { ...found, line: place.line, column: undefined, approximate: !exact }
       }
+    }
+    if (look && path.endsWith('.vue')) {
+      const at = findInTemplate(text, look)
+      if (at === null) return guess
+      return { ...found, ...lineAndColumn(text, at), approximate: !(await isCurrent()) }
     }
     if (!look || !JSX_FILE.test(path)) return guess
     // Another component can have one that fits. Unless the component itself made it, and not a
@@ -119,6 +130,9 @@ async function isBuilt(script: string, build: Build, saved: number, builtFrom: t
   built.add(key)
   return true
 }
+
+/** The time Vite names a hot update by. */
+const stampOf = (url = '') => Number(/[?&]t=(\d{13})(?!\d)/.exec(url)?.[1] ?? 0)
 
 function pathOf(url: string) {
   try {

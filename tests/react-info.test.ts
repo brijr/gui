@@ -8,6 +8,9 @@ interface Fiber {
 }
 type Fake = Record<string, unknown> & { parentElement: Fake | null }
 
+// biome-ignore lint/suspicious/noExplicitAny: React's internals, made up
+type Any = Record<string, any>
+
 const CHILD = {}
 
 /** Fake elements, outermost first, each inside the one before; returns the innermost. */
@@ -133,8 +136,6 @@ describe("REACT_INFO's wait for hydration", () => {
 })
 
 describe('REACT_INFO’s facts about the place', () => {
-  // biome-ignore lint/suspicious/noExplicitAny: React's internals, made up
-  type Any = Record<string, any>
   const APP = 'http://localhost:5173/src/App.jsx'
   const stack = (line: number) => ({ stack: `Error\n    at App (${APP}:${line}:3)` })
 

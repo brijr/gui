@@ -94,3 +94,19 @@ test('an element the page describes at great length isn’t looked for', async (
       approximate: true,
     })
 })
+
+test('Vue: the file of the component that drew it, and its tag there', async () => {
+  const vueFile = join(projectRoot, 'src/App.vue')
+  writeFileSync(vueFile, '<template>\n  <p class="a">Hi</p>\n  <p>Hi</p>\n</template>\n')
+  const look = { tag: 'p', props: { class: 'a' }, text: 'Hi', given: [] }
+  const source = { file: 'src/App.vue', line: 2, column: 3, approximate: false }
+  expect(await sourceOf({ vueFile, facts: facts({ look }) })).toEqual(source)
+  const file = { file: 'src/App.vue', line: 1, column: undefined, approximate: true }
+  expect(await sourceOf({ vueFile, facts: facts() })).toEqual(file)
+  expect(await sourceOf({ vueFile, facts: null })).toEqual(file)
+  expect(await sourceOf({ vueFile, facts: facts({ look }) }, true)).toEqual(file)
+  // Vue names files that aren't its own kind too, and the page can name any.
+  writeFileSync(join(projectRoot, 'src/App.tsx'), 'x')
+  for (const other of [vueFile.replace('.vue', '.tsx'), join(tmpdir(), 'x.vue'), '../x.vue', 5])
+    expect(await sourceOf({ vueFile: other, facts: facts({ look }) })).toBeNull()
+})

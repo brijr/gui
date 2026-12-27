@@ -317,6 +317,71 @@ export const REACT_INFO = `async function (wait) {
     return null
   }
 
+  // Vue: goes through what a component last drew (what an element itself has can be older).
+  const vnodeOf = (component, will) => {
+    const seen = [component.subTree]
+    for (let i = 0; i < seen.length && i < 20000; i++) {
+      const vnode = seen[i]
+      if (will(vnode)) return vnode
+      const inside = vnode.ssContent ? [vnode.ssContent, vnode.ssFallback] : vnode.children
+      if (Array.isArray(inside)) for (const child of inside) if (child && typeof child === 'object') seen.push(child)
+    }
+  }
+  // A big part of a template that never changes is one of them, drawn as HTML from \`el\` to \`anchor\`.
+  const isHtmlWith = (node) => ({ type, children, el: first, anchor }) => {
+    if (typeof type !== 'symbol' || typeof children !== 'string' || !anchor) return false
+    for (let at = first; at; at = at === anchor ? null : at.nextSibling) if (at.contains(node)) return true
+  }
+  const vueLook = ({ type, props, children }) => {
+    // One text can come in a list.
+    const all = { ...props, children: Array.isArray(children) && children.length === 1 && typeof children[0].type === 'symbol' ? children[0].children : children }
+    for (const name in all) if (/^(?:on|key$|ref$|ref_|textContent$|innerHTML$)/.test(name)) delete all[name]
+    const look = lookOf({ type, memoizedProps: all })
+    // What a component is given by whoever uses it lands on its outermost element.
+    const given = []
+    for (let c = el.__vueParentComponent; c && c.subTree.el === el && given.length < 50; c = c.parent) given.push(...Object.keys(c.attrs))
+    return look && { ...look, given }
+  }
+  // It names the file of the component whose template has the element, also when that's handed to
+  // another's slot. For a package's component it's the one that uses it.
+  const drawnByVue = () => {
+    let node = el
+    while (node && !node.__vueParentComponent) node = node.parentElement
+    if (!node) return
+    const inHtml = node !== el && vnodeOf(node.__vueParentComponent, isHtmlWith(el))
+    const vnode = inHtml || vnodeOf(node.__vueParentComponent, (own) => own.el === node && typeof own.type === 'string')
+    const look = () => {
+      if (node === el) return vueLook(vnode)
+      const props = Object.fromEntries(Array.from(el.attributes, ({ name, value }) => [name, value]))
+      const [text, more] = el.childNodes
+      return lookOf({ type: el.localName, memoizedProps: { ...props, children: text && !more && text.data } })
+    }
+    const packaged = ({ __file: file }) => typeof file !== 'string' || /[\\\\/]node_modules[\\\\/]/.test(file)
+    let owner = (vnode && vnode.ctx) || node.__vueParentComponent
+    for (let steps = 0; owner && steps < 50 && componentStack.length < 6; steps++) {
+      const { type, render, vnode: { ctx }, parent } = owner
+      if (!packaged(type)) {
+        const file = type.__file.split(/[\\\\/]/).pop()
+        componentStack.push(type.__name || type.name || file.replace(/\\.\\w+$/, ''))
+        if (!vueFile) {
+          vueFile = type.__file
+          const isIts = (url) => [file, encodeURI(file)].some((name) => url.split('?')[0].endsWith('/' + name)) && !/[?&](?:type|macro)=/.test(url)
+          const scripts = performance.getEntriesByType('resource').filter(({ name }) => isIts(name)).slice(-50)
+          facts = {
+            since: performance.timeOrigin,
+            scripts: scripts.map(({ name, startTime }) => ({ url: name, at: performance.timeOrigin + startTime })),
+            code: Function.prototype.toString.call(render),
+            last: true,
+            look: !steps && vnode && vnode.ctx && (inHtml || node === el) ? look() : null,
+            places: [],
+            near: [],
+          }
+        }
+      }
+      owner = ctx || parent
+    }
+  }
+
   const internal = /^(InnerLayoutRouter|OuterLayoutRouter|RedirectErrorBoundary|RedirectBoundary|HTTPAccessFallback.*|HTTPAccessErrorBoundary|LoadingBoundary|ErrorBoundary.*|InnerScrollAndFocusHandler|ScrollAndFocusHandler|RenderFromTemplateContext|Router|AppRouter|HotReload|ReactDevOverlay|ServerRoot|Root|DevRootHTTPAccessFallbackBoundary|AppDevOverlay.*|ClientPageRoot|ClientSegmentRoot|SegmentViewNode|SegmentStateProvider|SegmentBoundaryTriggerNode|SegmentTrieNode|MetadataBoundary|ViewportBoundary|OutletBoundary|__next_.*|Suspense|StrictMode|Fragment)$/
   const key = fiberKey()
   const componentStack = []
@@ -325,6 +390,8 @@ export const REACT_INFO = `async function (wait) {
   let drawn = null
   let debugSource = null
   let facts = null
+  let vueFile = null
+  if (!key) try { drawnByVue() } catch {}
   if (key) {
     const fiber = el[key]
     for (let f = fiber, steps = 0; f && !debugStack && !debugSource && steps < 50; f = f._debugOwner || null, steps++) {
@@ -358,7 +425,7 @@ export const REACT_INFO = `async function (wait) {
     }
   }
   if (debugSource) debugSource = { fileName: debugSource.fileName, lineNumber: debugSource.lineNumber, columnNumber: debugSource.columnNumber }
-  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, facts }
+  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, vueFile, facts }
 }`
 
 /**
@@ -546,6 +613,8 @@ interface ReactInfo {
   componentStack: string[]
   debugStack: string | null
   debugSource: { fileName: string; lineNumber: number; columnNumber?: number } | null
+  /** The .vue file of the component that drew it, when Vue did */
+  vueFile: string | null
   facts: PlaceFacts | null
   /** For what a server component drew: the stack of its last drawing (`debugStack`: its first) */
   servedStack: string | null
@@ -1687,6 +1756,8 @@ function parseReactInfo(value: unknown): ReactInfo | null {
     debugSource,
     servedStack: typeof raw.servedStack === 'string' ? raw.servedStack.slice(0, 20_000) : null,
     drawn: parseDrawn(raw.drawn),
+    vueFile:
+      typeof raw.vueFile === 'string' && /^.{1,1000}\.vue$/.test(raw.vueFile) ? raw.vueFile : null,
     facts: parseFacts(raw.facts),
   }
 }
@@ -1838,7 +1909,7 @@ export async function locateSource(
   } = {},
 ): Promise<SourceLocation | null> {
   if (!react) return null
-  const { debugSource, debugStack, servedStack, drawn, facts, componentStack } = react
+  const { debugSource, debugStack, vueFile, servedStack, drawn, facts, componentStack } = react
   const remote = options.remote === true
   const check = (found: SourceLocation, frame: StackFrame | null) => {
     if (remote || !projectRoot) return found
@@ -1847,11 +1918,12 @@ export async function locateSource(
     const options = { projectRoot, origin: devOrigin, owner: componentStack[0] }
     return placeNow(found, frame, options, facts)
   }
-  if (debugSource) {
-    const file = normalizeSourcePath(debugSource.fileName, projectRoot, remote)
+  const inFile = debugSource?.fileName ?? vueFile
+  if (inFile) {
+    const file = normalizeSourcePath(inFile, projectRoot, remote)
     if (file && (remote || (projectRoot && (await isFile(join(projectRoot, file)))))) {
-      const { lineNumber: line, columnNumber: column } = debugSource
-      return check({ file, line, column, approximate: false }, null)
+      const { lineNumber: line = 1, columnNumber: column } = debugSource ?? {}
+      return check({ file, line, column, approximate: !debugSource }, null)
     }
   }
   if (!debugStack) return null

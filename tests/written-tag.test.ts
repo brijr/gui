@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test'
-import { findWritten, type Look, lineAndColumn } from '../src/main/written-tag'
+import { describe, expect, test } from 'bun:test'
+import { findInTemplate, findWritten, type Look, lineAndColumn } from '../src/main/written-tag'
 
 const look = (tag: string, props: Look['props'] = {}, text: string | null = null): Look => ({
   tag,
@@ -122,4 +122,95 @@ test('a file made to be slow is given up on', () => {
   findWritten(fill('<p className="b">x</p>\n'), p)
   expect(findWritten(`<p className="a">x</p>${fill('<p id="b" />\n')}`, p)).toBeNull()
   expect(performance.now() - start).toBeLessThan(5000)
+})
+
+describe('in a Vue template', () => {
+  /** The line of the tag in `template`, whose first is 3; null for none. */
+  const at = (template: string, drawn: Look, script = '', open = '<template>') => {
+    const source = `<script setup>${script}\n</script>\n${open}${template}\n</template>\n<style>p {}</style>`
+    const found = findInTemplate(source, drawn)
+    return found === null ? null : lineAndColumn(source, found).line
+  }
+  const p = look('p', { class: 'a' }, 'Hi')
+
+  test('the tag that fits is found, whatever Vue’s own attributes say', () => {
+    const own = `v-if="a > 1" :key="x" ref="y" @click.stop="go('>')" #top v-tip:foo.bar="{ a }" onclick="x"`
+    expect(at(`<p class="b">Hi</p>\n<p class="a" ${own}>Hi</p>`, p)).toBe(4)
+    expect(at('<p class="a" title="x">Hi</p>', p)).toBeNull()
+    expect(at('<p>Hi</p>', p)).toBeNull()
+    expect(at('<p class="a">Ho</p>', p)).toBeNull()
+    expect(at('<p class="a">Hi</p>\n<p class="a">Hi</p>', p)).toBeNull()
+    // Outside of the template
+    expect(at('<p class="a">Hi</p>', p, `const s = '<p class="a">Hi</p>'`)).toBe(3)
+  })
+
+  test('what’s computed can be anything', () => {
+    const known = '<p class="a">Hi</p>\n'
+    for (const other of [
+      '<p :class="x">Hi</p>',
+      '<p v-bind:class="x">Hi</p>',
+      '<p class="b" :class="x">Hi</p>',
+      '<p :class="x" class="b">Hi</p>',
+      '<p v-bind="x">Hi</p>',
+      '<p class="b" v-bind="x">Hi</p>', // both classes
+      '<p :[name]="x">Hi</p>',
+      '<p class="a">{{ text }}</p>',
+      '<p class="a" v-text="x" />more',
+      '<component :is="x" class="a">Hi</component>',
+    ])
+      expect([other, at(known + other, p)]).toEqual([other, null])
+    for (const other of [
+      '<p :id="x">Hi</p>',
+      '<p :id="x" class="a">Hi</p>',
+      '<component :is="x" class="b">Hi</component>',
+      '<Card class="a">Hi</Card>',
+    ])
+      expect([other, at(known + other, p)]).toEqual([other, 3])
+    // The build writes these its own way.
+    const img = look('img', { src: '/src/a.svg', style: null, alt: 'A' })
+    expect(at('<img src="./a.svg" style="color: red" alt="A">', img)).toBe(3)
+    expect(at('<img src="/b.svg" style="color: red" alt="A">', img)).toBeNull()
+  })
+
+  test('a name that can be a variable with a tag’s name in it', () => {
+    const source = (name: string) => `<p class="a">Hi</p>\n<${name} class="a">Hi</${name}>`
+    for (const script of ["const MyTag = 'p'", 'let { a, MyTag } = x', "return { MyTag: 'p' }"]) {
+      expect(at(source('MyTag'), p, script)).toBeNull()
+      expect(at(source('my-tag'), p, script)).toBeNull()
+    }
+    expect(at(source('my-tag'), p, "const myTag = 'p'")).toBeNull()
+    expect(at(source('MyTag'), p, "import MyTag from './MyTag.vue'")).toBe(3)
+    expect(at(source('my-tag'), p)).toBe(3)
+    expect(at(source('div'), p, 'const div = ref()')).toBe(3)
+  })
+
+  test('what its component was given is no part of the tag', () => {
+    const drawn = { ...look('p', { class: 'a wide', id: 'b', role: 'x' }, 'Hi') }
+    const tag = '<p class="a" id="mine">Hi</p>'
+    expect(at(tag, drawn)).toBeNull()
+    expect(at(tag, { ...drawn, given: ['class', 'id', 'role'] })).toBe(3)
+    expect(at(tag, { ...drawn, given: ['class', 'id'] })).toBeNull()
+    // A package can add classes of its own.
+    expect(at(`<p class="a">Hi</p>\n<p v-bind="x">Hi</p>`, drawn)).toBeNull()
+  })
+
+  test('none where a template isn’t all there is to it', () => {
+    const tag = '<p class="a">Hi</p>'
+    expect(at(tag, p)).toBe(3)
+    expect(at(tag, p, '', '<template lang="pug">')).toBeNull()
+    expect(at(`<div v-pre />${tag}`, p)).toBeNull()
+    for (const script of ["h('p')", "createVNode('p')", "createElementVNode('p')"])
+      expect(at(tag, p, script)).toBeNull()
+    const file = (lang: string) => `<script lang="${lang}">\n</script>\n<template>${tag}</template>`
+    expect(findInTemplate(file('ts'), p)).toBe(39)
+    expect(findInTemplate(file('tsx'), p)).toBeNull()
+    expect(findInTemplate(tag, p)).toBeNull()
+  })
+
+  test('a big or broken template is read in no time', () => {
+    const started = performance.now()
+    for (const part of ['<p class="', '<p a ', '<p a="b" '.repeat(500), '<p :a = ', "<p '"])
+      at(part.repeat(Math.floor(2_000_000 / part.length)), p)
+    expect(performance.now() - started).toBeLessThan(3000)
+  })
 })

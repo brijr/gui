@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -216,4 +216,57 @@ test('only the app’s own server is asked', async () => {
   expect(await ask(5, { since: since + 50, scripts })).toBe('5')
   expect(await ask(5, { since: since + 50 })).toBe('5')
   expect(asked).toEqual([`${origin}/base/${FILE}?v=1`, `${origin}/${FILE}`])
+})
+
+describe('in a Vue file', () => {
+  const PAGE = '<script setup>\n</script>\n\n<template>\n  <h1 class="big">Shop</h1>\n</template>\n'
+  const look = { tag: 'h1', props: { class: 'big' }, text: 'Shop' }
+  const render = `function _sfc_render() { return _createElementBlock("h1", _hoisted_1, "Shop") }`
+
+  /** Saves the file, and picks `later`; the page has it as an update named `updated` ms after. */
+  async function place(options: {
+    updated?: number
+    later?: number
+    file?: string
+    url?: string
+    code?: string
+  }) {
+    const { updated = 100, later = 3000, file = 'src/App.vue', code = render } = options
+    const { url = file } = options
+    mkdirSync(join(projectRoot, file, '..'), { recursive: true })
+    writeFileSync(join(projectRoot, file), PAGE)
+    const saved = Date.now()
+    served = { code, source: PAGE }
+    const scripts = [
+      { url: `${origin}/${url}`, at: saved + updated },
+      { url: `${origin}/${url}?t=${saved + updated}`, at: saved + updated },
+    ]
+    const now = spyOn(Date, 'now').mockReturnValue(saved + later)
+    const found = await placeNow(
+      { file, line: 1, approximate: true },
+      null,
+      { projectRoot, origin, builtFrom },
+      { since: 0, scripts, code, last: true, look, places: [], near: [] },
+    ).finally(() => now.mockRestore())
+    return [found.line, found.column, found.approximate]
+  }
+
+  test('its tag, once an update of after the save has been through', async () => {
+    expect(await place({})).toEqual([5, 3, false])
+    // Attributes aren't in the code the page has: they can have been swapped since.
+    expect(await place({ updated: -100 })).toEqual([5, 3, true])
+    expect(await place({ later: 1000 })).toEqual([5, 3, true])
+    expect(await place({ url: 'src/Other.vue' })).toEqual([5, 3, true])
+    // With all of them in it, that code is enough.
+    const code = render.replace('_hoisted_1', '{ class: "big" }')
+    expect(await place({ updated: -100, later: 0, code })).toEqual([5, 3, false])
+  })
+
+  test('Nuxt serves what’s in app/ without it', async () => {
+    const file = 'app/pages/index.vue'
+    asked.length = 0
+    expect(await place({ file, url: '_nuxt/pages/index.vue' })).toEqual([5, 3, false])
+    expect(asked).toEqual([`${origin}/_nuxt/pages/index.vue`])
+    expect(await place({ file, url: '_nuxt/other/index.vue' })).toEqual([5, 3, true])
+  })
 })
