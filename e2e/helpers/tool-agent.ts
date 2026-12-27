@@ -59,13 +59,13 @@ process.stdin.on('data', chunk => {
 `
 
 /** Makes the chat's agent a stand-in that runs `TOOLS [...]` messages as real MCP tool calls. */
-export async function installToolAgent(session: GuiSession) {
+export async function installToolAgent(session: GuiSession, id: 'grok' | 'codex' = 'grok') {
   const script = join(session.fixture.base, 'interactions-agent.cjs')
   writeFileSync(script, AGENT_SCRIPT)
   writeFileSync(
     standInsFile(session.fixture),
     JSON.stringify({
-      grok: {
+      [id]: {
         command: electronExecutable(),
         args: [script],
         env: { ELECTRON_RUN_AS_NODE: '1' },
@@ -74,11 +74,11 @@ export async function installToolAgent(session: GuiSession) {
   )
   await session.chrome.evaluate(() => window.gui.checkAgents())
   const ready = async () =>
-    (await session.state()).agents.some((agent) => agent.id === 'grok' && agent.status === 'ready')
+    (await session.state()).agents.some((agent) => agent.id === id && agent.status === 'ready')
   await waitFor(ready, 'the stand-in agent to be checked')
-  await session.chrome.evaluate(() => window.gui.setAgent('grok'))
+  await session.chrome.evaluate((id) => window.gui.setAgent(id), id)
   await waitFor(
-    async () => (await session.chatSnapshot()).meta.agentId === 'grok',
+    async () => (await session.chatSnapshot()).meta.agentId === id,
     'the stand-in agent',
   )
 }

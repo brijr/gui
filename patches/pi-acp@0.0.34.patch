@@ -1,0 +1,21 @@
+diff --git a/dist/index.js b/dist/index.js
+index 64758f027a38a7ecbe7d6e05e88edcc72ee9f193..f7d0eced4e33c2090f7e3caeb3507e38994a45a7 100755
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -2070,13 +2070,9 @@ var PiAcpAgent = class {
+       throw maybeAuthRequiredError(err) ?? RequestError3.internalError({}, String(err?.message ?? err));
+     }
+     const { configOptions, models, modes } = configuration;
+-    const quietStartup = getQuietStartup(params.cwd);
+-    const updateNotice = buildUpdateNotice();
+-    const preludeText = quietStartup ? updateNotice ? updateNotice + "\n" : "" : buildStartupInfo({
+-      cwd: params.cwd,
+-      fileCommands,
+-      updateNotice
+-    });
++    // Gui drops this text, and to write it the adapter asked npm for Pi's latest version first,
++    // holding back its answer.
++    const preludeText = "";
+     if (preludeText)
+       session.setStartupInfo(preludeText);
+     this.sessions.closeAllExcept?.(session.sessionId);

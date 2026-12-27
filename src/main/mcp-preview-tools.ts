@@ -5,7 +5,7 @@ import { DEVICE_NAMES } from '../shared/device'
 import { viewportSpec } from '../shared/types'
 import { viewportForWidth } from './agent-viewport'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
-import { PREVIEW_KEYS } from './preview-interactions'
+import { ASK_FIRST, NOT_OWN_APP, PREVIEW_KEYS } from './preview-interactions'
 import { motionTool } from './preview-motion-format'
 import type { PreviewActivityOptions } from './preview-presence'
 import { MAX_WAIT_MS, type PageTools, type PreviewTools } from './preview-tools'
@@ -257,6 +257,11 @@ export function registerPreviewTools(
   /** False for an agent Gui can't make ask first: no preview_open_website (`previewToolNames`) */
   allowWebsites = true,
   onActivity?: (options: PreviewActivityOptions) => () => void,
+  /**
+   * The tools that act on the page do so on the user's own app only, and elsewhere, or for what
+   * may not be taken back, name the one to use instead (mcp-server.ts PAGE_ACTIONS)
+   */
+  ownAppOnly = false,
 ) {
   const T = PREVIEW_TOOL_TITLES
   const websites = project && allowWebsites
@@ -344,6 +349,16 @@ export function registerPreviewTools(
 
   const selector = z.string().min(1).max(500).describe('Unique CSS selector from the current page')
   const actionAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
+  /** What the tools that act on the page act on, in their descriptions. */
+  const actedOn = ownAppOnly
+    ? `the user's own app (anywhere else, or to delete, pay, buy, send, publish, invite or sign out: the tool of this name ending in ${ASK_FIRST})`
+    : shownPage
+  /** The phone in the page's place, for a tool that acts on it: it may show anything. */
+  const phoneToActOn = () => {
+    const phone = tools.phone()
+    if (phone && ownAppOnly) throw new Error(NOT_OWN_APP)
+    return phone
+  }
   // Input executes the app's own handlers, which can submit forms or call external APIs.
   const place = z
     .number()
@@ -355,13 +370,13 @@ export function registerPreviewTools(
     'preview_click',
     {
       title: T.preview_click,
-      description: `Click a unique visible element on ${shownPage} using real browser input (scrolls into view; rejects ambiguous/covered targets).${onPhone(' On iPhone: pass `x`, `y` (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
+      description: `Click a unique visible element on ${actedOn} using real browser input (scrolls into view; rejects ambiguous/covered targets).${onPhone(' On iPhone: pass `x`, `y` (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
       inputSchema: { selector: selector.optional(), x: place, y: place },
       annotations: actionAnnotations,
     },
     async ({ selector, x, y }) => {
       try {
-        const phone = tools.phone()
+        const phone = phoneToActOn()
         if (phone) {
           if (selector !== undefined) phone.refuse()
           if (x === undefined || y === undefined) throw new Error(NEEDS_PLACE)
@@ -374,7 +389,7 @@ export function registerPreviewTools(
         if (x !== undefined || y !== undefined) throw new Error(ONLY_ON_PHONE)
         if (selector === undefined) throw new Error(NEEDS_SELECTOR)
         return await withActivity({ label: 'Clicking', silent: false }, async () => {
-          await page.input((interactions) => interactions.click(selector))
+          await page.input((interactions) => interactions.click(selector), { ownAppOnly })
           return text(`Clicked${where(page)}.${noticed(page)}`)
         })
       } catch (error) {
@@ -387,7 +402,7 @@ export function registerPreviewTools(
     'preview_hover',
     {
       title: T.preview_hover,
-      description: `Hover a unique visible element on ${shownPage} (scrolls into view; rejects ambiguous/covered targets).${onPhone(NOT_ON_PHONE)}`,
+      description: `Hover a unique visible element on ${actedOn} (scrolls into view; rejects ambiguous/covered targets).${onPhone(NOT_ON_PHONE)}`,
       inputSchema: { selector },
       annotations: actionAnnotations,
     },
@@ -395,7 +410,7 @@ export function registerPreviewTools(
       try {
         const page = tools.shown()
         return await withActivity({ label: 'Hovering', silent: false }, async () => {
-          await page.input((interactions) => interactions.hover(selector))
+          await page.input((interactions) => interactions.hover(selector), { ownAppOnly })
           return text(`Hovered${where(page)}.${noticed(page)}`)
         })
       } catch (error) {
@@ -408,7 +423,7 @@ export function registerPreviewTools(
     'preview_type',
     {
       title: T.preview_type,
-      description: `Type into a unique editable input/textarea/contenteditable on ${shownPage}. Replaces existing text by default (\`replace: false\` appends). Pass \`submit: true\` to press Enter after typing.${onPhone(' On iPhone: omit selector to type into the focused field.')}${websites ? ' On websites: refuses password/OTP/payment fields; use test data only where nothing is sent.' : ''}`,
+      description: `Type into a unique editable input/textarea/contenteditable on ${actedOn}. Replaces existing text by default (\`replace: false\` appends). Pass \`submit: true\` to press Enter after typing.${onPhone(' On iPhone: omit selector to type into the focused field.')}${websites ? ' On websites: refuses password/OTP/payment fields; use test data only where nothing is sent.' : ''}`,
       inputSchema: {
         selector: selector.optional(),
         text: z.string().max(10_000).describe('Text to insert; empty string clears when replacing'),
@@ -419,7 +434,7 @@ export function registerPreviewTools(
     },
     async ({ selector, text: value, replace, submit }) => {
       try {
-        const phone = tools.phone()
+        const phone = phoneToActOn()
         if (phone) {
           if (selector !== undefined) phone.refuse()
           return await withActivity({ label: 'Typing', silent: false }, async () => {
@@ -435,7 +450,9 @@ export function registerPreviewTools(
         const page = tools.shown()
         if (selector === undefined) throw new Error(NEEDS_SELECTOR)
         return await withActivity({ label: 'Typing', silent: false }, async () => {
-          await page.input((interactions) => interactions.type(selector, value, replace, submit))
+          await page.input((interactions) => interactions.type(selector, value, replace, submit), {
+            ownAppOnly,
+          })
           return text(
             `${submit ? 'Typed and pressed Enter' : 'Typed'}${where(page)}.${noticed(page)}`,
           )
@@ -450,7 +467,7 @@ export function registerPreviewTools(
     'preview_press',
     {
       title: T.preview_press,
-      description: `Press a key in the focused element (or focus \`selector\` first) on ${shownPage}. Use \`shift: true\` for Shift+Tab.${onPhone(' On iPhone: only Enter, Space, Backspace, Home (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
+      description: `Press a key in the focused element (or focus \`selector\` first) on ${actedOn}. Use \`shift: true\` for Shift+Tab.${onPhone(' On iPhone: only Enter, Space, Backspace, Home (no selector).')}${websites ? ` ${NOT_SENT_ON_WEBSITES}` : ''}`,
       inputSchema: {
         key: z.enum(PREVIEW_KEYS).describe('Browser key to press'),
         selector: selector.optional().describe('Optional unique CSS selector to focus first'),
@@ -460,7 +477,7 @@ export function registerPreviewTools(
     },
     async ({ key, selector, shift }) => {
       try {
-        const phone = tools.phone()
+        const phone = phoneToActOn()
         if (phone) {
           if (selector !== undefined) phone.refuse()
           return await withActivity({ label: 'Pressing key', silent: false }, async () => {
@@ -470,7 +487,9 @@ export function registerPreviewTools(
         }
         const page = tools.shown()
         return await withActivity({ label: 'Pressing key', silent: false }, async () => {
-          await page.input((interactions) => interactions.press(key, selector, shift))
+          await page.input((interactions) => interactions.press(key, selector, shift), {
+            ownAppOnly,
+          })
           return text(`Pressed ${shift ? 'Shift+' : ''}${key}${where(page)}.${noticed(page)}`)
         })
       } catch (error) {
@@ -504,7 +523,7 @@ export function registerPreviewTools(
     },
     async ({ deltaY, deltaX, selector, x, y }) => {
       try {
-        const phone = tools.phone()
+        const phone = phoneToActOn()
         if (phone) {
           if (selector !== undefined) phone.refuse()
           if ((x === undefined) !== (y === undefined)) throw new Error(NEEDS_PLACE)
@@ -517,7 +536,9 @@ export function registerPreviewTools(
         const page = tools.shown()
         if (x !== undefined || y !== undefined) throw new Error(ONLY_ON_PHONE)
         return await withActivity({ label: 'Scrolling', silent: false }, async () => {
-          await page.input((interactions) => interactions.scroll(deltaY, deltaX, selector))
+          await page.input((interactions) => interactions.scroll(deltaY, deltaX, selector), {
+            ownAppOnly,
+          })
           return text(`Scrolled${where(page)}.${noticed(page)}`)
         })
       } catch (error) {
@@ -768,7 +789,7 @@ export function registerPreviewTools(
           "preview_motion films the user's app only. preview_navigate with a path on the app goes back.",
         )
       return await withActivity({ label: 'Filming motion', silent: false }, async () => {
-        const { image, summary, timeline } = await tools.motion(request)
+        const { image, summary, timeline } = await tools.motion(request, ownAppOnly)
         return {
           content: [
             { type: 'image' as const, data: image.data, mimeType: image.mimeType },

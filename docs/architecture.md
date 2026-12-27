@@ -128,6 +128,7 @@ Agents communicate over the [Agent Client Protocol](https://agentclientprotocol.
 - **OpenCode:** runs `opencode acp` (minimum 1.0.0). 0.15.0 and older have no `acp` command and take the word as a folder to open.
 - **Cursor:** runs `cursor-agent`, or `agent` only when its resolved path belongs to Cursor (`src/main/executables.ts`). Plan approvals appear in chat; custom question forms are skipped with a prompt to ask in normal chat.
 - **Amp:** chats resume across restarts (`amp-acp` 0.12). Runs tools without prompts by default unless Amp's own permissions are configured.
+- **Pi:** `pi-acp` is patched (`patches/`) to leave out its greeting, which Gui drops: to write it, the adapter asked npm for the latest Pi before it answered a new session.
 - **Pi and jcode:** do not receive Gui's preview tools (`pi-acp` does not forward MCP servers; `jcode` uses only MCP servers from its own config). `jcode` has no login; until running `jcode` in a terminal creates `~/.jcode/config.json`, sessions fail, so Gui offers that setup as sign-in.
 
 ### Permission modes and auto-approval
@@ -171,6 +172,8 @@ Each tab runs a loopback MCP server (random port, bearer token) passed to every 
 Claude Code gets MCP tools by name only and looks one up, a whole step, before its first call. The few tools nearly every chat uses carry `_meta: {"anthropic/alwaysLoad": true}` (`LOADED_FIRST` in `mcp-server.ts`: screenshot, snapshot, inspect, and console; on a canvas, create frame and frame screenshot), so they're there from the start, at about 800 tokens a chat. Other agents ignore the mark, and Gui's server for outside agents leaves it off.
 
 Claude Code runs calls marked read-only side by side, and the others one at a time, in order. `preview_wait` only reads but isn't marked so, or the look an agent asks for right after it, in the same step, would come before the wait is over. In Claude's plan mode, which refuses unmarked tools, it's refused with the clicks.
+
+Codex asks about a tool, or has its reviewer (a second model request) judge it, when it's marked destructive or open-world. Its sessions are served at an address of their own (`/mcp/codex`), where the page actions (`PAGE_ACTIONS` in `mcp-server.ts`) go without those marks. Codex reads the marks once, when it lists the tools, so they can't follow what the preview shows; instead those tools act on the user's own app only (`ownAppOnly`, checked on the page object the input goes to, and, for another site's frame or what looks like it can't be taken back, between the pointer's move and the press by `TO_ASK_ABOUT` in `preview-interactions.ts`), and otherwise name their twin (the same name ending in `ASK_FIRST`), which has the marks. `tests/own-app-only.test.ts` covers that, and `tests/tool-marks.test.ts` holds every tool's marks by name. Codex's own per-tool setting can't be used: `codex-acp` replaces `mcp_servers` with the session's, and settings sent by dotted name are applied in no fixed order.
 
 Agents are instructed to edit, view, exercise, and recheck before replying; resumed sessions receive updated instructions once when guidance changes.
 

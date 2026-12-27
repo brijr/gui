@@ -292,6 +292,90 @@ const KEY_SUBMITS = (key: PreviewKey) => `(() => {
   return ${JSON.stringify(key)} === 'Space' && submits(el);
 })()`
 
+/**
+ * What a button that deletes, pays, buys, sends, publishes, invites or signs out is called, in
+ * English, German, French, Spanish, Portuguese, Italian, Japanese, Chinese and Korean, and how
+ * icon sets name its icon. A guess, for an agent that is asked about those alone (`ownAppOnly`):
+ * one called "Continue", or in another language, isn't among them.
+ */
+export const LASTING_NAME = new RegExp(
+  `(?<!\\p{L})(?:${[
+    'delete|erase|destroy|remove|trash|pay|buy|purchase|check ?out|place (?:the |your )?order|order now',
+    'subscribe|donate|send|resend|publish|invite|(?:sign|log)[ -]?out',
+    '(?:lösche|entferne|bezahle|kaufe|bestelle|(?:ab|ver)?sende|(?:ver)?schicke|veröffentliche)n?',
+    'kostenpflichtig|einladen|abmelden|ausloggen',
+    'supprime[rz]|effacer|paye[rz]|acheter|commander|envoye[rz]|publie[rz]|inviter|retirer|(?:se )?déconne\\p{L}*',
+    'elimin(?:ar?|are)|borrar|quitar|salir|pag(?:are?|ar?)|comprar?|env[ií](?:ar?|e)|reenviar|publicar?|invitar?|cerrar sesión',
+    'exclu(?:ir|a)|apagar|remover|convidar?|convide|sair|rimuov\\p{L}*|acquista|inviare?|pubblica|invita|esci',
+  ].join(
+    '|',
+  )})(?!\\p{L})|削除|支払|購入|注文|送信|公開する|招待|(?:ログ|サイン)アウト|删除|移除|支付|购买|发送|发布|邀请|退出登录|삭제|결제|구매|보내기|전송|게시|초대|로그아웃`,
+  'iu',
+)
+
+/**
+ * Whether a click at `at` (a point in the viewport), or `key` where the focus is, is one to ask
+ * about: 'elsewhere' in a frame showing another site's page, or holding one, as it goes to that;
+ * 'lasting' on what LASTING_NAME names, or in a dialog that asks to confirm something. Page
+ * JavaScript, run in Gui's own world (`world`); another site's document is null from here too.
+ */
+const TO_ASK_ABOUT = `(at, key) => {
+  const frames = 'iframe, frame, object, embed, fencedframe';
+  const others = (el) => {
+    if (!el.matches(frames)) return false;
+    const inner = el.contentDocument;
+    return !inner || Array.from(inner.querySelectorAll(frames)).some(others);
+  };
+  let el = null;
+  for (let root = document; root; ) {
+    const next = at ? root.elementFromPoint(at.x, at.y) : root.activeElement;
+    if (!next || next === el) break;
+    el = next;
+    root = el.shadowRoot;
+  }
+  if (!el) return null;
+  if (others(el)) return 'elsewhere';
+  if (key && key !== 'Enter' && key !== 'Space') return null;
+
+  const isButton = (el) => el.localName === 'button' || (el.localName === 'input' && ['submit', 'image', 'button', 'reset'].includes(el.type));
+  const sends = (el) => isButton(el) && ['submit', 'image'].includes(el.type);
+  let control = el.closest('button, a, summary, input, select, textarea, [role=button], [role=menuitem], [role=link]') || el;
+  const form = control.form || control.closest('form');
+  const inForm = form ? Array.from(form.querySelectorAll('button, input')) : [];
+  let sent = sends(control);
+  if (!isButton(control) && (['input', 'select', 'textarea'].includes(control.localName) || control.isContentEditable)) {
+    /* A field: a click or Space only fills it in, and Enter sends its form, by the form's button. */
+    if (key !== 'Enter' || !form) return null;
+    control = inForm.find(sends) || form;
+    sent = true;
+  }
+  if (control.closest('[role=alertdialog]')) return 'lasting';
+  if (sent && inForm.some((el) => el.name === '_method' && el.value.toLowerCase() === 'delete')) return 'lasting';
+
+  const names = sent && form ? [form.getAttribute('action'), control.getAttribute('formaction')] : [];
+  if (control !== form) {
+    const text = control.innerText || '';
+    /* What holds more than a name, such as a card or a paragraph, says nothing of what it does. */
+    names.push(text.length > 60 ? '' : text, isButton(control) ? control.value : '');
+    for (const part of [control, ...control.querySelectorAll('svg, i, img')])
+      names.push(part.getAttribute('aria-label'), part.getAttribute('title'), part.getAttribute('alt'),
+        part === control ? '' : part.getAttribute('class'));
+  }
+  const lasting = ${LASTING_NAME};
+  return names.some((name) => name && lasting.test(name)) ? 'lasting' : null;
+}`
+
+/** Ends the names of the tools an agent is asked about, wherever they act (mcp-server.ts). */
+export const ASK_FIRST = '_ask_first'
+
+const ASK_INSTEAD = `If the user's request needs it, call the tool of this name ending in ${ASK_FIRST} with the same arguments.`
+
+/** What an action that's only for the user's own app says anywhere else (`ownAppOnly`). */
+export const NOT_OWN_APP = `Not done: this tool acts on the user's own app only, and this is a website, a phone, or a frame from another site. ${ASK_INSTEAD}`
+
+/** …and in the app, of what may not be taken back. */
+const LASTING = `Not done: this looks like it deletes, pays, buys, sends, publishes, invites or signs out, or confirms something. ${ASK_INSTEAD}`
+
 const NOT_SENT =
   "Not sent: on websites Gui doesn't submit forms. Stop here and tell the user what this step would send; don't look for another way to send it."
 
@@ -540,6 +624,8 @@ export class PreviewInteractions {
     private readonly assertLoaded: () => void,
     private readonly pace: InputPace = AT_ONCE,
     private readonly website = false,
+    /** No click or key does what an agent is asked about first (`ownAppOnly`, TO_ASK_ABOUT) */
+    private readonly unasked = false,
   ) {}
 
   /** The one element `selector` matches, scrolled into view: its node, to point at. */
@@ -661,6 +747,8 @@ export class PreviewInteractions {
       await this.cmd('DOM.focus', { backendNodeId: node })
       const focused = await this.callOn<boolean>(node, FOCUSED)
       if (!focused) throw new Error('The target did not receive focus; call preview_snapshot')
+      // Before anything is typed, or it would say that nothing was done with the text there.
+      if (submit) await this.assertUnasked(null, 'Enter')
       if (replace) {
         const modifiers = process.platform === 'darwin' ? 4 : 2
         await this.cmd('Input.dispatchKeyEvent', {
@@ -901,6 +989,8 @@ export class PreviewInteractions {
     const at = viewportPointFrom(target)
     const press = { button: 'left', clickCount: 1 }
     await this.mouse('mouseMoved', at)
+    // Now, not before the pointer came: the page may have put something else under it.
+    await this.assertUnasked(target)
     await this.mouse('mousePressed', at, press)
     await this.mouse('mouseReleased', at, press)
   }
@@ -915,7 +1005,20 @@ export class PreviewInteractions {
     return this.cmd('Input.dispatchMouseEvent', { type, x, y, ...params })
   }
 
+  /** Throws when a click at `at`, or `key` where the focus is, is one to ask about first. */
+  private async assertUnasked(at: Point | null, key: PreviewKey | null = null) {
+    if (!this.unasked) return
+    const where = at ? JSON.stringify({ x: at.x, y: at.y }) : 'null'
+    const { result } = await this.cmd<{ result: { value?: unknown } }>('Runtime.evaluate', {
+      expression: `(${TO_ASK_ABOUT})(${where}, ${JSON.stringify(key)})`,
+      contextId: await this.world(),
+      returnByValue: true,
+    })
+    if (result.value !== null) throw new Error(result.value === 'lasting' ? LASTING : NOT_OWN_APP)
+  }
+
   private async key(key: PreviewKey, shift: boolean) {
+    await this.assertUnasked(null, key)
     const value = key === 'Space' ? ' ' : key
     const text = key === 'Enter' ? '\r' : key === 'Space' ? ' ' : undefined
     const params = {

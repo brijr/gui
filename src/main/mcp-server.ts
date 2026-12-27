@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import type { McpServer as AcpMcpServer } from '@agentclientprotocol/sdk'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import type { AgentId } from '../shared/types'
 import { APP_TOOL_TITLES, type AppTools, registerAppTools } from './mcp-app-tools'
 import {
   BOARD_TOOL_TITLES,
@@ -13,6 +14,7 @@ import {
 } from './mcp-board-tools'
 import { PREVIEW_TOOL_TITLES, previewToolNames, registerPreviewTools } from './mcp-preview-tools'
 import type { ToolServer } from './mcp-results'
+import { ASK_FIRST } from './preview-interactions'
 import type { PreviewActivityOptions } from './preview-presence'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
@@ -57,6 +59,30 @@ export const ASK_FIRST_TOOLS: ReadonlySet<string> = new Set<GuiTool>([
 ])
 
 /**
+ * What acts on the page in the preview. A page's own code decides what a click does, so these are
+ * marked as able to destroy and to reach outside. Codex goes by that: in Auto its reviewer, a
+ * second request to a model, judges each one, and in Ask the user does. Claude is allowed them up
+ * front (session-meta.ts). Codex has no setting for it that Gui can send with a session, so in
+ * Gui's own chats with Codex, and nowhere else, they go without those two marks, and act on the
+ * user's own app only: a website, a phone, another site's frame, or what looks like it can't be
+ * taken back takes the same tool ending in ASK_FIRST, which has the marks. By name, so that a new
+ * tool asks until it's added here.
+ */
+const PAGE_ACTIONS = [
+  'preview_motion',
+  'preview_click',
+  'preview_hover',
+  'preview_type',
+  'preview_press',
+  'preview_scroll',
+] as const satisfies readonly GuiTool[]
+
+const isPageAction = (name: string) => PAGE_ACTIONS.some((action) => action === name)
+
+/** What a page action is marked as for Codex: it changes something, in the preview. */
+const IN_PREVIEW = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+
+/**
  * What nearly every chat calls, so Claude Code should have it from the start. It holds other
  * MCP tools back by name, and spends a whole step looking them up before the first call
  * (docs/architecture.md, "Preview tools for the agent"). Each one here is in every request of
@@ -76,8 +102,8 @@ export const LOADED_FIRST: Record<'project' | 'canvas', ReadonlySet<GuiTool>> = 
 /** Claude Code's own mark for a tool it shouldn't hold back; other agents ignore `_meta`. */
 const ALWAYS_LOAD = { 'anthropic/alwaysLoad': true }
 
-/** `server`, marking the tools in `first` as they register. */
-function loadingFirst(server: McpServer, first: ReadonlySet<string>): ToolServer {
+/** `server`, marking the tools in `first` as they register, and for Codex the page actions. */
+function marking(server: McpServer, first: ReadonlySet<string>, codex: boolean): ToolServer {
   const register = server.registerTool.bind(server) as (
     name: string,
     config: object,
@@ -87,9 +113,29 @@ function loadingFirst(server: McpServer, first: ReadonlySet<string>): ToolServer
     registerTool: ((name: string, config: object, callback: unknown) =>
       register(
         name,
-        first.has(name) ? { ...config, _meta: ALWAYS_LOAD } : config,
+        {
+          ...config,
+          ...(first.has(name) ? { _meta: ALWAYS_LOAD } : {}),
+          ...(codex && isPageAction(name) ? { annotations: IN_PREVIEW } : {}),
+        },
         callback,
       )) as unknown as McpServer['registerTool'],
+  }
+}
+
+/**
+ * `server`, taking the page actions alone, each under its name with ASK_FIRST: as other agents
+ * have it, marks, title and all, so Codex asks about it as it always did. One for each action, so
+ * that allowing one for good, which Codex offers, allows no other. Not in GUI_TOOL_TITLES, which
+ * every agent is allowed.
+ */
+function askingFirst(server: McpServer): ToolServer {
+  return {
+    registerTool: ((name: string, config: object, callback: never) => {
+      if (!isPageAction(name)) return
+      const description = `${name} where that one doesn't act: a website you opened, a phone preview, a frame from another site in the app, or something in the app that deletes, pays, buys, sends, publishes, invites, signs out or confirms.`
+      server.registerTool(`${name}${ASK_FIRST}`, { ...config, description }, callback)
+    }) as unknown as McpServer['registerTool'],
   }
 }
 
@@ -161,20 +207,24 @@ export function preloadMcpSdk() {
 function buildServer(
   { McpServer }: Sdk,
   { tools, recordings, app, board, onActivity }: McpBackends,
-  websites: boolean,
+  { websites, codex }: { websites: boolean; codex: boolean },
 ) {
   const server = new McpServer({ name: 'gui', version: '0.2.0' })
   // Here, not where each tool registers: Gui's server for other agents (outside-mcp.ts)
   // registers them too, and is there in chats that have nothing to do with Gui.
-  const marked = loadingFirst(server, board ? LOADED_FIRST.canvas : LOADED_FIRST.project)
-  registerPreviewTools(
-    marked,
-    tools,
-    recordings,
-    board === null,
-    websites,
-    onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
-  )
+  const marked = marking(server, board ? LOADED_FIRST.canvas : LOADED_FIRST.project, codex)
+  const preview = (target: ToolServer, ownAppOnly: boolean) =>
+    registerPreviewTools(
+      target,
+      tools,
+      recordings,
+      board === null,
+      websites,
+      onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
+      ownAppOnly,
+    )
+  preview(marked, codex)
+  if (codex) preview(askingFirst(server), false)
   registerAppTools(marked, app)
   if (board) registerBoardTools(marked, board, websites)
   return server
@@ -203,13 +253,19 @@ export interface RunningMcpServer {
 }
 
 export interface McpSessionAccess {
-  /** Without `websites`, no tool of the session loads one (`sessionToolNames`). */
-  config(websites?: boolean): AcpMcpServer
+  /**
+   * Without `websites`, no tool of the session loads one (`sessionToolNames`). `agentId` is
+   * the agent it's for: Codex is told less to ask about (PAGE_ACTIONS).
+   */
+  config(websites?: boolean, agentId?: AgentId | null): AcpMcpServer
   close(): void
 }
 
-/** Where a session's tools are served: at the second, without those that load a website. */
-const PATHS = { websites: '/mcp', noWebsites: '/mcp/no-websites' } as const
+/**
+ * Where a session's tools are served: at the second, without those that load a website; at the
+ * third, marked for Codex (PAGE_ACTIONS).
+ */
+const PATHS = { websites: '/mcp', noWebsites: '/mcp/no-websites', codex: '/mcp/codex' } as const
 
 /** Whether `header` is `Bearer <token>`, compared in constant time. */
 export function bearerMatches(header: string | undefined, token: string) {
@@ -298,12 +354,10 @@ export async function startMcpServer(
 
   let allowedHosts: string[] = []
   const http: Server = createServer((req, res) => {
-    const websites = req.url === PATHS.websites
     const header = req.headers.authorization
-    const session =
-      websites || req.url === PATHS.noWebsites
-        ? [...sessions].find(([token]) => bearerMatches(header, token))?.[1]
-        : undefined
+    const session = Object.values<string | undefined>(PATHS).includes(req.url)
+      ? [...sessions].find(([token]) => bearerMatches(header, token))?.[1]
+      : undefined
     if (!session) {
       res.writeHead(401).end()
       return
@@ -311,7 +365,14 @@ export async function startMcpServer(
     const reach = session.onReach
     session.onReach = null
     reach?.()
-    answerMcp(req, res, (loaded) => buildServer(loaded, backends, websites), allowedHosts)
+    const websites = req.url !== PATHS.noWebsites
+    const codex = req.url === PATHS.codex
+    answerMcp(
+      req,
+      res,
+      (loaded) => buildServer(loaded, backends, { websites, codex }),
+      allowedHosts,
+    )
   })
 
   await new Promise<void>((resolve, reject) => {
@@ -327,10 +388,10 @@ export async function startMcpServer(
       const token = randomBytes(24).toString('hex')
       sessions.set(token, { onReach: onReach ?? null })
       return {
-        config: (websites = true) => ({
+        config: (websites = true, agentId = null) => ({
           type: 'http',
           name: MCP_SERVER_NAME,
-          url: `http://127.0.0.1:${port}${websites ? PATHS.websites : PATHS.noWebsites}`,
+          url: `http://127.0.0.1:${port}${!websites ? PATHS.noWebsites : agentId === 'codex' ? PATHS.codex : PATHS.websites}`,
           headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
         }),
         close: () => {

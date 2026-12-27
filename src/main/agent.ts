@@ -362,7 +362,8 @@ function reportModels(agentId: AgentId, models: ModelSettings | null) {
 /**
  * The banner pi's adapter sends as an agent message just after session/new (its version,
  * commands, and any update notice). The chat starts the session inside the first turn, so
- * it would open that turn's reply; the adapter reports its exact text in `_meta`.
+ * it would open that turn's reply; the adapter reports its exact text in `_meta`. Gui's copy of
+ * the adapter sends none, since writing it held up the session (patches/pi-acp@0.0.34.patch).
  */
 function sessionGreeting(meta: Record<string, unknown> | null | undefined) {
   const piAcp = meta?.piAcp
