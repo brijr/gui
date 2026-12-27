@@ -194,6 +194,8 @@ test('the floating chat is a bubble while picking and comes back as it was', asy
 test('the bubble ends picking, docked stays put', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', prefs: BOTTOM_LEFT_PREFS })
   await session.waitForPreview()
+  // The message box alone changes height once the agent's checked.
+  await session.expandChat()
   const panel = await chatWhere(session, 'the floating panel', (chat) => !isBubble(chat))
 
   // Clicking the bubble stops picking and brings the chat back as it was.
