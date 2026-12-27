@@ -1,6 +1,7 @@
 import { type BrowserWindow, type View, WebContentsView } from 'electron'
 import { ACCENT, ACCENT_SOFT } from '../shared/theme'
 import type { Rect } from '../shared/types'
+import { smallPage } from './small-page'
 
 /** In from the sidebar's edges, so it reads as a place to let go rather than a wall. */
 const INSET = 8
@@ -42,6 +43,7 @@ class DockTarget {
     webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
   })
   private shown = false
+  private readonly keepPage: () => void
   private hideTimer: NodeJS.Timeout | null = null
   /** Where it was last shown */
   private rect: Rect | null = null
@@ -54,12 +56,13 @@ class DockTarget {
     wc.setWindowOpenHandler(() => ({ action: 'deny' }))
     // Asked to show before its page was there: it shows once it is.
     wc.on('did-finish-load', () => this.paint())
-    wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`).catch(() => undefined)
+    this.keepPage = smallPage(wc, PAGE, () => this.hide(this.shown))
   }
 
   /** Shows it over `rect` (the sidebar's place in the window), just under `chat`. */
   show(rect: Rect, chat: View) {
     if (this.win.isDestroyed()) return
+    this.keepPage()
     if (this.hideTimer) clearTimeout(this.hideTimer)
     this.hideTimer = null
     // At the other edge while still on screen at this one (fading out): it fades in there
