@@ -598,7 +598,7 @@ function packagesValue(line: string) {
   return rest.startsWith(':') ? rest.slice(1).trim() : undefined
 }
 
-async function isRealDirectory(path: string) {
+export async function isRealDirectory(path: string) {
   try {
     return (await lstat(path)).isDirectory()
   } catch {
@@ -746,26 +746,36 @@ const BESIDE_FOLDER =
 /** Folders everyone has, which hold projects rather than being one. */
 const PERSONAL_FOLDER = /^(?:Desktop|Documents|Downloads)$/i
 /** A folder with more folders than this, or more web apps, holds projects. */
-const MAX_FOLDERS = 100
+export const MAX_FOLDERS = 100
 const MAX_APP_FOLDERS = 5
 
 /**
  * The web apps right inside a project that has nothing to start itself (`frontend/` beside a
- * Python `backend/`). None in a folder that holds whole projects. An app with a repository of its
- * own (a submodule, a clone) may not be this project's: like a docs folder's, it's only offered.
+ * Python `backend/`). None in a folder that holds whole projects. A clone or a submodule may not
+ * be this project's app: like a docs folder's, it's only offered.
  */
 export async function appFolders(root: string, home = homedir()): Promise<Workspace[]> {
   if (PERSONAL_FOLDER.test(basename(root)) || (await realRelative(root, home)) !== null) return []
   const dirs = await expandPatterns(root, ['*'])
   if (dirs.length > MAX_FOLDERS) return []
   const isRepo = (dir: string) => exists(join(root, dir, '.git'))
+  /** A repository that `create-next-app` and others began has no remote; a submodule's isn't here. */
+  const isCloned = async (dir: string) => {
+    const config = await readFile(join(root, dir, '.git', 'config'), 'utf8').catch(() => null)
+    return config === null || config.includes('[remote ')
+  }
   const apps = (await findApps(root, dirs)).filter((app) => app.web)
   if (apps.length === 0 || apps.length > MAX_APP_FOLDERS) return []
   const repos = new Set(
     (await Promise.all(dirs.map(isRepo))).flatMap((is, i) => (is ? dirs[i] : [])),
   )
   if (repos.size > 1 && !(await isRepo(''))) return []
-  return apps.map((app) => ({ ...app, beside: BESIDE_FOLDER.test(app.dir) || repos.has(app.dir) }))
+  return Promise.all(
+    apps.map(async (app) => ({
+      ...app,
+      beside: BESIDE_FOLDER.test(app.dir) || (repos.has(app.dir) && (await isCloned(app.dir))),
+    })),
+  )
 }
 
 export interface DetectedProject {

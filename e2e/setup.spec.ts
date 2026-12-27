@@ -317,6 +317,37 @@ test('an app in docs is offered, and one that then appears at the root starts by
   await expect((await session.previewPage()).locator('h1')).toHaveText('Gui fresh fixture')
 })
 
+test('an app made in a new folder from a terminal is offered, and starts once it is installed', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    mkdirSync(join(root, 'vendor', 'vite'))
+    const vite = '{ "name": "vite", "version": "7.0.0" }'
+    writeFileSync(join(root, 'vendor', 'vite', 'package.json'), vite)
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    pkg.devDependencies = { vite: 'file:./vendor/vite' }
+    writeFileSync(join(root, 'package.json'), JSON.stringify(pkg))
+    // Hidden, as if it weren't here yet.
+    mkdirSync(join(root, '.later'))
+    moveInto(root, '.later/my-app')
+  })
+  const { root } = session.fixture
+  await waitFor(async () => (await session.state()).project, 'the project to open')
+  expect((await session.state()).setup?.apps ?? null).toBeNull()
+
+  cpSync(join(root, '.later', 'my-app'), join(root, 'my-app'), { recursive: true })
+  await expect(session.chrome.getByRole('button', { name: /my-app/ })).toBeVisible()
+  expect(existsSync(join(root, 'my-app', 'node_modules'))).toBe(false)
+
+  // The terminal installs it.
+  const packages = join(root, 'my-app', 'node_modules')
+  cpSync(join(root, 'my-app', 'vendor'), packages, { recursive: true })
+  const state = await waitForPreview(session)
+  expect(state.project?.appDir).toBe('my-app')
+  expect(state.setup).toBeNull()
+  await expect((await session.previewPage()).locator('h1')).toHaveText('Gui fresh fixture')
+})
+
 test('a failed install says so in the address bar and offers its output', async ({ open }) => {
   const session = await open('fresh', (root) => {
     const pkg = join(root, 'package.json')

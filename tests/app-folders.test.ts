@@ -122,8 +122,14 @@ describe('a web app in a folder of a project with nothing to start itself', () =
       'theme/.git': 'gitdir: ../.git/modules/theme',
     })
     expect(await found(submodule)).toEqual({ offers: ['frontend'] })
-    const cloned = project({ 'my-app/package.json': VITE, 'my-app/.git/HEAD': '' })
+    const config = '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://example.com/x.git\n'
+    const cloned = project({ 'my-app/package.json': VITE, 'my-app/.git/config': config })
     expect(await found(cloned)).toEqual({ offers: ['my-app'] })
+  })
+
+  test('one whose repository only began here runs, as create-next-app makes it', async () => {
+    const made = { 'my-app/package.json': VITE, 'my-app/.git/config': '[core]\n\tbare = false\n' }
+    expect(await found(project(made))).toEqual({ runs: 'my-app' })
   })
 
   test('nothing in a folder of projects', async () => {

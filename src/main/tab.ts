@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { type FSWatcher, watch } from 'node:fs'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -140,6 +139,7 @@ import { track } from './analytics'
 import type { AppStartCause, AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
 import { AppWait, nothingAnswered } from './app-wait'
+import { type AppChange, AppWatch } from './app-watch'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
 import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
@@ -203,7 +203,7 @@ import { PreviewMorph } from './preview-morph'
 import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
-import { dependencyRange, detectProject, startFramework } from './project'
+import { dependencyRange, detectProject, exists, LOCKFILES, startFramework } from './project'
 import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './project-canvases'
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
@@ -361,8 +361,6 @@ const TEXT_EDIT_ASK_MS = 2000
 const MORPH_WAIT_MS = 2000
 /** How much of the dev server's output the agent's dev server tools return */
 const AGENT_LOG_LINES = 60
-/** A package.json being written fires several changes; look once they've settled. */
-const APP_CHECK_DELAY_MS = 500
 /** Frames export at this device scale factor: as sharp as on a Retina display. */
 const FRAME_EXPORT_SCALE = 2
 type FrameExport = { kind: 'png'; scale: 1 | 2 | 3 } | { kind: 'pdf' }
@@ -978,8 +976,7 @@ export class ProjectTab implements ChatPanelOwner {
   /** The dev server switching to a picked app; further picks wait for it. */
   private switchingApp: DevServer | null = null
   /** On a project with nothing to start yet (a new one): watches for its package.json. */
-  private appWatcher: FSWatcher | null = null
-  private appCheckTimer: NodeJS.Timeout | null = null
+  private appWatcher: AppWatch | null = null
   /** When the agent last got the app going again itself (dev_server_restart, set_start_command) */
   private agentRestartedAt = 0
   /** Getting the app going again from the top (`retryStartup`), so it runs once at a time */
@@ -3172,53 +3169,49 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * A project with no dev script yet, like a new empty one, gets one once the agent (or the
-   * user) writes its package.json or an index.html. Gui starts it then, instead of waiting for
-   * a reopen. Also while Gui asks which app to show: an app of the root's own needs no asking.
+   * user) writes its package.json or an index.html, or makes the app in a folder of its own. Gui
+   * starts it then, instead of waiting for a reopen. Also while Gui asks which app to show: an app of the root's own needs no asking.
    */
   private watchForApp(root: string) {
-    try {
-      this.appWatcher = watch(root, (_event, name) => {
-        if (name && name !== 'package.json' && name !== 'index.html') return
-        if (this.appCheckTimer) clearTimeout(this.appCheckTimer)
-        this.appCheckTimer = setTimeout(() => {
-          this.appCheckTimer = null
-          void this.checkForApp()
-        }, APP_CHECK_DELAY_MS)
-      })
-      this.appWatcher.on('error', () => this.stopWatchingForApp())
-    } catch (error) {
-      console.error('[gui] could not watch the project for a dev script', error)
-    }
+    this.appWatcher = new AppWatch(root, (change) => void this.checkForApp(change))
   }
 
   private stopWatchingForApp() {
     this.appWatcher?.close()
     this.appWatcher = null
-    if (this.appCheckTimer) clearTimeout(this.appCheckTimer)
-    this.appCheckTimer = null
   }
 
   /**
    * Looks again for something to start. Not mid-turn: the agent is likely still writing the
-   * project and installing it, and the turn's end looks again.
+   * project and installing it, and the turn's end looks again. On a `change` instead, an app
+   * in a folder was made in a terminal, which may well be installing it, and two installs at once
+   * break each other: it's only offered until its packages are there.
    */
-  private async checkForApp() {
+  private async checkForApp(change: AppChange | null = null) {
     const devServer = this.resources.devServer
     const root = this.state.project?.root
     if (!devServer || !root || this.resources.chat?.turnRunning) return
-    const { project, apps, choosing } = await resolveProject(
+    const detected = await resolveProject(
       root,
       lookupProjectSetting(getPrefs().apps, root) ?? null,
       defaultPm,
     )
-    const found = !!project.devCommand || project.staticSite
+    const { apps } = detected
+    let { project, choosing } = detected
+    let found = !!project.devCommand || project.staticSite
     if (!found && !choosing && this.apps.length === 0) {
       // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
       // card and the agent hear the one that's true now.
       if (devServer === this.resources.devServer && this.appWatcher) this.patch({ project })
       return
     }
-    const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
+    let setup = await this.setupUnlessInstalling(project, choosing ? apps : null, change)
+    if (setup === 'installing') {
+      project = { ...project, devCommand: null, devScript: null, appDir: null }
+      found = false
+      choosing = true
+      setup = await detectSetup(project, apps, defaultPm)
+    }
     if (devServer !== this.resources.devServer || !this.appWatcher) return
     if (found) this.stopWatchingForApp()
     this.apps = apps
@@ -3226,6 +3219,30 @@ export class ProjectTab implements ChatPanelOwner {
     this.patch({ project, setup })
     this.showSavedTarget()
     void this.setUpAndStart()
+  }
+
+  /**
+   * What the project needs before its preview can run (`detectSetup`), or 'installing' for an app
+   * from outside whose packages aren't all there. An install writes its lockfile last. Some write
+   * none: that's waited for only while something else changes, and before `detectSetup`, which
+   * takes what's there for the whole install.
+   */
+  private async setupUnlessInstalling(
+    project: ProjectInfo,
+    apps: WorkspaceApp[] | null,
+    change: AppChange | null,
+  ): Promise<ProjectSetup | null | 'installing'> {
+    const outside = change && project.appDir && (change !== 'own' || project.noPackageJson)
+    if (!outside) return detectSetup(project, apps, defaultPm)
+    const has = (name: string) => exists(join(appRoot(project), name))
+    const began = await has('node_modules')
+    const locked = (await Promise.all(LOCKFILES.map(([name]) => has(name)))).includes(true)
+    if (!began || locked || change === 'none') {
+      const setup = await detectSetup(project, apps, defaultPm)
+      if (setup?.dependencies !== 'missing') return setup
+    }
+    if (began) this.appWatcher?.waitForPackages()
+    return 'installing'
   }
 
   private disposeProjectResources() {
