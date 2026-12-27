@@ -238,6 +238,10 @@ interface TurnRecord {
   own?: AgentSession
   /** The agent's message its latest words belong to, as it names it */
   saying?: string
+  /** Its hold on the folder (`Checkpoints.turnSlot`) */
+  slot?: ReturnType<Checkpoints['turnSlot']>
+  /** The turn that ended for this one while the agent was at work by itself (`passOn`) */
+  follows?: TurnRecord
 }
 
 /** A message as the queue holds it: what it shows (`item`) and what it takes (`payload`). */
@@ -1987,12 +1991,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /** Starts the next queued message, unless something holds the lock or the queue is paused. */
   private drainQueue() {
-    if (this.lock || this.disposed || this.meta.queuePaused) return
+    if (this.lock || this.disposed || !this.nextMayGo) return
     const [next, ...rest] = this.meta.queue
+    this.startQueued(next, rest)
+  }
+
+  /** A message waits that goes out once nothing holds the lock. */
+  private get nextMayGo() {
+    const next = this.meta.queue.at(0)
     // Next in line is on its way into the last reply: wait for the agent's answer (`steer`
     // goes on with the queue then), so it never goes twice.
-    if (!next || this.steering.has(next.id)) return
-    this.startQueued(next, rest)
+    return !!next && !this.meta.queuePaused && !this.steering.has(next.id)
   }
 
   /** Takes `next` off the queue (`rest` stays waiting) and starts its turn. */
@@ -2054,7 +2063,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     let status: TurnStatus = 'done'
     /** Why the queue waits after this turn rather than going on; null to go on. */
     let pause: QueuePauseReason | null = null
-    let slot: { ready: Promise<void>; release: () => void } | null = null
+    /** The turn ends for the next message though the agent works by itself (`passOn`) */
+    let passesOn = false
     /** What the turn failed with, for usage data's reason (analytics-queue.ts `turnFailure`) */
     let failure: unknown = null
     /** Gui sent the prompt, for where it failed (analytics-queue.ts `turnStage`) */
@@ -2072,9 +2082,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
         return
       }
       if (record.own) {
-        slot = this.checkpoints.turnSlot()
+        record.slot = this.checkpoints.turnSlot()
         // At work already, it can't wait its turn on the folder as a message does.
-        if (this.lock === record && (await isOpen(slot.ready))) {
+        if (this.lock === record && (await isOpen(record.slot.ready))) {
           record.before = await this.versionBefore(record)
         } else this.noVersion(record)
         await this.atRest(record.own)
@@ -2095,9 +2105,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
         status = 'cancelled'
         return
       }
-      slot = this.checkpoints.turnSlot()
+      record.slot ??= this.checkpoints.turnSlot()
       let free = false
-      void slot.ready.then(() => {
+      void record.slot.ready.then(() => {
         free = true
       })
       await sleep(0)
@@ -2127,7 +2137,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           this.syncKeepAwake()
         }
       }
-      record.before = await this.versionBefore(record)
+      record.before ??= await this.versionBefore(record)
       if (stopped()) {
         status = 'cancelled'
         return
@@ -2278,14 +2288,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
     } finally {
       this.resolvePendingPermissions(record)
       await this.recordAfter(record)
-      // It began again by itself meanwhile: what it does is part of this turn too.
+      // It began again by itself meanwhile: what it does is part of this turn too. Unless a message
+      // waits: that goes out now, or it might wait for as long as the agent goes back to work.
       while (status !== 'error' && running?.working && this.agent === running) {
+        passesOn = status === 'done' && pause === null && !stopped() && this.mayPassOn(record)
+        if (passesOn) break
         await this.atRest(running).catch(() => undefined)
         if (stopped()) status = 'cancelled'
         this.resolvePendingPermissions(record)
         await this.recordAfter(record)
       }
-      slot?.release()
+      if (!passesOn) record.slot?.release()
       this.settleSubagents(record, status)
       // Only now is the turn over; reporting it earlier would let a send race the snapshot.
       record.turn.status = status
@@ -2327,14 +2340,41 @@ export class ChatController extends EventEmitter<ChatEvents> {
         // Settled (lock released, after snapshot taken), so the next message can start. Stop,
         // an error, a declined trust prompt, or a turn the agent refused or cut short holds
         // the rest back until the user resumes it: they were written expecting this one to work.
-        pause ??= status === 'error' ? 'error' : status === 'cancelled' ? 'stopped' : null
+        // So does a Stop that came as the last version was taken, when the turn was done already.
+        const held = status === 'cancelled' || record.cancelRequested
+        pause ??= status === 'error' ? 'error' : held ? 'stopped' : null
         if (pause === null) this.drainQueue()
         else if (this.meta.queue.length > 0) {
           this.patchMeta({ queuePaused: true, queuePauseReason: pause })
         }
         if (!this.active && !this.steering.size) this.emit('threadIdle', record.turn)
       }
+      if (passesOn) this.passOn(record)
     }
+  }
+
+  /**
+   * Whether `record` may end for the next message while the agent works by itself. A question it
+   * has asked is answered first: nobody could, once the turn is over.
+   */
+  private mayPassOn(record: TurnRecord) {
+    const asks = record.turn.items.some(
+      (item) => item.kind === 'permission' && item.resolved === null,
+    )
+    return this.lock === record && this.nextMayGo && !asks
+  }
+
+  /**
+   * `record` ended for the next message, which has just begun, while the agent works by itself. Its
+   * last version is the next turn's first, and the folder stays held: what the agent does belongs
+   * to one of the two, so Undo takes it back, and to no other tab's turn.
+   */
+  private passOn(record: TurnRecord) {
+    const next = this.active
+    if (!next) return record.slot?.release()
+    next.follows = record
+    next.slot = record.slot
+    next.before = record.after
   }
 
   /** The files as a turn leaves them, and so what it changed. */
@@ -2899,7 +2939,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
       if (update.sessionUpdate === 'current_mode_update') this.refreshModeName()
       return
     }
-    if (this.applyItem(record, update, null)) this.scheduleTurn(record)
+    if (this.applyItem(record, update, null)) return this.scheduleTurn(record)
+    // How a step went that the turn before ended on.
+    const { follows } = record
+    if (follows && update.sessionUpdate === 'tool_call_update') {
+      if (this.applyItem(follows, update, null)) this.scheduleTurn(follows)
+    }
   }
 
   /**

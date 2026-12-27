@@ -168,7 +168,7 @@ export async function scene(
 ) {
   writeFileSync(log, '')
   replan(plan)
-  for (const id of ['helper', 'nested', 'go', 'more', 'hook', 'wake'])
+  for (const id of ['helper', 'nested', 'go', 'more', 'hook', 'steer', 'wake'])
     await remove(finish(planFile, id))
   counted.length = 0
   const root = join(userData, `project-${++folders}`)

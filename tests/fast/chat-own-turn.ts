@@ -184,6 +184,161 @@ try {
     assert.ok(statuses(chat).every((status) => status.endsWith(': done')))
   })
 
+  // It goes back to work again and again, each time while a version is taken: a message sent
+  // meanwhile goes out all the same, after a message of the user's as after what it began itself.
+  for (const own of [true, false]) {
+    let again = false
+    let shown = () => 0
+    await scene(
+      { claude: { after: own ? [] : ['wait:go'] } },
+      async (chat) => {
+        const { controller, turn, over } = chat
+        shown = () => turn()?.items.length ?? 0
+        if (own) {
+          await first(chat)
+          await goesOnFromVersion(chat, ['wait:go'])
+        } else {
+          controller.send('Start the build')
+          await until('it answered', () => times('answered') === 1)
+        }
+        again = true
+        replan({ claude: { before: ['say:Here it is.'] } })
+        controller.send('And this')
+        end('go')
+        await until('the message went out', () => turn()?.prompt === 'And this')
+        again = false
+        await over()
+        const before = own ? ['Start the build: done', '-: done'] : ['Start the build: done']
+        assert.deepEqual(statuses(chat), [...before, 'And this: done'])
+        assert.match(said(turn()?.items), /Here it is\.$/)
+      },
+      () => {
+        const { snapshot, ...rest } = noVersions()
+        return {
+          ...rest,
+          snapshot: async (message: string) => {
+            const sha = await snapshot(message)
+            if (!again || !message.startsWith('after')) return sha
+            const items = shown()
+            wake(planFile, ['running', 'step', 'pause:50', 'idle'])
+            await until('it went on', () => shown() > items)
+            return sha
+          },
+        }
+      },
+    )
+  }
+
+  // That message is then at an agent at work, whose adapter may take the end of that work for the
+  // answer: it lasts until its own is there, and the next one waits for that.
+  const during = slowVersions('after message 2')
+  await scene(
+    { claude: {} },
+    async (chat) => {
+      const { controller, turn, over } = chat
+      await first(chat)
+      await goesOnFromVersion(chat, ['wait:go'])
+      replan({ claude: { before: ['wait:hook', 'say:Here it is.'] } })
+      controller.send('And this')
+      controller.send('And that')
+      end('go')
+      await until('its last version', () => times('after') === 2)
+      wake(planFile, ['running', 'say:Built.', 'wait:more', 'answer', 'idle'])
+      await until('it went on', () => said(turn()?.items) === 'Built.')
+      during.go()
+      await until('the message is there', () => times('prompt') === 2)
+      end('more')
+      await until('it seems answered', () => times('answered') === 2)
+      await look()
+      assert.deepEqual(statuses(chat).slice(1), ['-: done', 'And this: running'])
+      end('hook')
+      await until('the next message', () => controller.snapshot().turns.length === 4)
+      assert.equal(said(controller.snapshot().turns[2].items), 'Here it is.')
+      await over()
+      assert.deepEqual(statuses(chat).slice(2), ['And this: done', 'And that: done'])
+    },
+    () => during.versions,
+  )
+
+  // Stop, just as it went on while the last version was taken, holds that message back, whether it
+  // still works by the time the version is there or not.
+  for (const rests of [false, true]) {
+    const last = slowVersions('after message 2')
+    await scene(
+      { claude: {} },
+      async (chat) => {
+        const { controller, turn, meta, over } = chat
+        await first(chat)
+        await goesOnFromVersion(chat, ['wait:go'])
+        controller.send('And this')
+        end('go')
+        await until('its last version', () => times('after') === 2)
+        wake(planFile, ['running', 'say:Built.', rests ? 'wait:more' : 'hold:more', 'idle'])
+        await until('it went on', () => said(turn()?.items) === 'Built.')
+        const rested = times('idle')
+        await controller.cancel()
+        if (rests) {
+          await until('it rests', () => times('idle') > rested)
+          await sleep(50)
+        }
+        last.go()
+        if (!rests) {
+          await look()
+          assert.equal(turn()?.status, 'running')
+          end('more')
+        }
+        await over()
+        assert.equal(turn()?.prompt, '')
+        assert.equal(turn()?.stoppedByUser, true)
+        assert.equal(meta().queue.length, 1)
+        assert.equal(meta().queuePauseReason, 'stopped')
+      },
+      () => last.versions,
+    )
+  }
+
+  // What it asks then is answered first, and a message still on its way into the reply before it
+  // doesn't end this one either: nobody would see what the agent does.
+  for (const steers of [false, true]) {
+    const last = slowVersions(steers ? 'after message 1' : 'after message 2')
+    await scene(
+      { claude: { steers, before: steers ? ['wait:go'] : [] } },
+      async (chat) => {
+        const { controller, turn, over } = chat
+        if (steers) {
+          controller.send('Start the build')
+          await until('it works', () => controller.meta.canSteer)
+          controller.send('And this')
+          controller.sendQueued(controller.meta.queue[0].id)
+          await until('it was asked', () => times('steer') === 1)
+        } else {
+          await first(chat)
+          await goesOnFromVersion(chat, ['wait:go'])
+          controller.send('And this')
+        }
+        const { length } = controller.snapshot().turns
+        end('go')
+        await until('its last version', () => times('after') === length)
+        wake(planFile, ['running', steers ? 'say:Built.' : 'ask', 'wait:more', 'say:Done.', 'idle'])
+        const question = () => turn()?.items.find((item) => item.kind === 'permission')
+        await until('it went on', () => !!question() || said(turn()?.items) === 'Built.')
+        last.go()
+        await look()
+        assert.equal(turn()?.status, 'running')
+        assert.equal(controller.snapshot().turns.length, length)
+        if (steers) end('steer')
+        else controller.respondPermission(turn()?.id ?? '', question()?.id ?? '', 'yes')
+        end('more')
+        await until('the message went out', () => controller.snapshot().turns.length > length)
+        await over()
+        assert.match(said(controller.snapshot().turns[length - 1].items), /Done\.$/)
+        assert.equal(turn()?.prompt, 'And this')
+        assert.equal(turn()?.status, 'done')
+      },
+      () => last.versions,
+    )
+  }
+
   // Stop reaches it, and holds back what waits.
   await scene({ claude: {} }, async (chat) => {
     const { root, controller, turn, meta, over } = chat
@@ -517,6 +672,75 @@ try {
         if (full) throw new Error('The disk is full')
         const sha = await take(message)
         taken(message)
+        return sha
+      }
+      return checkpoints
+    },
+  )
+
+  // What it does between a reply and the message that went out meanwhile is in one of the two:
+  // Undo takes it back, and Redo brings it back, with nothing to ask. No other tab's agent gets
+  // the folder in between.
+  let begun = () => false
+  await scene(
+    { claude: { before: ['step', 'write:page=1'] } },
+    async (chat) => {
+      const { root, controller, turn, over } = chat
+      const files = () =>
+        ['page', 'gap', 'late'].map((file) =>
+          existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : null,
+        )
+      begun = () => turn()?.items.some((i) => i.kind === 'tool' && !i.endedAt) === true
+      await first(chat)
+      await goesOnFromVersion(chat, ['wait:go', 'step', 'write:page=2'])
+      replan({ claude: { before: ['step', 'write:page=4'] } })
+      controller.send('And this')
+      const other = new Checkpoints(root, join(userData, 'gaps')).turnSlot()
+      let free = false
+      void other.ready.then(() => {
+        free = true
+      })
+      end('go')
+      await until('the message went out', () => controller.snapshot().turns.length === 3)
+      const [, own] = controller.snapshot().turns
+      const step = () => own.items.findLast((item) => item.kind === 'tool')?.status
+      assert.equal(own.status, 'done')
+      assert.equal(step(), 'in_progress')
+      await sleep(50)
+      assert.equal(free, false)
+      end('more')
+      await over()
+      await other.ready
+      other.release()
+      assert.equal(step(), 'completed')
+      assert.deepEqual(
+        own.changes?.map(({ path }) => path),
+        ['page'],
+      )
+      const { changes, items } = turn() ?? {}
+      assert.deepEqual(changes?.map(({ path }) => path).sort(), ['gap', 'late', 'page'])
+      assert.deepEqual(notices(items), [])
+      assert.deepEqual(files(), ['4', '3', '3'])
+      await controller.restoreTurn(turn()?.id ?? '')
+      assert.deepEqual(files(), ['2', null, null])
+      await controller.redo()
+      assert.deepEqual(files(), ['4', '3', '3'])
+      await controller.restoreTurn(own.id)
+      assert.deepEqual(files(), ['1', null, null])
+      await controller.redo()
+      assert.deepEqual(files(), ['4', '3', '3'])
+    },
+    (root) => {
+      const checkpoints = new Checkpoints(root, join(userData, 'gaps'))
+      const take = checkpoints.snapshot.bind(checkpoints)
+      checkpoints.snapshot = async (message) => {
+        const sha = await take(message)
+        taken(message)
+        if (message === 'after message 2') {
+          const steps: Step[] = ['step:begins', 'write:gap=3', 'wait:more', 'write:late=3']
+          wake(planFile, ['running', ...steps, 'step:ends', 'idle'])
+          await until('it wrote', () => times('wrote:gap') === 1 && begun())
+        }
         return sha
       }
       return checkpoints

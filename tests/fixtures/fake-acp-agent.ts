@@ -42,7 +42,9 @@ export interface FakePlan {
   /**
    * It says when it works and when it rests, as Claude Code does, and goes on by itself when told
    * to (`wake`). What it does before it answers a message, and straight after; `restless`, it
-   * never says that it rests then. `fails`: the answer is an error. `version`: which one it is.
+   * never says that it rests then. One sent while it goes on by itself comes next, before it
+   * rests. `fails`: the answer is an error. `version`: which one it is. `steers`: it offers to take
+   * a message into its reply, and once the test says so ('steer'), can't.
    */
   claude?: {
     before?: Step[]
@@ -50,15 +52,18 @@ export interface FakePlan {
     restless?: boolean
     fails?: boolean
     version?: string
+    steers?: boolean
   }
 }
 
 /**
  * What the agent does by itself, one after the other until it's cancelled: say it's at work or at
  * rest (or another `state`), that it asks its model (as it does right after `running`) or that its
- * adapter `compacts` the chat, say something, show a step, whole or as it begins, ask to
- * write, write a file, or wait for the test (`finish`). `gone`: Claude Code itself has ended and
- * only its adapter is left.
+ * adapter `compacts` the chat, say something, show a step, whole or as it begins and ends, ask to
+ * write, write a file, or wait for the test (`finish`; `hold`: even when cancelled) or for some
+ * milliseconds (`pause`). `answer`:
+ * its adapter takes the end of this work for the answer to a message sent meanwhile. `gone`:
+ * Claude Code itself has ended and only its adapter is left.
  */
 export type Step =
   | 'running'
@@ -68,11 +73,15 @@ export type Step =
   | `state:${string}`
   | 'step'
   | 'step:begins'
+  | 'step:ends'
+  | 'answer'
   | 'ask'
   | 'gone'
   | `say:${string}`
   | `write:${string}`
   | `wait:${string}`
+  | `hold:${string}`
+  | `pause:${number}`
 
 /** The file that ends the work of subagent `id`, or a wait for `id`. */
 export const finish = (plan: string, id: string) => `${plan}.${id}`
@@ -148,10 +157,23 @@ if (import.meta.main) {
     })
   let messages = 0
   let gone = false
+  type Message = { id: unknown; take: (id: unknown, cancelled: boolean) => Promise<void> }
+  /** The message it's on, or was last */
+  let conversing = Promise.resolve()
+  /** Messages sent while it goes on by itself, which it takes up before it rests; else null */
+  let waiting = null as Message[] | null
+  /** Takes them up, one after the other; whether there were any. */
+  const takeUp = async (cancelled: boolean) => {
+    const messages = waiting ?? []
+    waiting = null
+    for (const { id, take } of messages) await take(id, cancelled)
+    return messages.length > 0
+  }
   /** Does `steps`; whether it was cancelled first, which leaves out the rest. */
-  const act = async (sessionId: string, steps: Step[]) => {
+  const act = async (sessionId: string, steps: Step[], byItself = false) => {
     const messageId = `message-${++messages}`
     let cancelled = false
+    const outer = cancels.get(sessionId)
     cancels.set(sessionId, () => {
       cancelled = true
     })
@@ -159,7 +181,12 @@ if (import.meta.main) {
       const [what] = step.split(':', 1)
       const detail = step.slice(what.length + 1)
       if (gone) await new Promise(() => {})
+      if (byItself && what === 'running') {
+        waiting ??= []
+        await conversing
+      }
       if (what === 'running' || what === 'idle' || what === 'state') {
+        if (byItself && what === 'idle' && (await takeUp(cancelled))) continue
         const state = detail || what
         // Logged first, so it stands before whatever Gui does about it.
         log(state)
@@ -190,12 +217,19 @@ if (import.meta.main) {
         })
       else if (what === 'step')
         update(sessionId, {
-          sessionUpdate: 'tool_call',
+          sessionUpdate: detail === 'ends' ? 'tool_call_update' : 'tool_call',
           toolCallId: detail ? 'step' : `step-${Math.random()}`,
           title: 'Write a file',
           kind: 'edit',
           status: detail === 'begins' ? 'in_progress' : 'completed',
         })
+      else if (what === 'answer')
+        for (const message of waiting ?? []) {
+          log('answered')
+          write({ id: message.id, result: { stopReason: 'end_turn' } })
+          message.id = null
+        }
+      else if (what === 'pause') await sleep(Number(detail))
       else if (what === 'ask') {
         const answer = new Promise<void>((resolve) => answers.set('ask', resolve))
         write({
@@ -213,26 +247,36 @@ if (import.meta.main) {
         writeFileSync(file, text)
         log(`wrote:${file}`)
       } else {
-        while (!cancelled && !existsSync(finish(process.env.FAKE_PLAN ?? '', detail)))
+        while (
+          (what === 'hold' || !cancelled) &&
+          !existsSync(finish(process.env.FAKE_PLAN ?? '', detail))
+        )
           await sleep(10)
       }
     }
-    cancels.delete(sessionId)
+    if (byItself) await takeUp(cancelled)
+    if (outer) cancels.set(sessionId, outer)
+    else cancels.delete(sessionId)
     return cancelled
   }
   const converse = async (
     id: unknown,
     sessionId: string,
     claude: NonNullable<FakePlan['claude']>,
+    stopped = false,
   ) => {
-    const cancelled = await act(sessionId, ['running', ...(claude.before ?? [])])
-    log('answered')
-    write(
-      claude.fails
-        ? { id, error: { code: -32603, message: 'It broke' } }
-        : { id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } },
-    )
-    await act(sessionId, [...(claude.after ?? []), ...(claude.restless ? [] : ['idle' as const])])
+    const cancelled = await act(sessionId, stopped ? [] : ['running', ...(claude.before ?? [])])
+    // Null: answered already, by the end of what it did by itself.
+    if (id !== null) {
+      log('answered')
+      write(
+        claude.fails
+          ? { id, error: { code: -32603, message: 'It broke' } }
+          : { id, result: { stopReason: stopped || cancelled ? 'cancelled' : 'end_turn' } },
+      )
+    }
+    const after = stopped ? [] : (claude.after ?? [])
+    await act(sessionId, [...after, ...(claude.restless ? [] : ['idle' as const])])
   }
   const listen = async (sessionId: string) => {
     const file = `${process.env.FAKE_PLAN}.wake`
@@ -241,7 +285,7 @@ if (import.meta.main) {
       if (!existsSync(file)) continue
       const steps: Step[] = JSON.parse(readFileSync(file, 'utf8'))
       rmSync(file)
-      await act(sessionId, steps)
+      await act(sessionId, steps, true)
     }
   }
   log('start')
@@ -254,7 +298,8 @@ if (import.meta.main) {
     } else if (method === 'initialize') {
       if (plan.hang) continue
       await sleep(plan.startMs ?? 0)
-      write({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } })
+      const _meta = { steering: { supported: plan.claude?.steers === true } }
+      write({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, _meta } })
     } else if (method === 'session/new') {
       if (plan.crash) process.exit(1)
       log('new')
@@ -270,8 +315,12 @@ if (import.meta.main) {
     } else if (method === 'session/prompt') {
       log('prompt')
       plan = read()
-      if (plan.claude) {
-        void converse(id, params.sessionId, plan.claude)
+      const { claude } = plan
+      if (claude) {
+        const take = (id: unknown, cancelled: boolean) =>
+          converse(id, params.sessionId, claude, cancelled)
+        if (waiting) waiting.push({ id, take })
+        else conversing = take(id, false)
         continue
       }
       const { subagent } = plan
@@ -283,6 +332,10 @@ if (import.meta.main) {
           : { id, result: { stopReason: 'end_turn' } },
       )
       if (subagent) void help(params.sessionId, subagent)
+    } else if (method === '_session/steering') {
+      log('steer')
+      const answer = () => write({ id, result: { outcome: 'promptRequired' } })
+      void act('steer', ['wait:steer']).then(answer)
     } else if (method === 'session/cancel') {
       log(`cancel:${params.sessionId}`)
       // Cancelling the agent's own session ends what it started, as Codex does.
