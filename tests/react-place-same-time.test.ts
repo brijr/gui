@@ -7,9 +7,12 @@ import { placeNow } from '../src/main/react-place'
 
 const projectRoot = mkdtempSync(join(tmpdir(), 'gui-react-place-same-time-'))
 const saved = Date.now()
+const file = join(projectRoot, 'App.jsx')
 const real = { ...fs }
 /** Windows gives files saved within 16 ms of each other the same time. */
-const stat = mock(async () => ({ ctimeMs: saved, size: 100 }))
+const sameTime = mock(async () => ({ ctimeMs: saved, size: 100 }))
+// The whole test run gets this one: what other tests left running asks for its own files.
+const stat = (path: string, ...rest: []) => (path === file ? sameTime() : real.stat(path, ...rest))
 mock.module('node:fs/promises', () => ({ ...real, stat }))
 afterAll(() => {
   mock.module('node:fs/promises', () => real)
@@ -36,10 +39,10 @@ test('saved twice at the same time: what was known of the first save isn’t tak
     return `${line}${approximate ? '~' : ''}`
   }
   const first = 'function App() {\n  return <p>Hi</p>\n}\n'
-  writeFileSync(join(projectRoot, 'App.jsx'), first)
+  writeFileSync(file, first)
   served = first
   expect(await ask()).toBe('2')
-  writeFileSync(join(projectRoot, 'App.jsx'), `// new\n${first}`)
+  writeFileSync(file, `// new\n${first}`)
   expect(await ask()).toBe('2~')
-  expect(stat).toHaveBeenCalledTimes(2)
+  expect(sameTime).toHaveBeenCalledTimes(2)
 })
