@@ -29,4 +29,4 @@ One without a reason fails, and so does one nothing needs any more.
 
 Pushes to `main` carry `[skip ci]`, so the nightly run is what checks them.
 
-The window tests run on Macs in four parts, since they were written for one. The few that are about Linux run there. A test that can't run on GitHub is skipped with its reason in the test.
+The window tests run on Macs in four parts, since they were written for one. The few that are about Linux run there. `scripts/ci-mac-screen.sh` gives those Macs a screen with room for Gui's window. A test that can't run on GitHub is skipped with its reason in the test.

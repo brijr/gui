@@ -124,13 +124,14 @@ jobs:
       # need a window manager to be focused, moved and minimized.
       - run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          sudo apt-get update -q && sudo apt-get install -yq xvfb xauth openbox zsh
+          sudo apt-get update -q && sudo apt-get install -yq xvfb xauth openbox
       - run: bun install --frozen-lockfile
       - run: node node_modules/electron/install.js
       - run: bun run build
       - run: >-
           xvfb-run -a -s "-screen 0 1920x1200x24" sh -c 'openbox &
-          bunx playwright test linux- terminal.spec open-recent pick.spec outside-agents --retries=2'
+          bunx playwright test linux- open-recent pick.spec outside-agents --retries=2 &&
+          bunx playwright test terminal.spec -g "on Linux" --retries=2'
         env:
           CI: '1'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
