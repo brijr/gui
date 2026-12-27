@@ -2,12 +2,13 @@
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENTS, type AgentId } from '../../src/shared/types'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
 import { asksCodex, listTools, type Marks } from '../tool-marks'
+import { remove } from './remove'
 
 // Each agent Gui knows starts in a chat, which hands it Gui's tools: Codex alone may act on the
 // page unasked, and only a custom agent's name says 'codex' too.
@@ -113,6 +114,7 @@ try {
   }
   console.log('Tool marks passed.')
 } finally {
-  await rm(userData, { recursive: true, force: true })
+  // What stays in the temporary folder says nothing of Gui: a test that passed still does.
+  await remove(userData).catch((error) => console.log(`Left behind: ${error.message}`))
 }
 process.exit(0)
