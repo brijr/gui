@@ -200,6 +200,11 @@ export interface ProjectInfo {
   noPackageJson?: boolean
   /** The root's package.json is there but couldn't be read (invalid JSON, too big, a dead link) */
   unreadablePackageJson?: boolean
+  /**
+   * Gui starts nothing here by itself, but is sure of the command that would (Django, Rails):
+   * the user sees it, and one press sets it as the start command. Null or missing without one.
+   */
+  offer?: string | null
 }
 
 export interface ExpoStart {

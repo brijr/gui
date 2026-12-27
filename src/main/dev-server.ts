@@ -806,6 +806,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         FORCE_COLOR: '1',
         TERM: 'xterm-256color',
         TURBO_UI: '0',
+        // `dotnet watch` doesn't know BROWSER, and would open the app in the user's own.
+        DOTNET_WATCH_SUPPRESS_LAUNCH_BROWSER: '1',
         ...shell.env,
         ...extra,
       },

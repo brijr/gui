@@ -10,7 +10,10 @@ import { type GuiSession, launchGui } from './helpers/session'
 import { ask, installToolAgent } from './helpers/tool-agent'
 
 interface StaticFixture {
-  openStatic: (files: Record<string, string>) => Promise<{ session: GuiSession; root: string }>
+  openStatic: (
+    files: Record<string, string>,
+    options?: { trusted?: boolean },
+  ) => Promise<{ session: GuiSession; root: string }>
   keepTemp: boolean
 }
 
@@ -38,10 +41,10 @@ const test = base.extend<StaticFixture>({
     const copies: FixtureCopy[] = []
     const sessions: GuiSession[] = []
 
-    await use(async (files) => {
+    await use(async (files, options = {}) => {
       const copy = makeStaticCopy(files)
       copies.push(copy)
-      const session = await launchGui(copy, { fixture: copy.spec.name }, testInfo)
+      const session = await launchGui(copy, { fixture: copy.spec.name, ...options }, testInfo)
       sessions.push(session)
       return { session, root: copy.root }
     })
@@ -166,6 +169,48 @@ test('a folder with no package.json and its index.html only in docs/ says why no
   expect(text).toContain(
     'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
   )
+})
+
+// Django's by its files, and a server with nothing to install: Python's own.
+const DJANGO_LIKE = `# django
+import http.server, socketserver, sys
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('content-type', 'text/html')
+        self.end_headers()
+        self.wfile.write(b'<!doctype html><h1>' + ' '.join(sys.argv).encode() + b'</h1>')
+server = socketserver.TCPServer(('127.0.0.1', 0), Page)
+print('Starting development server at http://127.0.0.1:%d/' % server.server_address[1], flush=True)
+server.serve_forever()
+`
+
+test('an app that isn’t JavaScript shows its command once the folder is trusted, and one press starts it', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({ 'manage.py': DJANGO_LIKE }, { trusted: false })
+  const canvas = session.chrome.getByRole('main')
+  const start = canvas.getByRole('button', { name: 'Start dev server' })
+  const agree = canvas.getByRole('button', { name: 'Continue', exact: true })
+  await expect(agree).toBeVisible()
+  await expect(start).toHaveCount(0)
+  expect((await session.state()).project?.offer).toBeUndefined()
+
+  await agree.click()
+  await expect(start).toBeVisible()
+  const command = (await session.state()).project?.offer ?? ''
+  expect(command).toMatch(/^(?:python3?|py) manage\.py runserver$/)
+  await expect(canvas.getByText(command)).toBeVisible()
+  await session.shot('offer')
+  // Shown, not run.
+  expect((await session.state()).devServer.status).toBe('idle')
+  expect(devServerPids(root)).toEqual([])
+
+  await start.click()
+  await session.waitForPreview()
+  const page = await session.previewPage()
+  await expect(page.locator('h1')).toHaveText('manage.py runserver')
+  expect((await session.state()).project?.custom).toMatchObject({ command })
 })
 
 test('the card about an unreadable package.json goes once the file is mended, app or no app', async ({

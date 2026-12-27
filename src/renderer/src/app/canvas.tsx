@@ -1,5 +1,6 @@
 import {
   createContext,
+  Fragment,
   type ReactNode,
   type RefObject,
   useContext,
@@ -561,6 +562,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
   // command left for "Start dev server" to run.
   const unread = project.unreadablePackageJson && !preview.visible
   if (!hasDevServerConfig(project) && !project.staticSite && (!preview.url || unread)) {
+    if (project.offer) return <OfferCard project={project} command={project.offer} env={env} />
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript
@@ -630,6 +632,58 @@ function CanvasMessage({ state }: { state: WindowState }) {
   }
 
   return null
+}
+
+/**
+ * An app that Gui doesn't start by itself, but knows the command for (main/start-offer.ts): all
+ * of it is there to read, and pressing sets it as the project's start command, as if typed.
+ */
+function OfferCard({
+  project,
+  command,
+  env,
+}: {
+  project: ProjectInfo
+  command: string
+  env: EnvSetup | null
+}) {
+  const start = useAction()
+  return (
+    <SetupCard
+      icon={Play}
+      heading="Your app isn’t running"
+      detail={
+        <span className={ADDRESS}>
+          {/* It breaks between its words only: `--port` cut after `--` reads as another option. */}
+          {command.split(' ').map((word, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: one command's words, in their order
+            <Fragment key={index}>
+              {index > 0 && ' '}
+              <span className="whitespace-nowrap">{word}</span>
+            </Fragment>
+          ))}
+        </span>
+      }
+      actions={(change) => (
+        <>
+          <Button
+            variant="primary"
+            loading={start.pending}
+            onClick={() => void start.run(() => gui.setStartCommand({ command, mode: 'spawn' }))}
+          >
+            Start dev server
+          </Button>
+          <Button {...change} variant="ghost">
+            Change
+          </Button>
+        </>
+      )}
+      env={env}
+      start={{ ...project, devCommand: command }}
+    >
+      {start.error && <InlineError>{start.error}</InlineError>}
+    </SetupCard>
+  )
 }
 
 /** The phone on its way, or why it isn't there. */
