@@ -1107,6 +1107,15 @@ html, body {
 })();
 </script></body>`
 
+/** Opens the menu in its page. Lines that end in JavaScript but not in JSON are written out. */
+export function openMenuScript(items: SerializedMenuItem[], x: number, y: number) {
+  const payload = JSON.stringify({ items, x: Math.round(x), y: Math.round(y) }).replace(
+    /[\u2028\u2029]/g,
+    (ch) => (ch === '\u2028' ? '\\u2028' : '\\u2029'),
+  )
+  return `window.__openMenu(${payload})`
+}
+
 /**
  * Per-window transparent overlay that renders Gui's styled popup menus on Linux above native
  * child views (the preview, picker, guides, and chat views). Lazily created on first popup,
@@ -1236,12 +1245,8 @@ class WindowPopupMenu {
 
     let result: MenuResult = { action: 'dismiss' }
     try {
-      const payload = JSON.stringify({ items, x: Math.round(x), y: Math.round(y) }).replace(
-        /[\u2028\u2029]/g,
-        (ch) => (ch === '\u2028' ? '\\u2028' : '\\u2029'),
-      )
       // guard-ok bounded-page-calls: it answers once the user has chosen, however long that takes
-      const reply = (await wc.executeJavaScript(`window.__openMenu(${payload})`)) as
+      const reply = (await wc.executeJavaScript(openMenuScript(items, x, y))) as
         | MenuResult
         | undefined
       if (reply && (reply.action === 'select' || reply.action === 'dismiss')) result = reply

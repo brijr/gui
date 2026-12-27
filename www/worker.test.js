@@ -699,6 +699,14 @@ test('usage events the app knows go to PostHog under the install ID, with the co
   expect(events[1].properties.provider).toBe('gateway')
 })
 
+test('an agent or provider keeps its name whatever its case', async () => {
+  posthog()
+  env.POSTHOG_KEY = 'phc_test'
+  const props = { agent: 'myAgent', outcome: 'done', provider: 'OpenRouter' }
+  await sendUsage({ installId: INSTALL, events: [{ event: 'turn_finished', props }] })
+  expect((await sent())[0].properties).toMatchObject(props)
+})
+
 test('unknown events, unknown props and values that do not fit are dropped, not the batch', async () => {
   posthog()
   env.POSTHOG_KEY = 'phc_test'

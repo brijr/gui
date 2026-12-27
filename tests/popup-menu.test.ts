@@ -5,6 +5,7 @@ import {
   formatMenuAccelerator,
   groupAppMenuItems,
   menuIconFor,
+  openMenuScript,
   resolveMenuOrigin,
   type SerializedMenuItem,
   serializeTemplate,
@@ -38,6 +39,15 @@ describe('cleanSeparators', () => {
     ])
     expect(cleanSeparators([sep, sep])).toEqual([])
   })
+})
+
+test('a label with a line separator in it doesn’t end the script that opens the menu', () => {
+  const label = 'one\u2028two\u2029three'
+  const item = { type: 'item', id: 1, label } as SerializedMenuItem
+  const script = openMenuScript([item], 1.4, 2.6)
+  expect(script).not.toMatch(/[\u2028\u2029]/)
+  const opened = new Function('window', `return ${script}`)({ __openMenu: (menu: unknown) => menu })
+  expect(opened).toEqual({ items: [item], x: 1, y: 3 })
 })
 
 describe('formatMenuAccelerator', () => {
