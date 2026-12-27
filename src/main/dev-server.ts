@@ -180,6 +180,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private task = false
   /** The app's address when it's set rather than read from the output */
   private fixedUrl: string | null = null
+  /** Gui's own look at the app's address got a page there, rather than an error or no answer yet */
+  gotPage = false
   /** Local addresses this run printed, in order: candidates for the app's address */
   private printed: string[] = []
   /** Those on a "Local" line: a dev server's own banner, not a link in what an app logs */
@@ -988,6 +990,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       const chosen = pickAddress([...candidates.values()], Date.now(), this.printed.length > 0)
       if (chosen) {
         const url = await this.pinnedUrl(chosen.url, chosen.port, pid)
+        this.gotPage = chosen.kind === 'page'
         if (live()) this.update({ status: 'running', url })
         return
       }

@@ -98,6 +98,7 @@ async function starting() {
     /** The addresses the preview was told to ask for early */
     likely,
     found: () => (server.state.status === 'running' ? server.state.url : null),
+    gotPage: () => server.gotPage,
     look: async () => {
       inner.wakeFind()
       await settled()
@@ -491,6 +492,7 @@ test('a printed address slow to answer is likely the app, which only its answer 
   expect(server.found()).toBeNull()
   await asked[0]?.answer('page')
   expect(server.found()).toBe('http://localhost:3000/')
+  expect(server.gotPage()).toBe(true)
   expect(asked).toHaveLength(1)
   expect(server.likely).toHaveLength(1)
 })
@@ -541,6 +543,10 @@ test('one so slow that Gui stops looking stays asked for', async () => {
   await asked[0]?.late()
   await asked[0]?.answer('slow')
   expect(server.likely).toEqual(['http://localhost:3000/'])
+  wait(2600)
+  await server.look()
+  expect(server.found()).toBe('http://localhost:3000/')
+  expect(server.gotPage()).toBe(false)
 })
 
 test('nor does another address that is no page let it go', async () => {

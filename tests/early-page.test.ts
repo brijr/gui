@@ -5,28 +5,73 @@ const APP = 'http://localhost:3000/'
 const API = 'http://localhost:4000/'
 const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-/** A preview whose loads go as the test says; a load that begins is told of, as Electron does. */
+/**
+ * A preview as Chromium's: one load at a time, and the address that's on its way already isn't
+ * loaded again. What a server answers waits until it's shown, asked again or stopped.
+ */
 function preview() {
-  const loads: string[] = []
+  const asked: string[] = []
+  const shown: string[] = []
+  let way: { url: string; held: boolean } | null = null
   let stops = 0
-  let shown = 0
-  const early = new EarlyPage({
+  const over = () => {
+    way = null
+    early.stopped()
+  }
+  const go = (url: string) => {
+    way = { url, held: false }
+    asked.push(url)
+    early.started(url)
+  }
+  const early: EarlyPage = new EarlyPage({
     load: (url) => {
-      loads.push(url)
-      early.started(url)
+      if (way?.url !== url) go(url)
     },
     stop: () => {
       stops++
-      early.stopped()
+      if (way) over()
     },
   })
   return {
     early,
-    loads,
+    asked,
+    shown,
     stops: () => stops,
-    shown: () => shown,
-    /** Its server answers at `url`; whether the page may show at once. */
-    answer: (url = APP, status = 200) => !early.answered(url, status, () => shown++),
+    /** What's on its way: null once everything has come, failed or been stopped. */
+    way: () => way?.url ?? null,
+    held: () => way?.held ?? false,
+    /** The page that's there loads `url` by itself. */
+    go,
+    /** The server answers the request on its way. */
+    answer(status = 200) {
+      if (!way) throw new Error('Nothing was asked')
+      const { url } = way
+      const request = way
+      request.held = true
+      const show = () => {
+        if (way !== request) return
+        shown.push(`${status} ${url}`)
+        early.came()
+        over()
+      }
+      const again = () => {
+        if (way !== request) return
+        request.held = false
+        asked.push(url)
+      }
+      if (!early.answered(url, status, { show, again })) show()
+    },
+    /** The request on its way fails; `stopped` comes a moment later. */
+    fail() {
+      early.failed(way?.url ?? '')
+      return over
+    },
+    /** What the tab does once Gui knows the address. */
+    open(url: string, fine = true) {
+      const load = early.take(url, fine)
+      if (!load && way?.url !== url) go(url)
+      return load
+    },
   }
 }
 
@@ -44,53 +89,46 @@ test('a page that came early shows once it is the app, asked for once', async ()
   const it = preview()
   it.early.ask(APP)
   expect(it.early.unsure).toBe(true)
-  expect(it.answer()).toBe(false)
-  expect(it.shown()).toBe(0)
-  const load = it.early.take(APP)
-  expect(it.shown()).toBe(1)
+  it.answer()
+  expect(it.shown).toEqual([])
+  expect(it.held()).toBe(true)
+  const load = it.open(APP)
+  expect(it.shown).toEqual([`200 ${APP}`])
   expect(it.early.unsure).toBe(false)
-  it.early.came()
-  expect(await over(load)).toBe(false)
-  it.early.stopped()
   expect(await over(load)).toBe(true)
-  expect(it.loads).toEqual([APP])
+  expect(it.asked).toEqual([APP])
   expect(it.stops()).toBe(0)
-  // What it says from now on is none of this one's business.
-  expect(it.answer(APP, 500)).toBe(true)
-  expect(it.loads).toEqual([APP])
+})
+
+test('one that is the app before it came shows as it comes, and its load is over then', async () => {
+  const it = preview()
+  it.early.ask(APP)
+  const load = it.open(APP)
+  expect(load).not.toBeNull()
+  expect(it.early.unsure).toBe(false)
+  expect(await over(load)).toBe(false)
+  it.answer()
+  expect(it.shown).toEqual([`200 ${APP}`])
+  expect(await over(load)).toBe(true)
+  expect(it.asked).toEqual([APP])
 })
 
 test('the app is found before the load says it began', () => {
-  const loads: string[] = []
-  const early = new EarlyPage({ load: (url) => loads.push(url), stop: () => undefined })
+  const early = new EarlyPage({ load: () => undefined, stop: () => undefined })
   early.ask(APP)
-  expect(early.take(APP)).not.toBeNull()
-  expect(loads).toEqual([APP])
-})
-
-test('one that is the app before it came shows as it comes', async () => {
-  const it = preview()
-  it.early.ask(APP)
-  const load = it.early.take(APP)
-  expect(load).not.toBeNull()
-  expect(it.early.unsure).toBe(false)
-  expect(it.answer()).toBe(true)
-  // Nor is anything the page does later held back.
-  it.early.started(APP)
-  expect(it.answer(APP, 500)).toBe(true)
-  it.early.stopped()
-  expect(await over(load)).toBe(true)
-  expect(it.loads).toEqual([APP])
+  expect(early.take(APP, true)).not.toBeNull()
 })
 
 test('another address than the app never shows, and its load is stopped', () => {
   const it = preview()
   it.early.ask(API)
-  expect(it.answer(API)).toBe(false)
-  expect(it.early.take(APP)).toBeNull()
+  it.answer()
+  expect(it.open(APP)).toBeNull()
   expect(it.stops()).toBe(1)
-  expect(it.shown()).toBe(0)
+  expect(it.way()).toBe(APP)
   expect(it.early.unsure).toBe(false)
+  it.answer()
+  expect(it.shown).toEqual([`200 ${APP}`])
 })
 
 test('a server that stopped takes its page along', () => {
@@ -99,8 +137,8 @@ test('a server that stopped takes its page along', () => {
   it.answer()
   it.early.drop()
   expect(it.stops()).toBe(1)
-  expect(it.shown()).toBe(0)
-  expect(it.early.take(APP)).toBeNull()
+  expect(it.way()).toBeNull()
+  expect(it.shown).toEqual([])
   // Nothing on its way: nothing of the user's is stopped.
   it.early.drop()
   expect(it.stops()).toBe(1)
@@ -109,19 +147,107 @@ test('a server that stopped takes its page along', () => {
 test('a page on screen is not stopped with the server', () => {
   const it = preview()
   it.early.ask(APP)
-  it.early.take(APP)
+  it.open(APP)
   it.early.drop()
   expect(it.stops()).toBe(0)
 })
 
-test('an early load that failed is asked for again', () => {
+for (const status of [400, 404, 500]) {
+  test(`a ${status} before the app is known never shows: the page is asked for by itself`, async () => {
+    const it = preview()
+    it.early.ask(APP)
+    it.answer(status)
+    expect(it.held()).toBe(true)
+    // In the same load, which nobody is told is over before it is.
+    const load = it.open(APP)
+    expect(it.held()).toBe(false)
+    expect(it.asked).toEqual([APP, APP])
+    expect(it.stops()).toBe(0)
+    expect(await over(load)).toBe(false)
+    // What it says by itself shows, whatever it is.
+    it.answer(status)
+    expect(it.shown).toEqual([`${status} ${APP}`])
+    expect(await over(load)).toBe(true)
+  })
+
+  test(`so does a ${status} after Gui itself got the page, once`, async () => {
+    const it = preview()
+    it.early.ask(APP)
+    const load = it.open(APP)
+    it.answer(status)
+    expect(it.shown).toEqual([])
+    expect(it.asked).toEqual([APP, APP])
+    expect(await over(load)).toBe(false)
+    it.answer(status)
+    expect(it.shown).toEqual([`${status} ${APP}`])
+    expect(await over(load)).toBe(true)
+  })
+
+  test(`a ${status} at an address Gui got no page from shows as it comes`, async () => {
+    const it = preview()
+    it.early.ask(APP)
+    const load = it.open(APP, false)
+    it.answer(status)
+    expect(it.shown).toEqual([`${status} ${APP}`])
+    expect(it.asked).toEqual([APP])
+    expect(await over(load)).toBe(true)
+  })
+}
+
+test('an error shows as it comes in every load after the first', () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.open(APP)
+  it.answer()
+  it.go(APP)
+  it.answer(500)
+  expect(it.shown).toEqual([`200 ${APP}`, `500 ${APP}`])
+})
+
+test('nor is it asked for again when the user went elsewhere and back meanwhile', () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.open(APP)
+  it.go(`${APP}about`)
+  it.go(APP)
+  it.answer(500)
+  expect(it.shown).toEqual([`500 ${APP}`])
+})
+
+test('what a taken page sends you on to is not held back', () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.open(APP)
+  let shows = 0
+  const answer = { show: () => shows++, again: () => shows-- }
+  expect(it.early.answered(APP, 307, answer)).toBe(false)
+  expect(it.early.answered(`${APP}login`, 200, answer)).toBe(false)
+  // Not even back here, nor when it's an error.
+  expect(it.early.answered(APP, 500, answer)).toBe(false)
+})
+
+test('an early load that failed is asked for again, even before the preview is told it stopped', () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.fail()
+  // Until the app is found nobody hears of it.
+  expect(it.early.unsure).toBe(true)
+  expect(it.early.take(APP, true)).toBeNull()
+  expect(it.early.unsure).toBe(false)
+})
+
+test('so is one that stopped without a word', () => {
   const it = preview()
   it.early.ask(APP)
   it.early.stopped()
-  // Until the app is found nobody hears of it.
-  expect(it.early.unsure).toBe(true)
-  expect(it.early.take(APP)).toBeNull()
-  expect(it.early.unsure).toBe(false)
+  expect(it.early.take(APP, true)).toBeNull()
+})
+
+test('another load failing is not the early one', () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.early.failed(API)
+  expect(it.early.take(APP, true)).not.toBeNull()
 })
 
 test('the page of the last run reloading itself is as good, and held back too', () => {
@@ -129,104 +255,119 @@ test('the page of the last run reloading itself is as good, and held back too', 
   it.early.ask(APP)
   it.answer()
   // Its request takes the place of the one that was held back.
-  it.early.started(APP)
-  expect(it.early.take(APP)).not.toBeNull()
-  expect(it.shown()).toBe(0)
-  expect(it.answer()).toBe(true)
-  expect(it.loads).toEqual([APP])
+  it.go(APP)
+  expect(it.open(APP)).not.toBeNull()
+  expect(it.shown).toEqual([])
+  it.answer()
+  expect(it.shown).toEqual([`200 ${APP}`])
 })
 
 test('it is too when the early one failed first', () => {
   const it = preview()
   it.early.ask(APP)
-  it.early.stopped()
-  it.early.started(APP)
-  expect(it.answer()).toBe(false)
-  expect(it.early.take(APP)).not.toBeNull()
-  expect(it.shown()).toBe(1)
+  it.fail()()
+  it.go(APP)
+  it.answer()
+  expect(it.shown).toEqual([])
+  expect(it.open(APP)).not.toBeNull()
+  expect(it.shown).toEqual([`200 ${APP}`])
 })
 
 test('one that goes elsewhere takes its place, and shows as any other', () => {
   const it = preview()
   it.early.ask(APP)
   it.answer()
-  it.early.started(`${APP}about`)
+  it.go(`${APP}about`)
   expect(it.early.unsure).toBe(false)
-  expect(it.answer(`${APP}about`)).toBe(true)
-  expect(it.early.take(APP)).toBeNull()
-  expect(it.shown()).toBe(0)
+  it.answer()
+  expect(it.shown).toEqual([`200 ${APP}about`])
+  expect(it.early.take(APP, true)).toBeNull()
   // Nor is it stopped, on its way or there.
   expect(it.stops()).toBe(0)
 })
 
-test('so does one that goes elsewhere after the early one failed', () => {
+test('a page a service worker made is asked for again, and that address never early again', () => {
   const it = preview()
   it.early.ask(APP)
+  // No request is made for it.
+  expect(it.early.came()).toBeNull()
   it.early.stopped()
-  it.early.started(`${APP}about`)
-  expect(it.early.unsure).toBe(false)
-})
-
-test('a page that came without being held back is asked for again', () => {
-  const it = preview()
-  it.early.ask(APP)
-  // As a service worker's does, which no request is made for.
-  it.early.came()
   expect(it.early.unsure).toBe(true)
-  expect(it.answer()).toBe(true)
-  expect(it.early.take(APP)).toBeNull()
+  expect(it.early.take(APP, true)).toBeNull()
+  it.early.ask(APP)
+  expect(it.early.unsure).toBe(false)
+  expect(it.asked).toEqual([APP])
+  it.early.ask(API)
+  expect(it.asked).toEqual([APP, API])
 })
 
-test('an error that came early never shows: the page is asked for by itself', () => {
+test('it is asked for again too when the app is found before its load is over', () => {
   const it = preview()
   it.early.ask(APP)
-  expect(it.answer(APP, 500)).toBe(false)
-  expect(it.early.take(APP)).toBeNull()
-  expect(it.shown()).toBe(0)
+  it.early.came()
+  expect(it.early.take(APP, true)).toBeNull()
 })
 
-test('nor does one that comes once it is the app, and its load goes on with the next', async () => {
+test('only the early page is held back, and only while it is on its way', () => {
+  const it = preview()
+  const answer = { show: () => undefined, again: () => undefined }
+  it.early.ask(APP)
+  expect(it.early.answered(API, 200, answer)).toBe(false)
+  it.fail()
+  expect(it.early.answered(APP, 200, answer)).toBe(false)
+})
+
+test('a form posted to a taken page a service worker made gets its error', () => {
   const it = preview()
   it.early.ask(APP)
-  const load = it.early.take(APP)
-  expect(it.answer(APP, 400)).toBe(false)
-  expect(it.loads).toEqual([APP, APP])
-  expect(await over(load)).toBe(false)
-  // What it says by itself shows, whatever it is.
-  expect(it.answer(APP, 500)).toBe(true)
+  it.early.take(APP, true)
+  it.early.came()
   it.early.stopped()
-  expect(await over(load)).toBe(true)
-  expect(it.shown()).toBe(0)
+  it.go(APP)
+  it.answer(422)
+  expect(it.shown).toEqual([`422 ${APP}`])
+  expect(it.asked).toEqual([APP, APP])
 })
 
-test('what the page sends you on to is not held back once it shows', () => {
+test('an early page that got into the history is told to the one after it, once', () => {
   const it = preview()
-  it.early.ask(APP)
-  expect(it.answer(APP, 307)).toBe(false)
-  expect(it.early.take(APP)).not.toBeNull()
-  expect(it.shown()).toBe(1)
-  expect(it.answer(`${APP}login`, 200)).toBe(true)
-  // Not even back here.
-  expect(it.answer(APP, 500)).toBe(true)
-})
+  it.early.ask(API)
+  it.fail()()
+  it.open(APP)
+  expect(it.early.came()).toBe(API)
+  expect(it.early.came()).toBeNull()
 
-test('asked for again while it is on its way, the page is loaded anew', () => {
-  const it = preview()
+  it.early.ask(API)
+  it.early.came()
+  it.open(APP)
+  expect(it.early.came()).toBe(API)
+  expect(it.early.came()).toBeNull()
+
+  // It can fail just as it's let go of.
+  it.early.ask(`${API}v1`)
+  it.early.drop()
+  it.early.failed(`${API}v1`)
+  it.open(APP)
+  expect(it.early.came()).toBe(`${API}v1`)
+  expect(it.early.came()).toBeNull()
+
+  // The app's own isn't one.
   it.early.ask(APP)
-  it.early.take(APP)
-  expect(it.early.take(APP)).toBeNull()
-  expect(it.stops()).toBe(0)
+  it.open(APP)
+  expect(it.early.came()).toBeNull()
 })
 
 test('a page nobody asked for early is none of its business', () => {
   const it = preview()
-  it.early.started(APP)
-  expect(it.answer()).toBe(true)
-  expect(it.early.take(APP)).toBeNull()
-  it.early.came()
+  it.go(APP)
+  it.answer()
+  it.go(APP)
+  it.answer(500)
+  expect(it.shown).toEqual([`200 ${APP}`, `500 ${APP}`])
+  expect(it.early.take(APP, true)).toBeNull()
+  expect(it.early.came()).toBeNull()
+  it.early.failed(APP)
   it.early.stopped()
   expect(it.early.unsure).toBe(false)
   expect(it.stops()).toBe(0)
-  it.early.ask(APP)
-  expect(it.answer(API)).toBe(true)
 })

@@ -2130,7 +2130,15 @@ function lockDownSessions() {
       { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
       ({ webContentsId, url, statusCode }, callback) => {
         const show = () => callback({})
-        if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, show))) show()
+        // A redirect to itself: the load goes on with another request.
+        const again = () =>
+          callback({
+            statusLine: 'HTTP/1.1 307 Temporary Redirect',
+            responseHeaders: { location: [url] },
+          })
+        const answer = { show, again }
+        if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, answer)))
+          show()
       },
     )
   // A script a page asked for just as its server went away: the page won't draw without it.

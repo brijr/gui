@@ -160,7 +160,7 @@ import { ExpoViews } from './device/expo-views'
 import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
-import { EarlyPage } from './early-page'
+import { type Answer, EarlyPage } from './early-page'
 import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { FixWatch } from './fix-watch'
@@ -1313,11 +1313,11 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * The page `webContentsId` asked for at `url` was answered: true when that's this tab's
-   * preview, which holds it back for now (`EarlyPage.answered`).
+   * preview, which takes care of it (`EarlyPage.answered`).
    */
-  pageAnswered(webContentsId: number | undefined, url: string, status: number, show: () => void) {
+  pageAnswered(webContentsId: number | undefined, url: string, status: number, answer: Answer) {
     if (this.disposed || this.preview.webContents.isDestroyed()) return false
-    return this.preview.webContents.id === webContentsId && this.early.answered(url, status, show)
+    return this.preview.webContents.id === webContentsId && this.early.answered(url, status, answer)
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -3669,6 +3669,17 @@ export class ProjectTab implements ChatPanelOwner {
     return history.getEntryAtIndex(history.getActiveIndex() + offset)?.url !== 'about:blank'
   }
 
+  /** Takes `url`, if it's the page before the one on screen, out of the history: nobody saw it. */
+  private forgetBefore(url: string) {
+    const history = this.preview.webContents.navigationHistory
+    const index = history.getActiveIndex()
+    const now = history.getEntryAtIndex(index)?.url
+    if (url === now || history.getEntryAtIndex(index - 1)?.url !== url) return
+    history.removeEntryAtIndex(index - 1)
+    // Behind it may be this page again, from before a restart, which would have been replaced.
+    if (history.getEntryAtIndex(index - 2)?.url === now) history.removeEntryAtIndex(index - 2)
+  }
+
   reload() {
     if (this.reopenOnPhone()) return
     if (this.website) return this.website.view.webContents.reload()
@@ -4157,7 +4168,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.patchPreview({ url, error: null })
     let loading: Promise<void> | undefined
     this.ask(() => {
-      const early = this.early.take(url)
+      const early = this.early.take(url, this.resources.devServer?.gotPage ?? false)
       // On its way since before anyone was told.
       if (early) this.patchPreview({ loading: true })
       // did-fail-load reports the error state
@@ -4319,7 +4330,8 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-navigate', (_event, url) => {
       if (!activeWc()) return
       this.committedUrl = url
-      this.early.came()
+      const stray = this.early.came()
+      if (stray) this.forgetBefore(stray)
       this.scriptFailure = null
       this.stuckPage?.over()
       // A page committed: the process Gui was ending, if it was, is a new one by now.
@@ -4342,6 +4354,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc() || !isMainFrame || code === -3 || url === this.reloadingFrame) return
       this.stuckPage?.over()
       this.loadFailed = true
+      this.early.failed(url)
       // Its server was stopped, or started over, meanwhile, or isn't up yet: the canvas says so,
       // in place of the last run's page, which is gone.
       if (this.loadDropped || this.early.unsure) return this.patchPreview({ visible: false })
