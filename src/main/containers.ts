@@ -45,9 +45,10 @@ export async function isOwnContainer(
   port: number,
   root: number,
   folder: string,
-  env: NodeJS.ProcessEnv,
+  shellEnv: () => Promise<NodeJS.ProcessEnv>,
 ) {
   if (IS_WINDOWS) return false
+  const env = await shellEnv()
   const table = await run('/bin/ps', ['-A', '-o', 'pid=,ppid=,pgid=,comm='], env)
   if (table === null || !runsContainers(table, root)) return false
   const [host, out] = await Promise.all([

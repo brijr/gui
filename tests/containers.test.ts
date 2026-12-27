@@ -63,7 +63,7 @@ const DOCKER = { pid: 900, host: '*' }
 
 const own = () => {
   driven = true
-  return isOwnContainer(3000, 500, project, env)
+  return isOwnContainer(3000, 500, project, async () => env)
 }
 afterEach(() => {
   driven = false

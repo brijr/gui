@@ -913,7 +913,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (Date.now() < next) return
       containers.set(port, { ours, next: Number.POSITIVE_INFINITY, gap })
       const open = await anyLoopbackOpen(port)
-      const own = open && (ours || (await isOwnContainer(port, pid, this.cwd, await getShellEnv())))
+      const own = open && (ours || (await isOwnContainer(port, pid, this.cwd, getShellEnv)))
       if (own && (await probePage(url, '127.0.0.1')) === 'page') {
         contained.add(port)
         this.wakeFind()

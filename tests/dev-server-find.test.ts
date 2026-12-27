@@ -78,8 +78,6 @@ mock.module('../src/main/containers', () => ({
 }))
 
 const { DevServer } = await import('../src/main/dev-server')
-// Read once, and kept: Docker is asked with it.
-await (await import('../src/main/shell-env')).getShellEnv()
 
 /** Lets everything already due run; the next look by the clock is 400 ms away. */
 const settled = () => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)))
