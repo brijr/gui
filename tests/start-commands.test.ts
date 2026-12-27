@@ -32,6 +32,16 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
+test('a line that comes in pieces, colors and all, is read whole', () => {
+  const dev = new DevServer(scratch())
+  const lines: string[] = []
+  dev.on('line', (line) => lines.push(line))
+  const reader = dev as unknown as { onData(chunk: string): void }
+  for (const chunk of ['  Local: \x1b[3', '6mhttp://local', 'host:4321/\x1b[0m\r', '\nready\n'])
+    reader.onData(chunk)
+  expect(lines).toEqual(['Local: http://localhost:4321/', 'ready'])
+})
+
 describe('validateStartCommandUrl', () => {
   test('accepts loopback addresses and normalizes missing schemes', () => {
     expect(validateStartCommandUrl('localhost:3000')).toEqual({ url: 'http://localhost:3000/' })
