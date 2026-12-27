@@ -21,6 +21,8 @@ export class BackgroundWorker<Input, Output> {
     private readonly maxOldGenerationSizeMb = 192,
     /** Past this without work the thread ends, and what it keeps with it */
     private readonly idleMs = 30_000,
+    /** Buffers of an input that move to the thread instead of being copied: gone for the caller */
+    private readonly moved: (input: Input) => ArrayBuffer[] = () => [],
   ) {}
 
   /** Ends the thread: what it's asked for fails. */
@@ -36,7 +38,8 @@ export class BackgroundWorker<Input, Output> {
     }
     return new Promise((resolve, reject) => {
       // Queued callers may continue mutating their state before this worker is available.
-      this.queue.push({ input: structuredClone(input), resolve, reject })
+      const own = structuredClone(input, { transfer: this.moved(input) })
+      this.queue.push({ input: own, resolve, reject })
       this.pump()
     })
   }
@@ -92,7 +95,7 @@ export class BackgroundWorker<Input, Output> {
       this.timeoutMs,
     )
     try {
-      worker.postMessage(this.active.input)
+      worker.postMessage(this.active.input, this.moved(this.active.input))
     } catch (error) {
       this.stop(worker, error instanceof Error ? error : new Error(String(error)))
     }

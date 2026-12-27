@@ -188,6 +188,27 @@ test('bounded worker queue freezes input and recovers after a failed job', async
   expect(await worker.run({ value: 'restarted' })).toBe('restarted')
 })
 
+test('an input’s buffers can move to the worker, waiting in its queue too', async () => {
+  const sent: Uint8Array[] = []
+  const worker = new BackgroundWorker<{ value: string; pixels: Uint8Array }, string>(
+    new URL('./fixtures/background-worker.ts', import.meta.url),
+    1000,
+    undefined,
+    undefined,
+    undefined,
+    ({ pixels }) => {
+      sent.push(pixels)
+      return [pixels.buffer as ArrayBuffer]
+    },
+  )
+  const inputs = ['first', 'second'].map((value) => ({ value, pixels: new Uint8Array(1000) }))
+  const done = inputs.map((input) => worker.run(input))
+  expect(inputs.map(({ pixels }) => pixels.length)).toEqual([0, 0])
+  expect(await Promise.all(done)).toEqual(['first', 'second'])
+  // Nothing of them stays on this side.
+  expect(sent.map((pixels) => pixels.length)).toEqual([0, 0, 0, 0])
+})
+
 test('a stuck worker times out without blocking subsequent work', async () => {
   const worker = new BackgroundWorker<{ value: string; wait?: number }, string>(
     new URL('./fixtures/background-worker.ts', import.meta.url),
