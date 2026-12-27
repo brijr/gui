@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -293,6 +293,25 @@ function writeFakeCli(dir: string, name: string, scriptBody: string): string {
   )
   return shPath
 }
+
+// Its installer for Windows doesn't put it on the PATH.
+test.skipIf(!IS_WINDOWS)('on Windows, Tailscale is found where its installer puts it', async () => {
+  const ProgramFiles = mkdtempSync(join(tmpdir(), 'gui-tailscale-'))
+  try {
+    mkdirSync(join(ProgramFiles, 'Tailscale'))
+    // Any program does: this one fails on what it's asked, but it's there.
+    copyFileSync(
+      join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'whoami.exe'),
+      join(ProgramFiles, 'Tailscale', 'tailscale.exe'),
+    )
+    const env = { ...process.env, ProgramFiles }
+    const { ok, error } = await startTailscaleServe(29_417, SECRET, { env })
+    expect(ok).toBe(false)
+    expect(error).not.toBe('Tailscale CLI was not found.')
+  } finally {
+    rmSync(ProgramFiles, { recursive: true, force: true })
+  }
+})
 
 test('detectTailscaleInfo, startTailscaleServe, checkTailscaleServe, and stopTailscaleServe drive the CLI cleanly', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gui-tailscale-test-'))

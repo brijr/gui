@@ -272,6 +272,16 @@ describe('the Node.js the project would run', () => {
     expect(parseNodeVersion('zsh: command not found: node')).toBeNull()
   })
 
+  test.skipIf(process.platform !== 'win32')('on Windows, asks node itself', async () => {
+    const root = await scratch({})
+    try {
+      const version = await nodeVersionIn(root, { ...process.env, SHELL: undefined })
+      expect(version).toMatch(/^\d+\.\d+\.\d+$/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   // Stand-in POSIX login shell; Windows probes `node --version` directly.
   test.skipIf(process.platform === 'win32')(
     'asks the login shell, in the project folder',
