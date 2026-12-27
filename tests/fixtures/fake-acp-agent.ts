@@ -39,6 +39,8 @@ export interface FakePlan {
   }
   /** The agent answers a message with an error */
   fails?: boolean
+  /** Once it has a session it reads no more, until the test says so ('hear') */
+  deaf?: boolean
   /**
    * It says when it works and when it rests, as Claude Code does, and goes on by itself when told
    * to (`wake`). What it does before it answers a message, and straight after; `restless`, it
@@ -60,7 +62,7 @@ export interface FakePlan {
  * What the agent does by itself, one after the other until it's cancelled: say it's at work or at
  * rest (or another `state`), that it asks its model (as it does right after `running`) or that its
  * adapter `compacts` the chat, say something, show a step, whole or as it begins and ends, ask to
- * write, write a file, or wait for the test (`finish`; `hold`: even when cancelled) or for some
+ * write, write a file, read no more until the test says so (`deaf`; `hear`), or wait for the test (`finish`; `hold`: even when cancelled) or for some
  * milliseconds (`pause`). `answer`:
  * its adapter takes the end of this work for the answer to a message sent meanwhile. `gone`:
  * Claude Code itself has ended and only its adapter is left.
@@ -77,6 +79,7 @@ export type Step =
   | 'answer'
   | 'ask'
   | 'gone'
+  | 'deaf'
   | `say:${string}`
   | `write:${string}`
   | `wait:${string}`
@@ -209,7 +212,8 @@ if (import.meta.main) {
       } else if (what === 'gone') {
         gone = true
         log('gone')
-      } else if (what === 'say')
+      } else if (what === 'deaf') void goDeaf()
+      else if (what === 'say')
         update(sessionId, {
           sessionUpdate: 'agent_message_chunk',
           messageId,
@@ -288,6 +292,13 @@ if (import.meta.main) {
       await act(sessionId, steps, true)
     }
   }
+  /** Leaves what it's sent in the pipe. */
+  const goDeaf = async () => {
+    process.stdin.pause()
+    log('deaf')
+    while (!existsSync(finish(process.env.FAKE_PLAN ?? '', 'hear'))) await sleep(10)
+    process.stdin.resume()
+  }
   log('start')
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line) continue
@@ -305,6 +316,7 @@ if (import.meta.main) {
       log('new')
       write({ id, result: { sessionId: `session-${process.pid}` } })
       if (plan.claude) void listen(`session-${process.pid}`)
+      if (plan.deaf) void goDeaf()
     } else if (method === 'session/load') {
       log(`load:${params.sessionId}`)
       write(
