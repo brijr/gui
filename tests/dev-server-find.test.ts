@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, setSystemTime, test } from 'bun:test'
 import * as appAddress from '../src/main/app-address'
+import * as containers from '../src/main/containers'
 import * as ports from '../src/main/ports'
 
 /*
@@ -19,6 +20,10 @@ interface Asked {
 
 const realAddress = { ...appAddress }
 const realPorts = { ...ports }
+const realContainers = { ...containers }
+/** Ports of containers this project's `docker compose up` runs, and how often Docker was asked */
+let composed: number[] = []
+let dockerAsked = 0
 let driven = false
 let listening: ports.PortListener[] = []
 /** All that listens on any port, others' included; null when the system won't say */
@@ -64,7 +69,17 @@ mock.module('../src/main/ports', () => ({
     driven ? new Map(pids.map((pid) => [pid, pid])) : realPorts.processGroups(pids),
 }))
 
+mock.module('../src/main/containers', () => ({
+  ...realContainers,
+  isOwnContainer: async (port: number) => {
+    dockerAsked++
+    return composed.includes(port)
+  },
+}))
+
 const { DevServer } = await import('../src/main/dev-server')
+// Read once, and kept: Docker is asked with it.
+await (await import('../src/main/shell-env')).getShellEnv()
 
 /** Lets everything already due run; the next look by the clock is 400 ms away. */
 const settled = () => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)))
@@ -130,6 +145,8 @@ beforeEach(() => {
   asked = []
   open = []
   looking = null
+  composed = []
+  dockerAsked = 0
   setSystemTime(new Date(START))
 })
 afterEach(async () => {
@@ -141,6 +158,7 @@ afterEach(async () => {
 afterAll(() => {
   mock.module('../src/main/app-address', () => realAddress)
   mock.module('../src/main/ports', () => realPorts)
+  mock.module('../src/main/containers', () => realContainers)
 })
 
 test('an address printed while its port is being asked opens as soon as it answers', async () => {
@@ -231,6 +249,91 @@ test('an answer from IPv4 says nothing about IPv6', async () => {
   expect(server.found()).toBeNull()
   await asked[1]?.answer('page')
   expect(server.found()).toBe('http://localhost:3000/')
+})
+
+/*
+ * `docker compose up`: Docker itself listens on the app's port, a program this command didn't
+ * start. Docker says whose container it is.
+ */
+const COMPOSE = 'web-1  |   - Local:         http://localhost:3000'
+
+test("a page in this project's own container opens at once", async () => {
+  const server = await starting()
+  open = [3000]
+  composed = [3000]
+  await server.print(COMPOSE)
+  await server.look()
+  await asked[0]?.answer('page')
+  await asked[1]?.answer('page')
+  expect(asked.map((a) => a.host)).toEqual(['127.0.0.1', '127.0.0.1'])
+  expect(server.found()).toBe('http://localhost:3000/')
+})
+
+test("another program's page on the port still waits for the safety period", async () => {
+  const server = await starting()
+  open = [3000]
+  await server.print(COMPOSE)
+  for (let at = 0; at < 20_000; at += 500) {
+    await server.look()
+    wait(500)
+  }
+  expect(asked).toEqual([])
+  expect(server.found()).toBeNull()
+  // Docker is asked ever more rarely.
+  expect(dockerAsked).toBeGreaterThan(2)
+  expect(dockerAsked).toBeLessThanOrEqual(7)
+  wait(1)
+  await server.look()
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+})
+
+test('a container whose app is still coming up is asked again, and never opened before', async () => {
+  const server = await starting()
+  open = [3000]
+  composed = [3000]
+  await server.print(COMPOSE)
+  // Docker takes the connection at once, and hangs up; so does an API with no page.
+  for (let at = 0; at < 15_000; at += 500) {
+    await server.look()
+    await asked.at(-1)?.answer('other')
+    expect(server.found()).toBeNull()
+    wait(500)
+  }
+  expect(asked.length).toBeLessThanOrEqual(11)
+  expect(dockerAsked).toBe(1)
+  wait(1500)
+  await server.look()
+  await asked.at(-1)?.answer('page')
+  await server.look()
+  await asked.at(-1)?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+})
+
+test("a container's API printed first makes way for the web page", async () => {
+  const server = await starting()
+  open = [4000, 3000]
+  composed = [4000, 3000]
+  await server.print('api-1  | listening on http://localhost:4000')
+  await asked[0]?.answer('other')
+  await server.print(COMPOSE)
+  const web = () => asked.filter((a) => a.url === 'http://localhost:3000/')
+  await web()[0]?.answer('page')
+  await server.look()
+  await web()[1]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+})
+
+test('Docker is not asked while the port is closed, nor once the command has a port itself', async () => {
+  const server = await starting()
+  composed = [3000]
+  await server.print(COMPOSE)
+  await server.look()
+  expect(dockerAsked).toBe(0)
+  open = [3000]
+  listening = [listener(5173)]
+  await server.look()
+  expect(dockerAsked).toBe(0)
 })
 
 test("on a Mac, another program on the port's 127.0.0.1 isn't taken for the app", async () => {

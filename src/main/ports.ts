@@ -222,7 +222,7 @@ export async function procListeners(
 }
 
 /** `root`, its descendants, and the members of its process group, from `ps` output. */
-function descendants(table: string, root: number): number[] {
+export function descendants(table: string, root: number): number[] {
   const children = new Map<number, number[]>()
   const found = new Set([root])
   for (const line of table.split('\n')) {

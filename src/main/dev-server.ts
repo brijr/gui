@@ -19,6 +19,7 @@ import {
   RECENT_OUTPUT_MS,
   SLOW_START_MS,
 } from './app-address'
+import { isOwnContainer } from './containers'
 import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { isForOtherSystem } from './installed-packages'
 import { commandShell, wslShell } from './os'
@@ -900,6 +901,27 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       return host
     }
+    /**
+     * Printed ports that answer with a page and are a container's this command runs (`docker
+     * compose up`): as good as its own. Docker opens a port before anything answers there, so
+     * only a page counts, and each is asked again, more and more rarely.
+     */
+    const contained = new Set<number>()
+    const containers = new Map<number, { ours: boolean; next: number; gap: number }>()
+    const askContainer = async (port: number, url: string, pid: number) => {
+      const { ours, next, gap } = containers.get(port) ?? { ours: false, next: 0, gap: 400 }
+      if (Date.now() < next) return
+      containers.set(port, { ours, next: Number.POSITIVE_INFINITY, gap })
+      const open = await anyLoopbackOpen(port)
+      const own = open && (ours || (await isOwnContainer(port, pid, this.cwd, await getShellEnv())))
+      if (own && (await probePage(url, '127.0.0.1')) === 'page') {
+        contained.add(port)
+        this.wakeFind()
+      } else if (open) {
+        const longer = own ? Math.min(gap * 2, 2000) : gap * 2
+        containers.set(port, { ours: own, next: Date.now() + gap, gap: longer })
+      } else containers.delete(port)
+    }
     /** The look that says whether the address foretold is the app's */
     let foretold: object | null = null
     /**
@@ -934,11 +956,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (seen.has(port)) continue
         const own = listeners?.find((l) => l.port === port)
         // Ours, or (after a while, or without lsof) anything answering there.
-        const trusted = listeners === null || elapsed > OWNERSHIP_GRACE_MS
+        const trusted = listeners === null || elapsed > OWNERSHIP_GRACE_MS || contained.has(port)
         if (own) seen.set(port, { url, printed: index, host: hostOf(own) })
         else if (trusted && (await anyLoopbackOpen(port))) {
           seen.set(port, { url, printed: index, host: '127.0.0.1' })
-        }
+        } else if (!trusted && pid && listeners?.length === 0) void askContainer(port, url, pid)
       }
       for (const listener of listeners ?? []) {
         if (seen.has(listener.port)) continue
