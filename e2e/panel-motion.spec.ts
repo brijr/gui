@@ -382,7 +382,8 @@ test('picking morphs the panel into its bubble and back along the same path', as
   const shrinking = into.filter(
     (f) => f.width === panelWidth && f.panel && f.panel.scale < 0.95 && f.panel.scale > 0.15,
   )
-  expect(shrinking.length).toBeGreaterThan(3)
+  // A slow machine (GitHub's Macs) draws few of them.
+  expect(shrinking.length).toBeGreaterThan(2)
   // The panel went smaller and fainter frame by frame, never back.
   for (let i = 1; i < shrinking.length; i++) {
     expect(shrinking[i]?.panel?.scale).toBeLessThanOrEqual(shrinking[i - 1]?.panel?.scale ?? 1)
