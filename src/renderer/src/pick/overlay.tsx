@@ -706,7 +706,7 @@ const KEY_SHOWN_MS = 900
 /** How long the click ring stays mounted: slightly past --motion-panel (220ms) */
 const CLICK_RING_MS = 250
 /** The agent's pointer fading in where it first shows: APPEAR_MS in src/main/input-pace.ts */
-const POINTER_APPEAR_MS = 300
+const POINTER_APPEAR_MS = 200
 
 /**
  * The agent in the preview: its pointer gliding to each input's target, and in a walkthrough

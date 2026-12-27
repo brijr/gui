@@ -9,21 +9,21 @@
 import type { Point } from '../shared/types'
 
 /** The pointer rests this long on its target before the input lands, so the eye sees where. */
-export const DWELL_MS = 250
+export const DWELL_MS = 120
 /**
  * The pointer's first appearance in a turn: it fades in on its target instead of gliding. The
  * overlay's fade lasts as long (pick/overlay.tsx, data-guide-pointer).
  */
-export const APPEAR_MS = 300
+export const APPEAR_MS = 200
 /** The shortest and longest glide; between them, longer for a longer way. */
-export const GLIDE_MIN_MS = 500
-export const GLIDE_MAX_MS = 1000
+export const GLIDE_MIN_MS = 300
+export const GLIDE_MAX_MS = 600
 /** The page scrolling (to a target, or by the wheel): longer for a longer way, within these. */
 export const SCROLL_MIN_MS = 400
 export const SCROLL_MAX_MS = 750
 /** Typing: a quick typist's pace, within MAX_TYPING_MS in all and MAX_TYPING_STEPS pieces. */
 export const CHAR_MS = 40
-export const MAX_TYPING_MS = 800
+export const MAX_TYPING_MS = 450
 export const MAX_TYPING_STEPS = 32
 /** Between the wheel's events, about a frame. */
 export const WHEEL_STEP_MS = 16
@@ -41,7 +41,7 @@ export function glideMs(from: Point | null, to: Point) {
   if (!from) return APPEAR_MS
   const distance = Math.hypot(to.x - from.x, to.y - from.y)
   if (distance < 2) return 0
-  return clamp(Math.round(300 + 24 * Math.sqrt(distance)), GLIDE_MIN_MS, GLIDE_MAX_MS)
+  return clamp(Math.round(180 + 14.4 * Math.sqrt(distance)), GLIDE_MIN_MS, GLIDE_MAX_MS)
 }
 
 /** How long the page takes to scroll `distance` CSS pixels. */
@@ -65,7 +65,7 @@ export function typingPlan(text: string): { chunks: string[]; stepMs: number } {
     chunks.push(characters.slice(start, end).join(''))
   }
   const total = Math.min(characters.length * CHAR_MS, MAX_TYPING_MS)
-  return { chunks, stepMs: Math.round(total / steps) }
+  return { chunks, stepMs: Math.floor(total / steps) }
 }
 
 /**

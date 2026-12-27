@@ -34,7 +34,7 @@ describe('the pointer glides', () => {
     const far = glideMs({ x: 0, y: 0 }, { x: 4000, y: 0 })
     expect(near).toBeGreaterThanOrEqual(GLIDE_MIN_MS)
     expect(middle).toBeGreaterThan(near)
-    expect(middle).toBe(780)
+    expect(middle).toBe(468)
     expect(far).toBe(GLIDE_MAX_MS)
   })
 })
