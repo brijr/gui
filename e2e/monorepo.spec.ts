@@ -154,6 +154,15 @@ function appSaved(userData: string, root: string, dir: string) {
   )
 }
 
+/**
+ * The text edit the chat has for the agent: waiting while it needs setting up, or sent already,
+ * as it is when the agent's check hasn't finished yet.
+ */
+async function passedOn(session: GuiSession) {
+  const { meta, turns } = await session.chatSnapshot()
+  return turns[0] ?? meta.queue[0] ?? null
+}
+
 test('only a workspace app folder leads to its monorepo', async () => {
   const { base: scratch, root } = copyFixture('monorepo')
   try {
@@ -294,7 +303,10 @@ test("the root's own app is offered next to the workspace apps", async ({ open }
 })
 
 test('Astro-style source attributes map a picked element to its file', async ({ open }) => {
-  const { session } = await open('astro-like')
+  // Astro 4's toolbar leaves them on the page.
+  const { session } = await open('astro-like', {
+    prepare: (root) => writeFileSync(join(root, 'astro-4'), ''),
+  })
   await waitForPreview(session)
 
   // The label has no attributes; the button around it is the nearest that has them.
@@ -305,11 +317,47 @@ test('Astro-style source attributes map a picked element to its file', async ({ 
     file: 'src/components/Hero.astro',
     line: 12,
     column: 5,
-    approximate: false,
+    approximate: true,
   })
   expect(selection.componentStack).toEqual(['Hero', 'Layout'])
   // The rest of the context is unaffected.
   expect(selection.text).toBe('Get started')
   expect(Object.keys(selection.styles)).toContain('font-family')
   expect(selection.screenshot).toMatch(/^data:image\/png;base64,/)
+})
+
+test('an Astro page still says where its elements are written once the toolbar took that away', async ({
+  open,
+}) => {
+  const { session, root } = await open('astro-like')
+  await waitForPreview(session)
+  const preview = await session.previewPage()
+  await expect(preview.locator('[data-astro-source-file]')).toHaveCount(0)
+
+  const hero = join(root, 'src/components/Hero.astro')
+  const place = { file: 'src/components/Hero.astro', agentEdits: true, line: 10, column: 3 }
+  const first = await session.pickElement('h1')
+  expect(first.source).toEqual({ ...place, approximate: false })
+  expect(first.componentStack).toEqual(['Hero', 'Layout'])
+  const label = await session.pickElement('span.label')
+  expect(label.source).toEqual({ ...place, line: 12, column: 5, approximate: true })
+
+  // The file moved on: until the page does too, its places are only near.
+  const source = readFileSync(hero, 'utf8')
+  writeFileSync(hero, source.replace('<section', '\n<section'))
+  expect((await session.pickElement('div.actions')).source).toMatchObject({ approximate: true })
+  await preview.reload()
+  await expect(preview.locator('[data-astro-source-file]')).toHaveCount(0)
+  const again = await session.pickElement('h1')
+  expect(again.source).toEqual({ ...place, line: 11, approximate: false })
+
+  // Gui writes no text there itself: it goes to the agent.
+  const moved = readFileSync(hero, 'utf8')
+  await session.editText('h1')
+  await preview.keyboard.type('Changed')
+  await preview.keyboard.press('Enter')
+  const edit = await waitFor(() => passedOn(session), 'the edit to go to the agent')
+  expect(edit.prompt).toBe('Change this text.')
+  expect(edit.textEdit).toEqual({ before: 'Gui Astro-like fixture', after: 'Changed' })
+  expect(readFileSync(hero, 'utf8')).toBe(moved)
 })

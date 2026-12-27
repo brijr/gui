@@ -83,6 +83,7 @@ While design mode is active, a transparent overlay view draws outlines, labels, 
 - Astro pages resolve through `data-astro-source-file` and `data-astro-source-loc` attributes emitted by Astro's dev server.
 - Server-rendered pages wait for hydration before reading fibers.
 - Source-map fetching, parsing, and lookup run in a bounded background worker so large maps do not block main.
+- From Astro 5 on, Astro's dev toolbar takes its attributes off the page as it loads, so in Astro projects a script in a JavaScript world of Gui's own, which page scripts can't reach, notes them as they go (`noted-source.ts`); nothing more is asked of the server. A line counts as exact only for the picked element itself, and only if the file on disk still has its tag there, the tags of the elements near it, and the words the page shows (`source-place.ts`). With `devToolbar` turned off Astro writes no attributes, and there's no source.
 
 ## Text edit
 

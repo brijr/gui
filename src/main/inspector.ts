@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { nativeTheme, type WebContents } from 'electron'
 import {
   CROP_MARGIN,
@@ -24,6 +25,14 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
+import {
+  addSources,
+  locateNoted,
+  NOTE_SOURCES,
+  NOTES_WORLD,
+  READ_SOURCES,
+  type SourceTag,
+} from './noted-source'
 import { PageArrival } from './page-arrival'
 import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
 import {
@@ -180,6 +189,8 @@ const SOURCE_ANCESTORS = 10
 /** Bounds the walk from the picked element to the document. */
 const MAX_LINEAGE = 64
 const MAX_FILE_STACK = 5
+/** Reading noted sources only looks at the page; it can be stuck in a script of its own. */
+const NOTES_TIMEOUT_MS = 1000
 
 /**
  * The only part of extraction that runs as page JavaScript: React's fiber data is
@@ -474,12 +485,6 @@ interface ReactInfo {
   drawn: Omit<DrawnElement, 'tag'> | null
 }
 
-/** An element's source attributes (see SOURCE_ATTRIBUTES); page data, unverified. */
-interface SourceTag {
-  file: string
-  loc: string | null
-}
-
 /** A node the protocol reported while pushing a path to the frontend. */
 interface LineageNode {
   parentId: number | undefined
@@ -714,6 +719,13 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     super()
     this.dbg = wc.debugger
     this.dbg.on('detach', () => this.emit('detach'))
+    // What the session had on goes with it. Put back later, as the page itself may be going.
+    this.dbg.on('detach', () => {
+      this.noting = null
+      setImmediate(() => {
+        if (this.wantsNotes && !this.wc.isDestroyed()) this.noteSources(true)
+      })
+    })
     wc.on('did-navigate', this.onNavigated)
     wc.on('did-start-navigation', this.onLeaving)
     this.arrival = new PageArrival(
@@ -881,6 +893,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       },
     )
     const react = await pendingReact
+    if (projectRoot !== null && !options.remote) await this.addNotedSources(backendNodeId, lineage)
 
     const attributes: Record<string, string> = {}
     const attrs = described.node.attributes ?? []
@@ -984,6 +997,64 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         ...(contrast ? { contrast } : {}),
       }
     })
+  }
+
+  /** The script that notes sources, while it's in the page's (`noteSources`) */
+  private noting: Promise<string | null> | null = null
+  private wantsNotes = false
+
+  /**
+   * From the next page on, notes the source attributes the page takes off its elements
+   * (noted-source.ts), or no longer does. The script only runs while the Page domain is on, and
+   * not in the first page a view ever has (tab.ts gives each a blank one). Not awaited: before
+   * that page there's no renderer to answer.
+   */
+  noteSources(on: boolean) {
+    this.wantsNotes = on
+    if (on === (this.noting !== null)) return
+    const before = this.noting
+    this.noting = null
+    try {
+      if (!this.dbg.isAttached()) this.dbg.attach('1.3')
+    } catch {
+      return // The page is gone.
+    }
+    // Async, as a page that's gone throws at once.
+    const send = async <T>(method: string, params?: object) =>
+      (await this.dbg.sendCommand(method, params)) as T
+    if (on) {
+      void send('Page.enable').catch(() => undefined)
+      this.noting = send<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', {
+        source: NOTE_SOURCES,
+        worldName: NOTES_WORLD,
+      }).then(
+        ({ identifier }) => identifier,
+        () => null,
+      )
+      return
+    }
+    void before?.then((identifier) => {
+      if (identifier)
+        void send('Page.removeScriptToEvaluateOnNewDocument', { identifier }).catch(() => undefined)
+      if (!this.noting) void send('Page.disable').catch(() => undefined)
+    })
+  }
+
+  /** Adds what was noted about the element and those around it to its `lineage`. */
+  private async addNotedSources(backendNodeId: number, lineage: (SourceTag | null)[]) {
+    if (!this.noting && !lineage.some(Boolean)) return
+    const read = async () => {
+      const { frameTree } = await this.cmd<{ frameTree: { frame: { id: string } } }>(
+        'Page.getFrameTree',
+      )
+      const world = await this.cmd<{ executionContextId: number }>('Page.createIsolatedWorld', {
+        frameId: frameTree.frame.id,
+        worldName: NOTES_WORLD,
+      })
+      return this.callOn(backendNodeId, READ_SOURCES, [], world.executionContextId)
+    }
+    const answer = await Promise.race([read().catch(() => null), sleep(NOTES_TIMEOUT_MS, null)])
+    addSources(lineage, answer)
   }
 
   /** backendNodeId of the element's parent element (null for documentElement or detached). */
@@ -1204,6 +1275,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   dispose() {
     this.removeAllListeners()
+    this.wantsNotes = false
     this.dropHighlight()
     if (this.cssIdle) clearTimeout(this.cssIdle)
     this.cssIdle = null
@@ -1462,9 +1534,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     backendNodeId: number,
     functionDeclaration: string,
     args: unknown[] = [],
+    executionContextId?: number,
   ): Promise<unknown> {
     const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
       backendNodeId,
+      ...(executionContextId === undefined ? {} : { executionContextId }),
     })
     try {
       const { result, exceptionDetails } = await this.cmd<{
@@ -1803,6 +1877,14 @@ async function sourceFromAttributes(
       passedLibrary = true
       continue
     }
+    if (tag.seen && projectRoot) {
+      const inside = projectRelativePath(tag.file, projectRoot)
+      const located = inside && (await locateNoted(tag, inside, projectRoot))
+      if (located) return { ...located, approximate: located.approximate || passedLibrary }
+      // A component's file: the closest element around it may still have one.
+      if (!tag.loc) continue
+      if (tag.seen.taken) return null
+    }
     // Outside this root: a monorepo app's caller tries again from the repo root.
     const file = projectRelativePath(tag.file, projectRoot, remote)
     if (!file || (!remote && (!projectRoot || !(await isFile(join(projectRoot, file))))))
@@ -1811,7 +1893,8 @@ async function sourceFromAttributes(
     const line = Number(loc?.[1])
     if (!loc || line < 1) return { file, line: 1, approximate: true }
     const column = loc[2] ? Number(loc[2]) : undefined
-    return { file, line, column, approximate: passedLibrary }
+    // On this computer it's checked against the file, unless the page didn't answer just now.
+    return { file, line, column, approximate: passedLibrary || !remote }
   }
   return null
 }

@@ -1,0 +1,56 @@
+// Stands in for `astro dev`, with no dependencies, so nothing needs installing: every element
+// written in a .astro file carries that file's absolute path and a place in it, and the dev
+// toolbar takes both off as the page comes (from Astro 5 on).
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const project = join(import.meta.dir, '..')
+
+/** The attributes of the element that `opening` starts, for where the file has it now. */
+function at(file, opening) {
+  const path = join(project, 'src', file)
+  const source = readFileSync(path, 'utf8')
+  // Where the first thing in it starts, past the `<` when that's an element.
+  const end = source.lastIndexOf(opening) + opening.length + (source.lastIndexOf(`${opening}<`) > 0)
+  const above = source.slice(0, end).split('\n')
+  return `data-astro-source-file="${path}" data-astro-source-loc="${above.length}:${above.at(-1).length + 1}"`
+}
+const layout = (opening) => at('layouts/Layout.astro', opening)
+const hero = (opening) => at('components/Hero.astro', opening)
+
+// As the toolbar's audit app does it (astro/dist/runtime/client/dev-toolbar/apps/audit)
+const toolbar = `<script type="module">
+const ELEMENT_ANNOTATIONS = new WeakMap()
+const ANNOTATION_MAP = { 'data-astro-source-file': 'file', 'data-astro-source-loc': 'location' }
+function extractAnnotations(element) {
+  const annotations = {}
+  for (const [attr, key] of Object.entries(ANNOTATION_MAP)) annotations[key] = element.getAttribute(attr)
+  for (const attr of Object.keys(ANNOTATION_MAP)) element.removeAttribute(attr)
+  return annotations
+}
+for (const element of document.querySelectorAll('[data-astro-source-file]')) ELEMENT_ANNOTATIONS.set(element, extractAnnotations(element))
+</script>`
+
+// The label has no attributes of its own (see src/components/Hero.astro).
+const html = () => `<!doctype html>
+<html lang="en" ${layout('<html lang="en">')}>
+  <head><title>Gui Astro-like fixture</title></head>
+  <body ${layout('<body>')}>
+    <main ${layout('<main>')}>
+      <section class="hero" ${hero('<section class="hero">')}>
+        <h1 ${hero('<h1>')}>Gui Astro-like fixture</h1>
+        <div class="actions" ${hero('<div class="actions">')}>
+          <button type="button" class="cta" ${hero('<button type="button" class="cta">')}><span class="label">Get started</span></button>
+        </div>
+      </section>
+    </main>
+    ${existsSync(join(project, 'astro-4')) ? '' : toolbar}
+  </body>
+</html>`
+
+const server = Bun.serve({
+  port: 0,
+  fetch: () => new Response(html(), { headers: { 'content-type': 'text/html' } }),
+})
+
+console.log(`Local: ${server.url}`)

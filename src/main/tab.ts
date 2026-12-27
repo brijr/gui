@@ -203,7 +203,7 @@ import { PreviewMorph } from './preview-morph'
 import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
-import { detectProject, startFramework } from './project'
+import { dependencyRange, detectProject, startFramework } from './project'
 import { canvasFolderLabel, type ProjectCanvas, projectCanvases } from './project-canvases'
 import { retireProject, waitForRetiredProject } from './project-handoff'
 import { ProjectResources } from './project-resources'
@@ -3298,6 +3298,7 @@ export class ProjectTab implements ChatPanelOwner {
     const closed = this.disposeProjectResources()
     this.problems.clear()
     void this.inspector.clearHighlight()
+    this.inspector.noteSources(false)
     this.setPreviewVisible(false)
     // For remote previews, switch back to the local partition (destroying the remote WebContents)
     // so a `beforeunload` handler on an untrusted page cannot block teardown or outlive revocation.
@@ -5321,7 +5322,7 @@ export class ProjectTab implements ChatPanelOwner {
       const board = this.resources.board
       const file = board?.openId
         ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-        : source
+        : source && !source.agentEdits
           ? await resolveEditableSource(project.root, source.file)
           : null
       if (chat !== this.resources.chat) return
@@ -6285,6 +6286,14 @@ export class ProjectTab implements ChatPanelOwner {
       )
   }
 
+  /** Has the preview note where Astro's elements were written, which its toolbar takes away. */
+  private async noteSources(project: ProjectInfo) {
+    const astro =
+      startFramework(project, false) === 'astro' ||
+      (await dependencyRange('astro', [appRoot(project)])) !== null
+    if (this.state.project === project && !this.disposed) this.inspector.noteSources(astro)
+  }
+
   /**
    * Gets the project running: installs dependencies if they're missing or changed, then
    * starts the dev server. An untrusted project asks first, whether it's opening or the user
@@ -6294,6 +6303,7 @@ export class ProjectTab implements ChatPanelOwner {
     const { project, setup } = this.state
     const devServer = this.resources.devServer
     if (!project || !devServer || setup?.apps) return
+    void this.noteSources(project)
     // Undo needs git from the first turn: find out now whether it runs, so a missing install
     // shows as a banner rather than macOS's own prompt mid-turn.
     void developerTools.gitAvailable()

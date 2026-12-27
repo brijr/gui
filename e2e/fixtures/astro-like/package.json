@@ -4,6 +4,6 @@
   "type": "module",
   "packageManager": "bun@1.2.0",
   "scripts": {
-    "dev": "bun server.js"
+    "dev": "bun bin/astro dev"
   }
 }
