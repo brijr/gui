@@ -54,10 +54,11 @@ async function run(
   ) => Promise<{
     componentStack: string[]
     debugStack: string | null
+    servedStack: string | null
     drawn: object | null
   }>
-  const { componentStack, debugStack, drawn } = await script.call(el, wait)
-  return { waits, componentStack, debugStack, drawn }
+  const info = await script.call(el, wait)
+  return { waits, ...info }
 }
 
 const FULL = 30
@@ -144,7 +145,12 @@ describe('where an element was written', () => {
   }
   const element = (props: object, line: number) => ({ $$typeof: 1, props, _debugStack: at(line) })
   const again = { alternate: { child: null, return: null } }
-  const place = async (el: Record<string, unknown>) => (await run(nested(el))).debugStack
+  /** Where React drew it last; `debugStack`, which Gui has always read, stays the first. */
+  const place = async (el: Record<string, unknown>) => {
+    const { debugStack, servedStack } = await run(nested(el))
+    expect(debugStack).toBe(at(1).stack)
+    return servedStack
+  }
 
   test('drawn once: where React first drew it', async () => {
     expect(await place(drawn(1, () => null))).toBe(at(1).stack)
@@ -176,24 +182,39 @@ describe('where an element was written', () => {
     const other = { className: 'note', children: 'Hi' }
     const owner = { _debugStack: at(9), name: 'Page' }
     for (const held of [() => null, () => ({ children: element(other, 3) })])
-      expect(await place(drawn(1, held, { ...again, _debugOwner: owner }))).toBe('')
-    expect(await place(drawn(1, () => ({ children: element(other, 3) }), again))).toBe('')
+      expect(await place(drawn(1, held, { ...again, _debugOwner: owner }))).toBeNull()
+    expect(await place(drawn(1, () => ({ children: element(other, 3) }), again))).toBeNull()
     const loop: unknown[] = []
     loop.push(loop, loop)
-    expect(await place(drawn(1, () => loop, again))).toBe('')
+    expect(await place(drawn(1, () => loop, again))).toBeNull()
   })
 
-  test('of code the browser runs: as before', async () => {
+  test('of code the browser runs: only what was read before', async () => {
     const stack = 'Error\n at Card (http://localhost:3000/a.js:1:1)'
     const el = drawn(1, () => null, { ...again, _debugStack: { stack } })
-    expect(await place(el)).toBe(stack)
+    const info = await run(nested(el))
+    expect(info.debugStack).toBe(stack)
+    expect([info.servedStack, info.drawn]).toEqual([null, null])
   })
 
   test('comes with what React drew, not what the page shows', async () => {
     const { drawn: known } = await run(nested({ ...drawn(1, () => null), textContent: 'Typed' }))
     expect(known).toEqual({ id: null, className: 'note', text: 'Hi' })
-    const many = { ...react({ child: null }), __reactProps$x1: { id: 'a', children: ['Hi', 1] } }
+    const many = { ...drawn(1, () => null), __reactProps$x1: { id: 'a', children: ['Hi', 1] } }
     expect((await run(nested(many))).drawn).toEqual({ id: 'a', className: null, text: null })
-    expect((await run(nested(react({ child: null })))).drawn).toBeNull()
+  })
+
+  test('that can’t be read leaves the rest as it was', async () => {
+    const trap = new Proxy([], {
+      get() {
+        throw new Error('no')
+      },
+    })
+    const { __reactProps$x1: _, ...without } = drawn(1, () => null) as Record<string, unknown>
+    for (const el of [drawn(1, () => ({ children: trap }), again), without]) {
+      const info = await run(nested(el))
+      expect(info.debugStack).toBe(at(1).stack)
+      expect(info.servedStack).toBeNull()
+    }
   })
 })

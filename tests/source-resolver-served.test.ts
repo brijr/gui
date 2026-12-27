@@ -1,11 +1,20 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SourceMapGenerator } from 'source-map-js'
+import { locateSource } from '../src/main/inspector'
 import type { MappedPosition } from '../src/main/source-map-protocol'
 import { mapServedPosition } from '../src/main/source-map-worker'
-import { type DrawnElement, type ResolveOptions, resolveStack } from '../src/main/source-resolver'
+import {
+  type DrawnElement,
+  resolveFrame,
+  resolveServed,
+  resolveStack,
+  type ServedOptions,
+} from '../src/main/source-resolver'
 
 // What a Next.js server component drew names the built file that ran on the server. Gui asks
 // the app's server for that file's map, and names a source only when the file on disk is still
@@ -72,14 +81,15 @@ type Answer = Partial<MappedPosition> | null
 /** Resolves a stack with a server that answers `answer`, for the `h2` of CARD unless told. */
 async function resolveWith(
   answer: Answer | ((n: number) => Answer),
-  options: Partial<ResolveOptions> & { stack?: string; origin?: string | null } = {},
+  options: Partial<ServedOptions> & { stack?: string } = {},
 ) {
   const asked: string[] = []
-  const { stack = stackOf(`file://${CHUNK}`), origin = ORIGIN, ...rest } = options
-  const found = await resolveStack(stack, root, origin ?? undefined, {
+  const { stack = stackOf(`file://${CHUNK}`), ...rest } = options
+  const found = await resolveServed(stack, {
+    projectRoot: root,
+    origin: ORIGIN,
     drawn: el('h2', { text: 'Hello' }),
-    map: async (url, _line, _column, _origin, served) => {
-      if (!served) return null
+    ask: async (url) => {
       asked.push(url)
       const given = typeof answer === 'function' ? answer(asked.length) : answer
       return (
@@ -91,7 +101,7 @@ async function resolveWith(
   return { found, asked }
 }
 const names = (asked: string[]) => asked.map((url) => new URL(url).searchParams.get('filename'))
-const HERE = { file: 'src/card.tsx', ...at('<h2>'), approximate: false, atTag: true } as const
+const HERE = { file: 'src/card.tsx', ...at('<h2>'), approximate: false } as const
 
 describe('an element a server component drew', () => {
   test('names its own source, at the tag', async () => {
@@ -137,41 +147,59 @@ describe('an element a server component drew', () => {
     expect((await resolveWith((n) => (n === 1 ? encoded : {}), { stack })).found).toEqual(HERE)
   })
 
-  test('without an answer has no source: not the built file, not its caller', async () => {
+  test('from packages all the way is asked about a few times', async () => {
+    const stack = stackOf(...Array.from({ length: 20 }, () => `file://${CHUNK}`))
+    const { found, asked } = await resolveWith({ source: '/p/node_modules/ui/a.js' }, { stack })
+    expect(found).toBeNull()
+    expect(asked).toHaveLength(5)
+  })
+
+  test('without an answer has none: not its caller', async () => {
     const stack = stackOf(`file://${CHUNK}`, `file://${CHUNK}`)
     const { found, asked } = await resolveWith((n) => (n === 1 ? null : {}), { stack })
     expect(found).toBeNull()
     expect(asked).toHaveLength(1)
-    // Even when the built file is there, inside the project.
-    await write('.next/dev/server/chunks/ssr/a.js', 'x')
-    await write('.next/server/app/page.js', 'x')
-    await write('build/server/chunks/a.js', 'x')
-    for (const built of [
-      '.next/dev/server/chunks/ssr/a.js',
-      '.next/server/app/page.js',
-      'build/server/chunks/a.js',
-    ]) {
-      const missing = await resolveWith(null, { stack: stackOf(`file://${root}/${built}`) })
-      expect(missing.found).toBeNull()
-    }
+    const changed = await resolveWith((n) => (n === 1 ? { content: 'other' } : {}), { stack })
+    expect(changed.found).toBeNull()
+    expect(changed.asked).toHaveLength(1)
   })
 
-  test('built by webpack keeps its file, roughly, without an answer', async () => {
-    const stack = stackOf('webpack-internal:///(rsc)/./src/card.tsx')
-    const { found } = await resolveWith(null, { stack })
-    expect(found).toEqual({ file: 'src/card.tsx', line: 18, approximate: true })
+  test('has React’s own frames before it', async () => {
+    const own = `${ORIGIN}/_next/static/chunks/node_modules_next_dist_compiled_react_1.js`
+    const stack = stackOf(own, `file://${CHUNK}`)
+    expect((await resolveWith({}, { stack })).found).toEqual(HERE)
   })
 
-  test('asks nobody for a website, another machine, or a script of the page', async () => {
-    expect((await resolveWith({}, { origin: null })).asked).toEqual([])
-    const remote = await resolveWith({}, { remote: true, allowedOrigin: ORIGIN })
-    expect(remote.asked).toEqual([])
+  test('in a monorepo’s shared package is named from the app, asking once', async () => {
+    const repo = join(root, '..')
+    await mkdir(join(repo, 'packages/ui'), { recursive: true })
+    await writeFile(join(repo, 'packages/ui/card.tsx'), CARD)
+    const source = `file://${repo}/packages/ui/card.tsx`
+    const { found, asked } = await resolveWith({ source }, { repoRoot: repo })
+    expect(found).toEqual({ ...HERE, file: '../packages/ui/card.tsx' })
+    expect(asked).toHaveLength(1)
+    expect((await resolveWith({ source })).found).toBeNull()
+    expect((await resolveWith({}, { repoRoot: repo })).found).toEqual(HERE)
+  })
+
+  test('is asked only of what Next.js built for its server', async () => {
     for (const url of [
       `${ORIGIN}/_next/static/chunks/a.js`,
       'http://evil.test/a.js',
       'node:internal/x',
+      // Other frameworks' server components
+      'file:///p/src/card.tsx',
+      '/p/src/card.tsx',
+      'C:\\p\\src\\card.tsx',
+      'file:///p/src/card.tsx?id=1',
+      'file:///p/dist/server/entry.js',
+      'webpack-internal:///(app-pages-browser)/./src/card.tsx',
     ])
       expect((await resolveWith({}, { stack: stackOf(url) })).asked).toEqual([])
+    const own = `file://${root}/build/dev/server/chunks/ssr/a.js`
+    expect((await resolveWith({}, { stack: stackOf(own) })).found).toEqual(HERE)
+    const client = stackOf(`${ORIGIN}/_next/static/chunks/a.js`, `file://${CHUNK}`)
+    expect((await resolveWith({}, { stack: client })).asked).toEqual([])
   })
 })
 
@@ -225,8 +253,7 @@ describe('no source at all', () => {
     await none({})
   })
 
-  test('without knowing what React drew, or a column', async () => {
-    await none({}, { drawn: undefined })
+  test('without a column', async () => {
     await none({ column: undefined })
   })
 
@@ -410,5 +437,146 @@ describe('the map the server gives', () => {
         )
       )?.content,
     ).toBeNull()
+  })
+})
+
+describe('a pick is as it was before, whatever the app’s server does', () => {
+  const servers: Server[] = []
+  afterAll(() => {
+    for (const server of servers) {
+      server.closeAllConnections()
+      server.close()
+    }
+  })
+  /** An app's server; `asked` counts what it was asked. */
+  async function serve(answer: (res: ServerResponse) => void) {
+    const asked: string[] = []
+    const server = createServer((req, res) => {
+      asked.push(req.url ?? '')
+      answer(res)
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked }
+  }
+  const react = (stack: string, servedStack: string | null = stack) => ({
+    selector: 'h2',
+    componentStack: [],
+    debugStack: stack,
+    debugSource: null,
+    servedStack,
+    drawn: { id: null, className: null, text: 'Hello' },
+  })
+  const BUILT = '.next/dev/server/chunks/ssr/a.js'
+  const built = () =>
+    stackOf(`about://React/Server/file://${root}/${BUILT}?1`, `${ORIGIN}/_next/static/chunks/b.js`)
+  const webpack = stackOf('about://React/Server/webpack-internal:///(rsc)/./src/card.tsx?1')
+  /** What Gui said before it asked: a rough place, or the built file. */
+  const before = async (stack: string, origin: string) =>
+    resolveStack(stack.replace(/about:\/\/React\/Server\/(.*)\?1/, '$1'), root, origin)
+  function goodMap() {
+    const map = new SourceMapGenerator({ file: 'a.js' })
+    const { line, column } = at('<h2>')
+    const source = `file://${root}/src/card.tsx`
+    map.addMapping({
+      generated: { line: 18, column: 1 },
+      original: { line, column: column - 1 },
+      source,
+    })
+    map.setSourceContent(source, CARD)
+    return map.toString()
+  }
+
+  test('with the right answer it names the source', async () => {
+    await write(BUILT, 'x')
+    const map = goodMap()
+    const { origin } = await serve((res) => res.end(map))
+    for (const stack of [built(), webpack])
+      expect(await locateSource(react(stack), root, origin, { servedTag: 'h2' })).toEqual(HERE)
+  })
+
+  test('no such address, another answer, an error, a login page, or none at all', async () => {
+    await write(BUILT, 'x')
+    const html = '<!doctype html><title>App</title>'
+    const answers: ((res: ServerResponse) => void)[] = [
+      (res) => res.writeHead(404).end(html),
+      (res) => res.writeHead(200, { 'content-type': 'text/html' }).end(html),
+      (res) => res.writeHead(204).end(),
+      (res) => res.writeHead(500).end('{}'),
+      (res) => res.writeHead(302, { location: '/login' }).end(),
+      (res) => res.end('{"map":{"version":4}}'),
+      (res) => res.end('{"version":3,"sources":[],"names":[],"mappings":""}'),
+      (res) => res.end('{"version":3,"sources":[null],"names":[],"mappings":"AAAA"}'),
+      (res) => res.end('{"version":9,"sources":["a"],"names":[],"mappings":"AAAA"}'),
+      (res) => res.destroy(),
+    ]
+    for (const answer of answers) {
+      const { origin } = await serve(answer)
+      for (const stack of [built(), webpack]) {
+        const found = await locateSource(react(stack), root, origin, { servedTag: 'h2' })
+        expect(found).toEqual(await before(stack, origin))
+        expect(found?.approximate).toBe(true)
+      }
+    }
+    expect(await before(webpack, ORIGIN)).toMatchObject({ file: 'src/card.tsx', line: 18 })
+    expect(await before(built(), ORIGIN)).toMatchObject({ file: BUILT, line: 18 })
+  })
+
+  test('a server that hangs holds it a second at most', async () => {
+    await write(BUILT, 'x')
+    const { origin } = await serve(() => {})
+    const started = performance.now()
+    const found = await locateSource(react(built()), root, origin, { servedTag: 'h2' })
+    expect(performance.now() - started).toBeLessThan(3000)
+    expect(found).toEqual(await before(built(), origin))
+  })
+
+  test('while something else keeps the lookups busy it waits a second at most', async () => {
+    await write(BUILT, 'x')
+    const slow = await serve(() => {})
+    const busy = resolveFrame({ url: `${slow.origin}/a.js`, line: 1, column: 1 }, root)
+    const map = goodMap()
+    const { origin } = await serve((res) => res.end(map))
+    const started = performance.now()
+    const found = await locateSource(react(built()), root, origin, { servedTag: 'h2' })
+    expect(performance.now() - started).toBeLessThan(2500)
+    expect(found).toEqual(await before(built(), origin))
+    for (const server of servers) server.closeAllConnections()
+    await busy
+  })
+
+  test('asked by what React drew last, and as before by what it drew first', async () => {
+    const map = goodMap()
+    const good = await serve((res) => res.end(map))
+    const last = webpack.replaceAll('card.tsx', 'last.tsx')
+    await locateSource(react(webpack, last), root, good.origin, { servedTag: 'h2' })
+    expect(names(good.asked.map((path) => good.origin + path))).toEqual([
+      'webpack-internal:///(rsc)/./src/last.tsx',
+    ])
+    await write('src/last.tsx', CARD)
+    const none = await serve((res) => res.writeHead(404).end())
+    const found = await locateSource(react(webpack, last), root, none.origin, { servedTag: 'h2' })
+    expect(found).toMatchObject({ file: 'src/card.tsx', line: 18, approximate: true })
+  })
+
+  test('by what React drew first, when the element it drew last isn’t found', async () => {
+    const map = goodMap()
+    const { origin, asked } = await serve((res) => res.end(map))
+    const found = await locateSource(react(webpack, null), root, origin, { servedTag: 'h2' })
+    expect(found).toEqual(await before(webpack, origin))
+    expect(asked).toEqual([])
+  })
+
+  test('for writing, for a website and for another machine nothing is asked', async () => {
+    const map = goodMap()
+    const { origin, asked } = await serve((res) => res.end(map))
+    expect(await locateSource(react(webpack), root, origin, {})).toEqual(
+      await before(webpack, origin),
+    )
+    await locateSource(react(webpack), null, origin, { servedTag: 'h2' })
+    await locateSource(react(webpack), root, null, { servedTag: 'h2' })
+    const remote = { remote: true, allowedOrigin: origin, servedTag: 'h2' }
+    await locateSource(react(webpack), root, origin, remote)
+    expect(asked).toEqual([])
   })
 })

@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BackgroundWorker } from './background-worker'
 import type { MappedPosition, MapRequest } from './source-map-protocol'
@@ -17,7 +18,6 @@ export interface SourceLocation {
   line: number // 1-based
   column?: number // 1-based if known
   approximate: boolean // true when no real source map was applied
-  atTag?: true // the element's own tag starts right there, in the file as it is now
 }
 
 /** The picked element as React drew it last; what its own source spells out has to fit. */
@@ -37,15 +37,12 @@ export interface ResolveOptions {
    * `realpathSync` / `stat` checks after normalizing/mapping paths.
    */
   remote?: boolean
-  /** Without it, no place in a server component is found. */
-  drawn?: DrawnElement
   /** Optional mapper override for unit testing without spawning a worker. */
   map?: (
     scriptUrl: string,
     line: number,
     column: number,
     allowedOrigin?: string,
-    served?: boolean,
   ) => Promise<MappedPosition | null>
 }
 
@@ -279,13 +276,6 @@ export async function resolveStack(
 ): Promise<SourceLocation | null> {
   for (const frame of parseStack(stack)) {
     if (isFrameworkFrame(frame)) continue
-    const script = options.remote ? null : serverScript(frame.url)
-    if (script && origin) {
-      const found = await locateServed(frame, script, projectRoot, origin, options)
-      if (found === 'library') continue
-      // The next frame is the code that called this one: never where the element is written.
-      if (found || BUILT_FILE.test(script)) return found
-    }
     const loc = await resolveFrame(frame, projectRoot, origin, options)
     if (loc) return loc
   }
@@ -298,6 +288,10 @@ const BUILT_FILE = /\/\.next\/|\/server\/(?:edge\/)?chunks\//
 /** What JSX is written in; whatever else a map names isn't read. */
 const JSX_FILE = /\.[cm]?[jt]sx?$/i
 const MAX_SOURCE_BYTES = 2_000_000
+/** Packages can use each other's components; past this many, no more is asked. */
+const MAX_ASKED = 5
+/** All a pick waits for an answer, reading the map included; then it's as without one. */
+const SERVED_WAIT_MS = 1000
 
 /**
  * The name the app's server has for the code of a server component's frame; null for a frame
@@ -308,45 +302,71 @@ const MAX_SOURCE_BYTES = 2_000_000
  */
 function serverScript(url: string): string | null {
   if (/^webpack-internal:\/\/\/\(rsc\)\//.test(url)) return url
+  // Where Next.js builds, also with a `distDir` of the app's own; other servers aren't asked.
+  if (!BUILT_FILE.test(url.replace(/\\/g, '/'))) return null
   if (/^file:.*\?id=/i.test(url)) return url
   const path = url.replace(/^file:\/\//i, '')
   if (!path.startsWith('/') && !WINDOWS_ABS.test(path.replace(/\\/g, '/'))) return null
   return pathToFileURL(path, { windows: !path.startsWith('/') }).href
 }
 
+export interface ServedOptions {
+  projectRoot: string
+  /** A monorepo's root, where an app's shared packages are; `projectRoot` is the app then. */
+  repoRoot?: string
+  /** The app's own server */
+  origin: string
+  drawn: DrawnElement
+  /** The server's answer, for tests without a worker */
+  ask?: (url: string, line: number, column: number) => Promise<MappedPosition | null>
+}
+
 /**
  * Where a server component wrote the element, by the map the app's server gives of the code it
- * runs, as React's own tools ask for it. Gui opens no built file or map the page names; it asks
- * the app's origin, as the page can. The place counts only if the source, inside the project,
- * is still what was built and holds the element right there: after an edit, the page, the map
- * and the file can each be a version apart, and a line off is a wrong one.
- * 'library' when the code is a package's.
+ * runs, as React's own tools ask for it; null whenever that isn't certain, and `resolveStack`
+ * says what it can. Gui opens no built file or map the page names; it asks the app's origin, as
+ * the page can. The place counts only if the source, inside the project, is still what was built
+ * and holds the element right there: after an edit, the page, the map and the file can each be a
+ * version apart, and a line off is a wrong one. The file is relative to `projectRoot`.
  */
-async function locateServed(
-  { line, column }: StackFrame,
-  script: string,
-  projectRoot: string | null,
-  origin: string,
-  options: ResolveOptions,
-): Promise<SourceLocation | 'library' | null> {
-  const url = `${origin}/__nextjs_source-map?filename=${encodeURIComponent(script)}`
-  const mapped = await (options.map ?? mapPosition)(url, line, column, undefined, true)
-  if (!mapped || !projectRoot) return null
-  if (safeDecode(mapped.source).split(/[\\/]/).includes('node_modules')) return 'library'
-  const rel = normalizeSourcePath(mapped.source, projectRoot)
-  if (!rel || !JSX_FILE.test(rel) || mapped.column === undefined) return null
-  if (!mapped.content || mapped.content.length > MAX_SOURCE_BYTES) return null
-  for (const file of candidatePaths(rel, projectRoot)) {
-    const source = await readSource(projectRoot, file)
+export async function resolveServed(
+  stack: string,
+  { projectRoot, repoRoot, origin, drawn, ask = askServer }: ServedOptions,
+): Promise<SourceLocation | null> {
+  const frames = parseStack(stack).filter((frame) => !isFrameworkFrame(frame))
+  for (const { url, line, column } of frames.slice(0, MAX_ASKED)) {
+    const script = serverScript(url)
+    if (!script) return null
+    const name = encodeURIComponent(script)
+    const mapped = await ask(`${origin}/__nextjs_source-map?filename=${name}`, line, column)
+    if (!mapped) return null
+    // A package's own code: the frame that used it is next.
+    if (safeDecode(mapped.source).split(/[\\/]/).includes('node_modules')) continue
+    // Any other next frame is the code that called this one: never where the element is written.
+    for (const root of [projectRoot, ...(repoRoot ? [repoRoot] : [])]) {
+      const file = await sourceHolding(root, mapped, drawn)
+      if (file === null) continue
+      const { line, column } = mapped
+      const path = relative(projectRoot, join(root, file)).split(sep).join('/')
+      return { file: path, line, column, approximate: false }
+    }
+    return null
+  }
+  return null
+}
+
+/** The source `mapped` names, if it's in `root`, is what was built and has `drawn` there. */
+async function sourceHolding(root: string, mapped: MappedPosition, drawn: DrawnElement) {
+  const { line, column, content } = mapped
+  const rel = normalizeSourcePath(mapped.source, root)
+  if (!rel || !JSX_FILE.test(rel) || column === undefined) return null
+  if (!content || content.length > MAX_SOURCE_BYTES) return null
+  for (const file of candidatePaths(rel, root)) {
+    const source = await readSource(root, file)
     if (source === null) continue
-    if (sameLines(source) !== sameLines(mapped.content)) return null
-    const at = source.split('\n').slice(mapped.line - 1, mapped.line + MAX_TAG_LINES)
-    if (
-      !options.drawn ||
-      !holds(at.join('\n').slice(mapped.column - 1, mapped.column + MAX_TAG), options.drawn)
-    )
-      return null
-    return { file, line: mapped.line, column: mapped.column, approximate: false, atTag: true }
+    if (sameLines(source) !== sameLines(content)) return null
+    const at = source.split('\n').slice(line - 1, line + MAX_TAG_LINES)
+    return holds(at.join('\n').slice(column - 1, column + MAX_TAG), drawn) ? file : null
   }
   return null
 }
@@ -566,14 +586,18 @@ async function locate(
 }
 
 /** Main only exchanges small positions; parsing and map caches live in the worker. */
-function mapPosition(
-  scriptUrl: string,
-  line: number,
-  column: number,
-  allowedOrigin?: string,
-  served = false,
-) {
+function mapPosition(scriptUrl: string, line: number, column: number, allowedOrigin?: string) {
   return mapWorker
-    .run({ scriptUrl, line, column, served, ...(allowedOrigin ? { allowedOrigin } : {}) })
+    .run({ scriptUrl, line, column, ...(allowedOrigin ? { allowedOrigin } : {}) })
     .catch(() => null)
+}
+
+/** Someone is about to pick: the worker starts now, not at the first click. */
+export function readySources() {
+  void askServer('', 1, 1)
+}
+
+function askServer(scriptUrl: string, line: number, column: number) {
+  const answer = mapWorker.run({ scriptUrl, line, column, served: true }).catch(() => null)
+  return Promise.race([answer, wait(SERVED_WAIT_MS, null, { ref: false })])
 }

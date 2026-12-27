@@ -16,7 +16,7 @@ interface LoadedMap {
 }
 const FETCH_TIMEOUT_MS = 3000
 /** The app's server gives a map in milliseconds; a pick doesn't wait for one that hangs. */
-const SERVED_TIMEOUT_MS = 1000
+const SERVED_TIMEOUT_MS = 700
 const MAX_FETCH_BYTES = 32 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -256,6 +256,9 @@ export async function mapServedPosition(
   const content = map.consumer.sourceContentFor(at.source, true)
   return { source: at.source, line: at.line, column: at.column + 1, content }
 }
+
+// Node.js takes a while over its first fetch: have it behind us before the first pick.
+if (parentPort) void fetch('data:,').catch(() => undefined)
 
 parentPort?.on('message', async (request: MapRequest) => {
   const { scriptUrl, line, column, allowedOrigin, served } = request

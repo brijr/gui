@@ -37,9 +37,7 @@ export function collapseText(text: string) {
  * - `before` must be all that an element holds, between its own opening and closing tags
  *   (`<h1 …>` and `</h1>`, whitespace aside). Text anywhere else (a string, an attribute, a
  *   comment, code that happens to read the same) isn't touched.
- * - It must be there once, or once near `line` (where the element was written). With `column`
- *   too, the element's own tag starts right there, and only its text is meant: the same words
- *   elsewhere in the file aren't what the page showed (they came from a prop, or a database).
+ * - It must be there once, or once near `line` (where the element was written).
  * - Neither text may hold anything that isn't literal wherever markup can sit: see
  *   `NOT_PLAIN`, and a quote that could end a string or attribute the markup is inside.
  *
@@ -51,26 +49,19 @@ export function replaceText(
   before: string,
   after: string,
   line: number | null,
-  column: number | null = null,
 ): string | null {
   const old = collapseText(before)
   const next = collapseText(after)
   if (!old || next === old) return null
   const pattern = new RegExp(old.split(' ').map(escapeRegExp).join('\\s+'), 'g')
-  const found: { start: number; end: number; tag: number }[] = []
+  const found: { start: number; end: number }[] = []
   for (const match of source.matchAll(pattern)) {
     const start = match.index
     const end = start + match[0].length
-    const tag = tagAround(source, start, end)
-    if (tag !== null) found.push({ start, end, tag })
+    if (isElementText(source, start, end)) found.push({ start, end })
   }
-  const own = line !== null && column !== null
-  let target = own
-    ? found.find(({ tag }) => lineOf(source, tag) === line && columnOf(source, tag) === column)
-    : found.length === 1
-      ? found[0]
-      : null
-  if (!target && !own && found.length > 1 && line !== null) {
+  let target = found.length === 1 ? found[0] : null
+  if (!target && found.length > 1 && line !== null) {
     const near = found.filter(({ start }) => {
       const at = lineOf(source, start)
       return at >= line && at <= line + NEAR_LINES
@@ -84,26 +75,26 @@ export function replaceText(
 }
 
 /**
- * Where the element starts of which `source` from `start` to `end` is all it holds: whitespace
- * aside, its opening tag ends right before and the closing tag of the same name follows. Null
- * when it's no such text; a code element's content (`<script>`, `<style>`) isn't.
+ * Whether `source` from `start` to `end` is all an element holds: whitespace aside, its
+ * opening tag ends right before and the closing tag of the same name follows. A code
+ * element's content (`<script>`, `<style>`) isn't text.
  */
-function tagAround(source: string, start: number, end: number): number | null {
+function isElementText(source: string, start: number, end: number) {
   let after = end
   while (/\s/.test(source[after] ?? '')) after++
-  if (source[after] !== '<') return null
+  if (source[after] !== '<') return false
   let before = start
   while (before > 0 && /\s/.test(source[before - 1])) before--
-  if (source[before - 1] !== '>') return null
+  if (source[before - 1] !== '>') return false
   const name = CLOSING_TAG.exec(source.slice(after, after + MAX_TAG))?.[1]
-  if (!name || CODE_ELEMENTS.has(name.toLowerCase())) return null
+  if (!name || CODE_ELEMENTS.has(name.toLowerCase())) return false
   // The nearest `<` before the text starts the tag that ends there: it has to be this
   // element's own, still open. A child's tag, a closing tag or a self-closed one isn't.
   const head = source.slice(Math.max(0, before - MAX_TAG), before)
   const tag = head.slice(head.lastIndexOf('<'))
-  const opens =
+  return (
     tag.startsWith(`<${name}`) && /^[\s>]/.test(tag.slice(name.length + 1)) && !tag.endsWith('/>')
-  return opens ? before - tag.length : null
+  )
 }
 
 /**
@@ -130,12 +121,11 @@ export async function rewriteText(
   before: string,
   after: string,
   line: number | null,
-  column: number | null = null,
 ): Promise<boolean> {
   try {
     if (!REWRITABLE.test(file) || (await stat(file)).size > MAX_SOURCE_BYTES) return false
     const source = await readFile(file, 'utf8')
-    const next = replaceText(source, before, after, line, column)
+    const next = replaceText(source, before, after, line)
     if (next === null) return false
     await writeFile(file, next)
     return true
@@ -148,11 +138,6 @@ function lineOf(source: string, index: number) {
   let line = 1
   for (let i = source.indexOf('\n'); i !== -1 && i < index; i = source.indexOf('\n', i + 1)) line++
   return line
-}
-
-/** 1-based, as in a `SourceLocation` */
-function columnOf(source: string, index: number) {
-  return index - source.lastIndexOf('\n', index - 1)
 }
 
 function escapeRegExp(text: string) {

@@ -30,6 +30,7 @@ import {
   type DrawnElement,
   normalizeSourcePath,
   projectRelativePath,
+  resolveServed,
   resolveStack,
 } from './source-resolver'
 
@@ -225,10 +226,8 @@ export const REACT_INFO = `async function (wait) {
   // Drawing an element again in place, React keeps the stack of its first drawing. A server
   // component's code has moved on by then (an edit is what drew it again), so its stack is the
   // one of the element the parent holds now. Not found there, it has none: a wrong line is worse.
-  const stackOf = (f) => {
-    const own = f._debugStack && f._debugStack.stack
-    if (f !== el[keyOf(el)] || !f.alternate || !own.includes('://React/')) return own
-    const props = el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))]
+  const stackNow = (f, props) => {
+    if (f !== el[keyOf(el)] || !f.alternate) return f._debugStack.stack
     const seen = []
     for (const parent of [f.return, f.return && f.return.alternate, f.alternate.return]) {
       const held = parent && parent.memoizedProps
@@ -239,7 +238,7 @@ export const REACT_INFO = `async function (wait) {
       if (!node || typeof node !== 'object') continue
       if (Array.isArray(node)) { for (const child of node) seen.push(child) }
       else if (node._payload) seen.push(node._payload.value)
-      else if (props && node.props === props) return node._debugStack && node._debugStack.stack
+      else if (node.props === props) return node._debugStack && node._debugStack.stack
     }
     return null
   }
@@ -248,15 +247,23 @@ export const REACT_INFO = `async function (wait) {
   const key = fiberKey()
   const componentStack = []
   let debugStack = null
+  let servedStack = null
+  let drawn = null
   let debugSource = null
   if (key) {
     const fiber = el[key]
     for (let f = fiber, steps = 0; f && !debugStack && !debugSource && steps < 50; f = f._debugOwner || null, steps++) {
-      if (f._debugSource) debugSource = { fileName: f._debugSource.fileName, lineNumber: f._debugSource.lineNumber, columnNumber: f._debugSource.columnNumber }
-      if (f._debugStack && typeof f._debugStack.stack === 'string') {
-        debugStack = stackOf(f) || ''
-        break
+      if (f._debugStack && typeof f._debugStack.stack === 'string') debugStack = f._debugStack.stack
+      if (debugStack && debugStack.includes('://React/')) {
+        try {
+          // As React drew it: the page may show other text by now, in the middle of an edit in place.
+          const props = el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))]
+          const string = (value) => typeof value === 'string' ? value : null
+          drawn = { id: string(props.id), className: string(props.className), text: string(props.children) }
+          servedStack = stackNow(f, props)
+        } catch {}
       }
+      if (f._debugSource) debugSource = { fileName: f._debugSource.fileName, lineNumber: f._debugSource.lineNumber, columnNumber: f._debugSource.columnNumber }
     }
     // Owner chain = who rendered this (skips providers and pass-through wrappers).
     // Owners are fibers, or plain { name, env, owner } records for server components.
@@ -274,11 +281,7 @@ export const REACT_INFO = `async function (wait) {
       if (name && !internal.test(name) && componentStack[componentStack.length - 1] !== name) componentStack.push(name)
     }
   }
-  // As React drew it: the page may show other text by now, in the middle of an edit in place.
-  const props = el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))]
-  const string = (value) => typeof value === 'string' ? value : null
-  const drawn = props ? { id: string(props.id), className: string(props.className), text: string(props.children) } : null
-  return { selector: path.join(' > '), componentStack, debugStack, debugSource, drawn }
+  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn }
 }`
 
 /**
@@ -466,6 +469,8 @@ interface ReactInfo {
   componentStack: string[]
   debugStack: string | null
   debugSource: { fileName: string; lineNumber: number; columnNumber?: number } | null
+  /** For what a server component drew: the stack of its last drawing (`debugStack`: its first) */
+  servedStack: string | null
   drawn: Omit<DrawnElement, 'tag'> | null
 }
 
@@ -848,6 +853,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       allowedOrigin?: string
       /** false: read what React has now, for an element already waited for */
       waitForReact?: boolean
+      /** A monorepo's root, when `projectRoot` is the app's folder */
+      repoRoot?: string
+      /** false: not by asking the app's server (`resolveServed`) */
+      served?: boolean
     } = {},
   ): Promise<ElementContext> {
     await this.ready()
@@ -886,8 +895,9 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     const reactSource = resolveSources
       ? await locateSource(react, projectRoot, devOrigin, {
           remote,
-          tag: described.node.localName,
           allowedOrigin: options.allowedOrigin,
+          repoRoot: options.repoRoot,
+          servedTag: options.served === false ? undefined : described.node.localName,
         })
       : null
     // Pages React didn't render (Astro) can still name their source in dev-mode attributes.
@@ -1597,6 +1607,7 @@ function parseReactInfo(value: unknown): ReactInfo | null {
     componentStack,
     debugStack: typeof raw.debugStack === 'string' ? raw.debugStack.slice(0, 20_000) : null,
     debugSource,
+    servedStack: typeof raw.servedStack === 'string' ? raw.servedStack.slice(0, 20_000) : null,
     drawn: parseDrawn(raw.drawn),
   }
 }
@@ -1697,14 +1708,30 @@ export function textFromHtml(html: string) {
 // React's replayed server-component frames wrap the real URL: rsc://React/Server/<url>?<n>
 const SERVER_FRAME = /(?:rsc|about):\/\/React\/[^/\s]+\/(.+?)\?\d+(?=:\d+:\d+)/g
 
-async function locateSource(
+const unwrapServed = (stack: string) =>
+  stack.replace(SERVER_FRAME, (_match, inner: string) => {
+    try {
+      return decodeURI(inner)
+    } catch {
+      return inner
+    }
+  })
+
+/** Where the element was written, by React's debug data; exported for tests. */
+export async function locateSource(
   react: ReactInfo | null,
   projectRoot: string | null,
   devOrigin: string | null,
-  options: { remote?: boolean; allowedOrigin?: string; tag?: string } = {},
+  options: {
+    remote?: boolean
+    allowedOrigin?: string
+    repoRoot?: string
+    /** The element's tag: its source may be asked of the app's server */
+    servedTag?: string
+  } = {},
 ): Promise<SourceLocation | null> {
   if (!react) return null
-  const { debugSource, debugStack, drawn } = react
+  const { debugSource, debugStack, servedStack, drawn } = react
   const remote = options.remote === true
   if (debugSource) {
     const file = normalizeSourcePath(debugSource.fileName, projectRoot, remote)
@@ -1718,17 +1745,15 @@ async function locateSource(
     }
   }
   if (!debugStack) return null
-  const unwrapped = debugStack.replace(SERVER_FRAME, (_match, inner: string) => {
-    try {
-      return decodeURI(inner)
-    } catch {
-      return inner
-    }
-  })
-  return resolveStack(unwrapped, projectRoot, devOrigin ?? undefined, {
+  const { servedTag: tag, repoRoot } = options
+  if (servedStack && drawn && tag && projectRoot && devOrigin && !remote) {
+    const from = { projectRoot, repoRoot, origin: devOrigin, drawn: { ...drawn, tag } }
+    const served = await resolveServed(unwrapServed(servedStack), from)
+    if (served) return served
+  }
+  return resolveStack(unwrapServed(debugStack), projectRoot, devOrigin ?? undefined, {
     remote,
     allowedOrigin: options.allowedOrigin,
-    drawn: drawn && options.tag ? { ...drawn, tag: options.tag } : undefined,
   })
 }
 

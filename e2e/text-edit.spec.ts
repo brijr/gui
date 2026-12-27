@@ -92,57 +92,6 @@ test('double-click in Design mode edits page text in place; Return writes it, wi
   await expect(line.getByRole('button', { name: 'Undo' })).toBeVisible()
 })
 
-// What a Next.js server component drew says only where its built code is; Gui asks the app's
-// server for the source. Of two texts that read the same, only the one clicked is rewritten.
-test('text a Next.js server component drew is written to its own source, with Undo', async ({
-  launch,
-}) => {
-  test.setTimeout(5 * 60_000)
-  const session = await launch({ fixture: 'next' })
-  const file = join(session.fixture.root, 'app/page.tsx')
-  const page = (second: string) => `import { Hero } from '@/components/hero'
-
-const Fact = ({ text }: { text: string }) => <li id="fact">{text}</li>
-
-export default async function Home() {
-  return (
-    <main>
-      <h1>Gui Next fixture</h1>
-      <p>Open all day</p><p id="second">${second}</p>
-      <Fact text="Gui Next fixture" />
-      <Hero />
-    </main>
-  )
-}
-`
-  writeFileSync(file, page('Open all day'))
-  await session.waitForPreview()
-  const preview = await session.previewPage()
-  const second = preview.locator('#second')
-  await expect(second).toHaveText('Open all day')
-
-  await session.editText('#second')
-  await preview.keyboard.type('Closed on Monday')
-  await preview.keyboard.press('Enter')
-  await waitFor(
-    async () => readFileSync(file, 'utf8') === page('Closed on Monday'),
-    'the source to be rewritten',
-  )
-  const written = async () => (await session.chatSnapshot()).turns[0] ?? null
-  const turn = await waitFor(written, 'the edit to show in the chat')
-  expect(turn.editedFile).toBe('app/page.tsx')
-  await expect(second).toHaveText('Closed on Monday')
-
-  await session.expandChat()
-  const line = session.chat.locator(`[data-direct-edit="${turn.id}"]`)
-  await line.getByRole('button', { name: 'Undo' }).click()
-  await waitFor(
-    async () => readFileSync(file, 'utf8') === page('Open all day'),
-    'the edit to be undone',
-  )
-  await expect(second).toHaveText('Open all day')
-})
-
 // An edit Gui can't write itself goes to the agent. A tiny ACP agent stands in for a real
 // one (no login or usage): it records each prompt it gets and takes a while to answer.
 
@@ -267,4 +216,31 @@ test('an edit Gui cannot write itself reaches the agent as page data, apart from
   }
   // The first prompt carries Gui's instructions, which name the block as untrusted.
   expect(prompts[0][0]).toContain('<text_edit_…>')
+})
+
+// What a Next.js server component drew says only where its built code is; Gui asks the app's
+// server for the source. The agent gets that place; Gui itself writes nothing by it.
+test('text a Next.js server component drew goes to the agent, with its own source', async ({
+  launch,
+}) => {
+  test.setTimeout(5 * 60_000)
+  const session = await launch({ fixture: 'next' })
+  const file = join(session.fixture.root, 'app/page.tsx')
+  const before = readFileSync(file, 'utf8')
+  await session.waitForPreview()
+  await useEditAgent(session)
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('Gui Next fixture')
+
+  await session.editText('h1')
+  await preview.keyboard.type('Edited in place')
+  await preview.keyboard.press('Enter')
+  const sent = async () => (await session.chatSnapshot()).turns[0] ?? null
+  const turn = await waitFor(sent, 'the edit to be sent to the agent')
+  expect(turn.prompt).toBe('Change this text.')
+  expect(turn.editedFile ?? null).toBeNull()
+  expect(turn.context).toMatchObject([
+    { tag: 'h1', source: { file: 'app/page.tsx', line: 6, column: 7, approximate: false } },
+  ])
+  expect(readFileSync(file, 'utf8')).toBe(before)
 })
