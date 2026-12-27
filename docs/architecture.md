@@ -37,6 +37,7 @@ For plain HTML folders (`index.html` at the root with no `package.json` dev scri
 - Main keeps the last 512 KB of each terminal's output so the drawer can redraw it after tab switches.
 - Terminal and dev-server output streams only to the drawer tab currently on screen, at most one message per frame or per 256 KB (`src/main/output.ts`). The drawer acknowledges what it drew; faster output pauses `node-pty` reads (typing and `⌃C` still get through). Out of sight, shells and dev servers run unheld and catch up from main's buffer when shown.
 - Closing a terminal, tab, or window, or quitting, sends SIGHUP to the shell and every process group on or started from its terminal, then kills anything left after 500 ms.
+- When a terminal prints, main reads the branch again from Git's `HEAD` file, at most every 400 ms, so a checkout typed there shows in the toolbar (`followBranch` in `src/main/branch.ts`). It runs git only once `HEAD` names another branch, and fetches nothing. A checkout outside Gui shows when the window gets focus, an agent's when its turn ends.
 - Agents never see terminal output.
 
 ## Device frames

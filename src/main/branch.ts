@@ -35,3 +35,36 @@ export async function branchStatus(root: string): Promise<{ branch: string | nul
   if (!head) return null
   return { branch: /^ref: refs\/heads\/(.+)$/.exec(head)?.[1] ?? null }
 }
+
+/** How soon after a terminal printed the branch is read, and how often at most */
+const LOOK_MS = 400
+
+/**
+ * Follows a branch switched in one of the project's terminals: the function it gives is called
+ * whenever one prints, which git does or the shell's next prompt. `changed` is told when HEAD
+ * names another branch than the one shown (undefined for no repository). Until then nothing but
+ * that file is read, one look at a time, so on a disk that doesn't answer only one waits.
+ */
+export function followBranch(
+  root: string,
+  { shown, changed }: { shown: () => string | null | undefined; changed: () => void },
+  ms = LOOK_MS,
+): () => void {
+  let state: 'idle' | 'waiting' | 'looking' = 'idle'
+  let again = false
+  const printed = () => {
+    if (state === 'looking') again = true
+    if (state !== 'idle') return
+    state = 'waiting'
+    setTimeout(async () => {
+      state = 'looking'
+      again = false
+      const head = await branchStatus(root).catch(() => null)
+      state = 'idle'
+      // No HEAD may only be git replacing it.
+      if (head && head.branch !== shown()) changed()
+      if (again) printed()
+    }, ms).unref()
+  }
+  return printed
+}

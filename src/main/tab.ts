@@ -145,7 +145,7 @@ import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './boar
 import { copyFrames, pastedFrames } from './board-clipboard'
 import { BoardSession } from './board-session'
 import { createBoardTools } from './board-tool-workflow'
-import { branchStatus } from './branch'
+import { branchStatus, followBranch } from './branch'
 import { CanvasGit, type CommitOutcome, commitMessage } from './canvas-git'
 import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
 import { availableModels, type BoardLayout, ChatController } from './chat'
@@ -1649,7 +1649,17 @@ export class ProjectTab implements ChatPanelOwner {
 
       // At the root, like the agent: a monorepo's app is a `cd` away.
       const terminals = new Terminals(project.root)
-      terminals.on('data', (output) => this.send(Events.terminalData, output))
+      const printed = followBranch(project.root, {
+        shown: () => this.state.branch?.branch,
+        // Nothing is fetched: the user's own git may be at work.
+        changed: () => {
+          if (current()) void this.refreshBranch(false)
+        },
+      })
+      terminals.on('data', (output) => {
+        this.send(Events.terminalData, output)
+        printed()
+      })
       terminals.on('change', () => this.patchDrawer({ terminals: terminals.list() }))
       this.resources.terminals = terminals
 
@@ -5999,8 +6009,9 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * The toolbar's branch, from the HEAD file: on open, focus and a turn's end. How far behind it
-   * is follows once git has counted (`countBehind`). `inUse`: the user is at this window.
+   * The toolbar's branch, from the HEAD file: on open, focus, a turn's end, and a checkout in a
+   * terminal here (`followBranch`). How far behind it is follows once git has counted
+   * (`countBehind`). `inUse`: the user is at this window.
    */
   async refreshBranch(inUse = this.host.win.isFocused()) {
     const root = this.state.project?.root
