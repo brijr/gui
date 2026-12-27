@@ -13,6 +13,8 @@ interface Asked {
   path: string
   host: string
   answer(kind: Kind): Promise<void>
+  /** Its answer takes longer than one that's ready does. */
+  late(): Promise<void>
 }
 
 const realAddress = { ...appAddress }
@@ -22,11 +24,15 @@ let listening: ports.PortListener[] = []
 /** All that listens on any port, others' included; null when the system won't say */
 let everyone: ports.PortListener[] | null = null
 let asked: Asked[] = []
+/** Ports that take connections, whoever's they are */
+let open: number[] = []
+/** Holds up the look at who else is on a port */
+let looking: Promise<void> | null = null
 
 mock.module('../src/main/app-address', () => ({
   ...realAddress,
-  probePage: (url: string, host: string, path = '/') => {
-    if (!driven) return realAddress.probePage(url, host, path)
+  probePage: (url: string, host: string, path = '/', late?: () => void) => {
+    if (!driven) return realAddress.probePage(url, host, path, late)
     return new Promise<Kind>((resolve) => {
       asked.push({
         url,
@@ -36,6 +42,10 @@ mock.module('../src/main/app-address', () => ({
           resolve(kind)
           await settled()
         },
+        late: async () => {
+          late?.()
+          await settled()
+        },
       })
     })
   },
@@ -43,8 +53,13 @@ mock.module('../src/main/app-address', () => ({
 mock.module('../src/main/ports', () => ({
   ...realPorts,
   listenersOf: async (pid: number) => (driven ? [...listening] : realPorts.listenersOf(pid)),
-  listenersOn: async (port: number) =>
-    driven ? (everyone?.filter((l) => l.port === port) ?? null) : realPorts.listenersOn(port),
+  listenersOn: async (port: number) => {
+    if (!driven) return realPorts.listenersOn(port)
+    await looking
+    return everyone?.filter((l) => l.port === port) ?? null
+  },
+  portOpen: async (host: string, port: number) =>
+    driven ? open.includes(port) : realPorts.portOpen(host, port),
   processGroups: async (pids: number[]) =>
     driven ? new Map(pids.map((pid) => [pid, pid])) : realPorts.processGroups(pids),
 }))
@@ -69,6 +84,8 @@ async function starting() {
   }
   inner.proc = { pid: 1 }
   server.state = { ...server.state, status: 'starting' }
+  const likely: (string | null)[] = []
+  server.on('likely', (url) => likely.push(url))
   void inner.findApp(inner.run)
   stop = () => {
     inner.proc = null
@@ -78,9 +95,16 @@ async function starting() {
   }
   await settled()
   return {
+    /** The addresses the preview was told to ask for early */
+    likely,
     found: () => (server.state.status === 'running' ? server.state.url : null),
     look: async () => {
       inner.wakeFind()
+      await settled()
+    },
+    /** Its command ends. */
+    end: async () => {
+      inner.proc = null
       await settled()
     },
     print: async (line: string) => {
@@ -103,6 +127,8 @@ beforeEach(() => {
   listening = []
   everyone = null
   asked = []
+  open = []
+  looking = null
   setSystemTime(new Date(START))
 })
 afterEach(async () => {
@@ -448,4 +474,175 @@ test('a path answering after its port closed says nothing about the next one the
   expect(paths()).toEqual(['/', '/docs', '/', '/docs'])
   await asked[3]?.answer('page')
   expect(server.found()).toBe('http://localhost:4321/docs')
+})
+
+/*
+ * A page that takes a while to answer: the preview may ask for it before the answer, which alone
+ * decides what opens.
+ */
+test('a printed address slow to answer is likely the app, which only its answer makes it', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('- Local:        http://localhost:3000')
+  expect(server.likely).toEqual([])
+  await asked[0]?.late()
+  expect(server.likely).toEqual(['http://localhost:3000/'])
+  await server.look()
+  expect(server.found()).toBeNull()
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+  expect(asked).toHaveLength(1)
+  expect(server.likely).toHaveLength(1)
+})
+
+test('one that answers at once is not asked for early', async () => {
+  const server = await starting()
+  listening = [listener(4000)]
+  await server.print('API on http://localhost:4000/')
+  await asked[0]?.answer('other')
+  await asked[0]?.late()
+  await server.look()
+  expect(server.likely).toEqual([])
+})
+
+test('a slow port is likely the app only once its address is printed', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.look()
+  await asked[0]?.late()
+  await server.look()
+  expect(server.likely).toEqual([])
+  await server.print('> Ready on http://localhost:3000')
+  expect(server.likely).toEqual(['http://localhost:3000/'])
+  expect(asked).toHaveLength(1)
+})
+
+test('a slow API printed first is asked for early, and the web app opens all the same', async () => {
+  const server = await starting()
+  listening = [listener(4000), listener(5173)]
+  await server.print('API on http://localhost:4000')
+  await server.print('  ➜  Local:   http://localhost:5173/')
+  // Both are slow: the one printed first, and no other after it.
+  void asked[0]?.late()
+  await asked[1]?.late()
+  expect(server.likely).toEqual(['http://localhost:4000/'])
+  // It's let go as soon as it's no page, however long the web app takes yet.
+  await asked[0]?.answer('other')
+  expect(server.likely).toEqual(['http://localhost:4000/', null])
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe('http://localhost:5173/')
+  expect(server.likely).toHaveLength(2)
+})
+
+test('one so slow that Gui stops looking stays asked for', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  - Local:   http://localhost:3000')
+  await asked[0]?.late()
+  await asked[0]?.answer('slow')
+  expect(server.likely).toEqual(['http://localhost:3000/'])
+})
+
+test('nor does another address that is no page let it go', async () => {
+  const server = await starting()
+  listening = [listener(3000), listener(4000)]
+  await server.print('  - Local:   http://localhost:3000')
+  await server.print('API on http://localhost:4000')
+  await asked[0]?.late()
+  await asked[1]?.answer('other')
+  expect(server.likely).toEqual(['http://localhost:3000/'])
+})
+
+test('of two slow ones the first printed is the likely one', async () => {
+  const server = await starting()
+  listening = [listener(3000), listener(5173)]
+  await server.look()
+  await asked[0]?.late()
+  await asked[1]?.late()
+  await server.piece('http://localhost:5173/\r\nhttp://localhost:3000/\r\n')
+  expect(server.likely).toEqual(['http://localhost:5173/'])
+})
+
+test('a server asked once more is not asked for early: a page of errors had its turn', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('http://localhost:3000/')
+  await asked[0]?.answer('error-page')
+  wait(1500)
+  await server.look()
+  expect(asked).toHaveLength(2)
+  await asked[1]?.late()
+  await server.look()
+  expect(server.likely).toEqual([])
+})
+
+test("another program's port is never asked for early", async () => {
+  const server = await starting()
+  open = [3000]
+  await server.print('proxying http://localhost:3000/')
+  // Once nothing of its own came there for long, what answers is looked at as before.
+  wait(20_001)
+  await server.look()
+  const other = asked.find((a) => a.url === 'http://localhost:3000/')
+  await other?.late()
+  expect(server.likely).toEqual([])
+  await other?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+})
+
+type Starting = Awaited<ReturnType<typeof starting>>
+for (const [name, meanwhile] of [
+  ['answered', async () => asked[0]?.answer('other')],
+  [
+    'closed',
+    async (server) => {
+      listening = []
+      await server.look()
+    },
+  ],
+  ['stopped', (server) => server.end()],
+] as [string, (server: Starting) => Promise<void>][]) {
+  test(`one that ${name} while Gui looked who else is there is not asked for early`, async () => {
+    const server = await starting()
+    listening = [listener(3000)]
+    await server.print('http://localhost:3000/')
+    let seen = () => {}
+    looking = new Promise((resolve) => {
+      seen = resolve
+    })
+    await asked[0]?.late()
+    await meanwhile(server)
+    seen()
+    await settled()
+    expect(server.likely.filter((url) => url)).toEqual([])
+  })
+}
+
+test('beside another program, the early address is the one that opens', async () => {
+  const own = { ...listener(3000, '*'), six: true as const }
+  const server = await starting()
+  listening = [own]
+  everyone = [own, { ...listener(3000), pid: 2 }]
+  await server.print('http://localhost:3000/')
+  await server.look()
+  await asked[1]?.late()
+  expect(asked[1]?.host).toBe('[::1]')
+  expect(server.likely).toEqual(['http://[::1]:3000/'])
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe('http://[::1]:3000/')
+})
+
+test('nothing is asked for early once the server stopped, or its port closed', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('http://localhost:3000/')
+  listening = []
+  await server.look()
+  await asked[0]?.late()
+  expect(server.likely).toEqual([])
+  listening = [listener(3000)]
+  await server.look()
+  stop()
+  await asked[1]?.late()
+  expect(server.likely).toEqual([])
 })

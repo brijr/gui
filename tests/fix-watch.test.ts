@@ -130,6 +130,7 @@ async function stoppedApp({
     restartLimit: new RestartLimit(),
     sendPhoneUrl() {},
     dropAppLoad() {},
+    early: { drop() {} },
     endLostSelecting() {},
     countStartFailure() {},
     patchPreview() {},

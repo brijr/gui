@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import {
   type AddressCandidate,
   findInterval,
+  LATE_MS,
   ownPath,
   type PageKind,
   pickAddress,
@@ -194,6 +195,30 @@ describe('asking what a port serves', () => {
     })
     await probePage(`http://localhost:${port}/`, '127.0.0.1')
     expect(host).toBe(`localhost:${port}`)
+  })
+
+  test('a slow answer is told of once it is late, and still counts', async () => {
+    // Answers only once it's late: never, were nobody told.
+    let late = () => {}
+    const told = new Promise<void>((resolve) => {
+      late = resolve
+    })
+    const port = await serve((_req, res) => {
+      void told.then(() => res.writeHead(200, { 'content-type': 'text/html' }).end())
+    })
+    expect(await probePage(`http://localhost:${port}/`, '127.0.0.1', '/', late)).toBe('page')
+  })
+
+  test('one that came in time is not told of', async () => {
+    const port = await serve((_req, res) => res.end())
+    let late = false
+    const started = performance.now()
+    await probePage(`http://localhost:${port}/`, '127.0.0.1', '/', () => {
+      late = true
+    })
+    const inTime = performance.now() - started < LATE_MS
+    await new Promise((resolve) => setTimeout(resolve, LATE_MS * 2))
+    if (inTime) expect(late).toBe(false)
   })
 
   test('a path is asked for itself, with its query', async () => {

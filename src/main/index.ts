@@ -2123,6 +2123,16 @@ function lockDownSessions() {
       callback({ requestHeaders })
     },
   )
+  // The app's page, held back while Gui finds out whether it's the app's (early-page.ts).
+  session
+    .fromPartition(PREVIEW_PARTITION)
+    .webRequest.onHeadersReceived(
+      { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
+      ({ webContentsId, url, statusCode }, callback) => {
+        const show = () => callback({})
+        if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, show))) show()
+      },
+    )
   // A script a page asked for just as its server went away: the page won't draw without it.
   session
     .fromPartition(PREVIEW_PARTITION)

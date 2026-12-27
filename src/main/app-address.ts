@@ -82,19 +82,29 @@ export function findInterval(elapsed: number, quiet: number, listening: boolean)
 
 /** How long a GET of `/` gets to answer before the address counts as `slow`. */
 const PROBE_TIMEOUT_MS = 4000
+/** How long it gets before `late`: a page that's ready answers well within it. */
+export const LATE_MS = 50
 
 /**
  * GETs `/` (or `path`) at `url` from `host` (the loopback address its listener is on) and says
- * what answered. Only the status and headers are read.
+ * what answered. Only the status and headers are read. `late` is called if that takes longer
+ * than LATE_MS.
  */
-export function probePage(url: string, host: string, path = '/'): Promise<PageKind> {
+export function probePage(
+  url: string,
+  host: string,
+  path = '/',
+  late?: () => void,
+): Promise<PageKind> {
   const parsed = new URL(url)
   const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
   return new Promise((resolve) => {
     let settled = false
+    const timer = late && setTimeout(late, LATE_MS)
     const done = (kind: PageKind) => {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       req.destroy()
       resolve(kind)
     }
