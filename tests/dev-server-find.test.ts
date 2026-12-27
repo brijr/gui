@@ -25,6 +25,7 @@ interface Asked {
   url: string
   path: string
   host: string
+  timeout?: number
   /** A page's own look at whether it's only words (`onlyWords`) takes true or false. */
   answer(kind: Kind | boolean): Promise<void>
   /** Its answer takes longer than one that's ready does. */
@@ -59,13 +60,14 @@ mock.module('../src/main/app-address', () => ({
       asked.push({ url: `${url} words?`, path, host, answer, late: async () => {} })
     })
   },
-  probePage: (url: string, host: string, path = '/', late?: () => void) => {
-    if (!driven) return realAddress.probePage(url, host, path, late)
+  probePage: (url: string, host: string, path = '/', late?: () => void, timeout?: number) => {
+    if (!driven) return realAddress.probePage(url, host, path, late, timeout)
     return new Promise<Kind>((resolve) => {
       asked.push({
         url,
         path,
         host,
+        timeout,
         answer: async (kind) => {
           resolve(kind as Kind)
           await settled()
@@ -631,29 +633,16 @@ describe('a Next.js app that lives at the path in its config', () => {
     expect(server.gotPage()).toBe(true)
   })
 
-  test('however long that page takes to compile', async () => {
-    const server = await lost()
-    await until(() => asked.length === 2)
-    wait(4000)
-    await asked[1]?.answer('slow')
-    await server.look()
-    expect(server.found()).toBeNull()
-    const again = asked.findLast((ask) => ask.path === '/docs')
-    expect(again).not.toBe(asked[1])
-    await again?.answer('page')
-    expect(server.found()).toBe('http://localhost:3000/docs')
-  })
-
   test('but not for good: then its 404 is shown, as before', async () => {
     const server = await lost()
     await until(() => asked.length === 2)
     wait(4000)
     await server.look()
-    for (let i = 0; i < 10; i++) {
-      await asked.findLast((ask) => ask.path === '/docs')?.answer('slow')
-    }
-    expect(paths().filter((path) => path === '/docs')).toHaveLength(4)
+    expect(server.found()).toBeNull()
+    expect(asked[1]?.timeout).toBe(realAddress.SLOW_START_MS)
+    await asked[1]?.answer('slow')
     expect(server.found()).toBe('http://localhost:3000/')
+    expect(paths().filter((path) => path === '/docs')).toHaveLength(1)
   })
 
   test('and nowhere else when there is no page at the path either', async () => {
@@ -691,6 +680,50 @@ describe('a Next.js app that lives at the path in its config', () => {
     await until(() => paths().includes('/new'))
     await asked.at(-1)?.answer('page')
     expect(server.found()).toBe('http://localhost:3000/new')
+  })
+
+  test('is shown there though `/` takes long to say that it has no page', async () => {
+    const server = await starting(folder)
+    listening = [listener(3000)]
+    await server.print(NEXT)
+    await asked[0]?.late()
+    await until(() => asked.length === 2)
+    expect(paths()).toEqual(['/', '/docs'])
+    wait(realAddress.SETTLE_MS)
+    await server.look()
+    expect(server.found()).toBeNull()
+    // Its 404 changes nothing: the path is being asked already.
+    await asked[0]?.answer('error-page')
+    await server.look()
+    expect(server.found()).toBeNull()
+    await asked[1]?.answer('page')
+    expect(server.found()).toBe('http://localhost:3000/docs')
+    expect(server.gotPage()).toBe(true)
+    expect(paths()).toEqual(['/', '/docs'])
+  })
+
+  test('is asked there late too, when `/` was already slow before its address came', async () => {
+    const server = await starting(folder)
+    listening = [listener(3000)]
+    await server.look()
+    await asked[0]?.late()
+    expect(paths()).toEqual(['/'])
+    await server.print(NEXT)
+    await server.look()
+    await until(() => asked.length === 2)
+    expect(paths()).toEqual(['/', '/docs'])
+  })
+
+  test('stays at `/` when that is slow and the path is for production alone', async () => {
+    const server = await starting(folder)
+    listening = [listener(3000)]
+    await server.print(NEXT)
+    await asked[0]?.late()
+    await until(() => asked.length === 2)
+    wait(realAddress.SETTLE_MS)
+    await server.look()
+    await asked[1]?.answer('error-page')
+    expect(server.found()).toBe('http://localhost:3000/')
   })
 
   test('one whose `/` is a page, or leads to one, is asked nothing more', async () => {

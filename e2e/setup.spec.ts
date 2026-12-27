@@ -526,21 +526,26 @@ test("an API's address printed first doesn't win over the web page", async ({ op
   await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
 })
 
-test('a Next.js app that lives at a path of its own is shown there', async ({ open }) => {
-  const session = await open('fresh', (root) => {
-    writeFileSync(join(root, 'next.config.js'), "module.exports = { basePath: '/shop' }\n")
-    serverScript(root, [
-      "const lost = () => new Response('<h1>404</h1>', { status: 404, headers: { 'content-type': 'text/html' } })",
-      "const at = (request) => (new URL(request.url).pathname === '/shop' ? page() : lost())",
-      'const server = Bun.serve({ port: 0, fetch: at })',
-      "console.log('- Local:        http://localhost:' + server.port)",
-    ])
+for (const [name, ms] of [
+  ['', 0],
+  [', though it is slow to say that it has none at `/`', 4000],
+] as const) {
+  test(`a Next.js app that lives at a path of its own is shown there${name}`, async ({ open }) => {
+    const session = await open('fresh', (root) => {
+      writeFileSync(join(root, 'next.config.js'), "module.exports = { basePath: '/shop' }\n")
+      serverScript(root, [
+        "const lost = () => new Response('<h1>404</h1>', { status: 404, headers: { 'content-type': 'text/html' } })",
+        `const at = async (request) => new URL(request.url).pathname === '/shop' ? page() : (await Bun.sleep(${ms}), lost())`,
+        'const server = Bun.serve({ port: 0, fetch: at })',
+        "console.log('- Local:        http://localhost:' + server.port)",
+      ])
+    })
+    const state = await waitForPreview(session)
+    expect(state.devServer.url).toMatch(/^http:\/\/localhost:\d+\/shop$/)
+    const preview = await session.previewPage()
+    await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
   })
-  const state = await waitForPreview(session)
-  expect(state.devServer.url).toMatch(/^http:\/\/localhost:\d+\/shop$/)
-  const preview = await session.previewPage()
-  await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
-})
+}
 
 test('a dev script changed outside Gui asks again before it runs', async ({ open }) => {
   const session = await open('fresh')

@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { portOf, probeKey, probePage } from './app-address'
+import { portOf, probeKey, probePage, SLOW_START_MS } from './app-address'
 
 /** Where Next.js looks for its config, in its order: the first there is counts. */
 const CONFIGS = ['next.config.js', 'next.config.mjs', 'next.config.ts', 'next.config.mts']
@@ -28,9 +28,6 @@ export async function nextBasePath(folder: string) {
   return null
 }
 
-/** How often the path is asked: each time gets four seconds, and Next.js may still compile it. */
-const TRIES = 4
-
 interface Ask {
   /** The address, as `probeKey` tells them apart */
   at: string
@@ -42,7 +39,7 @@ interface Ask {
 
 /**
  * A Next.js app with a `basePath` prints its address without it, where it has only a 404. Once
- * that's known, `ask` looks for a page at the path instead. `answered` is called when there is
+ * that's known, or it takes long to say so, `ask` looks for a page at the path instead. `answered` is called when there is
  * one, or when there's none and `asking` has kept the app waiting for it.
  */
 export class NextBasePath {
@@ -65,12 +62,9 @@ export class NextBasePath {
     const path = await nextBasePath(this.folder)
     if (!path || !current()) return
     ask.busy = true
-    let page = false
-    for (let tries = 0; tries < TRIES && current(); tries++) {
-      const kind = await probePage(url, host, path)
-      page = kind === 'page'
-      if (kind !== 'slow') break
-    }
+    // Next.js may still compile it, or its page read something first. Only an answer counts: the
+    // path may be for production alone, and the page at `/` be slow too.
+    const page = (await probePage(url, host, path, undefined, SLOW_START_MS)) === 'page'
     ask.busy = false
     if (!current()) return
     if (page) ask.path = path

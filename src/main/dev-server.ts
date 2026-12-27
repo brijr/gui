@@ -1010,6 +1010,16 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (page && current) current.kind = 'page'
       this.wakeFind()
     })
+    /**
+     * Next.js takes long to answer at first, also that it has no page: its path is asked meanwhile,
+     * or `/` would be taken for a page that's only slow.
+     */
+    const askBase = (port: number, host: string) => {
+      const found = candidates.get(port)
+      const undecided = !found?.kind || found.kind === 'slow'
+      if (!found || !undecided || ownPath(found.url, this.printed, this.local)) return
+      if (this.local.has(found.url)) void base.ask(found.url, host)
+    }
     const askPath = (port: number, host: string) => {
       const url = candidates.get(port)?.url
       const own = () => url && ownPath(url, this.printed, this.local)
@@ -1134,6 +1144,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         const kind = (same && known?.kind) || null
         candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
         if (kind === 'error-page' || kind === 'not-found') askPath(port, found.host)
+        // Late before its address was printed, or once more
+        if (same && (last.late || kind === 'slow')) askBase(port, found.host)
         const again = kind === 'starting' ? REPROBE_STARTING_MS : REPROBE_MS
         if (kind === 'page' || (same && (last.busy || now - last.at < again))) continue
         const own = listeners?.some((l) => l.port === port) ?? false
@@ -1142,6 +1154,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         probes.set(port, probe)
         const late = () => {
           probe.late = true
+          if (probes.get(port) === probe) askBase(port, found.host)
           void foretell()
         }
         void probePage(found.url, found.host, '/', late).then((kind: PageKind) => {

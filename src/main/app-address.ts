@@ -96,7 +96,7 @@ const PROBE_TIMEOUT_MS = 4000
 /** How long it gets before `late`: a page that's ready answers well within it. */
 export const LATE_MS = 50
 
-function get(url: string, host: string, path: string) {
+function get(url: string, host: string, path: string, timeout = PROBE_TIMEOUT_MS) {
   const parsed = new URL(url)
   const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
   return request({
@@ -108,20 +108,21 @@ function get(url: string, host: string, path: string) {
     headers: { host: parsed.host, accept: 'text/html,*/*;q=0.8' },
     // A dev server's own certificate.
     rejectUnauthorized: false,
-    timeout: PROBE_TIMEOUT_MS,
+    timeout,
   })
 }
 
 /**
  * GETs `/` (or `path`) at `url` from `host` (the loopback address its listener is on) and says
  * what answered. Only the status and headers are read. `late` is called if that takes longer
- * than LATE_MS.
+ * than LATE_MS. After `timeout` without an answer it's `slow`.
  */
 export function probePage(
   url: string,
   host: string,
   path = '/',
   late?: () => void,
+  timeout?: number,
 ): Promise<PageKind> {
   return new Promise((resolve) => {
     let settled = false
@@ -133,7 +134,7 @@ export function probePage(
       req.destroy()
       resolve(kind)
     }
-    const req = get(url, host, path)
+    const req = get(url, host, path, timeout)
     req.on('response', (res) => {
       const status = res.statusCode ?? 0
       const type = String(res.headers['content-type'] ?? '').toLowerCase()

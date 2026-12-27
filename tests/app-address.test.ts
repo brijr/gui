@@ -236,6 +236,12 @@ describe('asking what a port serves', () => {
     expect(await probePage(`http://localhost:${port}/`, '127.0.0.1', '/', late)).toBe('page')
   })
 
+  test('no answer in the time it gets is a slow one', async () => {
+    const port = await serve(() => {})
+    const url = `http://localhost:${port}/`
+    expect(await probePage(url, '127.0.0.1', '/', undefined, 30)).toBe('slow')
+  })
+
   test('an API that greets in words is told from a page, however short', async () => {
     const html = (answer: string | string[], status = 200, type = 'text/html') =>
       serve(async (_req, res) => {
