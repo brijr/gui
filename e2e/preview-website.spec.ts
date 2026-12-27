@@ -156,10 +156,7 @@ let server: Server
 /** The file the hostile page tries to download */
 const DOWNLOAD = `gui-e2e-hostile-${process.pid}.bin`
 test.beforeAll(async () => {
-  local = await startServer((path) => {
-    if (path === '/moved') return { redirect: `http://127.0.0.1:${local.port}/away` }
-    return path === '/field' || path === '/away' ? FIELD : 'reached'
-  })
+  local = await startServer(() => 'reached')
   const started = await startServer((path) => {
     if (path === '/') return HOME
     if (path.startsWith('/signup')) return SIGNUP
@@ -394,7 +391,11 @@ test('Codex acts on the app alone, and on a website or its frames only by the to
   launch,
 }) => {
   const session = await launchWithSite(launch, {}, 'codex')
-  const framed = `http://127.0.0.1:${local.port}`
+  // Its own server: another test counts on nothing having reached `local`.
+  const others: Awaited<ReturnType<typeof startServer>> = await startServer((path) =>
+    path === '/moved' ? { redirect: `http://127.0.0.1:${others.port}/away` } : FIELD,
+  )
+  const framed = `http://127.0.0.1:${others.port}`
   // As an app shows a payment field or an embedded page: another site's, in a frame.
   writeFileSync(
     join(session.fixture.root, 'src', 'App.tsx'),
@@ -466,7 +467,7 @@ export default function App() {
     if (leave === '#moved')
       await app.evaluate((url) => {
         document.querySelector('#moved')?.setAttribute('href', url)
-      }, `http://localhost:${local.port}/moved`)
+      }, `http://localhost:${others.port}/moved`)
     const left = await ask(session, [
       { name: 'preview_snapshot' },
       act('preview_click', { selector: leave }),
@@ -481,6 +482,8 @@ export default function App() {
       expect(text(result)).toContain("not showing the user's app")
     expect(left[5].isError, text(left[5])).not.toBe(true)
   }
+  others.server.closeAllConnections()
+  others.server.close()
 })
 
 test('a website never shares the preview’s sign-ins, and its session is cleared after', async ({
