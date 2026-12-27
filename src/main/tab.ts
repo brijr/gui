@@ -5288,11 +5288,14 @@ export class ProjectTab implements ChatPanelOwner {
           ? await resolveEditableSource(project.root, element.source.file)
           : null
       if (chat !== this.resources.chat) return
-      const line = board?.openId ? null : (element?.source?.line ?? null)
+      // A line that's only near is no help in telling two texts apart.
+      const source = board?.openId || element?.source?.approximate ? null : element?.source
+      const line = source?.line ?? null
+      const column = source?.atTag ? (source.column ?? null) : null
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
       const written = { before, after: collapseText(after) }
-      const write = () => rewriteText(file || '', before, after, line)
+      const write = () => rewriteText(file || '', before, after, line, column)
       if (file && (await chat.writeTextEdit(written, file, write))) {
         // The chat's line for it is the only sign a file changed, and holds its Undo.
         if (chat === this.resources.chat && this.panel.untuck()) this.layout()

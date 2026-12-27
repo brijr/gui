@@ -48,9 +48,16 @@ async function run(
     page,
     { now: () => now, getEntriesByType: () => [{ loadEventEnd }] },
     setTimeout,
-  ) as (this: Fake, wait: boolean) => Promise<{ componentStack: string[] }>
-  const { componentStack } = await script.call(el, wait)
-  return { waits, componentStack }
+  ) as (
+    this: Fake,
+    wait: boolean,
+  ) => Promise<{
+    componentStack: string[]
+    debugStack: string | null
+    drawn: object | null
+  }>
+  const { componentStack, debugStack, drawn } = await script.call(el, wait)
+  return { waits, componentStack, debugStack, drawn }
 }
 
 const FULL = 30
@@ -121,5 +128,72 @@ describe("REACT_INFO's wait for hydration", () => {
   test('none when told not to, or on a page React didn’t render on the server', async () => {
     expect((await run(nested({}, {}), { wait: false })).waits).toBe(0)
     expect((await run(nested({}, {}), { page: {} as never })).waits).toBe(0)
+  })
+})
+
+describe('where an element was written', () => {
+  const at = (line: number) => ({
+    stack: `Error\n at Card (about://React/Server/file:///a.js?1:${line}:1)`,
+  })
+  /** An element React drew: its place, and what its parent holds. */
+  function drawn(first: number, holds: (props: object) => unknown, more: object = {}) {
+    const props = { className: 'note', children: 'Hi' }
+    const parent = { memoizedProps: holds(props) }
+    const fiber = { child: null, _debugStack: at(first), return: parent, ...more }
+    return { ...react(fiber), __reactProps$x1: props }
+  }
+  const element = (props: object, line: number) => ({ $$typeof: 1, props, _debugStack: at(line) })
+  const again = { alternate: { child: null, return: null } }
+  const place = async (el: Record<string, unknown>) => (await run(nested(el))).debugStack
+
+  test('drawn once: where React first drew it', async () => {
+    expect(await place(drawn(1, () => null))).toBe(at(1).stack)
+  })
+
+  test('drawn again in place: where the element its parent holds now was written', async () => {
+    const other = { className: 'note', children: 'Hi' }
+    const holds: ((props: object) => unknown)[] = [
+      (props) => ({ children: element(props, 2) }),
+      (props) => ({ children: [element(other, 3), null, 'text', [element(props, 2)]] }),
+      (props) => element(props, 2),
+      (props) => [element(other, 3), element(props, 2)],
+      (props) => ({ children: { _payload: { value: element(props, 2) } } }),
+    ]
+    for (const held of holds) expect(await place(drawn(1, held, again))).toBe(at(2).stack)
+    // React's page node can keep the older of the two; the newer has the parent that's shown.
+    const props = { children: 'Hi' }
+    const parent = { memoizedProps: { children: element(props, 2) } }
+    const older = {
+      child: null,
+      _debugStack: at(1),
+      return: { memoizedProps: { children: element({ children: 'Hi' }, 1) } },
+      alternate: { child: null, return: parent },
+    }
+    expect(await place({ ...react(older), __reactProps$x1: props })).toBe(at(2).stack)
+  })
+
+  test('drawn again and not found there: nowhere, not where it was', async () => {
+    const other = { className: 'note', children: 'Hi' }
+    const owner = { _debugStack: at(9), name: 'Page' }
+    for (const held of [() => null, () => ({ children: element(other, 3) })])
+      expect(await place(drawn(1, held, { ...again, _debugOwner: owner }))).toBe('')
+    expect(await place(drawn(1, () => ({ children: element(other, 3) }), again))).toBe('')
+    const loop: unknown[] = []
+    loop.push(loop, loop)
+    expect(await place(drawn(1, () => loop, again))).toBe('')
+  })
+
+  test('of code the browser runs: as before', async () => {
+    const stack = 'Error\n at Card (http://localhost:3000/a.js:1:1)'
+    const el = drawn(1, () => null, { ...again, _debugStack: { stack } })
+    expect(await place(el)).toBe(stack)
+  })
+
+  test('comes with what React drew, not what the page shows', async () => {
+    const { drawn: known } = await run(nested({ ...drawn(1, () => null), textContent: 'Typed' }))
+    expect(known).toEqual({ id: null, className: 'note', text: 'Hi' })
+    const many = { ...react({ child: null }), __reactProps$x1: { id: 'a', children: ['Hi', 1] } }
+    expect((await run(nested(many))).drawn).toEqual({ id: 'a', className: null, text: null })
+    expect((await run(nested(react({ child: null })))).drawn).toBeNull()
   })
 })

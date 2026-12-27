@@ -15,6 +15,8 @@ interface LoadedMap {
   bytes: number
 }
 const FETCH_TIMEOUT_MS = 3000
+/** The app's server gives a map in milliseconds; a pick doesn't wait for one that hangs. */
+const SERVED_TIMEOUT_MS = 1000
 const MAX_FETCH_BYTES = 32 * 1024 * 1024
 const MAX_REDIRECTS = 5
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
@@ -74,6 +76,7 @@ export async function fetchText(
   url: string,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  timeoutMs = FETCH_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
     let current = new URL(url)
@@ -82,7 +85,7 @@ export async function fetchText(
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       // Follow redirects manually and ONLY while staying on the exact same origin.
       const res = await fetchImpl(current, {
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
         redirect: 'manual',
       })
       if (REDIRECT_STATUSES.has(res.status)) {
@@ -163,6 +166,10 @@ async function fetchMap(
   }
   if (text === null || Buffer.byteLength(text) > MAX_FETCH_BYTES) return null
 
+  return parseMap(text, baseUrl)
+}
+
+function parseMap(text: string, baseUrl: string): LoadedMap | null {
   const raw: unknown = JSON.parse(text.replace(/^\)\]\}'[^\n]*\n/, '')) // strip XSSI prefix
   if (!isSourceMapInput(raw)) return null
   return { consumer: new MapConsumer(raw), baseUrl, bytes: Buffer.byteLength(text) * 4 }
@@ -223,9 +230,39 @@ export async function mapPosition(
   return null
 }
 
-parentPort?.on('message', async ({ scriptUrl, line, column, allowedOrigin }: MapRequest) => {
+let lastServed: { url: string; text: string; map: LoadedMap } | null = null
+
+/**
+ * A position in code the app's server runs, by the map it gives of it at `mapUrl`. The map is
+ * asked for every time, as each save can change it, and only read again when it did change.
+ */
+export async function mapServedPosition(
+  mapUrl: string,
+  line: number,
+  column: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<MappedPosition | null> {
+  const text = await fetchText(mapUrl, undefined, fetchImpl, SERVED_TIMEOUT_MS)
+  if (!text) return null
+  let map = lastServed?.url === mapUrl && lastServed.text === text ? lastServed.map : null
+  if (!map) {
+    map = parseMap(text, mapUrl)
+    if (!map) return null
+    lastServed = map.bytes <= CACHE_BYTES ? { url: mapUrl, text, map } : null
+  }
+  const at: { source: string | null; line: number | null; column: number | null } =
+    map.consumer.originalPositionFor({ line, column: Math.max(0, column - 1) })
+  if (!at.source || at.line === null || at.column === null) return null
+  const content = map.consumer.sourceContentFor(at.source, true)
+  return { source: at.source, line: at.line, column: at.column + 1, content }
+}
+
+parentPort?.on('message', async (request: MapRequest) => {
+  const { scriptUrl, line, column, allowedOrigin, served } = request
   try {
-    const result = await mapPosition(scriptUrl, line, column, allowedOrigin)
+    const result = served
+      ? await mapServedPosition(scriptUrl, line, column)
+      : await mapPosition(scriptUrl, line, column, allowedOrigin)
     parentPort?.postMessage({ result })
   } catch {
     // Malformed/unavailable maps fall back to approximate locations in the caller.

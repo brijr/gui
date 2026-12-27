@@ -94,6 +94,80 @@ test('repeated copy is told apart by where the element was written, or not at al
   expect(replaceText(source, 'Learn more', 'Read on', 30)).toBeNull()
 })
 
+describe('with the place of the element’s own tag, only its text is meant', () => {
+  const source = [
+    'export function Card({ title, items }) {',
+    '  return <section><h2>{title}</h2>',
+    '    <p>Learn more</p><p>Learn more</p>',
+    '    <Pill>Learn more</Pill>',
+    '    <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>',
+    '    <p>',
+    '      Read this',
+    '    </p>',
+    '  </section>',
+    '}',
+    'export const Other = () => <h2>Pricing</h2>',
+  ].join('\n')
+  const edit = (before: string, line: number, column: number) =>
+    replaceText(source, before, 'New words', line, column)
+  const lines = (text: string | null) =>
+    text?.split('\n').flatMap((now, i) => (now === source.split('\n')[i] ? [] : [i + 1, now]))
+
+  test('the same words twice in a line, and right after', () => {
+    expect(lines(edit('Learn more', 3, 5))).toEqual([3, '    <p>New words</p><p>Learn more</p>'])
+    expect(lines(edit('Learn more', 3, 22))).toEqual([3, '    <p>Learn more</p><p>New words</p>'])
+    expect(lines(edit('Learn more', 4, 5))).toEqual([4, '    <Pill>New words</Pill>'])
+    expect(lines(edit('Read this', 6, 5))).toEqual([7, '      New words'])
+    expect(lines(edit('Pricing', 11, 28))).toEqual([
+      11,
+      'export const Other = () => <h2>New words</h2>',
+    ])
+  })
+
+  test('text that came from a prop, a list or a database isn’t the same words elsewhere', () => {
+    // A card titled “Pricing”: the file says that once, in another component.
+    expect(edit('Pricing', 2, 20)).toBeNull()
+    expect(edit('Read this', 5, 30)).toBeNull()
+    expect(edit('Learn more', 2, 20)).toBeNull()
+  })
+
+  test('a line or column off is another element', () => {
+    // Nor is it the only one near.
+    const far = `<b>{title}</b>\n<b>Hi</b>${'\n'.repeat(40)}<b>Hi</b>`
+    expect(replaceText(far, 'Hi', 'Hey', 1, 1)).toBeNull()
+    expect(replaceText(far, 'Hi', 'Hey', 1)).not.toBeNull()
+    for (const [line, column] of [
+      [3, 4],
+      [3, 6],
+      [2, 5],
+      [5, 5],
+      [900, 5],
+      [3, 900],
+      [0, 0],
+    ])
+      expect(edit('Learn more', line, column)).toBeNull()
+  })
+
+  test('without a column the rules are the ones there were', () => {
+    expect(lines(replaceText(source, 'Pricing', 'New words', 2))).toHaveLength(2)
+    expect(replaceText(source, 'Learn more', 'New words', 3)).toBeNull()
+  })
+
+  test('in the file too', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gui-text-edit-tag-'))
+    try {
+      const file = join(dir, 'card.tsx')
+      await writeFile(file, source)
+      expect(await rewriteText(file, 'Pricing', 'New words', 2, 20)).toBe(false)
+      expect(await readFile(file, 'utf8')).toBe(source)
+      expect(await rewriteText(file, 'Learn more', 'New words', 3, 22)).toBe(true)
+      expect(await readFile(file, 'utf8')).toBe(edit('Learn more', 3, 22) ?? '')
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 test('nothing changed is nothing to write', () => {
   expect(replaceText('<p>Same</p>', 'Same', '  Same ', null)).toBeNull()
 })
