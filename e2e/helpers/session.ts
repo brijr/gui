@@ -18,6 +18,9 @@ import type { FixtureCopy, FixtureName } from './fixtures'
 const TRUSTED_FILE = 'trusted-projects.json'
 const RECENT_FILE = 'recent-projects.json'
 const PREFS_FILE = 'prefs.json'
+
+/** Canvases need WebGL 2. GitHub's Linux machines have no graphics card, so it's drawn in software. */
+const SOFTWARE_GRAPHICS = process.platform === 'linux' ? ['--enable-unsafe-swiftshader'] : []
 /** The chat floating over the preview, as most specs expect, rather than the sidebar. */
 const FLOATING_PREFS = { chatSidebar: false, chatCorner: { x: 'right', y: 'bottom' } }
 
@@ -675,7 +678,12 @@ export async function launchGui(
   const reducedMotion = options.reducedMotion ?? 'no-preference'
   const app = await electron.launch({
     executablePath: electronExecutable(),
-    args: [REPO_ROOT, `--user-data-dir=${copy.userData}`, ...(options.args ?? [])],
+    args: [
+      REPO_ROOT,
+      `--user-data-dir=${copy.userData}`,
+      ...SOFTWARE_GRAPHICS,
+      ...(options.args ?? []),
+    ],
     env: launchEnv({
       // amp-acp records every session it starts, a health check's included. Keep those in
       // the test's profile rather than the developer's ~/.local/state.

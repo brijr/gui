@@ -277,7 +277,12 @@ test('from the start screen, another agent opens a canvas, which has no chat unt
   await session.chrome.evaluate(() => window.gui.toggleChat())
   await waitFor(async () => (await session.state()).chatVisible, 'the chat to show')
   expect(await chat.evaluate(() => window.gui.send('Hello'))).toBe(true)
-  await waitFor(async () => started().includes(canvasRoot), 'the agent to start in the canvas')
+  // Where Claude Code isn't signed in, as on GitHub, the message waits for a press first.
+  const anyway = chat.getByRole('button', { name: 'Send anyway' })
+  await waitFor(async () => {
+    if (await anyway.isVisible()) await anyway.click()
+    return started().includes(canvasRoot)
+  }, 'the agent to start in the canvas')
 })
 
 test('another agent reads what the user picked in a project, with its screenshot', async ({
