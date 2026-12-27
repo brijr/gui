@@ -1134,6 +1134,8 @@ export interface SourceLocation {
   line: number
   column?: number
   approximate: boolean
+  /** Only a hot update's name says the file: Gui itself writes nothing there. */
+  swapped?: true
   /** The element's own tag was seen to start right there: the only text of it Gui may rewrite */
   atTag?: true
 }

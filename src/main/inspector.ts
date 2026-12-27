@@ -26,12 +26,14 @@ import {
 } from './inspect-details'
 import { PageArrival } from './page-arrival'
 import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
+import { type PlaceFacts, placeNow } from './react-place'
 import {
   type DrawnElement,
   normalizeSourcePath,
   projectRelativePath,
   resolveServed,
   resolveStack,
+  type StackFrame,
 } from './source-resolver'
 
 const COMMAND_TIMEOUT_MS = 15_000
@@ -223,6 +225,78 @@ export const REACT_INFO = `async function (wait) {
     path.unshift(part)
   }
 
+  // React keeps two copies of a fiber, and the element points to the one it was made with. The
+  // ones on the page are found from the root down: the fiber's, then those around it.
+  const onPage = (fiber) => {
+    const up = []
+    for (let f = fiber; f && up.length < 5000; f = f.return) up.push(f)
+    const root = up.pop()
+    const path = [(root.stateNode && root.stateNode.current) || root]
+    for (let steps = 0; up.length; ) {
+      const f = up.pop()
+      let now = path[path.length - 1].child
+      while (now && now !== f && now !== f.alternate && steps++ < 200000) now = now.sibling
+      if (!now || steps >= 200000) return [fiber]
+      path.push(now)
+    }
+    return path.reverse()
+  }
+  // Goes through the elements a fiber holds as its children (\`deep\`: and theirs) until one will do.
+  const heldBy = (fiber, deep, will) => {
+    const all = fiber && fiber.memoizedProps
+    const seen = all ? [Array.isArray(all) || all.$$typeof ? all : all.children] : []
+    for (let i = 0; i < seen.length && i < 20000; i++) {
+      const node = seen[i]
+      if (Array.isArray(node)) for (const child of node.slice(0, 20000)) seen.push(child)
+      else if (node && node.props && will(node)) return node
+      else if (node && node.props && deep) seen.push(node.props.children)
+    }
+  }
+  const lookOf = (fiber) => {
+    const all = fiber.memoizedProps || {}
+    const names = Object.keys(all).filter((name) => name !== 'children' && name !== 'ref')
+    const props = {}
+    for (const name of names) props[name] = typeof all[name] === 'string' ? all[name] : null
+    const text = typeof all.children === 'string' ? all.children : null
+    return names.length < 100 && JSON.stringify([props, text]).length < 20000 ? { tag: fiber.type, props, text } : null
+  }
+  const codeOf = (owner) => {
+    let type = owner && typeof owner.tag === 'number' && onPage(owner)[0].type
+    for (let i = 0; i < 3 && type && typeof type === 'object'; i++) type = type.render || type.type
+    const code = typeof type === 'function' ? Function.prototype.toString.call(type) : null
+    return code && code.length < 200000 ? code : null
+  }
+  const placeOf = (at, type) => ({ line: at.lineNumber, column: at.columnNumber, tag: typeof type === 'string' ? type : null })
+
+  // Whether \`debugStack\` or \`debugSource\` is where the element was written, and where if not.
+  const factsOf = (f, own) => {
+    const path = onPage(f)
+    const now = path[0]
+    const other = now.alternate
+    // Drawing an element again in place, React can keep the place of an earlier drawing. The
+    // one the parent holds has that of the last; what a component returns isn't held anywhere.
+    const last = heldBy(path[1], false, (node) => node.props === now.memoizedProps)
+    if (last && last._debugStack) debugStack = last._debugStack.stack
+    // React 18 gives the last one's to one of its two copies.
+    const at = last && last._source ? [last._source] : [now, other].map((copy) => copy && copy._debugSource).filter(Boolean)
+    const near = []
+    if (at.length) {
+      debugSource = at[0]
+      const add = (node) => { if (node._source && node._source.fileName === at[0].fileName) near.push(placeOf(node._source, node.type)); return near.length >= 40 }
+      for (let i = 0; i < 12 && near.length < 40; i++) heldBy(path[i], true, add)
+    }
+    const names = debugSource ? debugSource.fileName + ' ' + encodeURI(debugSource.fileName) : debugStack
+    const scripts = performance.getEntriesByType('resource').filter(({ name }) => names.includes(name.split(/[?#]/)[0].split('/').pop() || ' ')).slice(-50)
+    return {
+      since: performance.timeOrigin,
+      scripts: scripts.map(({ name, startTime }) => ({ url: name, at: performance.timeOrigin + startTime })),
+      code: codeOf(f._debugOwner),
+      last: !!last || (path.length > 1 && !other),
+      look: own ? lookOf(now) : null,
+      places: at.map((one) => placeOf(one, now.type)),
+      near,
+    }
+  }
   // Drawing an element again in place, React keeps the stack of its first drawing. A server
   // component's code has moved on by then (an edit is what drew it again), so its stack is the
   // one of the element the parent holds now. Not found there, it has none: a wrong line is worse.
@@ -250,6 +324,7 @@ export const REACT_INFO = `async function (wait) {
   let servedStack = null
   let drawn = null
   let debugSource = null
+  let facts = null
   if (key) {
     const fiber = el[key]
     for (let f = fiber, steps = 0; f && !debugStack && !debugSource && steps < 50; f = f._debugOwner || null, steps++) {
@@ -263,7 +338,8 @@ export const REACT_INFO = `async function (wait) {
           servedStack = stackNow(f, props)
         } catch {}
       }
-      if (f._debugSource) debugSource = { fileName: f._debugSource.fileName, lineNumber: f._debugSource.lineNumber, columnNumber: f._debugSource.columnNumber }
+      if (f._debugSource) debugSource = f._debugSource
+      try { if (debugStack || debugSource) facts = factsOf(f, f === fiber) } catch {}
     }
     // Owner chain = who rendered this (skips providers and pass-through wrappers).
     // Owners are fibers, or plain { name, env, owner } records for server components.
@@ -281,7 +357,8 @@ export const REACT_INFO = `async function (wait) {
       if (name && !internal.test(name) && componentStack[componentStack.length - 1] !== name) componentStack.push(name)
     }
   }
-  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn }
+  if (debugSource) debugSource = { fileName: debugSource.fileName, lineNumber: debugSource.lineNumber, columnNumber: debugSource.columnNumber }
+  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, facts }
 }`
 
 /**
@@ -469,6 +546,7 @@ interface ReactInfo {
   componentStack: string[]
   debugStack: string | null
   debugSource: { fileName: string; lineNumber: number; columnNumber?: number } | null
+  facts: PlaceFacts | null
   /** For what a server component drew: the stack of its last drawing (`debugStack`: its first) */
   servedStack: string | null
   drawn: Omit<DrawnElement, 'tag'> | null
@@ -1609,6 +1687,35 @@ function parseReactInfo(value: unknown): ReactInfo | null {
     debugSource,
     servedStack: typeof raw.servedStack === 'string' ? raw.servedStack.slice(0, 20_000) : null,
     drawn: parseDrawn(raw.drawn),
+    facts: parseFacts(raw.facts),
+  }
+}
+
+function parseFacts(value: unknown): PlaceFacts | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as { [name in keyof PlaceFacts]?: unknown }
+  const list = (value: unknown) => (Array.isArray(value) ? value.slice(0, 50) : [])
+  const look = raw.look as PlaceFacts['look']
+  const strings = (values: unknown[]) =>
+    values.every((value) => value === null || typeof value === 'string')
+  const isPlace = (at: PlaceFacts['near'][number] | null) =>
+    Number.isInteger(at?.line) && strings([at?.tag])
+  return {
+    since: typeof raw.since === 'number' ? raw.since : 0,
+    scripts: list(raw.scripts).filter(
+      (script) => typeof script?.url === 'string' && typeof script.at === 'number',
+    ),
+    code: typeof raw.code === 'string' ? raw.code.slice(0, 200_000) : null,
+    last: raw.last === true,
+    look:
+      typeof look?.tag === 'string' &&
+      look.props &&
+      JSON.stringify(look).length < 30_000 &&
+      strings([look.text, ...Object.values(look.props)])
+        ? look
+        : null,
+    places: list(raw.places).filter(isPlace),
+    near: list(raw.near).filter(isPlace),
   }
 }
 
@@ -1731,17 +1838,20 @@ export async function locateSource(
   } = {},
 ): Promise<SourceLocation | null> {
   if (!react) return null
-  const { debugSource, debugStack, servedStack, drawn } = react
+  const { debugSource, debugStack, servedStack, drawn, facts, componentStack } = react
   const remote = options.remote === true
+  const check = (found: SourceLocation, frame: StackFrame | null) => {
+    if (remote || !projectRoot) return found
+    // The page's own objects can throw: then nothing says which drawing the place is of.
+    if (!facts) return { ...found, approximate: true }
+    const options = { projectRoot, origin: devOrigin, owner: componentStack[0] }
+    return placeNow(found, frame, options, facts)
+  }
   if (debugSource) {
     const file = normalizeSourcePath(debugSource.fileName, projectRoot, remote)
     if (file && (remote || (projectRoot && (await isFile(join(projectRoot, file)))))) {
-      return {
-        file,
-        line: debugSource.lineNumber,
-        column: debugSource.columnNumber,
-        approximate: false,
-      }
+      const { lineNumber: line, columnNumber: column } = debugSource
+      return check({ file, line, column, approximate: false }, null)
     }
   }
   if (!debugStack) return null
@@ -1754,6 +1864,8 @@ export async function locateSource(
   return resolveStack(unwrapServed(debugStack), projectRoot, devOrigin ?? undefined, {
     remote,
     allowedOrigin: options.allowedOrigin,
+    since: facts?.since,
+    check,
   })
 }
 

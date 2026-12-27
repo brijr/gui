@@ -132,6 +132,155 @@ describe("REACT_INFO's wait for hydration", () => {
   })
 })
 
+describe('REACT_INFO’s facts about the place', () => {
+  // biome-ignore lint/suspicious/noExplicitAny: React's internals, made up
+  type Any = Record<string, any>
+  const APP = 'http://localhost:5173/src/App.jsx'
+  const stack = (line: number) => ({ stack: `Error\n    at App (${APP}:${line}:3)` })
+
+  /** The facts for an element with `fiber`, on a page that got its script 500 ms in. */
+  async function facts(fiber: Any) {
+    const info = new Function('performance', `return ${REACT_INFO}`)({
+      timeOrigin: 1000,
+      getEntriesByType: () => [
+        { name: APP, startTime: 500 },
+        { name: 'http://localhost:5173/src/Other.jsx', startTime: 900 },
+      ],
+    })
+    return (await info.call(nested({ __reactFiber$x: fiber }), false)) as Any
+  }
+
+  /** A root over `parent` over `fiber`, as React has them after `draws` drawings in place. */
+  function tree(parent: Any, fiber: Any, draws = 1) {
+    const root: Any = { return: null }
+    root.stateNode = { current: root }
+    Object.assign(parent, { return: root })
+    Object.assign(fiber, { return: parent })
+    root.child = parent
+    parent.child = { type: 'i', return: parent, sibling: fiber }
+    if (draws === 1) return fiber
+    // The element keeps pointing to the first copy; the page has the other one.
+    const now: Any = { ...parent, return: root, alternate: parent }
+    parent.alternate = now
+    const { props } = parent.memoizedProps.children[1] ?? { props: {} }
+    const copy: Any = { ...fiber, return: now, memoizedProps: props, alternate: fiber }
+    fiber.alternate = copy
+    now.child = { type: 'i', return: now, sibling: copy }
+    root.child = now
+    return fiber
+  }
+
+  test('React 19: the place of the element its parent holds now, not the first drawing’s', async () => {
+    const drawn = { className: 'new', children: 'Now' }
+    const parent = {
+      type: 'main',
+      memoizedProps: { children: [null, { props: drawn, _debugStack: stack(9) }] },
+    }
+    const old = { type: 'p', _debugStack: stack(2), memoizedProps: { className: 'old' } }
+    const { debugStack, facts: got } = await facts(tree(parent, old, 2))
+    expect(debugStack).toContain('App.jsx:9:3')
+    expect(got).toMatchObject({
+      since: 1000,
+      scripts: [{ url: APP, at: 1500 }],
+      last: true,
+      look: { tag: 'p', props: { className: 'new' }, text: 'Now' },
+    })
+  })
+
+  test('an element nothing holds: its place is the last only while it was drawn once', async () => {
+    const root = () => ({ type: 'p', _debugStack: stack(2), memoizedProps: {} })
+    const parent = () => ({ type: () => 0, memoizedProps: { children: [null, null] } })
+    expect((await facts(tree(parent(), root()))).facts.last).toBe(true)
+    const { debugStack, facts: got } = await facts(tree(parent(), root(), 2))
+    expect(debugStack).toContain('App.jsx:2:3')
+    expect(got.last).toBe(false)
+    // Taken off the page meanwhile: nothing is known.
+    const gone = tree(parent(), root())
+    gone.return.child = null
+    expect((await facts(gone)).facts.last).toBe(false)
+  })
+
+  test('React 18: both copies’ places, or the held element’s, and those around it', async () => {
+    const source = (lineNumber: number, fileName = '/x/src/App.jsx') => ({
+      _source: { fileName, lineNumber, columnNumber: 5 },
+    })
+    const at = (line: number) => ({ _debugSource: source(line)._source })
+    const drawn = { children: 'x' }
+    const held = { type: 'p', props: drawn, ...source(9) }
+    const deep = { type: 'b', props: {}, ...source(8) }
+    const parent = {
+      type: 'main',
+      memoizedProps: {
+        children: [
+          { type: () => 0, props: { children: [deep, 'text'] }, ...source(7) },
+          held,
+          { type: 'u', props: {}, ...source(3, '/x/src/Other.jsx') },
+        ],
+      },
+    }
+    const first = await facts(tree(parent, { type: 'p', memoizedProps: {}, ...at(2) }, 2))
+    expect(first.debugSource).toEqual({
+      fileName: '/x/src/App.jsx',
+      lineNumber: 9,
+      columnNumber: 5,
+    })
+    expect(first.facts.places).toEqual([{ line: 9, column: 5, tag: 'p' }])
+    expect(first.facts.near).toEqual([
+      { line: 7, column: 5, tag: null },
+      { line: 9, column: 5, tag: 'p' },
+      { line: 8, column: 5, tag: 'b' },
+    ])
+    const lone = tree(
+      { type: () => 0, memoizedProps: { children: [null, null] } },
+      { type: 'p', memoizedProps: {}, ...at(2) },
+      2,
+    )
+    lone.alternate._debugSource = at(6)._debugSource
+    expect((await facts(lone)).facts.places.map(({ line }: Any) => line)).toEqual([6, 2])
+  })
+
+  test('the component’s own code, through memo and forwardRef; none for a server component', async () => {
+    function App() {}
+    const p = (owner: Any) => ({
+      type: 'p',
+      _debugStack: stack(2),
+      memoizedProps: {},
+      _debugOwner: owner,
+    })
+    const code = async (type: unknown) =>
+      (await facts(tree({ type: 'main' }, p({ tag: 0, return: null, type })))).facts.code
+    expect(await code(App)).toBe(App.toString())
+    expect(await code({ type: { render: App } })).toBe(App.toString())
+    expect(await code({ $$typeof: 'lazy' })).toBeNull()
+    expect((await facts(tree({ type: 'main' }, p({ name: 'Page' })))).facts.code).toBeNull()
+  })
+
+  test('values that aren’t text are named but not told, and a huge look not at all', async () => {
+    const look = async (memoizedProps: Any) =>
+      (await facts(tree({ type: 'main' }, { type: 'p', _debugStack: stack(2), memoizedProps })))
+        .facts.look
+    expect(await look({ id: 'a', onClick: () => 0, style: {}, ref: 1, children: [1] })).toEqual({
+      tag: 'p',
+      props: { id: 'a', onClick: null, style: null },
+      text: null,
+    })
+    expect(await look({ children: 'x'.repeat(30_000) })).toBeNull()
+  })
+
+  test('what can’t be read costs the facts, not the place or the component', async () => {
+    const trap = new Proxy([], {
+      get() {
+        throw new Error('no')
+      },
+    })
+    const p = { type: 'p', _debugStack: stack(2), _debugOwner: { name: 'App' }, memoizedProps: {} }
+    const info = await facts(tree({ type: 'main', memoizedProps: { children: trap } }, p))
+    expect(info.facts).toBeNull()
+    expect(info.debugStack).toContain('App.jsx:2:3')
+    expect(info.componentStack).toEqual(['App'])
+  })
+})
+
 describe('where an element was written', () => {
   const at = (line: number) => ({
     stack: `Error\n at Card (about://React/Server/file:///a.js?1:${line}:1)`,
