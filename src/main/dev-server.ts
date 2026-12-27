@@ -47,6 +47,8 @@ import { wslFolder } from './wsl'
 const PROBE_TIMEOUT_MS = 120_000
 /** A port that isn't a web page yet is asked again after this long. */
 const REPROBE_MS = 1500
+/** One that says it's still starting (Nuxt) is asked again at the next look. */
+const REPROBE_STARTING_MS = 350
 /** Addresses a server prints that are kept as candidates; the first ones count. */
 const MAX_PRINTED = 10
 /** After this long, accept any listener on the port even if we can't prove it's ours. */
@@ -67,8 +69,13 @@ const ANSI = new RegExp(
 )
 const LOCAL_URL =
   /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|[\w-]+\.localhost)(?::\d{2,5})?[^\s'"]*/g
-/** What comes before the address in a dev server's banner: `➜  Local:   `, `┃ Local    `. */
-const LOCAL_LABEL = /\bLocal:?\s+$/
+/**
+ * What comes before the address in a dev server's banner: `➜  Local:   `, `┃ Local    `, Hugo's
+ * `Web Server is available at `, Jekyll's `Server address: `.
+ */
+const LOCAL_LABEL = /\b(?:Local:?|Web Server is available at|Server address:)\s+$/
+/** An address in brackets, up to the one that closes them: Laravel's `[http://127.0.0.1:8000].` */
+const IN_BRACKETS = /^(https?:\/\/(?:\[::1?\])?[^[\]]*)\].*$/
 
 /** The log's last line after a stop that was asked for: quiet, as nothing went wrong. */
 const STOPPED = `\r\n${ESC}[2mStopped${ESC}[0m\r\n`
@@ -96,7 +103,7 @@ let lastLogsId = 0
 
 function normalizeUrl(raw: string) {
   try {
-    const url = new URL(raw.replace(/[).,;]+$/, ''))
+    const url = new URL(raw.replace(IN_BRACKETS, '$1').replace(/[).,;]+$/, ''))
     if (url.hostname === '0.0.0.0' || url.hostname === '[::]' || url.hostname === '[::1]') {
       url.hostname = 'localhost'
     }
@@ -184,7 +191,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   gotPage = false
   /** Local addresses this run printed, in order: candidates for the app's address */
   private printed: string[] = []
-  /** Those on a "Local" line: a dev server's own banner, not a link in what an app logs */
+  /** Those after a `LOCAL_LABEL`: a dev server's own banner, not a link in what an app logs */
   private readonly local = new Set<string>()
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
@@ -863,7 +870,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       number,
       { asks: string; at: number; busy: boolean; own: boolean; late: boolean }
     >()
-    /** The ports asked at the path they printed too, once each: `/` is an error page there. */
+    /** The ports asked at the path they printed too, once each: there's no page at `/`. */
     const paths = new Map<number, { asks: string }>()
     const askPath = (port: number, host: string) => {
       const url = candidates.get(port)?.url
@@ -965,8 +972,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         const same = last?.asks === asks
         const kind = (same && known?.kind) || null
         candidates.set(port, { ...found, port, kind, since: known?.since ?? now })
-        if (kind === 'error-page') askPath(port, found.host)
-        if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
+        if (kind === 'error-page' || kind === 'not-found') askPath(port, found.host)
+        const again = kind === 'starting' ? REPROBE_STARTING_MS : REPROBE_MS
+        if (kind === 'page' || (same && (last.busy || now - last.at < again))) continue
         const own = listeners?.some((l) => l.port === port) ?? false
         if (foretold && foretold === last && !same) this.emit('likely', null)
         const probe = { asks, at: now, busy: true, own, late: false }
@@ -985,7 +993,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           if (current?.kind === 'page') return
           if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
-          if (kind === 'error-page') askPath(port, found.host)
+          if (kind === 'error-page' || kind === 'not-found') askPath(port, found.host)
           if (foretold === probe && kind !== 'page' && kind !== 'slow') this.emit('likely', null)
         })
       }

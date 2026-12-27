@@ -98,6 +98,8 @@ async function starting() {
     /** The addresses the preview was told to ask for early */
     likely,
     found: () => (server.state.status === 'running' ? server.state.url : null),
+    /** The address shown while it starts */
+    address: () => server.state.url,
     gotPage: () => server.gotPage,
     look: async () => {
       inner.wakeFind()
@@ -475,6 +477,146 @@ test('a path answering after its port closed says nothing about the next one the
   expect(paths()).toEqual(['/', '/docs', '/', '/docs'])
   await asked[3]?.answer('page')
   expect(server.found()).toBe('http://localhost:4321/docs')
+})
+
+for (const [name, line] of [
+  ['Hugo', 'Web Server is available at http://localhost:1313/blog/ (bind address 127.0.0.1) '],
+  ['Hugo behind a prefix', '[site] Web Server is available at http://localhost:1313/blog/'],
+  ['Jekyll', '    Server address: http://localhost:1313/blog/'],
+] as const) {
+  for (const root of ['not-found', 'error-page'] as const) {
+    test(`the path ${name} prints is asked once \`/\` is a ${root}`, async () => {
+      const server = await starting()
+      listening = [listener(1313)]
+      await server.print(line)
+      await asked[0]?.answer(root)
+      expect(paths()).toEqual(['/', '/blog/'])
+      await asked[1]?.answer('page')
+      expect(server.found()).toBe('http://localhost:1313/blog/')
+    })
+  }
+}
+
+test('so is one printed after its port answered', async () => {
+  const server = await starting()
+  listening = [listener(1313)]
+  await server.look()
+  await asked[0]?.answer('not-found')
+  await server.print('Web Server is available at http://localhost:1313/blog/')
+  await server.look()
+  expect(paths()).toEqual(['/', '/blog/'])
+})
+
+for (const line of [
+  'Swagger Server at http://localhost:8000/docs/',
+  'Server is available at http://localhost:8000/docs/',
+  'Listening at http://localhost:8000/docs/',
+  'API server address http://localhost:8000/docs/',
+  'See http://localhost:8000/docs/',
+]) {
+  test(`a Go API's docs aren't taken for the app: ${line}`, async () => {
+    const server = await starting()
+    listening = [listener(8000)]
+    await server.print(line)
+    await asked[0]?.answer('not-found')
+    await server.look()
+    expect(paths()).toEqual(['/'])
+    expect(server.found()).toBeNull()
+  })
+}
+
+/*
+ * What stands around an address isn't part of it: Laravel's brackets, Markdown's.
+ */
+const printedAs = async (line: string) => {
+  const server = await starting()
+  await server.print(line)
+  return server.address()
+}
+
+test('an address in brackets is read without them', async () => {
+  const laravel = '   INFO  Server running on \u001b[1m[http://127.0.0.1:8000]\u001b[22m.  '
+  expect(await printedAs(laravel)).toBe('http://127.0.0.1:8000/')
+  stop()
+  expect(await printedAs('Server running on [http://[::1]:8000].')).toBe('http://localhost:8000/')
+  stop()
+  expect(await printedAs('Server running on [http://[::1]].')).toBe('http://localhost/')
+  stop()
+  expect(await printedAs('at [http://localhost:8000/app/], since 9:00')).toBe(
+    'http://localhost:8000/app/',
+  )
+  stop()
+  const markdown = 'Open [http://localhost:8000](http://localhost:8000) to see it'
+  expect(await printedAs(markdown)).toBe('http://localhost:8000/')
+})
+
+test('brackets of its own stay', async () => {
+  expect(await printedAs('http://[::1]:8000/')).toBe('http://localhost:8000/')
+  stop()
+  expect(await printedAs('http://[::1]')).toBe('http://localhost/')
+  stop()
+  expect(await printedAs('at http://localhost:8000/a[b]')).toBe('http://localhost:8000/a[b]')
+  stop()
+  expect(await printedAs('at http://localhost:8000/?ids[]=1&ids[]=2')).toBe(
+    'http://localhost:8000/?ids[]=1&ids[]=2',
+  )
+})
+
+test("Laravel's page opens at once, though its Vite printed first and answers with an error", async () => {
+  const server = await starting()
+  listening = [listener(5173)]
+  await server.print('[vite]   ➜  Local:   http://localhost:5173/')
+  await asked[0]?.answer('error-page')
+  await server.print('[vite]   ➜  APP_URL: http://localhost')
+  listening = [listener(5173), listener(8000)]
+  await server.print('[server]    INFO  Server running on [http://127.0.0.1:8000].')
+  expect(asked.at(-1)?.url).toBe('http://127.0.0.1:8000/')
+  await asked.at(-1)?.answer('page')
+  expect(server.found()).toBe('http://127.0.0.1:8000/')
+})
+
+test('a page still starting is asked again at the next look, and opens as before if it lasts', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  ➜ Local:    http://localhost:3000/')
+  await asked[0]?.answer('starting')
+  // Looks right after each other ask nothing.
+  wait(349)
+  await server.look()
+  expect(asked).toHaveLength(1)
+  wait(1)
+  await server.look()
+  expect(asked).toHaveLength(2)
+  // Nor does one while it hasn't answered.
+  wait(400)
+  await server.look()
+  expect(asked).toHaveLength(2)
+  await asked[1]?.answer('starting')
+  // Asked for as long as it's looked for, which is no longer than before.
+  for (let at = 750; at < realAddress.SETTLE_MS; at += 400) {
+    expect(server.found()).toBeNull()
+    wait(400)
+    await server.look()
+    await asked.at(-1)?.answer('starting')
+  }
+  await server.look()
+  expect(server.found()).toBe('http://localhost:3000/')
+  expect(server.gotPage()).toBe(false)
+  expect(asked.length).toBeLessThanOrEqual(7)
+})
+
+test('an app under a path that is still starting has its path asked once it is up', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  ➜ Local:    http://localhost:3000/app/')
+  await asked[0]?.answer('starting')
+  wait(400)
+  await server.look()
+  expect(paths()).toEqual(['/', '/'])
+  await asked[1]?.answer('error-page')
+  expect(paths()).toEqual(['/', '/', '/app/'])
+  await asked[2]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/app/')
 })
 
 /*
