@@ -154,6 +154,15 @@ function appSaved(userData: string, root: string, dir: string) {
   )
 }
 
+/**
+ * The text edit the chat has for the agent: waiting while it needs setting up, or sent already,
+ * as it is when the agent's check hasn't finished yet.
+ */
+async function passedOn(session: GuiSession) {
+  const { meta, turns } = await session.chatSnapshot()
+  return turns[0] ?? meta.queue[0] ?? null
+}
+
 test('only a workspace app folder leads to its monorepo', async () => {
   const { base: scratch, root } = copyFixture('monorepo')
   try {
@@ -317,15 +326,15 @@ test('what Svelte and Preact drew names its file and line, as long as the file h
     approximate: true,
   })
 
-  // Gui writes no text there itself: it's kept for the agent, once one is set up.
+  // Gui writes no text there itself: it goes to the agent.
   const jsx = readFileSync(join(root, 'src/Panel.jsx'), 'utf8')
   await session.editText('#panel')
   const preview = await session.previewPage()
   await preview.keyboard.type('Changed')
   await preview.keyboard.press('Enter')
-  const waiting = async () => (await session.chatSnapshot()).meta.queue[0] ?? null
-  const queued = await waitFor(waiting, 'the edit to wait for the agent')
-  expect(queued.prompt).toBe('Change this text.')
+  const edit = await waitFor(() => passedOn(session), 'the edit to go to the agent')
+  expect(edit.prompt).toBe('Change this text.')
+  expect(edit.textEdit).toEqual({ before: 'Drawn by Preact', after: 'Changed' })
   expect(readFileSync(join(root, 'src/Panel.jsx'), 'utf8')).toBe(jsx)
 })
 
