@@ -1,9 +1,13 @@
 import { expect, test } from 'bun:test'
+import type { execFile } from '../src/main/process'
 import {
+  askedFirst,
+  desktopAnswers,
   doneNoticeText,
   type FinishedTurn,
   type NoticeSink,
   type NoticeText,
+  noticesOn,
   noticeText,
   shouldNotify,
   shouldNotifyDone,
@@ -286,4 +290,83 @@ test('waiting cards chime once per wait when sounds are on, never on auto-approv
   state.soundsEnabled = false
   notice.cardWaiting(CARD)
   expect(sounds).toEqual(['waiting'])
+})
+
+/** A sink that asks first, with the answer in the test's hands. */
+function setupAsked() {
+  const log: string[] = []
+  const events: { click(): void; gone(): void }[] = []
+  const answers: ((there: boolean) => void)[] = []
+  const sink = askedFirst(
+    {
+      supported: () => true,
+      show(text, click, gone) {
+        log.push(`show ${text.title}`)
+        events.push({ click, gone })
+        return { close: () => log.push(`close ${text.title}`) }
+      },
+    },
+    () => new Promise((resolve) => answers.push(resolve)),
+  )
+  const show = () =>
+    sink.show(
+      { title: 'A', body: '' },
+      () => log.push('click'),
+      () => log.push('gone'),
+    )
+  const answer = async (there: boolean) => {
+    answers.shift()?.(there)
+    await Promise.resolve()
+  }
+  return { log, events, show, answer }
+}
+
+test('a notice waits for the desktop to answer, then shows with its events and closes', async () => {
+  const { log, events, show, answer } = setupAsked()
+  const notice = show()
+  expect(log).toEqual([])
+  await answer(true)
+  expect(log).toEqual(['show A'])
+  events[0]?.click()
+  events[0]?.gone()
+  notice.close()
+  expect(log).toEqual(['show A', 'click', 'gone', 'close A'])
+})
+
+test('a desktop that never answers is never asked by Gui itself, and the notice is let go', async () => {
+  const { log, show, answer } = setupAsked()
+  show()
+  await answer(false)
+  expect(log).toEqual(['gone'])
+})
+
+test('a notice closed before the desktop answered doesn’t show', async () => {
+  for (const there of [true, false]) {
+    const { log, show, answer } = setupAsked()
+    show().close()
+    await answer(there)
+    expect(log).toEqual([])
+  }
+})
+
+test('only silence keeps a notice back: refused, or with no program to ask, Electron still tries', async () => {
+  const asked: unknown[][] = []
+  const ending = (error: object | null) =>
+    ((...args: unknown[]) => {
+      asked.push(args)
+      ;(args[3] as (error: object | null) => void)(error)
+    }) as unknown as typeof execFile
+  expect(await desktopAnswers(ending(null))).toBe(true)
+  expect(await desktopAnswers(ending({ code: 'ENOENT' }))).toBe(true)
+  expect(await desktopAnswers(ending({ code: 1, killed: false }))).toBe(true)
+  expect(await desktopAnswers(ending({ killed: true, signal: 'SIGKILL' }))).toBe(false)
+  // gdbus's own limit, in seconds, is past the one it's killed at.
+  const [, args, limit] = asked[0] as [string, string[], { timeout: number; killSignal: string }]
+  expect(limit.killSignal).toBe('SIGKILL')
+  expect(Number(args[args.indexOf('--timeout') + 1]) * 1000).toBeGreaterThan(limit.timeout)
+})
+
+test('only Linux asks first', () => {
+  expect(noticesOn('win32')).toBe(noticesOn('darwin'))
+  expect(noticesOn('linux')).not.toBe(noticesOn('darwin'))
 })
