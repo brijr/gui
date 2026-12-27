@@ -19,6 +19,7 @@ import {
   MAX_RECORDING_VIDEO_BYTES,
 } from '../shared/bounded'
 import type { RecordingAttachment, RecordingNarration } from '../shared/types'
+import { writeFileAtomic } from './atomic-file'
 import { fileResponse } from './byte-range'
 import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
@@ -350,10 +351,10 @@ export class Recordings {
           }
         : {}),
     }
-    await writeFile(join(draft.dir, 'timeline.json'), JSON.stringify(timeline))
-    if (cursor) await writeFile(join(draft.dir, 'cursor.json'), JSON.stringify(cursor))
+    await writeFileAtomic(join(draft.dir, 'timeline.json'), JSON.stringify(timeline))
+    if (cursor) await writeFileAtomic(join(draft.dir, 'cursor.json'), JSON.stringify(cursor))
     if (sound) await writeFile(join(draft.dir, 'audio.wav'), sound)
-    await writeFile(join(draft.dir, 'manifest.json'), JSON.stringify(manifest))
+    await writeFileAtomic(join(draft.dir, 'manifest.json'), JSON.stringify(manifest))
     this.draft = null
     this.unsent.add(id)
     if (sound) this.transcribe(id, draft.early)
@@ -378,7 +379,7 @@ export class Recordings {
         const text = transcriptText(transcript)
         if (signal.aborted) return
         if (text) {
-          await writeFile(join(dir, 'transcript.json'), JSON.stringify(transcript))
+          await writeFileAtomic(join(dir, 'transcript.json'), JSON.stringify(transcript))
           await writeFile(join(dir, 'captions.vtt'), captionsVtt(transcript))
           narration = {
             status: 'done',
@@ -402,7 +403,7 @@ export class Recordings {
           const manifest = await this.info(id).catch(() => null)
           if (manifest && !job.discarded) {
             const next: Manifest = { ...manifest, narration }
-            await writeFile(join(dir, 'manifest.json'), JSON.stringify(next))
+            await writeFileAtomic(join(dir, 'manifest.json'), JSON.stringify(next))
             this.onUpdate(this.attachment(next))
           }
         }

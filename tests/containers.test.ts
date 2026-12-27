@@ -18,7 +18,12 @@ mock.module('../src/main/ports', () => ({
 }))
 mock.module('../src/main/process', () => ({
   ...realProcess,
-  execFile: (file: string, args: string[], options: object, done: (...all: unknown[]) => void) =>
+  execFile: (
+    file: string,
+    args: string[],
+    options: Parameters<typeof realProcess.execFile>[2],
+    done: (...all: unknown[]) => void,
+  ) =>
     driven && file === '/bin/ps'
       ? void done(null, table, '')
       : realProcess.execFile(file, args, options, done as never),

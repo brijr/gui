@@ -21,7 +21,7 @@ import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shar
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
-import { endInput, execFile, NO_PROTOCOL } from './process'
+import { endInput, execFile, NO_LIMIT, NO_PROTOCOL } from './process'
 import { mayHoldSecrets } from './secret-files'
 
 export interface FileChange {
@@ -1631,7 +1631,8 @@ export class Checkpoints {
     this.gitBin ??= await findGit(env)
     const git = this.gitBin
     if (!git) throw new Error(`git ${args[0] ?? ''} failed: git was not found on PATH`)
-    const options = { cwd: repo.root, env, maxBuffer }
+    // No limit: a first save takes as long as the project is big, and one ended leaves a lock.
+    const options = { cwd: repo.root, env, maxBuffer, timeout: NO_LIMIT }
     const run = () =>
       new Promise<string>((ok, fail) => {
         const child = execFile(git, argv, { ...options, encoding }, (error, stdout, stderr) => {

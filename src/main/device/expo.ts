@@ -16,6 +16,7 @@ import type { DeviceKind } from '../../shared/device'
 import type { ProjectInfo } from '../../shared/types'
 import { replaceFile } from '../atomic-file'
 import { download, downloadText, type MayFetch, NoConnection } from '../download'
+import { UNPACK_MS } from '../process'
 import { appRoot, readPackageJson } from '../project'
 import { type DeviceDriver, DeviceError, type PhoneApp } from './driver'
 import type { Opening } from './session'
@@ -43,7 +44,6 @@ const USTAR_AT = 257
 const VERSIONS_MS = 20_000
 /** How long what Expo says is the newest is taken as that, and a failed download as failing */
 const FRESH_MS = 60 * 60_000
-const UNPACK_MS = 5 * 60_000
 
 const problem = (message: string) => new DeviceError('open_failed', message)
 const OFFLINE = 'Gui couldn’t get Expo Go: check your internet connection and try again.'

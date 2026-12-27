@@ -6,7 +6,9 @@ import {
   type TooltipPlacement,
   type TooltipRequest,
 } from '../shared/tooltip'
+import { PAGE_ANSWER_MS } from './page-script'
 import { smallPage } from './small-page'
+import { within } from './web-session'
 
 /**
  * The tooltip view's own document: one small pill drawn in Gui's font and tokens, styled for
@@ -183,11 +185,8 @@ class WindowTooltip {
       y: placement.inset.y,
       maxWidth: placement.maxWidth,
     })
-    try {
-      await wc.executeJavaScript(`window.__setTooltip(${payload})`)
-    } catch {
-      return
-    }
+    const set = wc.executeJavaScript(`window.__setTooltip(${payload})`).then(() => true)
+    if (!(await within(set, PAGE_ANSWER_MS))) return
     if (this.disposed || this.win.isDestroyed() || seq !== this.seq) return
     this.view.setBounds(placement.bounds)
     const { contentView } = this.win

@@ -206,7 +206,7 @@ function startOnPty(
     stop: () => {
       // Asked to, it takes its copy of the phone along, near a gigabyte in the temp folder;
       // killed, it leaves it there. Its console closing with Gui is asking too.
-      execFile(adb, ['-s', serial, 'emu', 'kill'], { env }, () => undefined)
+      execFile(adb, ['-s', serial, 'emu', 'kill'], { env, timeout: KILL_GRACE_MS }, () => undefined)
       const timer = setTimeout(() => void endProcessGroups([pty], 'SIGKILL', 0), KILL_GRACE_MS)
       timer.unref()
       pty.onExit(() => clearTimeout(timer))

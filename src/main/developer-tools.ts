@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { IS_MAC, THIS_COMPUTER } from '../shared/platform'
 import { findExecutable } from './executables'
-import { execFile } from './process'
+import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
 
 /** What the user sees when Gui needs git and it can't run yet. */
@@ -54,7 +54,7 @@ class DeveloperTools extends EventEmitter<{ change: [status: DeveloperToolsStatu
       void this.recheck()
       return
     }
-    execFile('/usr/bin/xcode-select', ['--install'], () => undefined)
+    execFile('/usr/bin/xcode-select', ['--install'], { timeout: 30_000 }, () => undefined)
     this.set('installing')
   }
 
@@ -75,7 +75,7 @@ class DeveloperTools extends EventEmitter<{ change: [status: DeveloperToolsStatu
   /** The active developer folder (Command Line Tools or Xcode), with its git in it. */
   private hasAppleTools() {
     return new Promise<boolean>((resolve) => {
-      execFile('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }, (error, stdout) => {
+      execFile('/usr/bin/xcode-select', ['-p'], readLimit(10_000), (error, stdout) => {
         const dir = stdout.trim()
         resolve(!error && dir !== '' && existsSync(join(dir, 'usr', 'bin', 'git')))
       })

@@ -48,6 +48,7 @@ export function encodeWithin(
 ): EncodedImage {
   let current = image
   if (png) {
+    // guard-ok no-encoding-on-main: already made small enough for an agent
     const data = current.toPNG()
     if (data.length <= max) return { data, mimeType: 'image/png', ...current.getSize() }
   }

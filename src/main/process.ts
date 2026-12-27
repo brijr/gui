@@ -376,34 +376,25 @@ export function endOwnProcess(pid: number) {
   }
 }
 
-const scrubbedExecFile: typeof nodeExecFile = ((
-  file: string,
-  argsOrOptionsOrCallback?: unknown,
-  optionsOrCallback?: unknown,
-  callback?: unknown,
-) => {
-  let args: readonly string[] = []
-  let options: ExecFileOptions = {}
-  let done: unknown
-  if (typeof argsOrOptionsOrCallback === 'function') done = argsOrOptionsOrCallback
-  else if (Array.isArray(argsOrOptionsOrCallback)) {
-    args = argsOrOptionsOrCallback
-    if (typeof optionsOrCallback === 'function') done = optionsOrCallback
-    else {
-      options = (optionsOrCallback as ExecFileOptions | undefined) ?? {}
-      done = callback
-    }
-  } else {
-    options = (argsOrOptionsOrCallback as ExecFileOptions | undefined) ?? {}
-    done = optionsOrCallback
-  }
-  const launch = execLaunch(file, args, options)
-  return nodeExecFile(launch.file, launch.args, launch.options, done as never)
-}) as typeof nodeExecFile
+/** `timeout` for a program that may take as long as it likes. Say why where it's used. */
+export const NO_LIMIT = 0
+/** `timeout` for unpacking a download of a few hundred megabytes, on a slow disk too. */
+export const UNPACK_MS = 5 * 60_000
 
-/** One-shot `execFile`, with the same env scrub as spawn when `env` is omitted or passed. */
-export const execFile: typeof nodeExecFile = ((...args: unknown[]) =>
-  track((scrubbedExecFile as (...rest: unknown[]) => ChildProcess)(...args))) as typeof nodeExecFile
+/**
+ * One-shot `execFile`, with the same env scrub as spawn when `env` is omitted or passed. It must
+ * be told how long to wait: a program that hangs (a disk that's gone, a question nobody sees)
+ * otherwise holds whatever asked for it until Gui quits.
+ */
+export const execFile = (
+  file: string,
+  args: readonly string[],
+  options: ExecFileOptions & { timeout: number; encoding?: BufferEncoding },
+  callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
+): ChildProcess => {
+  const launch = execLaunch(file, args, options)
+  return track(nodeExecFile(launch.file, launch.args, launch.options, callback))
+}
 
 /**
  * `execFile`'s limit for a program that only reads something: it's killed outright, as one that

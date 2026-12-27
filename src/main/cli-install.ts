@@ -1,14 +1,12 @@
 import { lstat, mkdir, readFile, readlink, realpath, rm, stat, symlink } from 'node:fs/promises'
 import { delimiter, dirname, join } from 'node:path'
-import { promisify } from 'node:util'
 import { app, dialog } from 'electron'
 import { IS_MAC, IS_WINDOWS } from '../shared/platform'
 import type { CliActionResult, CliInstallState } from '../shared/types'
 import { installLinuxLauncher, isGuiLauncher } from './linux-cli'
-import { execFile } from './process'
+import { execFile, NO_LIMIT } from './process'
 import { getShellEnv } from './shell-env'
 
-const execFileAsync = promisify(execFile)
 const SKILL_MARKER = '<!-- Installed by Gui.'
 
 /** Where the `gui` command lives: on PATH for zsh and bash on every Mac. */
@@ -103,7 +101,7 @@ function runSkillCommand(action: 'setup' | 'remove') {
     execFile(
       '/bin/sh',
       [cliScript(), 'skill', action],
-      { env: { ...process.env, HOME: cliHome() } },
+      { env: { ...process.env, HOME: cliHome() }, timeout: 30_000 },
       (error, stdout, stderr) => {
         if (error) reject(new Error(String(stderr).trim() || error.message))
         else resolve(String(stdout).trim())
@@ -190,7 +188,12 @@ async function installCliCore(): Promise<CliActionResult> {
           : `if [ -e ${qTarget} ] || [ -L ${qTarget} ]; then echo "Target already exists" >&2; exit 1; fi`
         const command = `mkdir -p ${qDir} && ${guard} && ln -sfh ${qScript} ${qTarget}`
         const appleScript = `do shell script "${command.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}" with administrator privileges`
-        await execFileAsync('/usr/bin/osascript', ['-e', appleScript])
+        await new Promise<void>((resolve, reject) => {
+          // No limit: it waits for the user's password.
+          execFile('/usr/bin/osascript', ['-e', appleScript], { timeout: NO_LIMIT }, (error) =>
+            error ? reject(error) : resolve(),
+          )
+        })
       }
     }
   } catch (error) {

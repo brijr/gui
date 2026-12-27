@@ -20,6 +20,7 @@ export async function createProjectFromFrame(
   try {
     // Frames reach their images as ../assets/…; the app serves them from /assets/.
     await writeFile(join(dest, 'index.html'), html.replaceAll('../assets/', '/assets/'))
+    // guard-ok whole-writes: a new folder, removed again when anything here fails
     await writeFile(
       join(dest, 'package.json'),
       `${JSON.stringify(

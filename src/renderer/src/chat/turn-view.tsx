@@ -544,7 +544,7 @@ function DirectEdit({
       }).length,
   )
   const asking = confirming && later > 0 && !turn.reverted
-  const name = file.split('/').at(-1) ?? file
+  const name = fileName(file)
 
   const run = async (which: 'undo' | 'redo', action: () => Promise<void>) => {
     setBusy(which)

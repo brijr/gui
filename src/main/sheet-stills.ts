@@ -154,9 +154,9 @@ async function picture(
   if (wc.isDestroyed()) return null
   const image = await wc.capturePage(crop).catch(() => null)
   if (!image || image.isEmpty() || !current()) return null
-  return opaque
-    ? { rect, type: 'image/jpeg', data: image.toJPEG(STILLS_JPEG_QUALITY) }
-    : { rect, type: 'image/png', data: image.toPNG() }
+  if (opaque) return { rect, type: 'image/jpeg', data: image.toJPEG(STILLS_JPEG_QUALITY) }
+  // guard-ok no-encoding-on-main: only a small view with see-through corners
+  return { rect, type: 'image/png', data: image.toPNG() }
 }
 
 /** Waits for a view's page to draw two more frames, or DRAWN_MS: it's on screen again. */

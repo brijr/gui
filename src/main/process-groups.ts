@@ -18,7 +18,7 @@ interface ProcessRow {
  * Blocks while `ps` runs; `endProcessGroups` reads it without blocking.
  */
 export function processGroupsOf(procs: IPty[]): number[] {
-  return groupsIn(processTable(), procs)
+  return groupsIn(processTableSync(), procs)
 }
 
 function groupsIn(rows: ProcessRow[], procs: IPty[]): number[] {
@@ -53,7 +53,7 @@ function ttyOf(proc: IPty): string | null {
 const PS_ARGS = ['-A', '-o', 'pid=,ppid=,pgid=,tty=']
 const PS_OPTIONS = { encoding: 'utf8', ...readLimit(5000), maxBuffer: 16 * 1024 * 1024 } as const
 
-function processTable(): ProcessRow[] {
+function processTableSync(): ProcessRow[] {
   try {
     return parseTable(execFileSync('/bin/ps', PS_ARGS, PS_OPTIONS))
   } catch {

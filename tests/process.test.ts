@@ -181,7 +181,7 @@ describe('endInput', () => {
     process.on('uncaughtException', onUncaught)
     try {
       const exited = new Promise<void>((resolve) => {
-        const child = execFile(process.execPath, ['-e', ''], () => resolve())
+        const child = execFile(process.execPath, ['-e', ''], { timeout: 10_000 }, () => resolve())
         // Far more than a pipe buffer holds, so the write is still going when the child exits.
         endInput(child, 'x'.repeat(8 * 1024 * 1024))
       })

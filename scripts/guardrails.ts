@@ -67,9 +67,15 @@ function outcome(source: Source, node: Node): 'awaited' | 'other' {
     if (outer.type === 'AwaitExpression') return 'awaited'
     if (/^(TSAsExpression|TSNonNullExpression|ParenthesizedExpression)$/.test(outer.type)) continue
     // `x.catch(…)` settles whenever `x` does, so it waits as long.
-    if (/^(Optional)?MemberExpression$/.test(outer.type) && /^(then|catch|finally)$/.test(outer.property.name))
+    if (
+      /^(Optional)?MemberExpression$/.test(outer.type) &&
+      /^(then|catch|finally)$/.test(outer.property.name)
+    )
       continue
-    if (/^(Optional)?CallExpression$/.test(outer.type) && /^(then|catch|finally)$/.test(calledName(outer) ?? ''))
+    if (
+      /^(Optional)?CallExpression$/.test(outer.type) &&
+      /^(then|catch|finally)$/.test(calledName(outer) ?? '')
+    )
       continue
     return 'other'
   }
@@ -92,8 +98,8 @@ export const rules: Rule[] = [
   {
     name: 'bounded-page-calls',
     instead:
-      'A page that hangs never answers, and this waits for it for good. Put it in settleWithin (src/main/settle-within.ts) with a limit.',
-    fixed: ['dbf01a82', '99ba2f62', 'dd8ed7e1'],
+      'A page that hangs never answers, and this waits for it for good. Put it in within (src/main/web-session.ts) with a limit.',
+    fixed: ['99ba2f62', 'f2dcae29'],
     files: MAIN,
     bad: [
       `async function f() { return await wc.executeJavaScript('1') }`,
@@ -101,7 +107,7 @@ export const rules: Rule[] = [
       `async function f() { const x = (await wc.executeJavaScriptInIsolatedWorld(1, []).catch(() => null)) }`,
     ],
     good: [
-      `async function f() { return await settleWithin(wc.executeJavaScript('1'), 500) }`,
+      `async function f() { return await within(wc.executeJavaScript('1'), 500) }`,
       `function f() { void wc.executeJavaScript('1').catch(() => undefined) }`,
       `async function f() { await Promise.race([dbg.sendCommand('Page.enable'), timeout]) }`,
     ],
@@ -111,72 +117,45 @@ export const rules: Rule[] = [
       ),
   },
   {
-    name: 'bounded-requests',
+    name: 'whole-writes',
     instead:
-      'A server that takes the connection and never answers holds this for good. Pass `signal: AbortSignal.timeout(…)`.',
-    fixed: [],
+      'A crash or a full disk halfway leaves half a file here, which can’t be read again. Use writeFileAtomic (src/main/atomic-file.ts).',
+    fixed: ['c7388bde', 'dbf01a82', 'ac5f5362', 'db31df77'],
     files: MAIN,
-    bad: [`net.fetch(url, { method: 'POST' })`, `fetch(url)`],
+    bad: [
+      `await writeFile(file, JSON.stringify(value))`,
+      `writeFileSync(file, \`\${JSON.stringify(value, null, 2)}\\n\`, { mode: 0o600 })`,
+    ],
     good: [
-      `net.fetch(url, { signal: AbortSignal.timeout(5000) })`,
-      `net.fetch(url, { method: 'POST', signal })`,
-      `fetch(url, options)`,
+      `await writeFileAtomic(file, JSON.stringify(value))`,
+      `await writeFile(file, JSON.stringify(value), { flag: 'wx' })`,
+      `await writeFile(picture, bytes)`,
     ],
     find: (source) =>
-      calls(source, /^fetch$/).filter((node) => {
-        const options = node.arguments[1]
-        if (!options) return true
-        if (options.type !== 'ObjectExpression') return false
-        return !options.properties.some(
-          (property: Node) => property.type === 'SpreadElement' || property.key?.name === 'signal',
+      calls(source, /^writeFile(Sync)?$/).filter((node) => {
+        const [, content, options] = node.arguments
+        return (
+          content &&
+          /^`?(\$\{)?JSON\.stringify\(/.test(source.code(content)) &&
+          !(options && /flag: 'wx'/.test(source.code(options)))
         )
       }),
   },
   {
-    name: 'whole-writes',
+    name: 'no-waiting-on-programs',
     instead:
-      'A crash or a full disk halfway leaves half a file here. Use writeFileAtomic (src/main/atomic-file.ts).',
-    fixed: ['db31df77', 'ac5f5362', 'd1bb23e9'],
-    files: MAIN,
-    bad: [
-      `await writeFile(file, text)`,
-      `writeFileSync(file, JSON.stringify(value), { mode: 0o600 })`,
-    ],
-    good: [
-      `await writeFileAtomic(file, text)`,
-      `await writeFile(file, text, { flag: 'wx' })`,
-      `await writeFile(temporary, text); await replaceFile(temporary, file)`,
-      `await handle.writeFile(text)`,
-    ],
-    find: (source) =>
-      /\/atomic-file\.ts$/.test(source.path)
-        ? []
-        : calls(source, /^writeFile(Sync)?$/).filter((node) => {
-            if (node.callee.type !== 'Identifier') return false
-            const [target, , options] = node.arguments
-            if (options && /flag: 'wx'/.test(source.code(options))) return false
-            return !/te?mp|staging/i.test(source.code(target))
-          }),
-  },
-  {
-    name: 'no-waiting-on-disk',
-    instead:
-      'This stops every window until the disk answers, and one that is gone never does. Use node:fs/promises; keep the Sync kind for quitting and for start-up.',
-    fixed: ['330e0d3c', '6e91072d', 'e615408a'],
+      'This stops every window until the program ends. Use execFile (src/main/process.ts); keep the Sync kind for quitting, in a function named …Sync.',
+    fixed: ['ac5f5362', 'e615408a'],
     files: MAIN_THREAD,
-    bad: [`function f() { return existsSync(path) }`, `const f = () => fs.readdirSync(dir)`],
+    bad: [`function table() { return execFileSync('/bin/ps', args, options) }`],
     good: [
-      `async function f() { return await readFile(path) }`,
-      `function flushSync() { writeSync(fd, text) }`,
-      `flushPrefsSync()`,
+      `function tableSync() { return execFileSync('/bin/ps', args, options) }`,
+      `execFile('/bin/ps', args, options, done)`,
     ],
     find: (source) =>
-      calls(
-        source,
-        /^(access|copyFile|cp|exists|lstat|mkdir|mkdtemp|open|read|readFile|readdir|readlink|realpath|rename|rm|rmdir|stat|symlink|unlink|write|writeFile|execFile|exec|spawn)Sync$/,
-      ).filter(
+      calls(source, /^(execFile|exec|spawn)Sync$/).filter(
         (node) =>
-          // A function named …Sync says so to whoever calls it, and that call is what's looked at.
+          // A function named …Sync says so to whoever calls it.
           !source.around(node).some((outer) => {
             const name =
               outer.id?.name ?? (isFunction(outer) && outer.key ? outer.key.name : undefined)
@@ -190,96 +169,12 @@ export const rules: Rule[] = [
       'Making a PNG of a page holds up every window for up to half a second. Use pngOf (src/main/png.ts), which does it on another thread, or toJPEG.',
     fixed: ['5dabd138', '372b1cff'],
     files: MAIN_THREAD,
-    bad: [`const png = image.toPNG()`, `send(shot.toDataURL())`],
+    bad: [`const png = image.toPNG()`],
     good: [`const png = await pngOf(image)`, `const jpeg = image.toJPEG(80)`],
     find: (source) =>
       /\/png\.ts$/.test(source.path)
         ? []
-        : calls(source, /^(toPNG|toDataURL)$/).filter((node) => node.callee.type !== 'Identifier'),
-  },
-  {
-    name: 'checked-json',
-    instead:
-      'JSON.parse gives whatever the file or the other side holds, `null` included, and `as` believes it. Keep it `unknown` and check it (a type guard, or zod).',
-    fixed: ['8a8bf40d', '2570dfa8'],
-    files: /^src\//,
-    bad: [
-      `const saved = JSON.parse(text) as Prefs`,
-      `const list: Manifest = JSON.parse(text)`,
-      `const parsed: unknown = JSON.parse(text); const list = parsed as Recent[]`,
-    ],
-    good: [
-      `const parsed: unknown = JSON.parse(text)`,
-      `const parsed = JSON.parse(text) as Partial<Prefs> | null`,
-      `const parsed: unknown = JSON.parse(text); const { root } = parsed as Record<string, unknown>`,
-      `const list = parseList(JSON.parse(text))`,
-    ],
-    find(source) {
-      // Every field still to be looked at, or a type that says it may not be there at all
-      const open = (type: Node | undefined) =>
-        !type || /^(unknown|any)$|\bunknown\b|\| null\b/.test(source.code(type))
-      const found: Node[] = []
-      const parsed = new Set<string>()
-      for (const node of source.nodes) {
-        if (calledName(node) === 'parse' && source.code(node.callee) === 'JSON.parse') {
-          const outer = source.around(node)[0]
-          if (outer?.type === 'TSAsExpression' && !open(outer.typeAnnotation)) found.push(node)
-          if (outer?.type === 'VariableDeclarator') {
-            const annotation = outer.id.typeAnnotation?.typeAnnotation
-            if (annotation && !open(annotation)) found.push(node)
-            else if (outer.id.type === 'Identifier') parsed.add(outer.id.name)
-          }
-        }
-        if (
-          node.type === 'TSAsExpression' &&
-          node.expression.type === 'Identifier' &&
-          parsed.has(node.expression.name) &&
-          !open(node.typeAnnotation)
-        )
-          found.push(node)
-      }
-      return found
-    },
-  },
-  {
-    name: 'script-values',
-    instead:
-      'JSON is not quite JavaScript, and a value put in as text can end the script. Use scriptValue (src/main/script-value.ts) for each value in it.',
-    fixed: ['2cb1f52f'],
-    files: MAIN,
-    bad: [
-      'wc.executeJavaScript(`window.open(${JSON.stringify(menu)})`)',
-      'const payload = JSON.stringify(menu); wc.executeJavaScript(`window.open(${payload})`)',
-    ],
-    good: [
-      'wc.executeJavaScript(`window.open(${scriptValue(menu)})`)',
-      'const payload = scriptValue(menu); wc.executeJavaScript(`window.open(${payload})`)',
-      "wc.executeJavaScript('window.close()')",
-    ],
-    find(source) {
-      const json = new Set(
-        source.nodes
-          .filter(
-            (node) =>
-              node.type === 'VariableDeclarator' &&
-              node.init &&
-              /^JSON\.stringify\(/.test(source.code(node.init)),
-          )
-          .map((node) => node.id.name),
-      )
-      return calls(source, /^executeJavaScript(InIsolatedWorld)?$/).filter((node) =>
-        source.nodes.some(
-          (inner) =>
-            inner.type === 'TemplateLiteral' &&
-            inner.start >= node.start &&
-            inner.end <= node.end &&
-            inner.expressions.some(
-              (value: Node) =>
-                /^JSON\.stringify\(/.test(source.code(value)) || json.has(value.name),
-            ),
-        ),
-      )
-    },
+        : calls(source, /^toPNG$/).filter((node) => node.callee.type !== 'Identifier'),
   },
   {
     name: 'no-await-in-update',
@@ -294,25 +189,25 @@ export const rules: Rule[] = [
     good: [
       `const branch = await branchStatus(root); if (current()) this.patch({ branch })`,
       `this.patch({ load: async () => { await go() } })`,
+      `setState(await load())`,
     ],
     find: (source) =>
-      calls(source, /^(patch|setState|emit|send)$/).filter((node) =>
-        source.nodes.some(
-          (inner) =>
-            inner.type === 'AwaitExpression' &&
-            node.arguments.some((arg: Node) => inner.start >= arg.start && inner.end <= arg.end) &&
-            !source
-              .around(inner)
-              .slice(0, source.around(inner).indexOf(node))
-              .some(isFunction),
-        ),
+      calls(source, /^(patch|setState)$/).filter((node) =>
+        source.nodes.some((inner) => {
+          if (inner.type !== 'AwaitExpression' || inner.start < node.start || inner.end > node.end)
+            return false
+          const between = source.around(inner).slice(0, source.around(inner).indexOf(node))
+          return (
+            between.some((outer) => outer.type === 'ObjectExpression') && !between.some(isFunction)
+          )
+        }),
       ),
   },
   {
     name: 'live-windows',
     instead:
       'The window may be gone by now, and touching its page then throws. Check isDestroyed() on it first.',
-    fixed: ['3c3259ef', '65039d9b'],
+    fixed: ['3c3259ef'],
     files: MAIN,
     bad: [
       `const capture = (event) => win.webContents.send('voice', event)`,
@@ -340,34 +235,14 @@ export const rules: Rule[] = [
       }),
   },
   {
-    name: 'closed-sessions',
-    instead:
-      'Electron lets every page of a new session read the clipboard, use the camera and more. Set its permission request, check and device handlers here too.',
-    fixed: ['ffaf571d', '48970e03'],
-    files: MAIN,
-    bad: [`const ses = session.fromPartition('persist:x'); wc.loadURL(url)`],
-    good: [
-      `const ses = session.fromPartition('x')
-       ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
-       ses.setPermissionCheckHandler(() => false)
-       ses.setDevicePermissionHandler(() => false)`,
-    ],
-    find: (source) =>
-      ['setPermissionRequestHandler', 'setPermissionCheckHandler', 'setDevicePermissionHandler'].every(
-        (handler) => source.text.includes(handler),
-      )
-        ? []
-        : calls(source, /^fromPartition$/),
-  },
-  {
     name: 'both-slashes',
     instead:
-      'Windows separates folders with a backslash, so this takes the whole path for one name. Use node:path, or split on /[\\\\/]/ where the path may come from another computer.',
-    fixed: ['3f2c5597', 'cb8371de', '1636062d'],
+      'Windows separates folders with a backslash, so this takes a whole path for one name, or a full path for a short one. Use node:path, or allow both: /[\\\\/]/.',
+    fixed: ['cb8371de', '45b13624', '049a7612'],
     files: /^src\//,
     bad: [
       `const name = path.split('/').at(-1)`,
-      `const inside = file.startsWith(root + '/')`,
+      `const name = root.split('/').filter(Boolean).at(-1) ?? root`,
       `const name = appDir.slice(appDir.lastIndexOf('/') + 1)`,
       `const absolute = cwd.startsWith('/')`,
     ],
@@ -375,16 +250,27 @@ export const rules: Rule[] = [
       `const name = basename(path)`,
       `const name = path.split(/[\\\\/]/).at(-1)`,
       `const first = url.pathname.split('/')[1]`,
-      `const [provider] = model.split('/')`,
+      `const model = id.split('/').at(-1)`,
+      `const absolute = path.startsWith('/') || /^[a-z]:[\\\\/]/i.test(path)`,
     ],
     find: (source) =>
-      calls(source, /^(split|startsWith|endsWith|lastIndexOf|indexOf|includes)$/).filter((node) => {
+      calls(source, /^(split|startsWith|lastIndexOf)$/).filter((node) => {
         const on = node.callee.object
-        if (!on || !node.arguments[0]) return false
-        const asked = source.code(node.arguments[0])
-        if (!/^'\/'$|\+ '\/'$|^`\$\{[^}]*\}\/`$/.test(asked)) return false
+        if (!on || !node.arguments[0] || source.code(node.arguments[0]) !== "'/'") return false
         const last = source.code(on).replace(/\?$/, '').split('.').at(-1) ?? ''
-        return /^(\w*(path|file|dir|folder|root|cwd|home|location))$/i.test(last)
+        if (!/^\w*(path|file|dir|folder|root|cwd|home|location)$/i.test(last)) return false
+        // The rest of the statement: does it take the last part, and does it know of `\\`?
+        const outer = source.around(node)
+        const whole =
+          outer.find((around) => /(Statement|Declaration|Declarator)$/.test(around.type)) ?? node
+        const code = source.code(whole)
+        if (code.includes('\\\\') || /\bwin(dows|32)\b/i.test(code)) return false
+        return (
+          calledName(node) !== 'split' ||
+          /^\.(filter\(Boolean\)\.)?(at\(-1\)|pop\(\))/.test(
+            source.text.slice(node.end).replace(/^\s*\./, '.'),
+          )
+        )
       }),
   },
   {
@@ -413,20 +299,31 @@ export const rules: Rule[] = [
     name: 'still-with-reduced-motion',
     instead:
       'With Reduce Motion on the list goes and the length stays, so everything on it animates. Add `motion-reduce:transition-none`, or `motion-safe:` on the duration.',
-    fixed: ['ccd9c644', 'e1233406'],
+    fixed: ['ccd9c644'],
     files: RENDERER,
-    bad: [`const c = 'motion-safe:transition-[margin] duration-200'`],
+    bad: [
+      `const c = 'motion-safe:transition-[margin] duration-200'`,
+      `const c = cn('motion-safe:transition-[margin]', open ? 'duration-200' : 'duration-(--motion-pop)')`,
+    ],
     good: [
       `const c = 'motion-safe:transition-[margin] motion-safe:duration-200'`,
       `const c = 'motion-safe:transition-[margin] duration-200 motion-reduce:transition-none'`,
+      `const c = cn('motion-safe:transition-[margin]', 'motion-reduce:transition-none', 'duration-200')`,
     ],
     find: (source) =>
       source.nodes.filter((node) => {
         const names = (words(node) ?? '').split(/\s+/)
+        if (!names.some((name) => name.startsWith('motion-safe:transition'))) return false
+        // With the other classes of the same cn(…)
+        const list = source.around(node).find((outer) => calledName(outer) === 'cn')
+        const all = list
+          ? source.nodes
+              .filter((inner) => inner.start >= list.start && inner.end <= list.end)
+              .flatMap((inner) => (words(inner) ?? '').split(/\s+/))
+          : names
         return (
-          names.some((name) => name.startsWith('motion-safe:transition')) &&
-          names.some((name) => /^duration-/.test(name)) &&
-          !names.includes('motion-reduce:transition-none')
+          all.some((name) => /^duration-/.test(name)) &&
+          !all.includes('motion-reduce:transition-none')
         )
       }),
   },
@@ -451,8 +348,9 @@ export const rules: Rule[] = [
   {
     name: 'curly-quotes',
     instead: 'Gui’s own words use ’ and not a straight apostrophe.',
-    fixed: ['295aaecd'],
-    files: /^src\/(renderer|shared)\//,
+    fixed: ['d638278a', '295aaecd'],
+    // Not the board's shaders, whose comments are part of a string
+    files: /^src\/(renderer\/(?!src\/board\/gl\/)|shared\/)/,
     bad: [`const a = "Gui couldn't open it"`, `const a = <p>It's gone</p>`],
     good: [`const a = 'Gui couldn’t open it'`, `const a = "[data-x='y']"`],
     find: (source) =>

@@ -38,7 +38,10 @@ function loadSmallMarkdown() {
   if (smallMarkdown) return smallMarkdown
   const loading = import('./small-markdown')
   // Marked the way React's `use` reads it: once loaded, a reply draws in the same frame.
-  loading.then((value) => Object.assign(loading, { status: 'fulfilled', value }))
+  void loading.then(
+    (value) => Object.assign(loading, { status: 'fulfilled', value }),
+    () => undefined,
+  )
   smallMarkdown = loading
   return loading
 }

@@ -10,7 +10,7 @@ import { describeError } from './errors'
 import { defaultPackageManagerForPath, findExecutable } from './executables'
 import { NODE, nodeBinDir, nodeExecutable, nodeFolder, nodeRoot } from './node-paths'
 import { tarPath } from './os'
-import { execFile } from './process'
+import { execFile, UNPACK_MS } from './process'
 import { addToPath, getShellEnv } from './shell-env'
 
 /** Download progress is pushed to every window; a 30 MB download has thousands of chunks. */
@@ -128,6 +128,7 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
         execFile(
           tarPath(),
           [IS_WINDOWS ? '-xf' : '-xJf', archive, '-C', staging, '--strip-components', '1'],
+          { timeout: UNPACK_MS },
           (error) =>
             error ? reject(new Error(`Couldn’t unpack Node.js: ${error.message}`)) : resolve(),
         )

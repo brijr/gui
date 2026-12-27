@@ -1,4 +1,4 @@
-import { win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import * as acp from '@agentclientprotocol/sdk'
 import { IS_WINDOWS } from '../shared/platform'
 import { type AgentSetting, FAST_MODE, type ModelSettings } from '../shared/types'
@@ -71,7 +71,7 @@ export function errorDetail(error: unknown): string {
  */
 export function refusesWindowsFolder(error: unknown, cwd: string, windows = IS_WINDOWS) {
   if (!windows || !(error instanceof acp.RequestError) || !win32.isAbsolute(cwd)) return false
-  return !cwd.startsWith('/') && /\bcwd must be an absolute path\b/i.test(error.message)
+  return !posix.isAbsolute(cwd) && /\bcwd must be an absolute path\b/i.test(error.message)
 }
 
 /**

@@ -1780,7 +1780,7 @@ export class ProjectTab implements ChatPanelOwner {
     } catch (error) {
       // A failed setup must not leave a hidden chat or server running. A superseded
       // opening disposes only its own lifetime, never the replacement project's UI.
-      if (current()) this.closeProject()
+      if (current()) void this.closeProject()
       else void resources.dispose()
       throw error
     } finally {
@@ -1789,7 +1789,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.openingKind = null
       }
       // Failed or superseded openings share the same disposal path as normal close.
-      if (!resources.historyFile) resources.dispose()
+      if (!resources.historyFile) void resources.dispose()
     }
   }
 
@@ -1844,7 +1844,7 @@ export class ProjectTab implements ChatPanelOwner {
       void listBoards().then((boards) => this.host.shareBoards(boards))
       void this.offerCanvasCommit(null)
     } catch (error) {
-      if (current()) this.closeProject()
+      if (current()) void this.closeProject()
       else void resources.dispose()
       throw error
     } finally {
@@ -1852,7 +1852,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.opening = null
         this.openingKind = null
       }
-      if (!resources.historyFile) resources.dispose()
+      if (!resources.historyFile) void resources.dispose()
     }
   }
 
@@ -1911,7 +1911,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.layout()
       await this.loadPreviewBriefly(url)
     } catch (error) {
-      if (current()) this.closeProject()
+      if (current()) void this.closeProject()
       else void resources.dispose()
       throw error
     } finally {
@@ -9019,7 +9019,7 @@ export class ProjectTab implements ChatPanelOwner {
     const board = this.resources.board
     if (!board?.has(id)) return
     try {
-      const png = new Uint8Array((await board.screenshot(id, FRAME_EXPORT_SCALE)).toPNG())
+      const png = new Uint8Array(await pngOf(await board.screenshot(id, FRAME_EXPORT_SCALE)))
       await clipboard.write([
         new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) }),
       ])
@@ -9343,7 +9343,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
     this.clearGuideEnd()
     this.problems.dispose()
-    this.disposeProjectResources()
+    void this.disposeProjectResources()
     this.emulation.dispose()
     this.picker.dispose()
     this.guides.dispose()

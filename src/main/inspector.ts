@@ -1187,6 +1187,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
     // Async, as a page that's gone throws at once.
     const send = async <T>(method: string, params?: object) =>
+      // guard-ok bounded-page-calls: nothing waits for these
       (await this.dbg.sendCommand(method, params)) as T
     if (on) {
       void send('Page.enable').catch(() => undefined)

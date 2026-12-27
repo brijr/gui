@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, autoUpdater, type Event, net, powerMonitor } from 'electron'
 import type { AgentId, TurnStatus } from '../shared/types'
@@ -10,6 +10,7 @@ import {
   type UsageProps,
   usageQueue,
 } from './analytics-queue'
+import { writeFileAtomicSync } from './atomic-file'
 import { officialBuild } from './official-build'
 import { getPrefs } from './prefs'
 
@@ -55,7 +56,7 @@ function readInstall(): Install {
 function saveInstall(patch: Partial<Install>) {
   install = { ...readInstall(), ...patch }
   try {
-    writeFileSync(installFile(), JSON.stringify(install), { mode: 0o600 })
+    writeFileAtomicSync(installFile(), JSON.stringify(install))
   } catch (error) {
     console.error('[gui] failed to save install.json', error)
   }

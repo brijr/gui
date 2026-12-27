@@ -9,6 +9,7 @@ import {
 import { MAX_COPIED_FRAMES_BYTES } from '../shared/bounded'
 import { canvasRoot } from './board'
 import type { BoardSession } from './board-session'
+import { pngOf } from './png'
 
 /*
  * Canvas frames on the system clipboard, so ⌘V pastes them on any canvas, in this window or
@@ -37,7 +38,7 @@ export async function copyFrames(
       image && frames.length === 1
         ? await board
             .screenshot(frames[0].id, scale)
-            .then((shot) => shot.toPNG())
+            .then(pngOf)
             .catch(() => null)
         : null
     const types: Record<string, string | Blob> = { [FRAMES_MIME]: text }

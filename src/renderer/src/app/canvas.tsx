@@ -16,6 +16,7 @@ import {
   type DeviceKind,
   type DeviceState,
 } from '../../../shared/device'
+import { fileName } from '../../../shared/file-links'
 import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
@@ -1506,8 +1507,6 @@ function AppChooser({ apps }: { apps: WorkspaceApp[] }) {
 }
 
 type EnvSetup = NonNullable<ProjectSetup['env']>
-
-const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 /** What to do about the env file: create it from the example, or fill it in. */
 function EnvText({ env }: { env: EnvSetup }) {

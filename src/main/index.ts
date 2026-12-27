@@ -1154,7 +1154,7 @@ function registerIpc() {
       }
     }
     // The speech model downloads while they talk, not after they stop.
-    if (narrated) prepareTranscription()
+    if (narrated) void prepareTranscription()
     const id = await store.start(narrated)
     if (tab.recordings !== store || captures.has(event.sender.id)) {
       await store.discard(id)
@@ -1224,7 +1224,7 @@ function registerIpc() {
   })
   handleLegacy(Invoke.prepareNarration, (event) => {
     if (windowFor(event)?.win.webContents !== event.sender) return
-    prepareTranscription()
+    void prepareTranscription()
   })
   handleLegacy(
     Invoke.finishRecording,
@@ -1807,6 +1807,7 @@ function registerIpc() {
     if (pcm.byteLength > MAX_VOICE_CHUNK_BYTES) return
     // Audio nothing listens for closes the microphone it came from.
     if (!win.activeTab.voiceAudio(hold as number, pcm))
+      // guard-ok live-windows: its page sent this just now
       sendCapture(win.win.webContents, { hold: hold as number, listen: false })
   })
   onWindow(Send.voiceCaptureFailed, (win, failure) => {

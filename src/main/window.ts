@@ -24,6 +24,7 @@ import type {
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
 import { windowChrome } from './os'
 import { onScreen } from './page-capture'
+import { PAGE_ANSWER_MS } from './page-script'
 import { popupMenu } from './popup-menu'
 import { getPrefs, setPrefs } from './prefs'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
@@ -32,6 +33,7 @@ import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
+import { within } from './web-session'
 import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
 
 export {
@@ -508,11 +510,7 @@ export class ProjectWindow implements TabHost {
   /** Whether the keyboard is in one of the drawer's terminals, or its find bar. */
   private async terminalHasKeyboard() {
     const code = `!!document.activeElement?.closest('[data-find-scope="terminal"]')`
-    try {
-      return (await this.win.webContents.executeJavaScript(code)) === true
-    } catch {
-      return false
-    }
+    return (await within(this.win.webContents.executeJavaScript(code), PAGE_ANSWER_MS)) === true
   }
 
   /**

@@ -1,8 +1,9 @@
+import { fileName } from '../../../shared/file-links'
 import { isRegion, type Picked, type SourceLocation } from '../../../shared/types'
 
 function sourceLabel(source: SourceLocation | null) {
   if (!source) return null
-  return `${source.file.split('/').at(-1)}:${source.line}${source.approximate ? ' (approx.)' : ''}`
+  return `${fileName(source.file)}:${source.line}${source.approximate ? ' (approx.)' : ''}`
 }
 
 /**

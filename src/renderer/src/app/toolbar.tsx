@@ -1,5 +1,6 @@
 import { type ComponentProps, type FormEvent, useEffect, useRef, useState } from 'react'
 import { DEVICE_NAMES, DEVICE_NOUNS, isDeviceKind } from '../../../shared/device'
+import { fileName } from '../../../shared/file-links'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
 import {
   ariaShortcut,
@@ -1147,7 +1148,7 @@ function ProjectMenuButton({
     }
   }, [held])
   // The monorepo app being previewed
-  const app = project?.appDir?.slice(project.appDir.lastIndexOf('/') + 1)
+  const app = project?.appDir && fileName(project.appDir)
   const name = project ? `${project.name}${app ? ` / ${app}` : ''}` : 'Gui'
   const branch = project && state.branch ? (state.branch.branch ?? 'No branch') : null
   const shown = { name: named, branch: branch !== null && branched }

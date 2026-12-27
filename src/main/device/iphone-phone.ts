@@ -216,14 +216,14 @@ export class Phone {
         }
         this.typing++
         const { homes } = this
-        this.enqueue(() => this.type(hid, char, homes)).finally(() => this.typing--)
+        void this.enqueue(() => this.type(hid, char, homes)).finally(() => this.typing--)
       }
       return
     }
     const call = this.fingers.touch(input)
     const came = Date.now()
     // With none, another finger's gesture is under way, or was ended by one.
-    this.enqueue(call ? () => this.touch(hid, call, came) : notDone)
+    void this.enqueue(call ? () => this.touch(hid, call, came) : notDone)
   }
 
   /** Home was pressed: the keys still queued are dropped. */

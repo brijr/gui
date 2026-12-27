@@ -218,8 +218,10 @@ export function screenshotName(project: string, date = new Date()) {
  */
 export function chatImage(source: NativeImage, name: string): ImageAttachment {
   const image = fitImage(source, ATTACH_EDGE)
+  // guard-ok no-encoding-on-main: at most ATTACH_EDGE on its long side
   const png = image.toPNG()
   const jpeg = png.length > MAX_PNG_BYTES
+  // guard-ok no-encoding-on-main: a thumbnail
   const thumbnail = fitImage(source, ATTACH_THUMBNAIL_EDGE).toPNG()
   return {
     name: `${name}.${jpeg ? 'jpg' : 'png'}`,

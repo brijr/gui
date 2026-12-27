@@ -51,6 +51,7 @@ export async function inGuiWorld(
  */
 export function inPage(wc: WebContents, expression: string): Promise<unknown> {
   // Async, as a frame that's gone throws at once rather than rejecting.
+  // guard-ok bounded-page-calls: `within` is around it, below
   const asked = async () => (await wc.mainFrame.executeJavaScript(expression)) as unknown
   return within(asked(), PAGE_ANSWER_MS)
 }

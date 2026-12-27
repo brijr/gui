@@ -13,7 +13,7 @@ import { DetailedError } from './errors'
 import { folderFor } from './node-paths'
 import { tarPath } from './os'
 import { folders, isExecutableFile } from './path-folders'
-import { execFile, readLimit } from './process'
+import { execFile, readLimit, UNPACK_MS } from './process'
 import { getShellEnv } from './shell-env'
 
 declare const __GUI_AGENT_BINARIES__: AgentBinaries
@@ -396,7 +396,7 @@ export async function installAgentBinary(
 
     await mkdir(staging)
     await new Promise<void>((resolve, reject) => {
-      execFile(tarPath(), ['-xzf', archive, '-C', staging], (error) =>
+      execFile(tarPath(), ['-xzf', archive, '-C', staging], { timeout: UNPACK_MS }, (error) =>
         error ? reject(new Error(`Couldn’t unpack ${agentName(id)}: ${error.message}`)) : resolve(),
       )
     })

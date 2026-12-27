@@ -10,6 +10,10 @@
   "linter": { "enabled": true, "rules": { "preset": "recommended" } },
   "overrides": [
     {
+      "includes": ["src/**"],
+      "linter": { "rules": { "nursery": { "noFloatingPromises": "error" } } }
+    },
+    {
       "includes": ["**/*.astro"],
       "linter": {
         "rules": { "correctness": { "noUnusedVariables": "off", "noUnusedImports": "off" } }

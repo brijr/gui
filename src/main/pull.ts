@@ -4,7 +4,14 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { branchStatus } from './branch'
 import { findGit } from './executables'
-import { endInput, execFile, killProcessGroup, NO_PROTOCOL, spawnProcess } from './process'
+import {
+  endInput,
+  execFile,
+  killProcessGroup,
+  NO_LIMIT,
+  NO_PROTOCOL,
+  spawnProcess,
+} from './process'
 import { clickedRemote, type Quiet, quietRemote, withoutHooks } from './quiet-remote'
 import { listWorktrees, repoEnv } from './worktrees'
 
@@ -120,7 +127,9 @@ async function gitIn(root: string, base: NodeJS.ProcessEnv, how: Quiet): Promise
   const env = { ...repoEnv(base), LANGUAGE: 'en', ...how.env }
   const git = await findGit(env)
   const config = [...BASE, ...how.config]
-  return (args, { input, index, ...options } = {}) =>
+  // No limit unless one is given: nothing from a git that was ended would read as nothing found,
+  // such as no setting that changes how a connection is checked.
+  return (args, { input, index, timeout = NO_LIMIT, ...options } = {}) =>
     new Promise((done) => {
       if (!git) return done({ ok: false, stdout: '', stderr: 'git was not found on PATH' })
       const child = execFile(
@@ -131,6 +140,7 @@ async function gitIn(root: string, base: NodeJS.ProcessEnv, how: Quiet): Promise
           env: index ? { ...env, GIT_INDEX_FILE: index, GIT_LFS_SKIP_SMUDGE: '1' } : env,
           encoding: 'utf8',
           maxBuffer: MAX_OUTPUT,
+          timeout,
           ...options,
         },
         (error, stdout, stderr) =>

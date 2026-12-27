@@ -129,5 +129,6 @@ function square(width: number, height: number, step: number) {
   }
   for (let i = 3; i < pixels.length; i += 4) pixels[i] = 0xff
   const image = nativeImage.createFromBitmap(pixels, { width, height })
+  // guard-ok no-encoding-on-main: the tests' own phone
   return { jpeg: () => image.toJPEG(80), png: () => image.toPNG() }
 }

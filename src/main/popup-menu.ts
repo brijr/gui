@@ -1240,6 +1240,7 @@ class WindowPopupMenu {
         /[\u2028\u2029]/g,
         (ch) => (ch === '\u2028' ? '\\u2028' : '\\u2029'),
       )
+      // guard-ok bounded-page-calls: it answers once the user has chosen, however long that takes
       const reply = (await wc.executeJavaScript(`window.__openMenu(${payload})`)) as
         | MenuResult
         | undefined

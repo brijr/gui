@@ -137,6 +137,7 @@ type Copied = Omit<FramedScreenshot, 'data' | 'mimeType'> & { image: NativeImage
 
 const encode = ({ image, jpeg, ...rest }: Copied): FramedScreenshot => ({
   ...rest,
+  // guard-ok no-encoding-on-main: at most what's on screen; larger parts of a page come as JPEG
   data: (jpeg ? image.toJPEG(80) : image.toPNG()).toString('base64'),
   mimeType: jpeg ? 'image/jpeg' : 'image/png',
 })
