@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { startupFailure } from '../src/main/startup'
+import { startupFailure, startupReport } from '../src/main/startup'
 import { crashed, serverStatus } from '../src/renderer/src/app/server-status'
 import type { DevServerState, ProjectInfo, WindowState } from '../src/shared/types'
 
@@ -63,8 +63,18 @@ describe('nothing to start', () => {
   test('no package.json: says so, not that its scripts are missing', () => {
     const project = { root: '/p', devCommand: null, noPackageJson: true } as ProjectInfo
     expect(failure(project)).toBe(
-      'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).',
+      'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve); if a command starts it, call set_start_command with that, which the user is asked to approve.',
     )
+  })
+
+  test('an agent without Gui’s tools isn’t told to use one', () => {
+    const project = { root: '/p', devCommand: null, noPackageJson: true } as ProjectInfo
+    const state = { project, setup: null, devServer: idle, preview: { url: null, error: null } }
+    expect(startupReport(state, '', false)).toContain(
+      'no index.html at the project root to serve).',
+    )
+    expect(startupReport(state, '', false)).not.toContain('set_start_command')
+    expect(startupReport(state, '', true)).toContain('to serve); if a command starts it, call set_')
   })
 
   test('an unreadable package.json: says so, not that it or its scripts are missing', () => {

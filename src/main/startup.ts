@@ -115,8 +115,11 @@ export class CauseReader {
 export const WSL_START =
   "This project is inside WSL, and Gui can't install or start apps there yet, so it ran nothing. Don't install or start it from Windows either: that puts Windows packages in a Linux project. Ask the user to start the app in WSL, then call set_start_command with mode: 'attach' and the address it prints."
 
-/** Where getting the app running stopped; null while it's on its way or running. */
-export function startupFailure({ project, setup, devServer, preview }: StartupState) {
+/**
+ * Where getting the app running stopped; null while it's on its way or running. `tools`: whether
+ * the agent that hears it has Gui's.
+ */
+export function startupFailure({ project, setup, devServer, preview }: StartupState, tools = true) {
   if (!project) return null
   const attached = devServer.attached || isAttachedProject(project)
   if (attached) {
@@ -161,7 +164,11 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
     return "Gui couldn't read package.json to find how the app starts. Check that it's valid JSON (no merge conflict or trailing comma), saved as UTF-8 and under 256 KB."
   }
   if (!project.devCommand && !project.staticSite && project.noPackageJson) {
-    return 'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve).'
+    const nothing =
+      'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve)'
+    return tools
+      ? `${nothing}; if a command starts it, call set_start_command with that, which the user is asked to approve.`
+      : `${nothing}.`
   }
   if (!project.devCommand && !project.staticSite) {
     return 'Gui found no script to start the app (no dev, develop, start or serve script in package.json).'
@@ -234,7 +241,7 @@ export function describeServer(state: StartupState) {
 
 /** What the agent gets with "Fix with agent": what failed, how Gui starts the app, and its output. */
 export function startupReport(state: StartupState, logs: string, tools: boolean) {
-  const failure = startupFailure(state) ?? "The user's app isn't showing in the preview."
+  const failure = startupFailure(state, tools) ?? "The user's app isn't showing in the preview."
   const fixing = tools
     ? [
         "Don't start the dev server yourself: Gui runs it, and the preview only shows Gui's. Once you've made a fix, call dev_server_restart. It installs dependencies when they're missing or changed, starts the app, waits for it, and returns whether it's running along with its latest output. Repeat until it runs.",

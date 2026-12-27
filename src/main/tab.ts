@@ -187,6 +187,7 @@ import { startMcpServer } from './mcp-server'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
 import { olderNode, oldestAllowed } from './node-version'
+import { isOtherLanguage } from './other-language'
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
@@ -6338,8 +6339,13 @@ export class ProjectTab implements ChatPanelOwner {
       if (devServer !== this.resources.devServer) return
       // Nothing can install or run without Node.js, nor can the agent build an app with it:
       // offer Gui's own first. Once it's set up, this runs again (onNodeRuntime). A start
-      // command of the user's own that isn't Node's (`python manage.py runserver`) doesn't.
-      if (needsNode(project, installs) && (await nodeRuntime.missingFor(project.packageManager))) {
+      // command of the user's own that isn't Node's (`python manage.py runserver`) doesn't, nor
+      // does a project in another language that Gui found nothing to start in.
+      if (
+        needsNode(project, installs) &&
+        (await nodeRuntime.missingFor(project.packageManager)) &&
+        !(project.noPackageJson && !project.devCommand && (await isOtherLanguage(project.root)))
+      ) {
         if (devServer === this.resources.devServer) this.patchSetup({ node: nodeRuntime.state })
         return
       }
