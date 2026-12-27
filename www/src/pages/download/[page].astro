@@ -3,7 +3,7 @@ import TextPage from '../../components/TextPage.astro'
 
 // Direct Linux download pages kept for existing bookmarks and links: /download/linux and
 // /download/linux-arm64. Chrome always says x86_64, so each page links the other.
-// Both offer the .deb for Ubuntu first, then the same command: public/install.sh picks the
+// Both offer the .deb for Ubuntu, Debian and Linux Mint first, then the same command: public/install.sh picks the
 // processor itself. The files are the worker's /download/<name>, the newest release's copy.
 export function getStaticPaths() {
   return [
@@ -20,10 +20,10 @@ const otherProcessor = arch === 'arm64' ? 'Intel or AMD' : 'ARM'
 
 <TextPage
   title="Gui for Linux"
-  description="Install Gui on Ubuntu with the .deb package, or on any Linux with one command."
+  description="Install Gui on Ubuntu, Debian or Linux Mint with the .deb package, or on any Linux with one command."
   path={`/download/${Astro.params.page}`}
 >
-  <h2>Ubuntu</h2>
+  <h2>Ubuntu, Debian and Linux Mint</h2>
   <p>
     For {processor} processors, download the{' '}
     <a href={`/download/Gui-${deb}.deb`}>.deb package</a> and open it to install Gui. It doesn't
@@ -32,6 +32,7 @@ const otherProcessor = arch === 'arm64' ? 'Intel or AMD' : 'ARM'
   <h2>Other Linux</h2>
   <p>Run this in a terminal:</p>
   <pre><code>curl -fsSL https://usegui.com/install.sh | sh</code></pre>
+  <p>No curl? Run <code>wget -qO- https://usegui.com/install.sh | sh</code>.</p>
   <p>
     It adds Gui to your app launcher, and Gui updates itself. You can also download the{' '}
     <a href={`/download/${appImage}`}>AppImage</a> and run{' '}
@@ -39,8 +40,7 @@ const otherProcessor = arch === 'arm64' ? 'Intel or AMD' : 'ARM'
   </p>
   <p>
     Since version 24.04, Ubuntu keeps an AppImage from running web pages in a sandbox, which
-    protects your computer from harmful pages. The .deb keeps that protection. It works on Debian
-    too.
+    protects your computer from harmful pages. The .deb keeps that protection.
   </p>
   <p>
     On an {otherProcessor} computer? <a href={`/download/${other}`}>Download Gui for {otherProcessor}</a>,

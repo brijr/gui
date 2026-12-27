@@ -12,6 +12,7 @@ import {
 import { IS_LINUX, IS_MAC, REVEAL_IN_FILES } from '../shared/platform'
 import { acceleratorKeys } from '../shared/shortcuts'
 import { POPUP_MENU } from '../shared/theme'
+import { smallPage } from './small-page'
 import { hideWindowTooltip } from './tooltip'
 
 export interface PopupMenuOptions {
@@ -1116,6 +1117,7 @@ class WindowPopupMenu {
     webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
   })
   private ready = false
+  private readonly keepPage: () => void
   private seq = 0
   private active: { seq: number; callback?: () => void } | null = null
   private pending: {
@@ -1151,7 +1153,11 @@ class WindowPopupMenu {
         )
       }
     })
-    wc.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(PAGE)}`).catch(() => undefined)
+    // A menu open then goes with it: its view lies over the whole window and takes every click.
+    this.keepPage = smallPage(wc, PAGE, () => {
+      this.ready = false
+      this.dismiss()
+    })
   }
 
   show(
@@ -1167,6 +1173,7 @@ class WindowPopupMenu {
       return
     }
     this.dismiss()
+    this.keepPage()
     const seq = ++this.seq
     if (!this.ready) {
       this.pending = { seq, items, actions, x, y, focused, callback }
