@@ -275,7 +275,7 @@ describe('the Node.js the project would run', () => {
   test.skipIf(process.platform !== 'win32')('on Windows, asks node itself', async () => {
     const root = await scratch({})
     try {
-      const version = await nodeVersionIn(root, { ...process.env, SHELL: undefined })
+      const version = await nodeVersionIn(root, { ...process.env, PATH: process.env.PATH })
       expect(version).toMatch(/^\d+\.\d+\.\d+$/)
     } finally {
       await rm(root, { recursive: true, force: true })
