@@ -1293,7 +1293,11 @@ for (const [name, now] of [
 test('after another start, nothing is left of what the last one said', async () => {
   const server = await opened('Prisma Studio is up on http://localhost:5555', 5555)
   expect(Reflect.get(server.server, 'sideTools')).toEqual(new Set([5555]))
-  Object.assign(server.server, { proc: null })
+  // Nothing real is started: nobody would end it, and the tests wait for it when they're over.
+  const spawn = () => {
+    throw new Error('Not in a test')
+  }
+  Object.assign(server.server, { proc: null, spawn })
   await server.server.start('true')
   expect(Reflect.get(server.server, 'sideTools')).toEqual(new Set())
 })
