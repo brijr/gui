@@ -5,10 +5,6 @@
 export const GUI_SOUNDS = ['done', 'waiting', 'error'] as const
 export type GuiSound = (typeof GUI_SOUNDS)[number]
 
-export function isGuiSound(value: unknown): value is GuiSound {
-  return typeof value === 'string' && (GUI_SOUNDS as readonly string[]).includes(value)
-}
-
 /** Peak of the loudest chime (~-8 dBFS); each chime's `level` sets how it sits next to the others. */
 export const SOUND_PEAK = 0.4
 

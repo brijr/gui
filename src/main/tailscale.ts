@@ -133,14 +133,6 @@ export function parseTailscaleInfo(output: string): TailscaleInfo {
   }
 }
 
-/**
- * Extracts and validates `Self.DNSName` from `tailscale status --json` output.
- * Returns null if the JSON is invalid, Tailscale isn't running, or the hostname isn't `*.ts.net`.
- */
-export function parseTailscaleStatus(output: string): string | null {
-  return parseTailscaleInfo(output).host
-}
-
 export type TailscaleServeRoute = { kind: 'none' | 'manual' } | { kind: 'gui'; secret: string }
 
 function secretFromProxy(proxy: unknown, port: number): string | null {
@@ -353,16 +345,6 @@ export async function detectTailscaleInfo(
   const result = await runTailscale(['status', '--json'], options, READ)
   if (!result.ok) return { host: null, ips: [], userLogin: null }
   return parseTailscaleInfo(result.stdout)
-}
-
-/**
- * Probes `tailscale status --json` for this machine's `*.ts.net` DNS name.
- * Resolves to null cleanly if Tailscale isn't installed, logged out, or times out.
- */
-export async function detectTailscaleHost(
-  options: DetectTailscaleOptions = {},
-): Promise<string | null> {
-  return (await detectTailscaleInfo(options)).host
 }
 
 /**

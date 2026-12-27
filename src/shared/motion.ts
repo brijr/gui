@@ -138,6 +138,7 @@ export class Spring {
  * A spring from 0 to 1 as a CSS `linear()` easing and the duration it takes to come within
  * `precision` of the end, for transitions CSS runs itself (styles.css `--ease-spring`).
  */
+// guard-ok used-outside-tests: motion.spec holds styles.css to it
 export function springEasing(config: SpringConfig = SPRINGS.default, precision = 0.005) {
   const spring = new Spring(0, { target: 1, config })
   const frame = 1 / 120

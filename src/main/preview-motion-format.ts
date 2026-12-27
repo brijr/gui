@@ -236,6 +236,7 @@ const GLYPHS: Record<string, string> = {
 const ADVANCE = 6 * GLYPH_SCALE
 
 /** Text's width in px, as `drawText` draws it. */
+// guard-ok used-outside-tests: they find where a label ends with it
 export const textWidth = (text: string) => text.length * ADVANCE - GLYPH_SCALE
 
 function fill(bitmap: Bitmap, x: number, y: number, width: number, height: number, gray: number) {

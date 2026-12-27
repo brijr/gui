@@ -6,11 +6,9 @@ import { promisify } from 'node:util'
 import { execFile } from '../src/main/process'
 import {
   checkTailscaleServe,
-  detectTailscaleHost,
   detectTailscaleInfo,
   parseTailscaleInfo,
   parseTailscaleServeStatus,
-  parseTailscaleStatus,
   startTailscaleServe,
   stopTailscaleServe,
   validateTailscaleHost,
@@ -76,36 +74,36 @@ test('validateTailscaleUserLogin normalizes valid logins and rejects invalid or 
   }
 })
 
-test('parseTailscaleStatus reads Self.DNSName only while Tailscale is running', () => {
+test('parseTailscaleInfo reads Self.DNSName only while Tailscale is running', () => {
   expect(
-    parseTailscaleStatus(
+    parseTailscaleInfo(
       JSON.stringify({
         BackendState: 'Running',
         Self: { DNSName: 'bridger-mbp.tail9f8e.ts.net.' },
       }),
-    ),
+    ).host,
   ).toBe('bridger-mbp.tail9f8e.ts.net')
 
   expect(
-    parseTailscaleStatus(
+    parseTailscaleInfo(
       JSON.stringify({
         BackendState: 'NeedsLogin',
         Self: { DNSName: 'bridger-mbp.tail9f8e.ts.net.' },
       }),
-    ),
+    ).host,
   ).toBeNull()
 
   expect(
-    parseTailscaleStatus(
+    parseTailscaleInfo(
       JSON.stringify({
         BackendState: 'Stopped',
         Self: { DNSName: 'bridger-mbp.tail9f8e.ts.net.' },
       }),
-    ),
+    ).host,
   ).toBeNull()
 
-  expect(parseTailscaleStatus(JSON.stringify({ BackendState: 'Running', Self: {} }))).toBeNull()
-  expect(parseTailscaleStatus('not json')).toBeNull()
+  expect(parseTailscaleInfo(JSON.stringify({ BackendState: 'Running', Self: {} })).host).toBeNull()
+  expect(parseTailscaleInfo('not json').host).toBeNull()
 })
 
 test('parseTailscaleInfo extracts host, ips, and userLogin from Self and rejects tagged nodes', () => {
@@ -258,12 +256,11 @@ test('parseTailscaleServeStatus distinguishes manual, Gui-owned, and absent rout
   expect(parseTailscaleServeStatus('not json', 29_417)).toBeNull()
 })
 
-test('detectTailscaleHost and Serve helpers fail cleanly when the CLI is missing', async () => {
+test('detectTailscaleInfo and Serve helpers fail cleanly when the CLI is missing', async () => {
   const options = {
     commands: ['nonexistent-tailscale-binary-for-gui-test'],
     timeoutMs: 500,
   }
-  expect(await detectTailscaleHost(options)).toBeNull()
   expect(await detectTailscaleInfo(options)).toEqual({ host: null, ips: [], userLogin: null })
   expect(await checkTailscaleServe(29_417, options)).toBeNull()
   expect(await startTailscaleServe(29_417, SECRET, options)).toEqual({

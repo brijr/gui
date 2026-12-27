@@ -3,19 +3,12 @@ import { playGuiSound } from '../src/renderer/src/lib/sounds'
 import {
   GUI_SOUNDS,
   type GuiSound,
-  isGuiSound,
   renderSoundPcm,
   renderSoundWav,
   SOUND_PEAK,
 } from '../src/shared/sounds'
 
 describe('Gui sounds', () => {
-  test('recognizes only the built-in sound identifiers', () => {
-    for (const kind of GUI_SOUNDS) expect(isGuiSound(kind)).toBe(true)
-    expect(isGuiSound('beep')).toBe(false)
-    expect(isGuiSound(null)).toBe(false)
-  })
-
   test('renders warm, click-free, peak-normalized PCM for every chime', () => {
     const rendered = new Map<string, Float32Array>()
     const peaks = new Map<string, number>()

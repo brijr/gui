@@ -103,4 +103,5 @@ export const neverHadIPhones = ({ reason, message }: DeviceProblem) =>
   reason === 'unsupported_os' || message === NO_XCODE
 
 /** Tests only: what was found ready is looked at again. */
+// guard-ok used-outside-tests: so each starts afresh
 export const forgetReady = () => ready.clear()

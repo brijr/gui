@@ -1,6 +1,16 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test'
 import { execFile } from 'node:child_process'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,7 +38,7 @@ const {
   claimHistoryFile,
   claimedHistoryFiles,
   historyFile,
-  lastMessage,
+  lastMessageAt,
   listArchived,
   loadArchived,
   loadHistory,
@@ -51,6 +61,9 @@ async function project() {
   await mkdir(root)
   return { root, file: await historyFile(root) }
 }
+
+/** As the start screen asks for it */
+const lastMessage = async (root: string) => lastMessageAt(await realpath(root))
 
 function chat(
   prompt = 'Make the header sticky',

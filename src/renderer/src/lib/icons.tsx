@@ -118,7 +118,6 @@ export const FolderPlus = icon(SYMBOLS.FolderPlus, Lucide.FolderPlus)
 export const Globe = icon(SYMBOLS.Globe, Lucide.Globe)
 // Lucide's dotted grip: the system's line.3.horizontal reads as a menu, not a drag handle.
 export const GripVertical: IconComponent = Lucide.GripVertical
-export const History = icon(SYMBOLS.History, Lucide.History)
 export const Group = icon(SYMBOLS.Group, Lucide.Group)
 export const Hand = icon(SYMBOLS.Hand, Lucide.Hand)
 export const HardDrive = icon(SYMBOLS.HardDrive, Lucide.HardDrive)
@@ -127,11 +126,9 @@ export const ImageIcon = icon(SYMBOLS.ImageIcon, Lucide.ImageIcon)
 export const Info = icon(SYMBOLS.Info, Lucide.Info)
 export const KeyRound = icon(SYMBOLS.KeyRound, Lucide.KeyRound)
 export const Laptop = icon(SYMBOLS.Laptop, Lucide.Laptop)
-export const Maximize2 = icon(SYMBOLS.Maximize2, Lucide.Maximize2)
 export const Menu: IconComponent = Lucide.Menu
 export const MessageSquare = icon(SYMBOLS.MessageSquare, Lucide.MessageSquare)
 export const Mic = icon(SYMBOLS.Mic, Lucide.Mic)
-export const MicOff = icon(SYMBOLS.MicOff, Lucide.MicOff)
 export const Minus = icon(SYMBOLS.Minus, Lucide.Minus)
 export const Monitor = icon(SYMBOLS.Monitor, Lucide.Monitor)
 // Lucide's outline pointer everywhere: the system's cursorarrow is a solid arrow, heavier than

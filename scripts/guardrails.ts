@@ -29,6 +29,8 @@ interface Source {
   /** Every node around `node`, the nearest first */
   around(node: Node): Node[]
   code(node: Node): string
+  /** Whether another of Gui's own files, tests aside, does anything with this name */
+  usedElsewhere(name: string): boolean
 }
 
 export interface Rule {
@@ -87,6 +89,32 @@ function words(node: Node): string | null {
   if (node.type === 'StringLiteral' || node.type === 'JSXText') return node.value
   if (node.type === 'TemplateElement') return node.value.cooked ?? null
   return null
+}
+
+/** What `export function a`, `export class a` and `export const a` name; types aren't code. */
+function exportedValues(node: Node): string[] {
+  const made = node.type === 'ExportNamedDeclaration' ? node.declaration : null
+  if (/^(Function|Class)Declaration$/.test(made?.type)) return [made.id.name]
+  if (made?.type !== 'VariableDeclaration') return []
+  return made.declarations.flatMap(({ id }: Node) => (id.type === 'Identifier' ? [id.name] : []))
+}
+
+/** Where a file does something with a name: importing one, or a field called the same, isn't that. */
+function usedNames({ nodes, around }: Source): Map<string, number[]> {
+  // `import * as chat` and `await import('./chat')` reach what a file exports as fields.
+  const byField = nodes.some((node) => /^Import(NamespaceSpecifier|Expression)?$/.test(node.type))
+  const names = new Map<string, number[]>()
+  for (const node of nodes) {
+    if (node.type !== 'Identifier' && node.type !== 'JSXIdentifier') continue
+    const [outer] = around(node)
+    if (outer?.type === 'ImportSpecifier' && outer.imported.name === outer.local.name) continue
+    const field =
+      (/^(Optional)?MemberExpression$/.test(outer?.type ?? '') && outer?.property === node) ||
+      (outer?.type === 'ObjectProperty' && outer.key === node && !outer.shorthand)
+    if (field && !outer?.computed && !byField) continue
+    names.set(node.name, [...(names.get(node.name) ?? []), node.start])
+  }
+  return names
 }
 
 const MAIN = /^src\/main\//
@@ -377,6 +405,32 @@ export const rules: Rule[] = [
       }),
   },
   {
+    name: 'used-outside-tests',
+    instead:
+      'Nothing but tests uses this, so whatever it fixed or did isn’t in Gui any more. Call it where it belongs, or delete it with its tests.',
+    fixed: ['9ea371a2', '53148dfa', '68f80126'],
+    files: /^src\//,
+    bad: [
+      `export function whenPictured(win) { win.once('ready-to-show', show) }`,
+      `export const retry = () => setTimeout(() => retry(), 10)`,
+    ],
+    good: [
+      `export function whenPictured(win) {}\nwhenPictured(window)`,
+      `export const LIMIT = 3\nexport type Limit = typeof LIMIT`,
+      `export interface Unused { a: string }`,
+    ],
+    find(source) {
+      const used = usedNames(source)
+      return source.nodes.filter((node) =>
+        exportedValues(node).some(
+          (name) =>
+            !source.usedElsewhere(name) &&
+            !used.get(name)?.some((at) => at < node.start || at >= node.end),
+        ),
+      )
+    },
+  },
+  {
     name: 'curly-quotes',
     instead: 'Gui’s own words use ’ and not a straight apostrophe.',
     fixed: ['d638278a', '295aaecd'],
@@ -391,7 +445,7 @@ export const rules: Rule[] = [
 
 const SKIP = new Set(['loc', 'start', 'end', 'comments', 'tokens', 'errors', 'extra'])
 
-function readSource(path: string, text: string): Source {
+function readSource(path: string, text: string, usedElsewhere: Source['usedElsewhere']): Source {
   const nodes: Node[] = []
   const parents = new Map<Node, Node | null>()
   const visit = (value: unknown, parent: Node | null) => {
@@ -418,6 +472,7 @@ function readSource(path: string, text: string): Source {
       return outer
     },
     code: (node) => text.slice(node.start, node.end),
+    usedElsewhere,
   }
 }
 
@@ -431,10 +486,15 @@ export interface Finding {
 const EXCUSE = /^\s*\/\/ guard-ok ([\w-]+)(?::[ \t]*(\S.*))?/
 
 /** What `rules` say about one file. `path` is relative to the repo, with `/`. */
-export function check(path: string, text: string, using = rules): Finding[] {
+export function check(
+  path: string,
+  text: string,
+  using = rules,
+  usedElsewhere: Source['usedElsewhere'] = () => false,
+): Finding[] {
   const wanted = using.filter((rule) => rule.files.test(path))
   if (!wanted.length) return []
-  const source = readSource(path, text)
+  const source = readSource(path, text, usedElsewhere)
   const lines = text.split('\n')
   const findings: Finding[] = []
   const used = new Set<number>()
@@ -471,9 +531,19 @@ function sourceFiles(directory: string): string[] {
 
 if (import.meta.main) {
   const root = resolve(import.meta.dirname, '..')
-  const files = sourceFiles(join(root, 'src'))
-  const findings = files.flatMap((file) =>
-    check(relative(root, file).split(sep).join('/'), readFileSync(file, 'utf8')),
+  const read = (folder: string) =>
+    sourceFiles(join(root, folder)).map((file) => ({
+      path: relative(root, file).split(sep).join('/'),
+      text: readFileSync(file, 'utf8'),
+    }))
+  const files = read('src')
+  const usedIn = new Map<string, Set<string>>()
+  // The build's scripts, the accounts worker and the site use some of src too.
+  for (const { path, text } of [...files, ...['scripts', 'accounts/src', 'www/src'].flatMap(read)])
+    for (const name of usedNames(readSource(path, text, () => false)).keys())
+      usedIn.set(name, (usedIn.get(name) ?? new Set()).add(path))
+  const findings = files.flatMap(({ path, text }) =>
+    check(path, text, rules, (name) => [...(usedIn.get(name) ?? [])].some((user) => user !== path)),
   )
   for (const { path, line, rule, message } of findings)
     console.error(`${path}:${line} ${rule}: ${message}`)

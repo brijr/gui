@@ -91,6 +91,7 @@ export async function eraseIPhones(
 /** The native code loaded once in this run of Gui: Xcode's part of it doesn't go away. */
 let loadedOnce = false
 /** Tests only */
+// guard-ok used-outside-tests: so each starts afresh
 export const forgetLoaded = () => {
   loadedOnce = false
 }

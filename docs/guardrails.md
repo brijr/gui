@@ -11,6 +11,8 @@ Checks for mistakes Gui has already shipped once. A fix brings the check that go
 
 A rule in `scripts/guardrails.ts` names the commits it comes from and says what to write instead. It has code it must report (`bad`) and code it must leave (`good`), and `tests/guardrails.test.ts` runs both, so a rule can't quietly stop working. Look for the shape of the mistake, not the name of the file it was in.
 
+`used-outside-tests` is the one that sees every file at once: something exported that nothing but tests uses fails. A tested fix that is no longer called would otherwise stay green.
+
 Where a rule is wrong about a line, say why above it:
 
 ```ts

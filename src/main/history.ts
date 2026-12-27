@@ -118,12 +118,10 @@ export function claimedHistoryFiles() {
   return [...claimed]
 }
 
-/** The start screen reads a durable, bounded summary rather than the transcript. */
-export async function lastMessage(root: string) {
-  return lastMessageAt(await realpath(root).catch(() => root))
-}
-
-/** `lastMessage` of the project whose real path is `real`, without looking at its folder. */
+/**
+ * What was last said in the project whose real path is `real`, without looking at its folder: a
+ * durable, bounded summary rather than the transcript.
+ */
 export function lastMessageAt(real: string) {
   return readLastMessage(join(dir(), `${historyName(real)}.json`))
 }
