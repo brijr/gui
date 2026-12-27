@@ -408,8 +408,10 @@ test.skipIf(process.platform === 'win32')(
     } as Parameters<UpdateExecutor['download']>[2])
     await sleep(1200)
     const reader = spawn('cat', [pipe], { stdio: 'ignore' })
+    // Listened for from here: it may be gone before the download says it's done.
+    const read = once(reader, 'exit')
     await done
-    await once(reader, 'exit')
+    await read
     expect(requests).toBe(1)
   },
 )

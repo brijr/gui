@@ -1136,6 +1136,8 @@ export interface SourceLocation {
   line: number
   column?: number
   approximate: boolean
+  /** The element's own tag was seen to start right there: the only text of it Gui may rewrite */
+  atTag?: true
 }
 
 export interface ElementContext {

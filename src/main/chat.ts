@@ -2634,7 +2634,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     })
     this.toolAccess = access
     try {
-      const mcpServers = access ? [access.config(opensWebsites(this.meta.agentId))] : []
+      const { agentId } = agent
+      const mcpServers = access ? [access.config(opensWebsites(agentId), agentId)] : []
       const info = await withTimeout(
         agent.start({
           mcpServers,

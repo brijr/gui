@@ -32,7 +32,7 @@ import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
-import { focusWindow, showWindow, showWindowInactive } from './window-presentation'
+import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
 
 export {
   focusWindow,
@@ -167,6 +167,7 @@ export class ProjectWindow implements TabHost {
     })
     followSurface(this.win)
     guardAppContents(this.win.webContents)
+    this.win.webContents.on('input-event', (_event, input) => this.active?.touched(input.type))
     this.stills = new SheetStills(this.win.webContents)
     nativeTheme.on('updated', this.themeChanged)
     this.win.on('resize', () => this.active.layout())
@@ -204,7 +205,7 @@ export class ProjectWindow implements TabHost {
     this.win.on('minimize', shownChanged)
     this.win.on('restore', shownChanged)
     this.win.on('focus', shownChanged)
-    this.win.once('ready-to-show', () => {
+    whenPictured(this.win, () => {
       if (inactive) showWindowInactive(this.win)
       else showWindow(this.win)
       // Shown by us: said now, whatever macOS reports of it (nothing, opened behind others).

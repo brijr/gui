@@ -1,5 +1,6 @@
 import type { AgentId } from '../shared/types'
 import { GUI_TOOL_NAMES, GUI_TOOL_TITLES, type GuiTool, MCP_SERVER_NAME } from './mcp-server'
+import { ASK_FIRST } from './preview-interactions'
 
 /**
  * Readable labels for Gui's own tools, which agents report by raw MCP name: each tool's
@@ -14,10 +15,10 @@ const PREVIEW_TOOLS = GUI_TOOL_NAMES.join('|')
  * are model-written text and must never be mistaken for a preview tool. Claude reports
  * `mcp__gui__<tool>` (never as `execute`); Codex reports every MCP call as an
  * `execute` titled `mcp.gui.<tool>`. A title only labels a call: nothing is ever approved by
- * its title.
+ * its title. Codex's tools that ask first (ASK_FIRST) read as the ones they stand in for.
  */
 const CLAUDE_TOOL = new RegExp(`^mcp__${MCP_SERVER_NAME}__(${PREVIEW_TOOLS})$`)
-const CODEX_TOOL = new RegExp(`^mcp\\.${MCP_SERVER_NAME}\\.(${PREVIEW_TOOLS})$`)
+const CODEX_TOOL = new RegExp(`^mcp\\.${MCP_SERVER_NAME}\\.(${PREVIEW_TOOLS})(?:${ASK_FIRST})?$`)
 const ANY_TOOL = new RegExp(
   `^(?:mcp__${MCP_SERVER_NAME}__|mcp\\.${MCP_SERVER_NAME}\\.|${MCP_SERVER_NAME}[_.])(${PREVIEW_TOOLS})$`,
 )

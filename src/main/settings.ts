@@ -44,6 +44,7 @@ import {
 import { followSurface, surfaceColor } from './theme'
 import { listTrusted, untrust } from './trust'
 import { allTabs, focusWindow, shareViewportPresets, showWindow } from './window'
+import { whenPictured } from './window-presentation'
 
 let win: BrowserWindow | null = null
 /** Section to show once the Settings page has loaded and asked for its state. */
@@ -100,7 +101,7 @@ export function openSettings(section?: SettingsSection) {
   followSurface(window)
   win = window
   guardAppContents(window.webContents)
-  window.once('ready-to-show', () => showWindow(window))
+  whenPictured(window, () => showWindow(window))
   window.on('maximize', () => void refreshSettings())
   window.on('unmaximize', () => void refreshSettings())
   window.on('closed', () => {

@@ -51,6 +51,8 @@ let alive = new Set<number>()
 let taskkill: (pid: number) => number[] | null
 let killed: number[] = []
 let released = 0
+/** Times what finds a server's address was told to get ready. */
+let expected = 0
 
 const setWindows = (IS_WINDOWS: boolean) =>
   mock.module('../src/shared/platform', () => ({ ...real.platform, IS_WINDOWS }))
@@ -80,6 +82,7 @@ mock.module('../src/main/shell-env', () => ({
 }))
 mock.module('../src/main/ports', () => ({
   ...real.ports,
+  expectListeners: () => (driven ? expected++ : real.ports.expectListeners()),
   listenersOf: async (pid: number) => (driven ? [] : real.ports.listenersOf(pid)),
 }))
 mock.module('../src/main/expo-server', () => ({
@@ -132,6 +135,7 @@ beforeEach(() => {
   alive = new Set()
   killed = []
   released = 0
+  expected = 0
   servers = []
   taskkill = (pid) => {
     alive.delete(pid)
@@ -273,6 +277,13 @@ test('a stopped install resolves at once, and the server can start', async () =>
   pty(0).tell(1)
   expect(server.state.status).toBe('starting')
   expect(count(server.logs(), 'Stopped')).toBe(1)
+})
+
+test("what finds the app's address gets ready during the install, not after it", async () => {
+  const { server, result } = await installing()
+  expect(result()).toBeUndefined()
+  expect(expected).toBe(1)
+  await server.stopAndWait()
 })
 
 test('an install that ran too long is stopped and says so', async () => {

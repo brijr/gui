@@ -102,6 +102,7 @@
     "zod": "4.6.7"
   },
   "patchedDependencies": {
-    "electron-updater@6.8.9": "patches/electron-updater@6.8.9.patch"
+    "electron-updater@6.8.9": "patches/electron-updater@6.8.9.patch",
+    "pi-acp@0.0.34": "patches/pi-acp@0.0.34.patch"
   }
 }

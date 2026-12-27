@@ -37,6 +37,34 @@ export function keepInBackground() {
     )
 }
 
+/**
+ * How long a loaded window waits for its first picture on Linux before it shows anyway. Where
+ * the picture is coming it nearly always has by then, and Settings on Wayland waits this long
+ * every time.
+ */
+export const PICTURE_MS = 150
+
+/**
+ * Calls `show`, once, when a new window has its first picture (`ready-to-show`), so it doesn't
+ * open empty. On Wayland a window that isn't shown yet sometimes never draws that picture
+ * (electron/electron#48859), and Gui would run with no window at all. So on Linux a loaded page
+ * is enough, a moment later: shown, it draws.
+ */
+export function whenPictured(win: BrowserWindow, show: () => void, platform = process.platform) {
+  const linux = platform === 'linux'
+  let done = false
+  const once = () => {
+    if (done || win.isDestroyed()) return
+    done = true
+    // Shown meanwhile, by opening Gui or Settings again: showing it twice would take the
+    // keyboard back from wherever the user went.
+    if (!linux || !win.isVisible()) show()
+  }
+  win.once('ready-to-show', once)
+  // Loaded or failed to: either way there's nothing more to wait for.
+  if (linux) win.webContents.once('did-stop-loading', () => setTimeout(once, PICTURE_MS))
+}
+
 /** Shows a window, in front and with the keyboard unless Gui runs in the background. */
 export function showWindow(win: BrowserWindow) {
   if (hidden) {

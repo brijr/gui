@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -145,6 +145,10 @@ async function startServer(page: (path: string) => string | { redirect: string }
   return { server, port, requests }
 }
 
+/** Another site's page, counting the clicks and keys that reach it. */
+const FIELD = `<!doctype html><title>Pay</title>
+<button id="field" style="position:fixed;inset:0" onclick="this.textContent = Number(this.textContent) + 1">0</button>`
+
 /** Another server on this Mac, which no website may reach. */
 let local: Awaited<ReturnType<typeof startServer>>
 let site: Site
@@ -174,13 +178,14 @@ test.afterAll(async () => {
 async function launchWithSite(
   launch: (options: LaunchOptions) => Promise<GuiSession>,
   env: Record<string, string> = {},
+  agent: 'grok' | 'codex' = 'grok',
 ) {
   const session = await launch({
     fixture: 'vite',
     env: { ...env, GUI_E2E_WEBSITE: `${HOST}=${site.port}` },
   })
   await session.waitForPreview()
-  await installToolAgent(session)
+  await installToolAgent(session, agent)
   return session
 }
 
@@ -380,6 +385,143 @@ test('the agent opens a website in the preview, uses it with its pointer, and go
   expect((await session.state()).preview.website).toBeNull()
   await waitFor(() => !websiteOpen(session), 'the website to close')
   await expect((await session.previewPage()).locator('body')).toBeVisible()
+})
+
+test('Codex acts on the app at once, and on a website, its frames or what can’t be taken back by the tools it asks about', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch, {}, 'codex')
+  // Its own server: another test counts on nothing having reached `local`.
+  const others: Awaited<ReturnType<typeof startServer>> = await startServer((path) =>
+    path === '/moved' ? { redirect: `http://127.0.0.1:${others.port}/away` } : FIELD,
+  )
+  const framed = `http://127.0.0.1:${others.port}`
+  // As an app shows a payment field or an embedded page: another site's, in a frame.
+  writeFileSync(
+    join(session.fixture.root, 'src', 'App.tsx'),
+    `import { useState } from 'react'
+export default function App() {
+  const [count, setCount] = useState(0)
+  const [gone, setGone] = useState('Gone:')
+  return <main>
+    <h1>Shop</h1>
+    <button id="add" onClick={() => setCount(count + 1)}>Added {count}</button>
+    <input id="name" />
+    <iframe id="theirs" src="${framed}/field"></iframe>
+    <iframe id="mine" srcDoc={\`<button style="position:fixed;inset:0" onclick="parent.document.title='Mine clicked'">Mine</button>\`}></iframe>
+    <a id="away" href="${framed}/away">Leave</a>
+    <a id="moved" href="/">Moves on</a>
+    <button id="delete" onClick={() => setGone(gone + ' button')}>Delete list</button>
+    <button id="icon" onClick={() => setGone(gone + ' icon')}>
+      <svg className="lucide lucide-trash-2" width="16" height="16"><path d="M3 6h18" stroke="red" /></svg>
+    </button>
+    <div role="alertdialog"><button id="continue" onClick={() => setGone(gone + ' dialog')}>Continue</button></div>
+    <form id="chat" onSubmit={(event) => { event.preventDefault(); setGone(gone + ' sent') }}>
+      <input id="message" /><button>Send</button>
+    </form>
+    <form onSubmit={(event) => { event.preventDefault(); setCount(count + 1) }}>
+      <input id="search" /><button>Search</button>
+    </form>
+    <output id="gone">{gone}</output>
+  </main>
+}`,
+  )
+  const app = await session.previewPage()
+  await expect(app.locator('#theirs')).toBeVisible()
+  const theirs = app.frameLocator('#theirs').locator('#field')
+  await expect(theirs).toBeVisible()
+
+  const act = (name: string, args: object) => ({ name, args: { ...args } })
+  const askFirst = (tool: string, args: object) => act(`${tool}_ask_first`, args)
+  const refused = 'call the tool of this name ending in _ask_first'
+
+  // On the app, and in a frame of its own: at once. In another site's: not by these.
+  const [added, named, mine, into, focused, filmed] = await ask(session, [
+    act('preview_click', { selector: '#add' }),
+    act('preview_type', { selector: '#name', text: 'Ada' }),
+    act('preview_click', { selector: '#mine' }),
+    act('preview_click', { selector: '#theirs' }),
+    act('preview_press', { selector: '#theirs', key: 'Space' }),
+    act('preview_motion', { play: 'click', selector: '#theirs', durationMs: 200 }),
+  ])
+  for (const result of [added, named, mine]) expect(result.isError, text(result)).not.toBe(true)
+  await expect(app.locator('#add')).toHaveText('Added 1')
+  await expect(app.locator('#name')).toHaveValue('Ada')
+  expect(await app.title()).toBe('Mine clicked')
+  for (const result of [into, focused, filmed]) expect(text(result)).toContain(refused)
+  await expect(theirs).toHaveText('0')
+  const [clicked] = await ask(session, [askFirst('preview_click', { selector: '#theirs' })])
+  expect(clicked.isError, text(clicked)).not.toBe(true)
+  await expect(theirs).toHaveText('1')
+
+  // What can't be taken back, by its words, its icon, the dialog it's in, or the form Enter sends.
+  const lasting = [
+    act('preview_click', { selector: '#delete' }),
+    act('preview_click', { selector: '#icon' }),
+    act('preview_press', { selector: '#continue', key: 'Enter' }),
+    act('preview_type', { selector: '#message', text: 'Hello', submit: true }),
+  ]
+  const held = await ask(session, [
+    ...lasting,
+    act('preview_type', { selector: '#search', text: 'Lamp', submit: true }),
+  ])
+  for (const result of held.slice(0, 4)) {
+    expect(text(result)).toContain('looks like it deletes')
+    expect(text(result)).toContain(refused)
+  }
+  expect(held[4].isError, text(held[4])).not.toBe(true)
+  await expect(app.locator('#add')).toHaveText('Added 2')
+  await expect(app.locator('#gone')).toHaveText('Gone:')
+  await expect(app.locator('#message')).toHaveValue('')
+  await ask(
+    session,
+    lasting.map(({ name, args }) => askFirst(name, args)),
+  )
+  await expect(app.locator('#gone')).toHaveText('Gone: button icon dialog sent')
+
+  // A website and the app by turns, in one message.
+  const steps = await ask(session, [
+    { name: 'preview_open_website', args: { url: `${site.url}/signup` } },
+    act('preview_type', { selector: '#email', text: 'secret plans' }),
+    act('preview_click', { selector: '#email' }),
+    { name: 'preview_snapshot' },
+    askFirst('preview_type', { selector: '#email', text: 'test@example.com' }),
+    { name: 'preview_snapshot' },
+    { name: 'preview_navigate', args: { path: '/' } },
+    act('preview_click', { selector: '#add' }),
+  ])
+  expect(steps[0].isError, text(steps[0])).not.toBe(true)
+  for (const result of [steps[1], steps[2]]) expect(text(result)).toContain(refused)
+  const email = (snapshot: (typeof steps)[number]) =>
+    pageData(snapshot).elements.find((each: { selector: string }) => each.selector === '#email')
+  expect(email(steps[3]).value).toBeUndefined()
+  expect(text(steps[4])).toContain(`on the website ${HOST}`)
+  expect(email(steps[5]).value).toBe('test@example.com')
+  expect(steps[7].isError, text(steps[7])).not.toBe(true)
+
+  // The app's page goes to another site by itself, between the look and the click, straight or
+  // through a redirect of its own server: nothing of Gui's acts there.
+  for (const leave of ['#away', '#moved']) {
+    if (leave === '#moved')
+      await app.evaluate((url) => {
+        document.querySelector('#moved')?.setAttribute('href', url)
+      }, `http://localhost:${others.port}/moved`)
+    const left = await ask(session, [
+      { name: 'preview_snapshot' },
+      act('preview_click', { selector: leave }),
+      { wait: 1500 },
+      act('preview_click', { selector: '#field' }),
+      act('preview_press', { key: 'Enter' }),
+      askFirst('preview_click', { selector: '#field' }),
+      { name: 'preview_navigate', args: { path: '/' } },
+    ])
+    expect(left[1].isError, text(left[1])).not.toBe(true)
+    for (const result of [left[2], left[3], left[4]])
+      expect(text(result)).toContain("not showing the user's app")
+    expect(left[5].isError, text(left[5])).not.toBe(true)
+  }
+  others.server.closeAllConnections()
+  others.server.close()
 })
 
 test('a website never shares the preview’s sign-ins, and its session is cleared after', async ({

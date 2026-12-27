@@ -72,6 +72,16 @@ describe('picking the app among what a dev server listens on', () => {
     )
   })
 
+  test('a plain-text 404 is worth no more than JSON, a page still starting than an error', () => {
+    // A Go API's metrics port must not win over the API, whichever comes first.
+    const metrics = candidate(9090, 'not-found')
+    expect(pickAddress([metrics, candidate(8080, 'other')], SETTLE_MS)?.port).toBe(8080)
+    const nuxt = candidate(3000, 'starting')
+    expect(pickAddress([nuxt], SETTLE_MS - 1)).toBeNull()
+    expect(pickAddress([nuxt, candidate(2000, 'other')], SETTLE_MS)?.port).toBe(3000)
+    expect(pickAddress([nuxt, candidate(5173, 'page')], 0)?.port).toBe(5173)
+  })
+
   test('a port that only takes websockets is never the app', () => {
     // Bun's debugger (BUN_INSPECT) listens at once; Vite's page comes up seconds later.
     const debuggerPort = candidate(9225, 'socket', null, 0)
@@ -185,6 +195,22 @@ describe('asking what a port serves', () => {
     expect(await at(json)).toBe('other')
     expect(await at(redirect)).toBe('page')
     expect(await at(missing)).toBe('error-page')
+  })
+
+  test('a 503 page is still starting, and a plain-text 404 is nothing there', async () => {
+    const at = async (status: number, type: string) => {
+      const port = await serve((_req, res) => {
+        res.writeHead(status, { 'content-type': type }).end()
+      })
+      return probePage(`http://localhost:${port}/`, '127.0.0.1')
+    }
+    expect(await at(503, 'text/html')).toBe('starting')
+    expect(await at(502, 'text/html')).toBe('error-page')
+    expect(await at(404, 'text/plain; charset=utf-8')).toBe('not-found')
+    // An API that's down, one without a home page, and one with a line of text.
+    expect(await at(503, 'application/json')).toBe('other')
+    expect(await at(404, 'application/json')).toBe('other')
+    expect(await at(200, 'text/plain')).toBe('other')
   })
 
   test('the Host header names the printed address', async () => {

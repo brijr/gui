@@ -5,7 +5,7 @@ import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,6 +14,9 @@ import type { SavedChat } from '../../src/main/history'
 import type { AgentId, TurnStatus } from '../../src/shared/types'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
 import { type FakePlan, finish } from '../fixtures/fake-acp-agent'
+import { remove } from './remove'
+
+export { remove }
 
 export const userData = await mkdtemp(join(await realpath(tmpdir()), 'gui-agent-chat-'))
 const noop = () => undefined
@@ -136,21 +139,6 @@ export function alive(pid: number) {
 export const end = (id: string) => writeFileSync(finish(planFile, id), '')
 export const replan = (plan: FakePlan) => writeFileSync(planFile, JSON.stringify(plan))
 
-/**
- * Removes a file or folder of the test's. Windows holds a folder a process worked in for a moment
- * after that has ended, and Bun's `rm` tries only once, whatever its `maxRetries`.
- */
-export async function remove(path: string) {
-  for (let i = 0; ; i++) {
-    try {
-      return await rm(path, { recursive: true, force: true })
-    } catch (error) {
-      const { code = '' } = error as NodeJS.ErrnoException
-      if (i === 50 || !['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY'].includes(code)) throw error
-      await sleep(100)
-    }
-  }
-}
 /** What stays in the temporary folder says nothing of Gui: a test that passed still does. */
 export const cleanUp = () =>
   remove(userData).catch((error) => console.log(`Left behind: ${error.message}`))

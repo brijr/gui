@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, jest, mock, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import * as appAddress from '../src/main/app-address'
+import * as containers from '../src/main/containers'
 import * as ports from '../src/main/ports'
 import * as processes from '../src/main/process'
 import * as windows from '../src/main/windows-processes'
@@ -10,7 +11,12 @@ import * as windows from '../src/main/windows-processes'
  * that tell what `parents` and `listening` hold at the moment they look. Every address answers
  * with a web page, so only knowing its owner keeps another project's from being shown.
  */
-const real = { address: { ...appAddress }, ports: { ...ports }, processes: { ...processes } }
+const real = {
+  address: { ...appAddress },
+  containers: { ...containers },
+  ports: { ...ports },
+  processes: { ...processes },
+}
 let driven = false
 /** pid → parent */
 let parents = new Map<number, number>()
@@ -106,6 +112,12 @@ mock.module('../src/main/ports', () => ({
   processGroups: (pids: number[]) =>
     driven ? windows.windowsGroups(pids) : real.ports.processGroups(pids),
 }))
+// As on Windows, where Docker isn't asked.
+mock.module('../src/main/containers', () => ({
+  ...real.containers,
+  isOwnContainer: (...args: Parameters<typeof containers.isOwnContainer>) =>
+    driven ? Promise.resolve(false) : real.containers.isOwnContainer(...args),
+}))
 const { DevServer } = await import('../src/main/dev-server')
 
 const settled = async () => {
@@ -177,6 +189,7 @@ afterAll(() => {
   mock.module('../src/main/process', () => real.processes)
   mock.module('../src/main/app-address', () => real.address)
   mock.module('../src/main/ports', () => real.ports)
+  mock.module('../src/main/containers', () => real.containers)
 })
 
 test('a server is found without starting PowerShell once its port is open', async () => {

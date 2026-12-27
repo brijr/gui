@@ -29,6 +29,7 @@ import { PhoneTools, phoneRefusal, type ShownPhone } from './phone-tools'
 import {
   type AgentPointer,
   type InputPace,
+  NOT_OWN_APP,
   PreviewInteractions,
   type SnapshotOptions,
 } from './preview-interactions'
@@ -379,6 +380,9 @@ export class PageTools {
   readonly interactions: PreviewInteractions
   /** The same input with no pace of its own (`input`'s `atOnce`) */
   private readonly atOnce: PreviewInteractions
+  /** Both, for what an agent isn't asked about (`input`'s `ownAppOnly`) */
+  private readonly unasked: PreviewInteractions
+  private readonly unaskedAtOnce: PreviewInteractions
   /** How many of the agent's inputs are reaching the page now (`input`) */
   private inputs = 0
 
@@ -394,20 +398,19 @@ export class PageTools {
     }
     const website = page.kind === 'website'
     const assertLoaded = () => this.assertLoaded()
-    this.interactions = new PreviewInteractions(
-      page.inspector,
-      page.viewScale,
-      assertLoaded,
-      pace,
-      website,
-    )
-    this.atOnce = new PreviewInteractions(
-      page.inspector,
-      page.viewScale,
-      assertLoaded,
-      { ...pace, paced: () => false },
-      website,
-    )
+    const interactions = (atOnce: boolean, unasked: boolean) =>
+      new PreviewInteractions(
+        page.inspector,
+        page.viewScale,
+        assertLoaded,
+        atOnce ? { ...pace, paced: () => false } : pace,
+        website,
+        unasked,
+      )
+    this.interactions = interactions(false, false)
+    this.atOnce = interactions(true, false)
+    this.unasked = interactions(false, true)
+    this.unaskedAtOnce = interactions(true, true)
   }
 
   /**
@@ -415,14 +418,18 @@ export class PageTools {
    * they reach the page (`inputting`), so Gui doesn't take them for the user's: its Esc doesn't
    * close a canvas frame, nor its click hide the chat. `atOnce`: scrolling and typing go at
    * once even while the user watches (preview_motion films what follows the input).
+   * `ownAppOnly`: only on the user's own app, not a website, nor another site's frame in the app,
+   * nor on what looks like it can't be taken back there (TO_ASK_ABOUT).
    */
   async input<T>(
     action: (interactions: PreviewInteractions) => Promise<T>,
-    { atOnce = false } = {},
+    { atOnce = false, ownAppOnly = false } = {},
   ): Promise<T> {
+    if (ownAppOnly && this.page.kind === 'website') throw new Error(NOT_OWN_APP)
+    const paced = ownAppOnly ? this.unasked : this.interactions
     this.inputs++
     try {
-      return await action(atOnce ? this.atOnce : this.interactions)
+      return await action(atOnce ? (ownAppOnly ? this.unaskedAtOnce : this.atOnce) : paced)
     } finally {
       this.inputs--
     }
@@ -1363,7 +1370,7 @@ export class PreviewTools extends PageTools {
    * preview_motion: plays motion in the app and films it (preview-motion.ts, loaded when used:
    * it needs Electron's images, which the unit tests run without).
    */
-  async motion(request: MotionRequest) {
+  async motion(request: MotionRequest, ownAppOnly = false) {
     const plan = planMotion(request)
     const { filmMotion } = await import('./preview-motion')
     return filmMotion(
@@ -1372,7 +1379,7 @@ export class PreviewTools extends PageTools {
         inspector: this.deps.inspector,
         viewScale: () => this.deps.viewScale(),
         assertLoaded: () => this.assertLoaded(),
-        input: (action) => this.input(action, { atOnce: true }),
+        input: (action) => this.input(action, { atOnce: true, ownAppOnly }),
       },
       plan,
     )

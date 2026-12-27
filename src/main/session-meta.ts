@@ -7,8 +7,8 @@ import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES, MCP_SERVER_NAME } from './mcp-server'
  * commit), so allow them up front by exact name, all but ASK_FIRST_TOOLS, which an `ask`
  * rule keeps asking about in Claude's own Auto mode too (a page's address can carry data
  * out), so Ask leaves them to the user. Other agents ask Gui as they do for any tool (chat.ts
- * `autoAnswer`); Codex reviews MCP calls itself. Agents that take Ask or Auto only
- * as a session starts (Grok) get it here.
+ * `autoAnswer`); Codex goes by the tools' marks (mcp-server.ts, PAGE_ACTIONS). Agents that take
+ * Ask or Auto only as a session starts (Grok) get it here.
  */
 export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | undefined) {
   const permissions = policy ? agent.permissions?.sessionMeta?.[policy] : undefined

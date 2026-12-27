@@ -5,12 +5,21 @@ import { request as httpsRequest } from 'node:https'
  * What answers at an address, as a GET finds it (of `/`, unless a path is asked for):
  * - `page`: a web page (HTML, or a redirect to one), the app to preview
  * - `error-page`: HTML, but an error (an API's "Cannot GET /")
+ * - `starting`: HTML that says it isn't up yet (`503`: Nuxt's, until its first build is done)
+ * - `not-found`: a plain-text 404 (Hugo's at `/`, for a site under a path; a Go API's)
  * - `slow`: no answer yet (a dev server compiling the page on its first request)
  * - `other`: JSON, text, or not HTTP at all (an API, a debugger)
  * - `socket`: only takes websockets (`426 Upgrade Required`: Bun's debugger, a server's
  *   own socket port), which never shows a page, so it is never the app
  */
-export type PageKind = 'page' | 'error-page' | 'slow' | 'other' | 'socket'
+export type PageKind =
+  | 'page'
+  | 'error-page'
+  | 'starting'
+  | 'slow'
+  | 'not-found'
+  | 'other'
+  | 'socket'
 
 /** An address the dev server printed, or a port it's listening on. */
 export interface AddressCandidate {
@@ -30,6 +39,8 @@ const KIND_RANK: Record<PageKind, number> = {
   page: 3,
   slow: 2,
   'error-page': 1,
+  starting: 1,
+  'not-found': 0,
   other: 0,
   socket: -1,
 }
@@ -126,7 +137,8 @@ export function probePage(
       const upgrade = String(res.headers.upgrade ?? '').toLowerCase()
       if (status === 426 || upgrade.includes('websocket')) done('socket')
       else if (status >= 300 && status < 400 && res.headers.location) done('page')
-      else if (html) done(status < 400 ? 'page' : 'error-page')
+      else if (html) done(status < 400 ? 'page' : status === 503 ? 'starting' : 'error-page')
+      else if (status === 404 && type.includes('text/plain')) done('not-found')
       else done('other')
     })
     req.on('timeout', () => done('slow'))
@@ -144,7 +156,7 @@ export function probeKey(url: string, host: string) {
 /**
  * The path of `url` when it's where the app lives, so it's worth asking there once `/` turns
  * out to be an error page (Astro with a `base` answers 404 there); null for any other address.
- * Only an address from a dev server's banner (`local`: the ones on a "Local" line) counts, and
+ * Only an address from a dev server's banner (`local`: as "Local" introduces it) counts, and
  * only when its port wasn't printed without a path too: an API prints links to its docs
  * ("Swagger docs at http://localhost:3000/api-docs"), and a docs page picked at once would win
  * over the web app that starts a moment later.
