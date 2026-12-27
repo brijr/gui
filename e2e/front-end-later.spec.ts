@@ -10,6 +10,8 @@ interface Served {
   type: string
   status?: number
   body: string
+  /** Where `/` leads to */
+  to?: string
 }
 const API: Served = {
   say: 'API on ',
@@ -28,8 +30,9 @@ const WEB: Served = { say: '  Local:   ', type: 'text/html', body: SHOP }
 const server = (first: Served, second: Served) => `
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
-const listen = ({ say, type, status = 200, body }) => {
-  const server = createServer((_req, res) => {
+const listen = ({ say, type, status = 200, body, to }) => {
+  const server = createServer((req, res) => {
+    if (to && req.url === '/') return res.writeHead(307, { location: to }).end()
     res.writeHead(status, { 'content-type': type })
     res.end(body)
   })
@@ -74,6 +77,30 @@ test('the app takes the place of its API once it’s up, and Back goes to the AP
   expect(preview.canGoBack).toBe(true)
   await session.chrome.evaluate(() => window.gui.back())
   await waitFor(async () => (await session.state()).preview.url === api, 'the API’s answer again')
+})
+
+for (const [name, first] of [
+  ['an API that says it’s running', { ...API, type: 'text/html', body: 'API is running...' }],
+  ['Supabase’s Studio', { ...WEB, say: 'Studio URL: ', body: '<h1>Tables</h1>', to: '/project' }],
+] as const) {
+  test(`the app takes the place of ${name}`, async ({ launch }) => {
+    const session = await launch({ fixture: 'vite', open: 'recent' })
+    const { api, frontEndUp } = await openFirst(session, first)
+    frontEndUp()
+    await waitFor(async () => (await session.state()).devServer.url !== api, 'the app’s address')
+    await expect((await session.previewPage()).locator('h1')).toHaveText('Shop')
+  })
+}
+
+test('a page stays when another app of the project’s comes up', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { api, frontEndUp } = await openFirst(session, { ...WEB, body: '<h1>Docs</h1>' })
+  frontEndUp()
+  await waitFor(async () => (await log(session)).split(WEB.say).length > 2, 'the other app')
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  const { devServer, preview } = await session.state()
+  expect(devServer.url).toBe(api)
+  expect(preview.url).toBe(api)
 })
 
 test('the 404 of the Vite behind an app makes way for the app', async ({ launch }) => {

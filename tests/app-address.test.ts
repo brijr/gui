@@ -5,6 +5,7 @@ import {
   type AddressCandidate,
   findInterval,
   LATE_MS,
+  onlyWords,
   ownPath,
   type PageKind,
   pickAddress,
@@ -233,6 +234,35 @@ describe('asking what a port serves', () => {
       void told.then(() => res.writeHead(200, { 'content-type': 'text/html' }).end())
     })
     expect(await probePage(`http://localhost:${port}/`, '127.0.0.1', '/', late)).toBe('page')
+  })
+
+  test('an API that greets in words is told from a page, however short', async () => {
+    const html = (answer: string | string[], status = 200, type = 'text/html') =>
+      serve(async (_req, res) => {
+        res.writeHead(status, { 'content-type': type })
+        for (const part of [answer].flat().slice(0, -1)) {
+          res.write(part)
+          await new Promise((resolve) => setTimeout(resolve, 5))
+        }
+        res.end([answer].flat().at(-1))
+      })
+    const words = async (port: Promise<number>) =>
+      onlyWords(`http://localhost:${await port}/`, '127.0.0.1')
+    expect(await words(html('API is running...'))).toBe(true)
+    expect(await words(html(['API is ', 'running'], 200, 'text/html; charset=utf-8'))).toBe(true)
+    expect(await words(html('<h1>Hi</h1>'))).toBe(false)
+    expect(await words(html(['Hello ', '<b>you</b>']))).toBe(false)
+    expect(await words(html('word '.repeat(41)))).toBe(false)
+    expect(await words(html(' \n'))).toBe(false)
+    expect(await words(html('Cannot GET', 404))).toBe(false)
+    expect(await words(html('API is running', 200, 'text/plain'))).toBe(false)
+    const gone = serve((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html', 'content-length': 90 })
+      res.write('API is')
+      setTimeout(() => res.destroy(), 5)
+    })
+    expect(await words(gone)).toBe(false)
+    expect(await onlyWords('http://localhost:9/', '127.0.0.1')).toBe(false)
   })
 
   test('one that came in time is not told of', async () => {

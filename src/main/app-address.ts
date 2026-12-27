@@ -96,6 +96,22 @@ const PROBE_TIMEOUT_MS = 4000
 /** How long it gets before `late`: a page that's ready answers well within it. */
 export const LATE_MS = 50
 
+function get(url: string, host: string, path: string) {
+  const parsed = new URL(url)
+  const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
+  return request({
+    host: host.replace(/^\[|\]$/g, ''),
+    port: portOf(url),
+    path,
+    method: 'GET',
+    // Dev servers check the Host header (Vite's allowedHosts): the address it printed.
+    headers: { host: parsed.host, accept: 'text/html,*/*;q=0.8' },
+    // A dev server's own certificate.
+    rejectUnauthorized: false,
+    timeout: PROBE_TIMEOUT_MS,
+  })
+}
+
 /**
  * GETs `/` (or `path`) at `url` from `host` (the loopback address its listener is on) and says
  * what answered. Only the status and headers are read. `late` is called if that takes longer
@@ -107,8 +123,6 @@ export function probePage(
   path = '/',
   late?: () => void,
 ): Promise<PageKind> {
-  const parsed = new URL(url)
-  const request = parsed.protocol === 'https:' ? httpsRequest : httpRequest
   return new Promise((resolve) => {
     let settled = false
     const timer = late && setTimeout(late, LATE_MS)
@@ -119,17 +133,7 @@ export function probePage(
       req.destroy()
       resolve(kind)
     }
-    const req = request({
-      host: host.replace(/^\[|\]$/g, ''),
-      port: portOf(url),
-      path,
-      method: 'GET',
-      // Dev servers check the Host header (Vite's allowedHosts): the address it printed.
-      headers: { host: parsed.host, accept: 'text/html,*/*;q=0.8' },
-      // A dev server's own certificate.
-      rejectUnauthorized: false,
-      timeout: PROBE_TIMEOUT_MS,
-    })
+    const req = get(url, host, path)
     req.on('response', (res) => {
       const status = res.statusCode ?? 0
       const type = String(res.headers['content-type'] ?? '').toLowerCase()
@@ -143,6 +147,38 @@ export function probePage(
     })
     req.on('timeout', () => done('slow'))
     req.on('error', () => done('other'))
+    req.end()
+  })
+}
+
+/** An API's greeting is a line at most. */
+const GREETING_LENGTH = 200
+
+/**
+ * Whether the page there is only a few words sent as HTML, without a single tag: what an API says
+ * at `/` (Express's `res.send('API is running')`), and hardly ever what somebody builds.
+ */
+export function onlyWords(url: string, host: string, path = '/'): Promise<boolean> {
+  return new Promise((resolve) => {
+    const done = (words: boolean) => {
+      resolve(words)
+      req.destroy()
+    }
+    const req = get(url, host, path)
+    req.on('response', (res) => {
+      const html = /^text\/html\b/i.test(res.headers['content-type'] ?? '')
+      if (res.statusCode !== 200 || !html) return done(false)
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => {
+        text += chunk
+        if (text.length > GREETING_LENGTH || text.includes('<')) done(false)
+      })
+      res.on('end', () => done(/\S/.test(text)))
+    })
+    req.on('timeout', () => done(false))
+    req.on('close', () => done(false))
+    req.on('error', () => done(false))
     req.end()
   })
 }

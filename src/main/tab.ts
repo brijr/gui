@@ -4378,7 +4378,11 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-navigate', (_event, url, status) => {
       if (!activeWc()) return
       this.committedUrl = url
-      if (this.opened) this.opened = this.opened.url === url ? { url, status } : null
+      if (this.opened) {
+        // Its first page may be where the address leads to (Supabase's Studio, a sign-in).
+        const first = this.opened.status === 0 && originOf(url) === originOf(this.opened.url)
+        this.opened = first || this.opened.url === url ? { url, status } : null
+      }
       const stray = this.early.came()
       if (stray) this.forgetBefore(stray)
       this.scriptFailure = null

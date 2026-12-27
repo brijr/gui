@@ -10,6 +10,7 @@ import type { AppStartCause } from './analytics-queue'
 import {
   type AddressCandidate,
   findInterval,
+  onlyWords,
   ownPath,
   type PageKind,
   pickAddress,
@@ -58,6 +59,13 @@ const OWNERSHIP_GRACE_MS = 20_000
 const LATER_TRY_MS = 1000
 /** A line about a page beside the app, not the app's own. */
 const BESIDE_THE_APP = /\b(?:storybook|\w*studio|mail\w*)\b|:6006\b/i
+/**
+ * What the tools that come with an app say before their own page's address: Prisma Studio 6, 7 and
+ * 8, Supabase's Studio and mailbox (a line each, or a row of its table since) and Convex's
+ * dashboard. Not a Storybook or any other studio: that may well be the project.
+ */
+const SIDE_TOOL_LABEL =
+  /(?:\bPrisma Studio(?: is up on| is running at)?:?|\bConvex dashboard at|\b(?:Studio|Mailpit|Inbucket) URL:|│ (?:Studio|Mailpit) +│)\s+$/
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
 /** Attached-server health polling cadence (ms). */
@@ -198,6 +206,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private printed: string[] = []
   /** Those after a `LOCAL_LABEL`: a dev server's own banner, not a link in what an app logs */
   private readonly local = new Set<string>()
+  /** The ports that came after a `SIDE_TOOL_LABEL` first */
+  private readonly sideTools = new Set<number>()
   /**
    * An address for each port printed that may turn out to have the app's page, while one is waited
    * for behind what's shown (`findPage`), and whether it's on a "Local" line. Kept apart from
@@ -304,6 +314,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
+    this.sideTools.clear()
     this.cause = new CauseReader()
     this.refusal = new RefusalReader()
     this.otherSystem = false
@@ -411,6 +422,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
+    this.sideTools.clear()
     this.cause = new CauseReader()
     this.lastOutput = Date.now()
     this.update({
@@ -480,6 +492,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     this.partial = ''
     this.printed = []
     this.local.clear()
+    this.sideTools.clear()
     this.cause = new CauseReader()
     this.attachLogState = { ino: null, offset: 0, notice: null }
     this.update({
@@ -849,7 +862,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (BESIDE_THE_APP.test(line)) continue
         for (const match of line.matchAll(LOCAL_URL)) {
           const url = normalizeUrl(match[0])
-          if (url) this.noteLater(url, LOCAL_LABEL.test(line.slice(0, match.index)))
+          const label = line.slice(0, match.index)
+          if (url && !SIDE_TOOL_LABEL.test(label)) this.noteLater(url, LOCAL_LABEL.test(label))
         }
       }
     }
@@ -862,10 +876,15 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     for (const line of lines) {
       for (const match of line.matchAll(LOCAL_URL)) {
         const url = normalizeUrl(match[0])
-        if (url && this.local.size < MAX_PRINTED && LOCAL_LABEL.test(line.slice(0, match.index))) {
+        const label = line.slice(0, match.index)
+        if (url && this.local.size < MAX_PRINTED && LOCAL_LABEL.test(label)) {
           this.local.add(url)
         }
         if (!url || this.printed.includes(url) || this.printed.length >= MAX_PRINTED) continue
+        const port = portOf(url)
+        if (SIDE_TOOL_LABEL.test(label) && !this.printed.some((known) => portOf(known) === port)) {
+          this.sideTools.add(port)
+        }
         this.printed.push(url)
         this.wakeFind()
         // The first address it printed, until the app is found: what "nothing answers at"
@@ -885,14 +904,16 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   }
 
   /**
-   * Nothing had a page, so what there is was opened: the 404 of the Vite behind Rails, or an API's
-   * JSON. The front end may only be slower, so for a while the addresses the server prints are
-   * asked too, and the first page of its own is shown instead: once, and only if nobody has done
-   * anything yet (`untouched`). Nobody reads a 404. An API may be what they came to see, so that
-   * makes way only for a front end's own banner, and only while its address still has no page.
+   * What was opened may not be the app: the 404 of the Vite behind Rails, an API's JSON or its
+   * "API is running", Prisma Studio. The front end may only be slower, so for a while the addresses
+   * the server prints are asked too, and the first page of its own is shown instead: once, and only
+   * if nobody has done anything yet (`untouched`). Nobody reads a 404. Anything else may be what
+   * they came to see, so that makes way only for a front end's own banner (`standsIn`); a page
+   * that is one stays, whatever else comes up.
    * A port that wasn't printed may be a debugger's, and isn't looked for.
    */
   private async findPage(run: number, shown: string) {
+    const page = this.gotPage
     const until = Date.now() + SLOW_START_MS
     const status = () =>
       run === this.run && this.proc && !this.stopping && Date.now() < until
@@ -903,15 +924,20 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     for (const url of this.printed) this.noteLater(url, this.local.has(url))
     while (status() !== null) {
       for (const [port, found] of later) {
-        if (port === portOf(shown) || Date.now() < found.next || !(await anyLoopbackOpen(port)))
-          continue
+        if (port === portOf(shown) || Date.now() < found.next || (page && !found.banner)) continue
+        if (!(await anyLoopbackOpen(port))) continue
+        // Most often it's a second app of the project's: that isn't even asked.
+        if (page && !(await this.standsIn(shown, page))) {
+          if (this.later === later) this.later = null
+          return
+        }
         // Ever more rarely: each look at whose port it is starts programs.
         found.next = Date.now() + found.gap
         found.gap *= 2
         const url = await this.pinnedUrl(found.url, port, this.proc?.pid)
-        if ((await this.ownAnswer(url)) !== 'page') continue
-        const api = status() === 200 && found.banner && (await this.ownAnswer(shown)) === 'other'
-        if (status() !== (api ? 200 : 404)) continue
+        if ((await this.ownAnswer(url, probePage)) !== 'page') continue
+        const other = status() === 200 && found.banner && (await this.standsIn(shown, page))
+        if (status() !== (other ? 200 : 404) || (page && !other)) continue
         this.later = null
         this.gotPage = true
         return this.update({ url })
@@ -921,14 +947,24 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (this.later === later) this.later = null
   }
 
+  /** Whether what's shown is a tool's page, or an API's: no page, or a `page` of only words. */
+  private async standsIn(shown: string, page: boolean) {
+    if (this.sideTools.has(portOf(shown))) return true
+    if (page) return this.ownAnswer(shown, onlyWords)
+    return (await this.ownAnswer(shown, probePage)) === 'other'
+  }
+
   /** What answers at `url`, if that's a port of this server's own. */
-  private async ownAnswer(url: string) {
+  private async ownAnswer<T>(
+    url: string,
+    ask: (url: string, host: string, path: string) => Promise<T>,
+  ) {
     const pid = this.proc?.pid
     const own = pid && (await listenersOf(pid))?.find((l) => l.port === portOf(url))
     if (!own) return null
     const { hostname, pathname, search } = new URL(url)
     const host = /^[\d.]+$|^\[/.test(hostname) ? hostname : loopbackFor(own.host)
-    return probePage(url, host, pathname + search)
+    return ask(url, host, pathname + search)
   }
 
   /** Whether `run` is still starting: its command runs, and its app hasn't been found. */
@@ -1107,7 +1143,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (!live()) return
         this.update({ status: 'running', url })
         // A page that's only slow is the app's.
-        if (!this.gotPage && chosen.kind !== 'slow') void this.findPage(run, url)
+        if (chosen.kind !== 'slow') void this.findPage(run, url)
         return
       }
       // An address printed after its port was asked.

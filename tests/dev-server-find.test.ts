@@ -13,7 +13,8 @@ interface Asked {
   url: string
   path: string
   host: string
-  answer(kind: Kind): Promise<void>
+  /** A page's own look at whether it's only words (`onlyWords`) takes true or false. */
+  answer(kind: Kind | boolean): Promise<void>
   /** Its answer takes longer than one that's ready does. */
   late(): Promise<void>
 }
@@ -36,6 +37,16 @@ let looking: Promise<void> | null = null
 
 mock.module('../src/main/app-address', () => ({
   ...realAddress,
+  onlyWords: (url: string, host: string, path = '/') => {
+    if (!driven) return realAddress.onlyWords(url, host, path)
+    return new Promise<boolean>((resolve) => {
+      const answer = async (words: Kind | boolean) => {
+        resolve(words === true)
+        await settled()
+      }
+      asked.push({ url: `${url} words?`, path, host, answer, late: async () => {} })
+    })
+  },
   probePage: (url: string, host: string, path = '/', late?: () => void) => {
     if (!driven) return realAddress.probePage(url, host, path, late)
     return new Promise<Kind>((resolve) => {
@@ -44,7 +55,7 @@ mock.module('../src/main/app-address', () => ({
         path,
         host,
         answer: async (kind) => {
-          resolve(kind)
+          resolve(kind as Kind)
           await settled()
         },
         late: async () => {
@@ -1140,6 +1151,152 @@ for (const line of [
     expect(asked).toEqual([])
   })
 }
+
+test("a tool's page isn't waited for behind a 404 either", async () => {
+  const server = await standingIn(404)
+  await server.up('View the Convex dashboard at http://127.0.0.1:6790/', 6790)
+  await server.look()
+  expect(asked).toEqual([])
+})
+
+/** A page was opened at once, with the line that names it: a tool's, words, or a real one. */
+async function opened(line: string, port: number, own = true) {
+  const server = await starting()
+  let shown: number | null = 0
+  server.server.untouched = () => shown
+  if (own) listening = [listener(port)]
+  open = [port]
+  await server.print(line)
+  if (!own) {
+    wait(20_001)
+    await server.look()
+  }
+  await asked[0]?.answer('page')
+  await server.look()
+  expect(server.found()).toContain(`:${port}/`)
+  shown = 200
+  asked = []
+  return {
+    ...server,
+    shows: (now: number | null) => {
+      shown = now
+    },
+    up: async (text = '[web]   ➜  Local:   http://localhost:4200/', at = 4200) => {
+      listening = [...listening, listener(at)]
+      open = [...open, at]
+      await server.print(text)
+    },
+  }
+}
+
+const WORDS = 'Server running on http://localhost:3092'
+
+for (const [line, port, own] of [
+  ['Prisma Studio is up on http://localhost:5555', 5555, true],
+  ['[db] \x1b[1m Prisma Studio is running at:\x1b[0m http://localhost:51212', 51212, true],
+  ['Prisma Studio: http://localhost:5555', 5555, true],
+  ['      Studio URL: http://127.0.0.1:54323', 54323, false],
+  ['│ Studio  │ http://127.0.0.1:54323     │', 54323, false],
+  ['│ Mailpit │ http://127.0.0.1:54324     │', 54324, false],
+  ['    Inbucket URL: http://127.0.0.1:54324', 54324, false],
+  ['View the Convex dashboard at http://127.0.0.1:6790/', 6790, true],
+] as const) {
+  test(`a tool's page makes way for the app: ${line.trim()}`, async () => {
+    const server = await opened(line, port, own)
+    await server.up()
+    expect(asked.map((a) => a.url)).toEqual([WEB])
+    await asked[0]?.answer('page')
+    expect(server.found()).toBe(WEB)
+    expect(server.server.gotPage).toBe(true)
+  })
+}
+
+test('so does an API that greets in words, once a front end of its own is up', async () => {
+  const server = await opened(WORDS, 3092)
+  await server.up()
+  await asked[0]?.answer(true)
+  await asked[1]?.answer('page')
+  // Asked again, as it may have a page by now.
+  await asked[2]?.answer(true)
+  expect(asked.map((a) => a.url)).toEqual([
+    'http://localhost:3092/ words?',
+    WEB,
+    'http://localhost:3092/ words?',
+  ])
+  expect(server.found()).toBe(WEB)
+})
+
+for (const [name, first, last] of [
+  ["a page stays, and another app of the project's isn't even asked", false, null],
+  ['words that turned into a page meanwhile stay', true, false],
+] as const) {
+  test(name, async () => {
+    const server = await opened(WORDS, 3092)
+    await server.up()
+    await asked[0]?.answer(first)
+    await asked[1]?.answer('page')
+    await asked[2]?.answer(last ?? false)
+    wait(5000)
+    await server.look()
+    await server.up('  ➜  Local:   http://localhost:4300/', 4300)
+    expect(asked.map((a) => a.url)).not.toContain('http://localhost:4300/')
+    expect(asked).toHaveLength(first ? 4 : 1)
+    expect(server.found()).toBe('http://localhost:3092/')
+  })
+}
+
+for (const [name, line, port] of [
+  ["a Storybook's page", '   - Local:   http://localhost:6006/', 6006],
+  ["another studio's page", '[studio] Local: http://localhost:3333/', 3333],
+  ['a page beside a word on a tool', 'Prisma Studio: off. Shop: http://localhost:3000/', 3000],
+  [
+    "a link into the app's own page",
+    'Local: http://localhost:3000/ Prisma Studio: http://localhost:3000/db',
+    3000,
+  ],
+] as const) {
+  test(`${name} is asked like any other, and stays`, async () => {
+    const server = await opened(line, port)
+    await server.up()
+    expect(asked.map((a) => a.url)).toEqual([expect.stringMatching(/ words\?$/)])
+    await asked[0]?.answer(false)
+    expect(asked).toHaveLength(1)
+    expect(server.found()).toContain(`:${port}/`)
+  })
+}
+
+test("a page makes way only for a front end's own banner, and nothing is asked until then", async () => {
+  const server = await opened('Prisma Studio is up on http://localhost:5555', 5555)
+  await server.up('API on http://localhost:4201/', 4201)
+  await server.up('Storybook: Local: http://localhost:4202/', 4202)
+  await server.up('  ➜  Local:   http://localhost:4200/')
+  expect(asked.map((a) => a.url)).toEqual([WEB])
+  await asked[0]?.answer('other')
+  expect(server.found()).toBe('http://localhost:5555/')
+})
+
+for (const [name, now] of [
+  ['somebody did something', null],
+  ["it's still loading", 0],
+  ['it shows an error', 500],
+  ["it's a 404 by now", 404],
+] as const) {
+  test(`a tool's page stays when ${name}`, async () => {
+    const server = await opened('Prisma Studio is up on http://localhost:5555', 5555)
+    await server.up()
+    server.shows(now)
+    await asked[0]?.answer('page')
+    expect(server.found()).toBe('http://localhost:5555/')
+  })
+}
+
+test('after another start, nothing is left of what the last one said', async () => {
+  const server = await opened('Prisma Studio is up on http://localhost:5555', 5555)
+  expect(Reflect.get(server.server, 'sideTools')).toEqual(new Set([5555]))
+  Object.assign(server.server, { proc: null })
+  await server.server.start('true')
+  expect(Reflect.get(server.server, 'sideTools')).toEqual(new Set())
+})
 
 test("a port that isn't the server's own is never moved to", async () => {
   const server = await standingIn(404)
