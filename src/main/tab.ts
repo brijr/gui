@@ -216,7 +216,7 @@ import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
-import { stopAppAt } from './running-app'
+import { appRunningIn, stopAppAt } from './running-app'
 import {
   createEnvFile,
   detectEnv,
@@ -2942,6 +2942,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.lingerGuide()
       // The agent may have just set the project up; it's left alone while it works.
       if (this.appWatcher) void this.checkForApp()
+      void this.lookForRunningApp()
       const shown = primaryPick(turn.context)
       if (turn.status === 'done' && shown && turn.changes?.length) {
         const selector = isRegion(shown) ? undefined : shown.selector
@@ -3351,6 +3352,32 @@ export class ProjectTab implements ChatPanelOwner {
    */
   agreeToStart(id: string) {
     if (this.consent?.id === id) void this.setUpAndStart(id)
+  }
+
+  /**
+   * With nothing to start, the app may run already, started outside Gui (Django in a terminal):
+   * then it's a press away. Not looked for in a folder the user hasn't agreed to yet.
+   */
+  private async lookForRunningApp() {
+    const devServer = this.resources.devServer
+    const root = this.state.project?.root
+    const nothing = () => {
+      const { project, setup, preview } = this.state
+      return (
+        devServer === this.resources.devServer &&
+        devServer?.state.status === 'idle' &&
+        !!project &&
+        !hasDevServerConfig(project) &&
+        !project.staticSite &&
+        !project.unreadablePackageJson &&
+        !setup?.apps &&
+        !setup?.wsl &&
+        !preview.url
+      )
+    }
+    if (!root || !nothing() || !(await isTrusted(root))) return
+    const url = await appRunningIn(root)
+    if (nothing()) devServer?.offerRunning(url)
   }
 
   /** "Show it": the preview connects to the app that already runs outside Gui. */
@@ -6409,6 +6436,7 @@ export class ProjectTab implements ChatPanelOwner {
       await devServer.start(project.devCommand, project.custom?.url ?? null, project.expo)
     } finally {
       if (this.settingUp === devServer) this.settingUp = null
+      void this.lookForRunningApp()
       if (this.pendingCliReattach && !this.disposed && devServer === this.resources.devServer) {
         this.pendingCliReattach = false
         void this.retryStartup()

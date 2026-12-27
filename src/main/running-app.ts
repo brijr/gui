@@ -1,8 +1,10 @@
 import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { IS_WINDOWS } from '../shared/platform'
-import { portOf } from './app-address'
-import { listenersOn, processFolder } from './ports'
+import { portOf, probePage } from './app-address'
+import { allListeners, listenersOn, loopbackFor, processFolder, processFolders } from './ports'
 import { killProcessTree } from './process'
 import { realRelative } from './project'
 import { validateStartCommandUrl } from './start-commands'
@@ -137,4 +139,52 @@ export async function stopAppAt(url: string, folder: string): Promise<boolean> {
     }
   }
   return false
+}
+
+/** More ports than this from one folder aren't one app; and longer than this isn't waited for. */
+const MAX_PORTS = 5
+const LOOK_MS = 2000
+/** Tools with a page of their own: Prisma Studio, Storybook, Mailpit, Jupyter, a debugger. */
+const TOOL_PORTS = new Set([5555, 6006, 8025, 8888, 9229])
+
+/**
+ * The one web page served from `folder` itself by a program started outside Gui (Django in a
+ * terminal, Rails); null with none, or several. Only a program working right in that folder
+ * counts: one further in may be another project's. Windows doesn't say where a program works.
+ */
+export async function appRunningIn(folder: string, limit = LOOK_MS): Promise<string | null> {
+  if (IS_WINDOWS) return null
+  const done = new AbortController()
+  const late = sleep(limit, null, { signal: done.signal }).catch(() => null)
+  try {
+    return await Promise.race([lookIn(folder), late])
+  } finally {
+    done.abort()
+  }
+}
+
+async function lookIn(folder: string) {
+  if ((await realRelative(folder, homedir())) !== null) return null
+  const own = await realpath(folder).catch(() => null)
+  const listeners = own === null ? null : await allListeners()
+  if (own === null || !listeners?.length) return null
+  const folders = await processFolders([...new Set(listeners.map(({ pid }) => pid))])
+  // `php artisan serve` hands over to a server that works in `public`.
+  const isOwn = ({ pid }: { pid: number }) =>
+    pid !== process.pid && [own, join(own, 'public')].includes(folders.get(pid) ?? '')
+  const ports = new Set(listeners.filter(isOwn).map(({ port }) => port))
+  if (ports.size > MAX_PORTS) return null
+  const pages: string[] = []
+  await Promise.all(
+    [...ports].map(async (port) => {
+      const at = listeners.filter((listener) => listener.port === port)
+      // Another program is there too: the page could be that one's.
+      if (TOOL_PORTS.has(port) || !at.every(isOwn)) return
+      const url = `http://localhost:${port}/`
+      const hosts = [...new Set(at.map(({ host }) => loopbackFor(host)))]
+      const kinds = await Promise.all(hosts.map((host) => probePage(url, host)))
+      if (kinds.includes('page')) pages.push(url)
+    }),
+  )
+  return pages.length === 1 ? (pages[0] ?? null) : null
 }

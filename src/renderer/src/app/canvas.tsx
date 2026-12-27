@@ -387,7 +387,8 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (devServer.alreadyRunning) return <RunningCard running={devServer.alreadyRunning} env={env} />
+  if (devServer.alreadyRunning)
+    return <RunningCard running={devServer.alreadyRunning} project={project} env={env} />
 
   // Ahead of a load error: with its server gone the page can't load, and starting it is the fix.
   if (devServer.status === 'exited') {
@@ -475,7 +476,11 @@ function CanvasMessage({ state }: { state: WindowState }) {
             Gui shows it again once it answers at <span className={ADDRESS}>{devServer.url}</span>
           </span>
         }
-        actions={<Button onClick={() => gui.restartDevServer()}>Start it here</Button>}
+        actions={
+          <Button onClick={() => gui.restartDevServer()}>
+            {hasDevServerConfig(project) ? 'Start it here' : 'Disconnect'}
+          </Button>
+        }
       />
     )
   }
@@ -728,9 +733,11 @@ function ConsentCard({
  */
 function RunningCard({
   running,
+  project,
   env,
 }: {
   running: NonNullable<DevServerState['alreadyRunning']>
+  project: ProjectInfo
   env: EnvSetup | null
 }) {
   const stop = useAction()
@@ -760,6 +767,8 @@ function RunningCard({
         </>
       }
       env={env}
+      // Found with nothing to start: a command can still be set, as without it.
+      start={hasDevServerConfig(project) ? undefined : project}
     >
       {stop.error && <InlineError>{stop.error}</InlineError>}
     </SetupCard>

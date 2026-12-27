@@ -459,6 +459,13 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     await pending
   }
 
+  /** There's nothing to start here, but this app runs already; null once it doesn't any more. */
+  offerRunning(url: string | null) {
+    if (this.state.status !== 'idle' || (this.state.alreadyRunning?.url ?? null) === url) return
+    const alreadyRunning = url === null ? null : { url, canStop: false }
+    this.update({ status: 'idle', alreadyRunning })
+  }
+
   /**
    * Attaches to an already-running loopback dev server without spawning or owning a process.
    * Continuously health-polls the exact loopback host/port and optionally tails a log file.

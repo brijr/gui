@@ -76,7 +76,7 @@ export function serverStatus(state: WindowState): { status: Status; label: strin
         ? { status: 'error', label: 'Stopped with an error' }
         : { status: 'idle', label: 'Stopped' }
     case 'idle':
-      return { status: 'idle', label: 'Not running' }
+      return { status: 'idle', label: devServer.alreadyRunning ? 'Already running' : 'Not running' }
   }
 }
 

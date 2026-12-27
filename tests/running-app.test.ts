@@ -1,11 +1,20 @@
 import { afterAll, afterEach, describe, expect, mock, test } from 'bun:test'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as address from '../src/main/app-address'
 import * as ports from '../src/main/ports'
 import * as processes from '../src/main/process'
-import { isOwnApp, namesFolder, RefusalReader, stopAppAt } from '../src/main/running-app'
+import {
+  appRunningIn,
+  isOwnApp,
+  namesFolder,
+  RefusalReader,
+  stopAppAt,
+} from '../src/main/running-app'
 import * as shellEnv from '../src/main/shell-env'
 import { describeServer, startupFailure } from '../src/main/startup'
 import { parseCharacters } from '../src/main/windows-processes'
@@ -15,7 +24,15 @@ import type { DevServerState, ProjectInfo } from '../src/shared/types'
 const realShellEnv = { ...shellEnv }
 const realProcess = { ...processes }
 const realPorts = { ...ports }
+const realAddress = { ...address }
 let started = false
+/** What the system says of who listens where, and works in which folder; its own answer if null. */
+let known: {
+  listeners: () => Promise<ports.PortListener[] | null>
+  folders: Map<number, string>
+  /** Every port has a page, without one being there. */
+  pages?: boolean
+} | null = null
 mock.module('../src/main/shell-env', () => ({
   ...realShellEnv,
   getShellEnv: () =>
@@ -44,8 +61,17 @@ mock.module('../src/main/process', () => ({
 mock.module('../src/main/ports', () => ({
   ...realPorts,
   expectListeners: () => started || realPorts.expectListeners(),
+  allListeners: () => (known ? known.listeners() : realPorts.allListeners()),
+  processFolders: (pids: number[]) =>
+    known ? Promise.resolve(known.folders) : realPorts.processFolders(pids),
+}))
+mock.module('../src/main/app-address', () => ({
+  ...realAddress,
+  probePage: (...args: Parameters<typeof address.probePage>) =>
+    known?.pages ? Promise.resolve('page') : realAddress.probePage(...args),
 }))
 afterAll(() => {
+  mock.module('../src/main/app-address', () => realAddress)
   mock.module('../src/main/ports', () => realPorts)
   mock.module('../src/main/shell-env', () => realShellEnv)
   mock.module('../src/main/process', () => realProcess)
@@ -244,6 +270,197 @@ describe('stopping an app Gui didn’t start', () => {
     expect(await isOwnApp(url, homedir())).toBe(false)
     expect(await isOwnApp(url, '/')).toBe(false)
     expect(await stopAppAt(url, '/')).toBe(false)
+  })
+})
+
+describe('an app that runs already, in a project with nothing to start', () => {
+  // Windows doesn't say where a program works.
+  const here = test.skipIf(process.platform === 'win32')
+  afterEach(() => {
+    known = null
+  })
+
+  /** The system knows of nothing yet; `serve` adds a program in `folder`, and its address. */
+  function computer() {
+    const listeners: ports.PortListener[] = []
+    const folders = new Map<number, string>()
+    known = { listeners: () => Promise.resolve(listeners), folders }
+    let next = 900_000
+    return async function serve(
+      folder: string,
+      { answer = page, host = '127.0.0.1', port = 0, pid = next++ } = {},
+    ) {
+      const server = createServer(answer)
+      await new Promise<void>((resolve) => server.listen(port, host, resolve))
+      cleanups.push(() => {
+        server.closeAllConnections()
+        server.close()
+      })
+      const at = (server.address() as AddressInfo).port
+      const named = { '0.0.0.0': '*', '::1': '[::1]' }[host] ?? host
+      listeners.push({ pid, port: at, host: named })
+      folders.set(pid, folder)
+      return `http://localhost:${at}/`
+    }
+  }
+  type Answer = (req: IncomingMessage, res: ServerResponse) => void
+  const says =
+    (status: number, type: string): Answer =>
+    (_, res) =>
+      res.writeHead(status, { 'content-type': type }).end('<h1>Shop</h1>')
+  const page = says(200, 'text/html')
+
+  here('the one page served from that very folder', async () => {
+    const serve = computer()
+    const shop = scratch('shop')
+    expect(await appRunningIn(shop)).toBeNull()
+    const url = await serve(shop)
+    expect(await appRunningIn(shop)).toBe(url)
+    // Its API doesn't make it two; another page does.
+    await serve(shop, { answer: says(200, 'application/json') })
+    expect(await appRunningIn(shop)).toBe(url)
+    await serve(shop)
+    expect(await appRunningIn(shop)).toBeNull()
+  })
+
+  here('Laravel’s, which works in public', async () => {
+    const serve = computer()
+    const shop = scratch('shop')
+    const url = await serve(join(shop, 'public'))
+    expect(await appRunningIn(shop)).toBe(url)
+  })
+
+  here('at any of this computer’s addresses', async () => {
+    for (const host of ['127.0.0.1', '::1', '0.0.0.0']) {
+      const serve = computer()
+      const shop = scratch('shop')
+      const url = await serve(shop, { host })
+      expect(await appRunningIn(shop), host).toBe(url)
+    }
+  })
+
+  here('not an API’s, an error’s, or what isn’t a web server at all', async () => {
+    const hangsUp: Answer = (req) => req.socket.destroy()
+    for (const answer of [says(200, 'application/json'), says(404, 'text/html'), hangsUp]) {
+      const serve = computer()
+      const shop = scratch('shop')
+      await serve(shop, { answer })
+      expect(await appRunningIn(shop)).toBeNull()
+    }
+  })
+
+  here('not a tool’s own page, or one of many', async () => {
+    const shop = scratch('shop')
+    // Storybook's port, a debugger's, and one that is no tool's.
+    for (const port of [6006, 9229, 6007]) {
+      const listeners = [{ pid: 900_000, port, host: '127.0.0.1' }]
+      const folders = new Map([[900_000, shop]])
+      known = { listeners: () => Promise.resolve(listeners), folders, pages: true }
+      expect(await appRunningIn(shop)).toBe(port === 6007 ? 'http://localhost:6007/' : null)
+    }
+    const serve = computer()
+    await serve(shop)
+    for (let i = 0; i < 5; i++) await serve(shop, { answer: says(200, 'application/json') })
+    expect(await appRunningIn(shop)).toBeNull()
+  })
+
+  here('not another project’s, wherever that is', async () => {
+    const serve = computer()
+    const folder = scratch('projects')
+    for (const name of ['shop', 'shop 2']) mkdirSync(join(folder, name))
+    await serve(join(folder, 'shop 2'))
+    expect(await appRunningIn(folder)).toBeNull()
+    expect(await appRunningIn(join(folder, 'shop'))).toBeNull()
+    // Nor one that was started from a folder above it.
+    await serve(folder)
+    expect(await appRunningIn(join(folder, 'shop'))).toBeNull()
+  })
+
+  here('not one that shares its port with another program', async () => {
+    const serve = computer()
+    const shop = scratch('shop')
+    const url = await serve(shop)
+    await serve(scratch('other'), { host: '::1', port: Number(new URL(url).port) })
+    expect(await appRunningIn(shop)).toBeNull()
+  })
+
+  here('not in the home folder, or above it, and none of Gui’s own', async () => {
+    const serve = computer()
+    await serve(homedir())
+    expect(await appRunningIn(homedir())).toBeNull()
+    await serve('/')
+    expect(await appRunningIn('/')).toBeNull()
+    const shop = scratch('shop')
+    await serve(shop, { pid: process.pid })
+    expect(await appRunningIn(shop)).toBeNull()
+    expect(await appRunningIn(join(shop, 'gone'))).toBeNull()
+  })
+
+  here('a system that doesn’t answer, or not in time, says nothing', async () => {
+    const shop = scratch('shop')
+    known = { listeners: () => Promise.resolve(null), folders: new Map() }
+    expect(await appRunningIn(shop)).toBeNull()
+    known = { listeners: () => new Promise(() => undefined), folders: new Map() }
+    expect(await appRunningIn(shop, 20)).toBeNull()
+  })
+
+  here(
+    'the system knows a program’s port and folder',
+    async () => {
+      const shop = scratch('café 東京 shop')
+      const { child, url } = await outsideApp(shop)
+      const pid = child.pid ?? 0
+      // Asked again while a busy computer keeps it from answering in time.
+      const until = async <T>(ask: () => Promise<T | undefined>) => {
+        for (;;) {
+          const answer = await ask()
+          if (answer !== undefined) return answer
+        }
+      }
+      const own = await until(async () =>
+        (await realPorts.allListeners())?.find((listener) => listener.pid === pid),
+      )
+      expect(`http://localhost:${own.port}/`).toBe(url)
+      const both = [process.pid, pid]
+      const folders = await until(async () => {
+        const found = await realPorts.processFolders(both)
+        return found.size === 2 ? found : undefined
+      })
+      expect(folders).toEqual(
+        new Map([
+          [process.pid, realpathSync(process.cwd())],
+          [pid, shop],
+        ]),
+      )
+    },
+    60_000,
+  )
+
+  test('is offered while nothing else is going on, and no longer once it’s gone', () => {
+    const server = new DevServer(scratch('shop'))
+    cleanups.push(() => void server.dispose())
+    let changes = 0
+    server.on('change', () => changes++)
+    server.offerRunning(null)
+    expect(changes).toBe(0)
+    const url = 'http://localhost:8000/'
+    server.offerRunning(url)
+    server.offerRunning(url)
+    expect(changes).toBe(1)
+    expect(server.state).toMatchObject({
+      status: 'idle',
+      alreadyRunning: { url, canStop: false },
+    })
+    // The agent hears that too, and of nothing Gui would start in its place.
+    const project = { root: '/shop', name: 'shop', devCommand: null } as ProjectInfo
+    const preview = { url: null, error: null }
+    const said = startupFailure({ project, setup: null, devServer: server.state, preview })
+    expect(said).toBe(`The app already runs outside Gui, at ${url}. The user can show it from Gui.`)
+    server.offerRunning(null)
+    expect(server.state.alreadyRunning).toBeNull()
+    server.fail('It broke.')
+    server.offerRunning(url)
+    expect(server.state).toMatchObject({ status: 'exited', alreadyRunning: null })
   })
 })
 

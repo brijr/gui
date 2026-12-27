@@ -55,6 +55,13 @@ export async function listenersOn(
   return out === null ? null : lsofListeners(out)
 }
 
+/** Every TCP listener of the user's programs (Mac and Linux). */
+export async function allListeners(): Promise<PortListener[] | null> {
+  if (!IS_MAC) return procListeners('all', { unowned: true })
+  const out = await run('/usr/sbin/lsof', [...LSOF, '-iTCP'])
+  return out === null ? null : lsofListeners(out)
+}
+
 export interface PortListener extends Listener {
   port: number
 }
@@ -245,14 +252,33 @@ export function descendants(table: string, root: number): number[] {
 
 /** The folder a process works in (Mac and Linux); null when the system won't say. */
 export async function processFolder(pid: number): Promise<string | null> {
-  if (!IS_MAC) return PROC.readlink(`/proc/${pid}/cwd`).catch(() => null)
+  return (await processFolders([pid])).get(pid) ?? null
+}
+
+/** The same for several, asked for at once; those the system won't say are left out. */
+export async function processFolders(pids: number[]): Promise<Map<number, string>> {
+  const folders = new Map<number, string>()
+  if (!IS_MAC) {
+    await Promise.all(
+      pids.map(async (pid) => {
+        const folder = await PROC.readlink(`/proc/${pid}/cwd`).catch(() => null)
+        if (folder !== null) folders.set(pid, folder)
+      }),
+    )
+    return folders
+  }
   // Without `-b`, lsof looks at every mounted disk first, and a network one that doesn't respond
   // holds it up past `run`'s limit; `-w` leaves out its warning about that. Without a UTF-8
   // locale, it writes "é" as "\\xc3\\xa9".
   const env = { ...process.env, LC_ALL: 'en_US.UTF-8' }
-  const args = ['-b', '-w', '-a', '-p', String(pid), '-d', 'cwd', '-Fn']
+  const args = ['-b', '-w', '-a', '-p', pids.join(','), '-d', 'cwd', '-Fpn']
   const out = await run('/usr/sbin/lsof', args, env)
-  return /^n(\/.*)$/m.exec(out ?? '')?.[1] ?? null
+  let pid = 0
+  for (const line of out?.split('\n') ?? []) {
+    if (line.startsWith('p')) pid = Number(line.slice(1))
+    else if (line.startsWith('n/')) folders.set(pid, line.slice(1))
+  }
+  return folders
 }
 
 /** Process group ids for the given pids. */

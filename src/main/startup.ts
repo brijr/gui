@@ -137,6 +137,8 @@ export function startupFailure({ project, setup, devServer, preview }: StartupSt
     return `${WSL_START} The command to run in ${oneLine(setup.wsl.distro)}: ${oneLine(setup.wsl.command)}`
   if (setup?.node && setup.node.status === 'failed') return "Gui couldn't set up Node.js."
   if (setup?.dependencies === 'failed') return 'Installing dependencies failed.'
+  if (devServer.alreadyRunning && !project.devCommand)
+    return `The app already runs outside Gui, at ${devServer.alreadyRunning.url}. The user can show it from Gui.`
   if (devServer.alreadyRunning) {
     return `The app already runs outside Gui, at ${devServer.alreadyRunning.url}, so the dev server didn't start a second time. If you started that one, stop it and restart Gui's dev server. Otherwise leave it: the user can show it or stop it from Gui.`
   }
