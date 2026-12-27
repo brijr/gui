@@ -682,6 +682,30 @@ test('a screen reader finds each frame by its name, and is on the frame Tab or a
     'aria-activedescendant',
     (await first.getAttribute('id')) ?? '',
   )
+
+  // Its menu from the keyboard opens at the frame's corner, wherever the pointer is.
+  await session.app.evaluate(({ Menu }) => {
+    const store = globalThis as { menuAt?: { x?: number; y?: number } }
+    Menu.prototype.popup = (options) => {
+      store.menuAt = { x: options?.x, y: options?.y }
+    }
+  })
+  await area.focus()
+  await chrome.keyboard.press('Shift+F10')
+  const menuAt = await waitFor(
+    () => session.app.evaluate(() => (globalThis as { menuAt?: { x?: number } }).menuAt),
+    'the frame’s menu',
+  )
+  const box = await first.boundingBox()
+  expect(Math.abs((menuAt.x ?? -99) - (box?.x ?? 0))).toBeLessThanOrEqual(2)
+
+  // The middle button pans. On Linux it would paste what's selected elsewhere, too.
+  const goesOn = await area.evaluate((element) =>
+    ['mousedown', 'mouseup', 'auxclick'].filter((type) =>
+      element.dispatchEvent(new MouseEvent(type, { button: 1, bubbles: true, cancelable: true })),
+    ),
+  )
+  expect(goesOn).toEqual([])
 })
 
 test("Figma's zoom keys: ⇧0 is 100%, ⇧1 fits, ⇧2 the selection, + and − step, not while naming", async ({

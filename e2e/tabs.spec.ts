@@ -251,6 +251,28 @@ test('projects open as tabs, each with its own preview, chat and dev server', as
   })
   // A lone tab has nowhere to move from.
   expect(await canMoveTab(session)).toBe(false)
+  // Full screen hides the traffic lights, and the toolbar takes back the room it keeps for them.
+  const start = () =>
+    session.chrome.evaluate(() =>
+      Math.min(
+        ...[...document.querySelectorAll('button')]
+          .map((button) => button.getBoundingClientRect())
+          .filter((box) => box.width > 0 && box.top < 40)
+          .map((box) => box.left),
+      ),
+    )
+  const fullScreen = (on: boolean) =>
+    session.app.evaluate(({ BrowserWindow }, value) => {
+      for (const win of BrowserWindow.getAllWindows()) {
+        win.isFullScreen = () => value
+        win.emit(value ? 'enter-full-screen' : 'leave-full-screen')
+      }
+    }, on)
+  expect(await start()).toBeGreaterThan(60)
+  await fullScreen(true)
+  await expect.poll(start).toBeLessThan(40)
+  await fullScreen(false)
+  await expect.poll(start).toBeGreaterThan(60)
 
   // File → New Tab: a start-screen tab, shown, and the tab row with the traffic lights in it.
   await clickMenu(session, 'New Tab')
