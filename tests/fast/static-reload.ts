@@ -47,6 +47,7 @@ function openPage(at: [number, number], read: () => Promise<unknown> = async () 
     staticReload: null,
     staticReloadQueued: false,
     preview: { webContents: wc },
+    standIn: { used: noop },
     resources: { generation, stillCurrent: (asked: number) => asked === generation },
     state: { project: { staticSite: true } },
     appPageShown: () => true,

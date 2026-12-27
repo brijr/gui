@@ -51,6 +51,13 @@ const REPROBE_MS = 1500
 const MAX_PRINTED = 10
 /** After this long, accept any listener on the port even if we can't prove it's ours. */
 const OWNERSHIP_GRACE_MS = 20_000
+/** How long a page is still waited for once something else had to be shown. */
+const LATER_PAGE_MS = 60_000
+/** How often its address is tried until it opens: a connection, which starts no program. */
+const LATER_TRY_MS = 1000
+/** What a line says of a page beside the app, which isn't what somebody waits for. */
+const BESIDE_THE_APP =
+  /\b(?:storybook|\w*studio|mail\w*|\w*inspect\w*|\w*analy[sz]er|\w*devtools|swagger|graphiql|docs)\b|:6006\b/i
 /** How long a stopped server and what it started get to exit before what's left is killed. */
 const STOP_GRACE_MS = 3000
 /** Attached-server health polling cadence (ms). */
@@ -186,6 +193,17 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private printed: string[] = []
   /** Those on a "Local" line: a dev server's own banner, not a link in what an app logs */
   private readonly local = new Set<string>()
+  /**
+   * The first address printed for each port that may turn out to have the app's page, while one
+   * is waited for behind what's shown (`findPage`); null when none is. Kept apart from `printed`:
+   * an agent may act on those, and by now the app itself decides what's logged.
+   */
+  private later: Map<number, string> | null = null
+  /**
+   * Asked when the app's page came up after something else had to be shown: whether it takes its
+   * place. No once somebody has used what's there.
+   */
+  leave: (() => boolean) | null = null
   /** Cuts `findApp`'s wait short: there's something new to look at, or nothing left to find. */
   private wakeFind = () => {}
   /** Cuts the attached health-poll wait short on detach/dispose/new run. */
@@ -821,6 +839,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const last = lines.at(-1)
     if (last) this.setLastLine(last)
 
+    if (this.later) this.noteLater(lines, this.later)
     if (this.state.status !== 'starting' || this.fixedUrl) return
     // Output almost always comes before or with the port: after a quiet spell, when the
     // looking has slowed down, look at once.
@@ -841,6 +860,77 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (!this.state.url) this.update({ url })
       }
     }
+  }
+
+  private noteLater(lines: string[], later: Map<number, string>) {
+    for (const line of lines) {
+      if (BESIDE_THE_APP.test(line)) continue
+      for (const match of line.matchAll(LOCAL_URL)) {
+        const url = normalizeUrl(match[0])
+        if (!url || later.size >= MAX_PRINTED || later.has(portOf(url))) continue
+        later.set(portOf(url), url)
+        this.wakeFind()
+      }
+    }
+  }
+
+  /**
+   * Nothing had a page, so what there is was opened: an API's JSON, or the 404 of the Vite behind
+   * Rails. The front end may only be slower (Angular's first build): for a while, an address the
+   * server prints is asked too, and the first page that's the server's own takes over, if whoever
+   * looks at the preview hasn't started on what it shows (`leave`). Only printed addresses: a port
+   * found by itself may be a debugger's, and looking for those costs `ps` and `lsof` each time.
+   */
+  private async findPage(run: number, shown: number) {
+    const until = Date.now() + LATER_PAGE_MS
+    const live = () =>
+      run === this.run &&
+      this.state.status === 'running' &&
+      this.proc !== null &&
+      !this.stopping &&
+      Date.now() < until
+    const later = new Map<number, string>()
+    this.later = later
+    // Those printed already whose port wasn't open yet, or had no page.
+    for (const url of this.printed) this.noteLater([url], later)
+    /** When to ask an open port again, ever later: each look for its owner starts programs. */
+    const asks = new Map<number, { next: number; gap: number }>()
+    while (live()) {
+      for (const [port, printed] of later) {
+        const { next, gap } = asks.get(port) ?? { next: 0, gap: LATER_TRY_MS }
+        if (port === shown || Date.now() < next || !(await anyLoopbackOpen(port))) continue
+        const page = await this.ownPage(printed, port)
+        if (!live()) break
+        if (page) {
+          this.later = null
+          if (!this.leave?.()) return
+          this.gotPage = true
+          return this.update({ url: page })
+        }
+        asks.set(port, { next: Date.now() + gap, gap: gap * 2 })
+      }
+      if (!live()) break
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, LATER_TRY_MS)
+        timer.unref()
+        this.wakeFind = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+    if (this.later === later) this.later = null
+  }
+
+  /** The address to open for one that was printed, if this server has a page there. */
+  private async ownPage(printed: string, port: number) {
+    const pid = this.proc?.pid
+    const own = pid && (await listenersOf(pid))?.find((l) => l.port === port)
+    if (!own) return null
+    const url = await this.pinnedUrl(printed, port, pid)
+    const { hostname } = new URL(url)
+    const host = /^[\d.]+$|^\[/.test(hostname) ? hostname : loopbackFor(own.host)
+    return (await probePage(url, host)) === 'page' ? url : null
   }
 
   /** Whether `run` is still starting: its command runs, and its app hasn't been found. */
@@ -994,7 +1084,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       if (chosen) {
         const url = await this.pinnedUrl(chosen.url, chosen.port, pid)
         this.gotPage = chosen.kind === 'page'
-        if (live()) this.update({ status: 'running', url })
+        if (!live()) return
+        this.update({ status: 'running', url })
+        // A page that's only slow is the app's.
+        if (!this.gotPage && chosen.kind !== 'slow') void this.findPage(run, chosen.port)
         return
       }
       // An address printed after its port was asked.
