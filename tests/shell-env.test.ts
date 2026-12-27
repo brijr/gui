@@ -89,7 +89,12 @@ describe('NODE_OPTIONS', () => {
 })
 
 describe('GUI_E2E_AGENT_ENV', () => {
-  const inherited = { CODEX_HOME: '/Users/me/.codex', GUI_E2E_AGENT_ENV: '{"CODEX_HOME":"/test"}' }
+  const inherited = {
+    // Started by an agent, whose own settings folder is dropped, wherever these tests run.
+    AI_AGENT: '1',
+    CODEX_HOME: '/Users/me/.codex',
+    GUI_E2E_AGENT_ENV: '{"CODEX_HOME":"/test"}',
+  }
   const saved = Object.keys(inherited).map((key) => [key, process.env[key]] as const)
   beforeEach(() => Object.assign(process.env, inherited))
   afterEach(() => {
