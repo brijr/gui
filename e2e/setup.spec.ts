@@ -396,6 +396,22 @@ test("an API's address printed first doesn't win over the web page", async ({ op
   await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
 })
 
+test('a Next.js app that lives at a path of its own is shown there', async ({ open }) => {
+  const session = await open('fresh', (root) => {
+    writeFileSync(join(root, 'next.config.js'), "module.exports = { basePath: '/shop' }\n")
+    serverScript(root, [
+      "const lost = () => new Response('<h1>404</h1>', { status: 404, headers: { 'content-type': 'text/html' } })",
+      "const at = (request) => (new URL(request.url).pathname === '/shop' ? page() : lost())",
+      'const server = Bun.serve({ port: 0, fetch: at })',
+      "console.log('- Local:        http://localhost:' + server.port)",
+    ])
+  })
+  const state = await waitForPreview(session)
+  expect(state.devServer.url).toMatch(/^http:\/\/localhost:\d+\/shop$/)
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
+})
+
 test('a dev script changed outside Gui asks again before it runs', async ({ open }) => {
   const session = await open('fresh')
   const { root, userData } = session.fixture

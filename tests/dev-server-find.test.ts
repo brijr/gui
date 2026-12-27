@@ -1,4 +1,16 @@
-import { afterAll, afterEach, beforeEach, expect, mock, setSystemTime, test } from 'bun:test'
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as appAddress from '../src/main/app-address'
 import * as containers from '../src/main/containers'
 import * as ports from '../src/main/ports'
@@ -86,8 +98,8 @@ const START = Date.UTC(2026, 0, 1)
 let stop = () => {}
 
 /** A server that's starting; `look` looks at its ports now, `print` is a line of its output. */
-async function starting() {
-  const server = new DevServer('/project')
+async function starting(folder = '/project') {
+  const server = new DevServer(folder)
   const inner = server as unknown as {
     proc: { pid: number } | null
     run: number
@@ -561,6 +573,125 @@ test('a path that is no page either leaves room for a web app, as before', async
   await server.print('Local: http://localhost:5173/')
   await asked.at(-1)?.answer('page')
   expect(server.found()).toBe('http://localhost:5173/')
+})
+
+const NEXT = '   - Local:        http://localhost:3000'
+/** Waits for the config to be read, which the clock standing still doesn't hold up. */
+async function until(done: () => boolean) {
+  for (let i = 0; i < 400 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 5))
+  expect(done()).toBe(true)
+}
+
+describe('a Next.js app that lives at the path in its config', () => {
+  let folder = ''
+  const config = (text: string, name = 'next.config.ts') => writeFileSync(join(folder, name), text)
+  /** It starts, and has only its 404 at `/`. */
+  async function lost() {
+    const server = await starting(folder)
+    listening = [listener(3000)]
+    await server.print(NEXT)
+    await asked[0]?.answer('error-page')
+    return server
+  }
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), 'gui-next-'))
+    config("export default { basePath: '/docs' }")
+  })
+  afterEach(() => rmSync(folder, { recursive: true, force: true }))
+
+  test('is shown there once a page answers, and not before', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    expect(paths()).toEqual(['/', '/docs'])
+    expect(server.found()).toBeNull()
+    await asked[1]?.answer('page')
+    expect(server.found()).toBe('http://localhost:3000/docs')
+    expect(server.gotPage()).toBe(true)
+  })
+
+  test('however long that page takes to compile', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    wait(4000)
+    await asked[1]?.answer('slow')
+    await server.look()
+    expect(server.found()).toBeNull()
+    const again = asked.findLast((ask) => ask.path === '/docs')
+    expect(again).not.toBe(asked[1])
+    await again?.answer('page')
+    expect(server.found()).toBe('http://localhost:3000/docs')
+  })
+
+  test('but not for good: then its 404 is shown, as before', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    wait(4000)
+    await server.look()
+    for (let i = 0; i < 10; i++) {
+      await asked.findLast((ask) => ask.path === '/docs')?.answer('slow')
+    }
+    expect(paths().filter((path) => path === '/docs')).toHaveLength(4)
+    expect(server.found()).toBe('http://localhost:3000/')
+  })
+
+  test('and nowhere else when there is no page at the path either', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    wait(realAddress.SETTLE_MS)
+    await server.look()
+    expect(server.found()).toBeNull()
+    await asked[1]?.answer('error-page')
+    expect(server.found()).toBe('http://localhost:3000/')
+    expect(server.gotPage()).toBe(false)
+  })
+
+  test('a page that turns up at `/` meanwhile doesn’t wait for the path', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    wait(1500)
+    await server.look()
+    await asked.at(-1)?.answer('page')
+    expect(paths()).toEqual(['/', '/docs', '/'])
+    expect(server.found()).toBe('http://localhost:3000/')
+  })
+
+  test('is asked anew after it restarts itself with another path', async () => {
+    const server = await lost()
+    await until(() => asked.length === 2)
+    listening = []
+    await server.look()
+    config("export default { basePath: '/new' }")
+    listening = [listener(3000)]
+    await server.look()
+    await asked[1]?.answer('page')
+    expect(server.found()).toBeNull()
+    await asked.findLast((ask) => ask.path === '/')?.answer('error-page')
+    await until(() => paths().includes('/new'))
+    await asked.at(-1)?.answer('page')
+    expect(server.found()).toBe('http://localhost:3000/new')
+  })
+
+  test('one whose `/` is a page, or leads to one, is asked nothing more', async () => {
+    const server = await starting(folder)
+    listening = [listener(3000)]
+    await server.print(NEXT)
+    await asked[0]?.answer('page')
+    expect(server.found()).toBe('http://localhost:3000/')
+    expect(paths()).toEqual(['/'])
+  })
+
+  test('an API beside it isn’t asked there', async () => {
+    const server = await starting(folder)
+    listening = [listener(4000)]
+    await server.print('Docs at http://localhost:4000')
+    await asked[0]?.answer('error-page')
+    // Long enough to have read the config.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    wait(realAddress.SETTLE_MS)
+    await server.look()
+    expect(server.found()).toBe('http://localhost:4000/')
+    expect(new Set(paths())).toEqual(new Set(['/']))
+  })
 })
 
 test('a path answering after its port closed says nothing about the next one there', async () => {

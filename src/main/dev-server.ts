@@ -22,6 +22,7 @@ import {
 import { isOwnContainer } from './containers'
 import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { isForOtherSystem } from './installed-packages'
+import { NextBasePath } from './next-base-path'
 import { commandShell, wslShell } from './os'
 import { Output } from './output'
 import {
@@ -953,10 +954,17 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     >()
     /** The ports asked at the path they printed too, once each: there's no page at `/`. */
     const paths = new Map<number, { asks: string }>()
+    /** The page of a Next.js app that has only an error at `/`, where its config says it is */
+    const base = new NextBasePath(this.cwd, live, (port, page) => {
+      const current = candidates.get(port)
+      if (page && current) current.kind = 'page'
+      this.wakeFind()
+    })
     const askPath = (port: number, host: string) => {
       const url = candidates.get(port)?.url
       const own = () => url && ownPath(url, this.printed, this.local)
       const path = own()
+      if (url && !path && this.local.has(url)) void base.ask(url, host)
       if (!url || !path) return
       const asks = `${probeKey(url, host)} ${path}`
       if (paths.get(port)?.asks === asks) return
@@ -1063,6 +1071,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         candidates.delete(port)
         probes.delete(port)
         paths.delete(port)
+        base.forget(port)
       }
       for (const [port, found] of seen) {
         const known = candidates.get(port)
@@ -1101,8 +1110,9 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
 
       const chosen = pickAddress([...candidates.values()], Date.now(), this.printed.length > 0)
-      if (chosen) {
-        const url = await this.pinnedUrl(chosen.url, chosen.port, pid)
+      const host = (chosen && seen.get(chosen.port)?.host) ?? ''
+      if (chosen && (chosen.kind === 'page' || !base.asking(chosen.url, host))) {
+        const url = await this.pinnedUrl(base.at(chosen.url, host), chosen.port, pid)
         this.gotPage = chosen.kind === 'page'
         if (!live()) return
         this.update({ status: 'running', url })
