@@ -32,7 +32,7 @@ import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
-import { focusWindow, showWindow, showWindowInactive } from './window-presentation'
+import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
 
 export {
   focusWindow,
@@ -204,7 +204,7 @@ export class ProjectWindow implements TabHost {
     this.win.on('minimize', shownChanged)
     this.win.on('restore', shownChanged)
     this.win.on('focus', shownChanged)
-    this.win.once('ready-to-show', () => {
+    whenPictured(this.win, () => {
       if (inactive) showWindowInactive(this.win)
       else showWindow(this.win)
       // Shown by us: said now, whatever macOS reports of it (nothing, opened behind others).

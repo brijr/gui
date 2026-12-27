@@ -35,7 +35,7 @@ import type { ProjectResources } from './project-resources'
 import { clamp, inCanvas } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { followSurface, surfaceColor } from './theme'
-import { focusWindow, showWindow } from './window-presentation'
+import { focusWindow, showWindow, whenPictured } from './window-presentation'
 
 const PANEL_MIN = { width: 320, height: 360 }
 const PANEL_SHORTEST = 200
@@ -387,7 +387,7 @@ export class ChatPanel {
     this.tab.layout()
     // Out, ⌘B brings it forward rather than hiding it: the View menu says Show Chat.
     this.tab.host.tabChanged(this.tab, false)
-    win.once('ready-to-show', () => {
+    whenPictured(win, () => {
       if (this.popout !== win || !this.tab.host.isActive(this.tab)) return
       fadeIn(win, this.tab.chatView.webContents)
       showWindow(win)
