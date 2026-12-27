@@ -1,14 +1,18 @@
 import type { AgentId } from '../shared/types'
-import { GUI_TOOL_NAMES, GUI_TOOL_TITLES, type GuiTool, MCP_SERVER_NAME } from './mcp-server'
+import { GUI_TOOL_TITLES, type GuiTool, MCP_SERVER_NAME, OUTSIDE_APP_TITLES } from './mcp-server'
 
 /**
  * Readable labels for Gui's own tools, which agents report by raw MCP name: each tool's
  * title, so a new tool has one too. A turn keeps the label it was shown with, so chats saved
  * before a tool was renamed or merged still read the same.
  */
-export const GUI_TOOL_LABELS: Record<GuiTool, string> = GUI_TOOL_TITLES
+export const GUI_TOOL_LABELS: Record<LabelledTool, string> = {
+  ...GUI_TOOL_TITLES,
+  ...OUTSIDE_APP_TITLES,
+}
+type LabelledTool = GuiTool | keyof typeof OUTSIDE_APP_TITLES
 
-const PREVIEW_TOOLS = GUI_TOOL_NAMES.join('|')
+const PREVIEW_TOOLS = Object.keys(GUI_TOOL_LABELS).join('|')
 /**
  * Exact MCP identities for Gui's tools, anchored at both ends: shell command titles
  * are model-written text and must never be mistaken for a preview tool. Claude reports
@@ -26,9 +30,9 @@ export function previewTool(
   agentId: AgentId,
   title: string,
   kind: string | undefined | null,
-): GuiTool | undefined {
-  if (agentId === 'codex') return title.match(CODEX_TOOL)?.[1] as GuiTool | undefined
+): LabelledTool | undefined {
+  if (agentId === 'codex') return title.match(CODEX_TOOL)?.[1] as LabelledTool | undefined
   // Other agents name MCP calls their own way, but a shell command (`execute`) is never one.
   if (kind === 'execute') return undefined
-  return title.match(agentId === 'claude' ? CLAUDE_TOOL : ANY_TOOL)?.[1] as GuiTool | undefined
+  return title.match(agentId === 'claude' ? CLAUDE_TOOL : ANY_TOOL)?.[1] as LabelledTool | undefined
 }

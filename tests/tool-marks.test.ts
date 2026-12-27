@@ -71,6 +71,8 @@ const PAGE_ACTIONS = [
   'preview_type',
 ]
 
+const OUTSIDE_APP = PAGE_ACTIONS.map((name) => `${name}_outside_app`)
+
 const MARKS: Record<string, string> = {
   ...Object.fromEntries(PAGE_ACTIONS.map((name) => [name, 'destroys outside'])),
   preview_screenshot: 'reads',
@@ -112,10 +114,13 @@ const MARKS: Record<string, string> = {
   gui_wait_for_feedback: 'changes',
 }
 
-const expected = (names: readonly string[], codex = false) =>
-  Object.fromEntries(
+const expected = (names: readonly string[], codex = false) => ({
+  ...Object.fromEntries(
     names.map((name) => [name, codex && PAGE_ACTIONS.includes(name) ? 'changes' : MARKS[name]]),
-  )
+  ),
+  // The same actions anywhere but the user's own app (own-app-only.test.ts).
+  ...(codex ? Object.fromEntries(OUTSIDE_APP.map((name) => [name, 'destroys outside'])) : {}),
+})
 const words = (marks: Map<string, Marks>) =>
   Object.fromEntries([...marks].map(([name, mark]) => [name, inWords(mark)]))
 const asked = (marks: Map<string, Marks>) =>
@@ -141,11 +146,16 @@ test('agents outside Gui are told what they always were, Codex too', async () =>
   expect(asked(marks)).toEqual([...PAGE_ACTIONS, 'canvas_delete_frames', 'canvas_section'].sort())
 })
 
-test('Codex still asks before a website is loaded, and before anything on a canvas is deleted or replaced', async () => {
+test('Codex still asks before a website is loaded or acted on, and before anything on a canvas is deleted or replaced', async () => {
   const project = asked(await inChat(false, true, 'codex'))
   const canvas = asked(await inChat(true, true, 'codex'))
-  expect(project).toEqual(['preview_open_website'])
-  expect(canvas).toEqual(['canvas_delete_frames', 'canvas_screenshot_url', 'canvas_section'])
+  expect(project).toEqual([...OUTSIDE_APP, 'preview_open_website'].sort())
+  expect(canvas).toEqual([
+    'canvas_delete_frames',
+    'canvas_screenshot_url',
+    'canvas_section',
+    ...OUTSIDE_APP,
+  ])
   for (const name of ASK_FIRST_TOOLS) expect([...project, ...canvas]).toContain(name)
   // What it asked about before, for comparison: those, and every action on the page.
   expect(asked(await inChat(false, true, null))).toEqual(

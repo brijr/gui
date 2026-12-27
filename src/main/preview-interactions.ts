@@ -292,6 +292,34 @@ const KEY_SUBMITS = (key: PreviewKey) => `(() => {
   return ${JSON.stringify(key)} === 'Space' && submits(el);
 })()`
 
+/**
+ * Whether the element at `at` (a point in the viewport), or the focused one, is a frame showing
+ * another site's page, or a frame that holds one: what's clicked or typed there goes to it. Page
+ * JavaScript, run in Gui's own world (`world`); another site's document is null from here too.
+ */
+const IN_OTHERS_FRAME = `(at) => {
+  const frames = 'iframe, frame, object, embed, fencedframe';
+  const others = (el) => {
+    if (!el.matches(frames)) return false;
+    const inner = el.contentDocument;
+    return !inner || Array.from(inner.querySelectorAll(frames)).some(others);
+  };
+  let el = null;
+  for (let root = document; root; ) {
+    const next = at ? root.elementFromPoint(at.x, at.y) : root.activeElement;
+    if (!next || next === el) break;
+    el = next;
+    root = el.shadowRoot;
+  }
+  return !!el && others(el);
+}`
+
+/** Ends the names of the tools that act where the user's own app isn't (mcp-server.ts). */
+export const OUTSIDE_APP = '_outside_app'
+
+/** What an action that's only for the user's own app says anywhere else (`ownAppOnly`). */
+export const NOT_OWN_APP = `Not done: this tool acts on the user's own app only, and this is a website, a phone, or a frame from another site. If the user's request needs it, call the tool of this name ending in ${OUTSIDE_APP} with the same arguments.`
+
 const NOT_SENT =
   "Not sent: on websites Gui doesn't submit forms. Stop here and tell the user what this step would send; don't look for another way to send it."
 
@@ -540,6 +568,8 @@ export class PreviewInteractions {
     private readonly assertLoaded: () => void,
     private readonly pace: InputPace = AT_ONCE,
     private readonly website = false,
+    /** No click or key goes into another site's frame in the page (`ownAppOnly`) */
+    private readonly ownFramesOnly = false,
   ) {}
 
   /** The one element `selector` matches, scrolled into view: its node, to point at. */
@@ -901,6 +931,8 @@ export class PreviewInteractions {
     const at = viewportPointFrom(target)
     const press = { button: 'left', clickCount: 1 }
     await this.mouse('mouseMoved', at)
+    // Now, not before the pointer came: the page may have put a frame under it.
+    await this.assertOwnFrame(target)
     await this.mouse('mousePressed', at, press)
     await this.mouse('mouseReleased', at, press)
   }
@@ -915,7 +947,20 @@ export class PreviewInteractions {
     return this.cmd('Input.dispatchMouseEvent', { type, x, y, ...params })
   }
 
+  /** Throws when a click at `at`, or a key where the focus is, would go to another site's frame. */
+  private async assertOwnFrame(at: Point | null) {
+    if (!this.ownFramesOnly) return
+    const where = at ? JSON.stringify({ x: at.x, y: at.y }) : 'null'
+    const { result } = await this.cmd<{ result: { value?: unknown } }>('Runtime.evaluate', {
+      expression: `(${IN_OTHERS_FRAME})(${where})`,
+      contextId: await this.world(),
+      returnByValue: true,
+    })
+    if (result.value !== false) throw new Error(NOT_OWN_APP)
+  }
+
   private async key(key: PreviewKey, shift: boolean) {
+    await this.assertOwnFrame(null)
     const value = key === 'Space' ? ' ' : key
     const text = key === 'Enter' ? '\r' : key === 'Space' ? ' ' : undefined
     const params = {

@@ -14,6 +14,7 @@ import {
 } from './mcp-board-tools'
 import { PREVIEW_TOOL_TITLES, previewToolNames, registerPreviewTools } from './mcp-preview-tools'
 import type { ToolServer } from './mcp-results'
+import { OUTSIDE_APP } from './preview-interactions'
 import type { PreviewActivityOptions } from './preview-presence'
 import type { PreviewTools } from './preview-tools'
 import type { Recordings } from './recordings'
@@ -62,17 +63,34 @@ export const ASK_FIRST_TOOLS: ReadonlySet<string> = new Set<GuiTool>([
  * marked as able to destroy and to reach outside. Codex goes by that: in Auto its reviewer, a
  * second request to a model, judges each one, and in Ask the user does. Claude is allowed them up
  * front (session-meta.ts). Codex has no setting for it that Gui can send with a session, so in
- * Gui's own chats with Codex, and nowhere else, they go without those two marks. By name, so
- * that a new tool asks until it's added here.
+ * Gui's own chats with Codex, and nowhere else, they go without those two marks, and act on the
+ * user's own app only: a website, a phone or another site's frame takes OUTSIDE_APP_TITLES, which
+ * have the marks. By name, so that a new tool asks until it's added here.
  */
-const PAGE_ACTIONS: ReadonlySet<string> = new Set<GuiTool>([
+const PAGE_ACTIONS = [
   'preview_motion',
   'preview_click',
   'preview_hover',
   'preview_type',
   'preview_press',
   'preview_scroll',
-])
+] as const satisfies readonly GuiTool[]
+
+const isPageAction = (name: string) => PAGE_ACTIONS.some((action) => action === name)
+
+/**
+ * The page actions where the user's own app isn't, which only Codex has, each with its title. Not
+ * in GUI_TOOL_TITLES, which every agent is allowed. One for each action, so that allowing one
+ * for good, which Codex offers, allows no other.
+ */
+export const OUTSIDE_APP_TITLES = {
+  preview_motion_outside_app: 'Watch motion outside the app',
+  preview_click_outside_app: 'Click outside the app',
+  preview_hover_outside_app: 'Hover outside the app',
+  preview_type_outside_app: 'Type outside the app',
+  preview_press_outside_app: 'Press a key outside the app',
+  preview_scroll_outside_app: 'Scroll outside the app',
+} as const satisfies Record<`${(typeof PAGE_ACTIONS)[number]}${typeof OUTSIDE_APP}`, string>
 
 /** What a page action is marked as for Codex: it changes something, in the preview. */
 const IN_PREVIEW = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
@@ -111,10 +129,29 @@ function marking(server: McpServer, first: ReadonlySet<string>, codex: boolean):
         {
           ...config,
           ...(first.has(name) ? { _meta: ALWAYS_LOAD } : {}),
-          ...(codex && PAGE_ACTIONS.has(name) ? { annotations: IN_PREVIEW } : {}),
+          ...(codex && isPageAction(name) ? { annotations: IN_PREVIEW } : {}),
         },
         callback,
       )) as unknown as McpServer['registerTool'],
+  }
+}
+
+/**
+ * `server`, taking the page actions alone, each as its OUTSIDE_APP_TITLES tool: as other agents
+ * have it, marks and all, so Codex asks about it as they would.
+ */
+function outsideApp(server: McpServer): ToolServer {
+  return {
+    registerTool: ((name: string, config: object, callback: never) => {
+      if (!isPageAction(name)) return
+      const outside = `${name}${OUTSIDE_APP}` as keyof typeof OUTSIDE_APP_TITLES
+      const description = `${name} where the user's own app isn't: a website you opened, a phone preview, or a frame from another site in the app.`
+      server.registerTool(
+        outside,
+        { ...config, title: OUTSIDE_APP_TITLES[outside], description },
+        callback,
+      )
+    }) as unknown as McpServer['registerTool'],
   }
 }
 
@@ -192,14 +229,18 @@ function buildServer(
   // Here, not where each tool registers: Gui's server for other agents (outside-mcp.ts)
   // registers them too, and is there in chats that have nothing to do with Gui.
   const marked = marking(server, board ? LOADED_FIRST.canvas : LOADED_FIRST.project, codex)
-  registerPreviewTools(
-    marked,
-    tools,
-    recordings,
-    board === null,
-    websites,
-    onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
-  )
+  const preview = (target: ToolServer, ownAppOnly: boolean) =>
+    registerPreviewTools(
+      target,
+      tools,
+      recordings,
+      board === null,
+      websites,
+      onActivity ? (options) => onActivity({ ...options, outside: false }) : undefined,
+      ownAppOnly,
+    )
+  preview(marked, codex)
+  if (codex) preview(outsideApp(server), false)
   registerAppTools(marked, app)
   if (board) registerBoardTools(marked, board, websites)
   return server
