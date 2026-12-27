@@ -6,12 +6,14 @@
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import semver from 'semver'
 
 /** How long a new Electron may wait. Its fixes are Chromium's, which come about every week. */
 const ELECTRON_DAYS = 21
 /**
- * Known problems that can't reach anyone using Gui, each with its reason. electron-updater pins
- * this semver, and gives it only version numbers from Gui's own update feed.
+ * Known problems that can't reach anyone using Gui, each with its reason; the copy Gui's own code
+ * uses is never excused. electron-updater pins this semver, and gives it only version numbers from
+ * Gui's own update feed.
  */
 const HARMLESS = ['GHSA-rfgr-cjwv-66j6']
 
@@ -29,13 +31,26 @@ const newer = (a: string, b: string) => {
 }
 const major = (version: string) => version.split('.')[0]
 
-const audit = spawnSync('bun', ['audit', '--prod', ...HARMLESS.map((id) => `--ignore=${id}`)], {
+const audit = spawnSync('bun', ['audit', '--prod', '--json'], {
   encoding: 'utf8',
   timeout: 120_000,
 })
-if (audit.status !== 0) problems.push(`Packages Gui ships:\n${audit.stdout}${audit.stderr}`)
+const found = JSON.parse(audit.stdout) as Record<
+  string,
+  { url: string; title: string; vulnerable_versions: string }[]
+>
+const manifest = (path: string) => JSON.parse(readFileSync(path, 'utf8'))
+const { dependencies } = manifest('package.json')
+for (const [name, advisories] of Object.entries(found)) {
+  const own = name in dependencies && manifest(`node_modules/${name}/package.json`).version
+  for (const { url, title, vulnerable_versions } of advisories) {
+    const excused = HARMLESS.some((id) => url.endsWith(id))
+    if (excused && !(own && semver.satisfies(own, vulnerable_versions))) continue
+    problems.push(`${name} ${vulnerable_versions}, which Gui ships: ${title} (${url})`)
+  }
+}
 
-const electron = JSON.parse(readFileSync('node_modules/electron/package.json', 'utf8')).version
+const electron = manifest('node_modules/electron/package.json').version
 const { time } = (await json('https://registry.npmjs.org/electron')) as {
   time: Record<string, string>
 }
