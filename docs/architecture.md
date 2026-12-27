@@ -18,6 +18,8 @@ Each tab owns its own views, dev server, agent, and preview tools. Switching tab
 
 A page stuck in an endless loop never leaves its process to the next one. So once the user, the agent or Gui asks the preview for a page (`ask` in `src/main/tab.ts`), `src/main/stuck-page.ts` asks the one that's there whether it answers. If it has computed for 9 seconds (of its process's CPU time, so a page waiting on a dialog, a breakpoint or a server never counts) and nothing has come, Gui ends its process and asks for the page again, once. A canvas has its own check (`checkFrame`).
 
+A page with unsaved work can have a browser ask "Leave site?" (`beforeunload`). Nothing asks in the preview: Reload, links, the app's own reload, Back, the agent and closing all go ahead, as on a page without such a guard (`will-prevent-unload` in `src/main/tab.ts`).
+
 The preview never receives Gui's UI preload (`src/preload/index.ts`). Its own preload (`src/preload/preview.ts`) runs in an isolated world and exposes nothing to the page: no `contextBridge` API and no globals. It listens to page events and sends main messages (`src/shared/preview-text.ts`, `preview-guides.ts`, `preview-view.ts`) for **Text edit**, **Rulers and guides**, and the preview camera below. Main (`src/main/index.ts`, `previewTab`) accepts them only from the top frame of a view a tab owns as its preview (`ProjectTab.ownsPreview`), and validates every argument (finite numbers, and text of at most 4,000 characters). [security.md](security.md) has the rest.
 
 ## Dev server
