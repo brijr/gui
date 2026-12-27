@@ -128,6 +128,7 @@ import { openExternal } from './desktop-open'
 import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
+import { askAgain } from './early-page'
 import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
 import { endHalfCopies, FolderStays, orStopped } from './half-copy'
@@ -2130,12 +2131,7 @@ function lockDownSessions() {
       { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
       ({ webContentsId, url, statusCode }, callback) => {
         const show = () => callback({})
-        // A redirect to itself: the load goes on with another request.
-        const again = () =>
-          callback({
-            statusLine: 'HTTP/1.1 307 Temporary Redirect',
-            responseHeaders: { location: [url] },
-          })
+        const again = () => callback(askAgain(url))
         const answer = { show, again }
         if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, answer)))
           show()

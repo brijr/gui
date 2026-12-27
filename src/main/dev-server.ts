@@ -949,6 +949,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
 
       for (const port of candidates.keys()) {
         if (seen.has(port)) continue
+        // Its server restarts, and may yet finish what it was asked.
+        if (foretold && foretold === probes.get(port)) this.emit('likely', null)
         candidates.delete(port)
         probes.delete(port)
         paths.delete(port)
@@ -966,6 +968,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         if (kind === 'error-page') askPath(port, found.host)
         if (kind === 'page' || (same && (last.busy || now - last.at < REPROBE_MS))) continue
         const own = listeners?.some((l) => l.port === port) ?? false
+        if (foretold && foretold === last && !same) this.emit('likely', null)
         const probe = { asks, at: now, busy: true, own, late: false }
         probes.set(port, probe)
         const late = () => {

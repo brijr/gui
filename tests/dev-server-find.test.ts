@@ -549,6 +549,47 @@ test('one so slow that Gui stops looking stays asked for', async () => {
   expect(server.gotPage()).toBe(false)
 })
 
+test('one whose server closes its port is let go of, once', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  - Local:   http://localhost:3000')
+  await asked[0]?.late()
+  listening = []
+  await server.look()
+  expect(server.likely).toEqual(['http://localhost:3000/', null])
+  // What the old server still answers isn't the new one's.
+  listening = [listener(3000)]
+  await server.look()
+  await asked[0]?.answer('page')
+  expect(server.found()).toBeNull()
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe('http://localhost:3000/')
+  expect(server.likely).toHaveLength(2)
+})
+
+test('one stays asked for while Gui looks there again', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  - Local:   http://localhost:3000')
+  await asked[0]?.late()
+  await asked[0]?.answer('slow')
+  wait(1500)
+  await server.look()
+  expect(asked).toHaveLength(2)
+  expect(server.likely).toEqual(['http://localhost:3000/'])
+})
+
+test('one is let go of when its server moves to the other loopback address', async () => {
+  const server = await starting()
+  listening = [listener(3000)]
+  await server.print('  - Local:   http://localhost:3000')
+  await asked[0]?.late()
+  listening = [{ ...listener(3000, '[::1]'), six: true }]
+  await server.look()
+  expect(asked.map((a) => a.host)).toEqual(['127.0.0.1', '[::1]'])
+  expect(server.likely).toEqual(['http://localhost:3000/', null])
+})
+
 test('nor does another address that is no page let it go', async () => {
   const server = await starting()
   listening = [listener(3000), listener(4000)]

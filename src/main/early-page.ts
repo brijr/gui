@@ -4,6 +4,8 @@ interface Page {
   coming: boolean
   /** Lets go of what came, held back until the address is known to be the app's */
   held: (() => void) | null
+  /** It came, or failed: it's in the preview's history */
+  there: boolean
 }
 
 /** The two ways on for an answer the preview got; one of them has to be taken. */
@@ -13,6 +15,15 @@ export interface Answer {
   /** The same request goes out again instead, as part of the same load */
   again(): void
 }
+
+/**
+ * The headers that have the page at `url` asked for again: a redirect to itself, with a GET. The
+ * page of the last run may have been a form's result, and a form isn't to be sent once more.
+ */
+export const askAgain = (url: string) => ({
+  statusLine: 'HTTP/1.1 303 See Other',
+  responseHeaders: { location: [url] },
+})
 
 export interface EarlyPageDeps {
   /** Loads the address in the preview */
@@ -43,8 +54,8 @@ export class EarlyPage {
   private settle: (() => void) | null = null
   /** Addresses whose page came without a request to hold back: a service worker's do. */
   private readonly unheld = new Set<string>()
-  /** The address of an early page that was let go of */
-  private stray: string | null = null
+  /** An early page that was let go of, until another comes */
+  private gone: Page | null = null
 
   constructor(private readonly deps: EarlyPageDeps) {}
 
@@ -54,8 +65,9 @@ export class EarlyPage {
   }
 
   ask(url: string) {
-    if (this.unheld.has(url)) return
-    this.page = { url, coming: true, held: null }
+    // With a `#`, loading it again once it's the app would only move within the page.
+    if (this.unheld.has(url) || url.includes('#')) return
+    this.page = { url, coming: true, held: null, there: false }
     this.deps.load(url)
   }
 
@@ -66,7 +78,7 @@ export class EarlyPage {
    */
   started(url: string) {
     this.fine = false
-    this.page = this.page?.url === url ? { url, coming: true, held: null } : null
+    this.page = this.page?.url === url ? { url, coming: true, held: null, there: false } : null
   }
 
   /**
@@ -87,21 +99,26 @@ export class EarlyPage {
 
   /**
    * A page came into the preview: the early one, without being held back, or another. The latter
-   * gives the address of an early page that may have got there before it: it was never shown, so
-   * Back isn't to go there.
+   * gives the address of an early page that got there before it: it was never shown, so Back
+   * isn't to go there.
    */
   came(): string | null {
-    const { page, stray } = this
-    this.stray = null
-    if (!page) return stray
+    const { page, gone } = this
+    this.gone = null
+    if (!page) return gone?.there ? gone.url : null
     page.coming = false
+    page.there = true
     this.unheld.add(page.url)
     return null
   }
 
-  /** The load of `url` failed: it's to be asked for again, even before `stopped`. */
+  /** The load of `url` failed, maybe just as it was let go of. It's to be asked for again. */
   failed(url: string) {
-    if (this.page?.url === url) this.page.coming = false
+    for (const page of [this.page, this.gone]) {
+      if (page?.url !== url) continue
+      page.coming = false
+      page.there = true
+    }
   }
 
   /** Nothing is on its way into the preview any more: what was has come, or failed. */
@@ -120,6 +137,8 @@ export class EarlyPage {
     const { page } = this
     if (!page?.coming || page.url !== url) {
       this.drop()
+      // The app's own address stays behind Back, failed or not.
+      if (page?.url === url) this.gone = null
       return null
     }
     const load = new Promise<void>((resolve) => {
@@ -136,8 +155,7 @@ export class EarlyPage {
     const { page } = this
     this.page = null
     if (!page) return
-    // If it came, or failed, even right now, it's in the history all the same.
-    this.stray = page.url
+    this.gone = page
     this.deps.stop()
   }
 }

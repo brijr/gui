@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import { EarlyPage } from '../src/main/early-page'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { askAgain, EarlyPage } from '../src/main/early-page'
 
 const APP = 'http://localhost:3000/'
 const API = 'http://localhost:4000/'
@@ -355,6 +358,54 @@ test('an early page that got into the history is told to the one after it, once'
   it.early.ask(APP)
   it.open(APP)
   expect(it.early.came()).toBeNull()
+})
+
+test("one that was held back never got there: that's an earlier page of the user's", () => {
+  const it = preview()
+  it.early.ask(API)
+  it.answer()
+  it.open(APP)
+  expect(it.early.came()).toBeNull()
+})
+
+test("the app's own page stays behind Back, though it failed", () => {
+  const it = preview()
+  it.early.ask(APP)
+  it.fail()()
+  it.open(APP)
+  it.fail()()
+  it.go(API)
+  expect(it.early.came()).toBeNull()
+})
+
+test('an address within a page is not asked for early: it would not load again', () => {
+  const it = preview()
+  it.early.ask(`${APP}#/start`)
+  expect(it.asked).toEqual([])
+  expect(it.early.unsure).toBe(false)
+})
+
+test('a page is asked for again without sending a form again', async () => {
+  const asked: string[] = []
+  const server = createServer((request, response) => {
+    asked.push(request.method ?? '')
+    if (asked.length > 1) return response.end('page')
+    const { statusLine, responseHeaders } = askAgain('/')
+    const [location = ''] = responseHeaders.location
+    response.writeHead(Number(statusLine.split(' ')[1]), { location }).end()
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const { port } = server.address() as AddressInfo
+    for (const method of ['POST', 'GET']) {
+      asked.length = 0
+      const answer = await fetch(`http://127.0.0.1:${port}/`, { method })
+      expect(await answer.text()).toBe('page')
+      expect(asked).toEqual([method, 'GET'])
+    }
+  } finally {
+    server.close()
+  }
 })
 
 test('a page nobody asked for early is none of its business', () => {
