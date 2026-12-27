@@ -533,6 +533,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
             void this.stop()
           }, timeoutMs)
     if (IS_WINDOWS) this.endWhenDone(proc)
+    // The app starts right after its install: what finds its address is ready by then.
+    expectListeners()
     return new Promise((resolve) => {
       this.onEnd(proc, ({ exitCode, signal }) => {
         if (timer) clearTimeout(timer)
