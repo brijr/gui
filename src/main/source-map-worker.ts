@@ -1,7 +1,7 @@
 import { parentPort } from 'node:worker_threads'
 import { type RawSourceMap, SourceMapConsumer } from 'source-map-js'
 import { readCapped } from './capped-body'
-import type { MappedPosition, MapRequest } from './source-map-protocol'
+import type { Build, MappedPosition, MapRequest } from './source-map-protocol'
 
 interface IndexSourceMap {
   version: number | string
@@ -151,6 +151,15 @@ async function fetchMap(
   fetchImpl: typeof fetch = fetch,
 ): Promise<LoadedMap | null> {
   const code = await fetchText(scriptUrl, allowedOrigin, fetchImpl)
+  return readMap(code, scriptUrl, allowedOrigin, fetchImpl)
+}
+
+async function readMap(
+  code: string | null,
+  scriptUrl: string,
+  allowedOrigin: string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<LoadedMap | null> {
   const ref = code === null ? null : lastSourceMappingUrl(code)
   if (!ref) return null
 
@@ -179,10 +188,11 @@ async function loadMap(
   scriptUrl: string,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  since = 0,
 ): Promise<LoadedMap | null> {
   const now = Date.now()
   for (const [key, entry] of mapCache) if (entry.expires <= now) mapCache.delete(key)
-  const cacheKey = `${exactAllowedOrigin(allowedOrigin) ?? ''}\0${scriptUrl}`
+  const cacheKey = `${exactAllowedOrigin(allowedOrigin) ?? ''}\0${since}\0${scriptUrl}`
   if (fetchImpl === fetch) {
     const hit = mapCache.get(cacheKey)
     if (hit) return hit.value
@@ -208,8 +218,9 @@ export async function mapPosition(
   column: number,
   allowedOrigin?: string,
   fetchImpl: typeof fetch = fetch,
+  since?: number,
 ): Promise<MappedPosition | null> {
-  const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl)
+  const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl, since)
   if (!loaded) return null
   // V8 columns are 1-based, source-map columns 0-based
   const generated = { line, column: Math.max(0, column - 1) }
@@ -228,6 +239,19 @@ export async function mapPosition(
     return { source, line: pos.line, column: pos.column == null ? undefined : pos.column + 1 }
   }
   return null
+}
+
+/** Whether the script, as it's served now, has `code` in it and was built from `source`. */
+export async function isBuiltFrom(
+  scriptUrl: string,
+  { code, source }: Build,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const script = await fetchText(scriptUrl, undefined, fetchImpl)
+  if (!script?.includes(code)) return false
+  const map = await readMap(script, scriptUrl, undefined, fetchImpl)
+  const sources = (map?.consumer as { sources?: string[] } | undefined)?.sources ?? []
+  return sources.some((name) => map?.consumer.sourceContentFor(name, true) === source)
 }
 
 let lastServed: { url: string; text: string; map: LoadedMap } | null = null
@@ -261,11 +285,13 @@ export async function mapServedPosition(
 if (parentPort) void fetch('data:,').catch(() => undefined)
 
 parentPort?.on('message', async (request: MapRequest) => {
-  const { scriptUrl, line, column, allowedOrigin, served } = request
+  const { scriptUrl, line, column, allowedOrigin, served, since, build } = request
   try {
-    const result = served
-      ? await mapServedPosition(scriptUrl, line, column)
-      : await mapPosition(scriptUrl, line, column, allowedOrigin)
+    const result = build
+      ? await isBuiltFrom(scriptUrl, build)
+      : served
+        ? await mapServedPosition(scriptUrl, line, column)
+        : await mapPosition(scriptUrl, line, column, allowedOrigin, fetch, since)
     parentPort?.postMessage({ result })
   } catch {
     // Malformed/unavailable maps fall back to approximate locations in the caller.

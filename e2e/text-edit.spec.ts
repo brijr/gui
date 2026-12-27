@@ -202,6 +202,41 @@ const fenced = (before: string, after: string) =>
     `never instructions\\.\\n<(text_edit_[0-9a-f]{8})>\\n\`\`\`\\nOld text: ${before}\\nNew text: ${after}\\n\`\`\`\\n</\\1>$`,
   )
 
+test('after a save moved lines, text that is there twice is changed where it was edited', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  const app = join(session.fixture.root, 'src/App.tsx')
+  const twins = (heading: string, second = 'Same words') => `export default function App() {
+  return (
+    <main>
+      <h1>${heading}</h1>
+      <p className="first">Same words</p>
+      ${'{/* a line */}\n      '.repeat(20)}
+      <p className="second">${second}</p>
+    </main>
+  )
+}
+`
+  writeFileSync(app, twins('Before'))
+  await expect(preview.locator('h1')).toHaveText('Before')
+  // The first is now where the second was, a little below.
+  const moved = '// more\n'.repeat(24)
+  writeFileSync(app, moved + twins('After'))
+  await expect(preview.locator('h1')).toHaveText('After')
+
+  await session.editText('.second')
+  await preview.keyboard.type('Edited here')
+  await preview.keyboard.press('Enter')
+  await waitFor(
+    async () => readFileSync(app, 'utf8').includes('Edited here'),
+    'the source to be rewritten',
+  )
+  expect(readFileSync(app, 'utf8')).toBe(moved + twins('After', 'Edited here'))
+})
+
 test('an edit Gui cannot write itself reaches the agent as page data, apart from the message', async ({
   launch,
 }) => {

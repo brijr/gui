@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { SourceMapGenerator } from 'source-map-js'
-import { fetchText, isAllowedSourceMapUrl, mapPosition } from '../src/main/source-map-worker'
+import {
+  fetchText,
+  isAllowedSourceMapUrl,
+  isBuiltFrom,
+  mapPosition,
+} from '../src/main/source-map-worker'
 import { normalizeSourcePath, resolveFrame, resolveStack } from '../src/main/source-resolver'
 
 function makeSourceMap(source: string, originalLine: number, originalColumn: number) {
@@ -250,4 +258,82 @@ test('remote source paths come back as one clean line', async () => {
   expect(resolved?.file).toBeDefined()
   expect(resolved?.file).not.toMatch(/[\n\r\u2028\u2029\u202E\u200B]/u)
   expect(resolved?.file).toMatch(/User note x\.tsx$/)
+})
+
+test('`check` has the last word on the place found, with the frame it is of', async () => {
+  const origin = 'http://localhost:5173'
+  const stack = `Error\n    at Card (${origin}/src/Card.jsx:3:1)\n    at App (${origin}/src/App.jsx:9:1)`
+  const place = await resolveStack(stack, '/srv/app', origin, {
+    remote: true,
+    allowedOrigin: origin,
+    map: async () => ({ source: '/srv/app/src/Card.jsx', line: 40, column: 1 }),
+    check: (found, frame) => ({ ...found, line: found.line + frame.line, approximate: true }),
+  })
+  expect(place).toMatchObject({ file: 'src/Card.jsx', line: 43, approximate: true })
+})
+
+test('a hot update of Next.js names its file, but no line', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'gui-swapped-'))
+  mkdirSync(join(root, 'app'))
+  writeFileSync(join(root, 'app/page.jsx'), 'x')
+  const origin = 'http://localhost:3000'
+  const map = async () => ({ source: `file://${root}/app/other.jsx`, line: 40, column: 1 })
+  const place = (query: string) =>
+    resolveFrame({ url: `${origin}/_next/old.js?${query}`, line: 9, column: 1 }, root, origin, {
+      map,
+    })
+  const page = { file: 'app/page.jsx', line: 1, approximate: true, swapped: true as const }
+  expect(await place('id=%255Bproject%255D/app/page.jsx+%255Bapp-client%255D+%2528x%2529')).toEqual(
+    page,
+  )
+  expect(await place('id=%255Bproject%255D%252Fapp%252Fpage.jsx+%255Bapp-client%255D')).toEqual(
+    page,
+  )
+  expect(await place('id=%255Bproject%255D/app/gone.jsx+x')).toBeNull()
+  expect(await place('id=%255Bproject%255D/../../../etc/hosts+x')).toBeNull()
+  expect(await place('id=%25')).toBeNull()
+  rmSync(root, { recursive: true, force: true })
+})
+
+test('a map read for an earlier load of the page isn’t used for the next', async () => {
+  let line = 5
+  let asked = 0
+  const script = 'http://localhost:5173/since.js'
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: string | URL | Request) => {
+    asked++
+    return new Response(
+      `${url}`.endsWith('.map')
+        ? makeSourceMap('App.jsx', line, 0)
+        : '//# sourceMappingURL=a.js.map',
+    )
+  }) as typeof fetch
+  const at = async (since?: number) =>
+    (await mapPosition(script, 1, 1, undefined, globalThis.fetch, since))?.line
+  expect(await at(1000)).toBe(5)
+  line = 8
+  expect(await at(1000)).toBe(5)
+  expect(asked).toBe(2)
+  expect(await at(2000)).toBe(8)
+  globalThis.fetch = real
+})
+
+test('whether a script is built from a file, with some code in it', async () => {
+  const map = (content: unknown) =>
+    `//# sourceMappingURL=data:application/json;base64,${Buffer.from(
+      JSON.stringify({ version: 3, sources: ['App.jsx'], sourcesContent: content, mappings: '' }),
+    ).toString('base64')}`
+  const ask = (text: string, status = 200) =>
+    isBuiltFrom(
+      'http://localhost:5173/src/App.jsx',
+      { code: 'function App() {}', source: 'the file' },
+      (async () => new Response(text, { status })) as unknown as typeof fetch,
+    )
+  const script = 'import x\nfunction App() {}\n'
+  expect(await ask(script + map(['the file']))).toBe(true)
+  expect(await ask(script + map(['another']))).toBe(false)
+  expect(await ask(`function App() { }\n${map(['the file'])}`)).toBe(false)
+  expect(await ask(script + map(undefined))).toBe(false)
+  expect(await ask(script)).toBe(false)
+  expect(await ask(script + map(['the file']), 500)).toBe(false)
 })

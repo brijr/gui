@@ -466,6 +466,8 @@ describe('a pick is as it was before, whatever the app’s server does', () => {
     debugSource: null,
     servedStack,
     drawn: { id: null, className: null, text: 'Hello' },
+    vueFile: null,
+    facts: null,
   })
   const BUILT = '.next/dev/server/chunks/ssr/a.js'
   const built = () =>

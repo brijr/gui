@@ -4,7 +4,7 @@ import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BackgroundWorker } from './background-worker'
-import type { MappedPosition, MapRequest } from './source-map-protocol'
+import type { Build, MappedPosition, MapRequest } from './source-map-protocol'
 
 export interface StackFrame {
   url: string
@@ -18,6 +18,8 @@ export interface SourceLocation {
   line: number // 1-based
   column?: number // 1-based if known
   approximate: boolean // true when no real source map was applied
+  /** Only a hot update's name says the file: Gui itself writes nothing there. */
+  swapped?: true
   atTag?: true // the element's own tag starts right there, in the file as it is now
 }
 
@@ -44,7 +46,12 @@ export interface ResolveOptions {
     line: number,
     column: number,
     allowedOrigin?: string,
+    since?: number,
   ) => Promise<MappedPosition | null>
+  /** When the page began to load */
+  since?: number
+  /** Has the last word on the place `resolveStack` found by `frame`. */
+  check?: (found: SourceLocation, frame: StackFrame) => SourceLocation | Promise<SourceLocation>
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
@@ -91,7 +98,7 @@ const FRAMEWORK_URL = new RegExp(
 )
 const FRAMEWORK_FN = /(?:^|\.)(?:jsxDEV|jsxs?|createElement|jsxWithValidation\w*)$/
 
-const mapWorker = new BackgroundWorker<MapRequest, MappedPosition | null>(
+const mapWorker = new BackgroundWorker<MapRequest, MappedPosition | boolean | null>(
   new URL(
     import.meta.url.endsWith('.ts') ? './source-map-worker.ts' : './source-map-worker.js',
     import.meta.url,
@@ -232,10 +239,19 @@ export async function resolveFrame(
         : LOCAL_HOSTS.has(parsed.hostname) ||
           (allowedOrigin !== undefined && parsed.origin === allowedOrigin)
       if (!isAllowed) return null
+      // Turbopack runs a hot update by the old file's name, whose map isn't of it; `id` says
+      // the source.
+      const swapped = /^\?id=(?:%255B|%5B|\[)project/i.test(parsed.search)
+      if (swapped) {
+        const id = safeDecode(safeDecode(parsed.search.slice('?id='.length).replace(/\+/g, ' ')))
+        const file = normalizeSourcePath(`turbopack:///${id}`, projectRoot, remote)
+        const found = await locate(file, 1, undefined, true, projectRoot, remote)
+        return found && { ...found, swapped }
+      }
       const mapper = options.map ?? mapPosition
       const mapped =
         !origin || parsed.origin === origin
-          ? await mapper(parsed.href, line, column, allowedOrigin)
+          ? await mapper(parsed.href, line, column, allowedOrigin, options.since)
           : null
       if (mapped) {
         const rel = normalizeSourcePath(mapped.source, projectRoot, remote)
@@ -278,7 +294,7 @@ export async function resolveStack(
   for (const frame of parseStack(stack)) {
     if (isFrameworkFrame(frame)) continue
     const loc = await resolveFrame(frame, projectRoot, origin, options)
-    if (loc) return loc
+    if (loc) return options.check ? options.check(loc, frame) : loc
   }
   return null
 }
@@ -587,10 +603,22 @@ async function locate(
 }
 
 /** Main only exchanges small positions; parsing and map caches live in the worker. */
-function mapPosition(scriptUrl: string, line: number, column: number, allowedOrigin?: string) {
+function mapPosition(
+  scriptUrl: string,
+  line: number,
+  column: number,
+  allowedOrigin?: string,
+  since?: number,
+) {
   return mapWorker
-    .run({ scriptUrl, line, column, ...(allowedOrigin ? { allowedOrigin } : {}) })
+    .run({ scriptUrl, line, column, since, ...(allowedOrigin ? { allowedOrigin } : {}) })
+    .then((result) => result as MappedPosition | null)
     .catch(() => null)
+}
+
+/** Whether the app's server makes the script of `build.source`, with `build.code` in it. */
+export function isBuiltFrom(scriptUrl: string, build: Build): Promise<boolean> {
+  return mapWorker.run({ scriptUrl, line: 1, column: 1, build }).then(Boolean, () => false)
 }
 
 /** Someone is about to pick: the worker starts now, not at the first click. */
@@ -599,6 +627,9 @@ export function readySources() {
 }
 
 function askServer(scriptUrl: string, line: number, column: number) {
-  const answer = mapWorker.run({ scriptUrl, line, column, served: true }).catch(() => null)
+  const answer = mapWorker
+    .run({ scriptUrl, line, column, served: true })
+    .then((result) => result as MappedPosition | null)
+    .catch(() => null)
   return Promise.race([answer, wait(SERVED_WAIT_MS, null, { ref: false })])
 }

@@ -32,6 +32,9 @@ test('/download lists Mac, Windows, and Linux download options cleanly with zero
   await expect(page.locator('#linux pre code')).toHaveText(
     'curl -fsSL https://usegui.com/install.sh | sh',
   )
+  await expect(page.locator('#linux')).toContainText(
+    'No curl? Run wget -qO- https://usegui.com/install.sh | sh.',
+  )
   for (const file of [
     'Gui-x86_64.AppImage',
     'Gui-amd64.deb',
@@ -50,7 +53,7 @@ for (const [path, arch, deb, other] of [
   ['/download/linux', 'x86_64', 'amd64', '/download/linux-arm64'],
   ['/download/linux-arm64', 'arm64', 'arm64', '/download/linux'],
 ] as const) {
-  test(`${path} offers the .deb for Ubuntu, then the install command and the ${arch} AppImage`, async ({
+  test(`${path} offers the .deb for Ubuntu, Debian and Linux Mint, then the install command and the ${arch} AppImage`, async ({
     page,
   }) => {
     await page.goto(path)
@@ -61,9 +64,10 @@ for (const [path, arch, deb, other] of [
       'href',
       `/download/Gui-${arch}.AppImage`,
     )
-    await expect(page.locator('p code')).toHaveText(
+    await expect(page.locator('p code')).toHaveText([
+      'wget -qO- https://usegui.com/install.sh | sh',
       `chmod +x Gui-${arch}.AppImage && ./Gui-${arch}.AppImage`,
-    )
+    ])
     await expect(page.getByRole('link', { name: '.deb package' })).toHaveAttribute(
       'href',
       `/download/Gui-${deb}.deb`,

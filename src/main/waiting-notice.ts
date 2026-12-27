@@ -1,5 +1,6 @@
 import { app, Notification } from 'electron'
 import type { GuiSound } from '../shared/sounds'
+import { execFile, readLimit } from './process'
 
 /**
  * What a waiting card asks: the agent's own question, or anything else that needs the user's
@@ -330,4 +331,52 @@ const systemNotices: NoticeSink = {
   },
 }
 
-export const electronNotices: NoticeSink = recording ? recordedNotices : systemNotices
+/**
+ * `sink`, shown to only once `answers` says that somebody is there to show it. Closed before
+ * that, the notice never shows.
+ */
+export function askedFirst(sink: NoticeSink, answers: () => Promise<boolean>): NoticeSink {
+  return {
+    supported: () => sink.supported(),
+    show(text, onClick, onGone) {
+      const held = new HeldNotice()
+      let closed = false
+      void answers().then((there) => {
+        if (closed) return
+        if (there) held.hold(sink.show(text, onClick, onGone))
+        else onGone()
+      })
+      return {
+        close: () => {
+          closed = true
+          held.close()
+        },
+      }
+    },
+  }
+}
+
+/**
+ * Linux: whether the desktop's notification service answers. Electron asks it on Gui's main
+ * thread, and one that hangs froze all of Gui for two minutes, so another program asks first
+ * and only its silence counts: refused, or without that program, Electron asks as ever.
+ */
+export function desktopAnswers(run: typeof execFile = execFile) {
+  const name = 'org.freedesktop.Notifications'
+  const service = ['--dest', name, '--object-path', '/org/freedesktop/Notifications']
+  const method = ['--method', `${name}.GetServerInformation`]
+  return new Promise<boolean>((resolve) => {
+    // Its own limit is the longer one, so silence always ends the same way: killed.
+    run(
+      'gdbus',
+      ['call', '--session', '--timeout', '60', ...service, ...method],
+      readLimit(25_000),
+      (error) => resolve(!error?.killed),
+    )
+  })
+}
+
+export const noticesOn = (platform: NodeJS.Platform) =>
+  platform === 'linux' ? askedFirst(systemNotices, desktopAnswers) : systemNotices
+
+export const electronNotices: NoticeSink = recording ? recordedNotices : noticesOn(process.platform)

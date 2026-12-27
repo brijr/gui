@@ -20,7 +20,7 @@ Gui is a Mac, Windows, and Linux app for designing real interfaces with the codi
 
 - **macOS** (Apple silicon or Intel, macOS 13+): download from [usegui.com/download](https://usegui.com/download) or run `brew install --cask brijr/gui/gui`
 - **Windows** (10/11, x64): download [Gui-x64-setup.exe](https://usegui.com/download/Gui-x64-setup.exe) (installs per-user with no admin prompt). On a Windows 11 PC with an ARM processor: [Gui-arm64-setup.exe](https://usegui.com/download/Gui-arm64-setup.exe)
-- **Linux** (x64 and arm64): on Ubuntu, install the `.deb` from [usegui.com/download](https://usegui.com/download#linux). Elsewhere, run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry
+- **Linux** (x64 and arm64): on Ubuntu, Debian or Linux Mint, install the `.deb` from [usegui.com/download](https://usegui.com/download#linux). Elsewhere, run `curl -fsSL https://usegui.com/install.sh | sh` for the AppImage and launcher entry. No curl? Run `wget -qO- https://usegui.com/install.sh | sh`
 
 Official builds update themselves automatically, except the Linux `.deb`, which tells you when to download a new one. iPhone previews need Apple silicon (macOS 14+); Android previews need Android Studio with an emulator AVD; Voice mode needs macOS 26+, and recordings with your voice need macOS 26+ or Windows.
 
@@ -101,7 +101,7 @@ The code has four layers: Electron main (`src/main`), preloads (`src/preload`), 
 ## Not yet
 
 - Quick direct-manipulation style tweaks
-- Vue source mapping, and exact Next.js webpack mapping
+- Exact Next.js webpack mapping
 - Parallel variations
 
 ## Contributing
