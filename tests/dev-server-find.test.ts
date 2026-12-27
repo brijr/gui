@@ -697,29 +697,27 @@ test('nothing is asked for early once the server stopped, or its port closed', a
 
 /*
  * A front end slower than its API: the API was opened, and the app's page takes over once it's up,
- * if nobody has used what's shown.
+ * if nobody has done anything yet.
  */
-async function standingIn(kind: Kind = 'other', line = 'API on http://localhost:4000') {
+async function standingIn(status = 200, line = 'API on http://localhost:4000/v1') {
   const server = await starting()
-  let leaves = true
-  const asks: string[] = []
-  server.server.leave = () => {
-    asks.push('asked')
-    return leaves
-  }
+  /** What the preview says of the page it opened */
+  let shown: number | null = 0
+  server.server.untouched = () => shown
   listening = [listener(4000)]
   open = [4000]
   await server.print(line)
-  await asked[0]?.answer(kind)
+  await asked[0]?.answer(status === 404 ? 'error-page' : 'other')
   wait(realAddress.SETTLE_MS)
   await server.look()
-  expect(server.found()).toBe('http://localhost:4000/')
+  expect(server.found()).toStartWith('http://localhost:4000/')
+  shown = status
   asked = []
   return {
     ...server,
-    asks,
-    stay: () => {
-      leaves = false
+    /** What the preview shows has this status now; null: somebody used it. */
+    shows: (now: number | null) => {
+      shown = now
     },
     /** The front end listens, and says so. */
     up: async (text = '  ➜  Local:   http://localhost:4200/', port = 4200) => {
@@ -730,64 +728,116 @@ async function standingIn(kind: Kind = 'other', line = 'API on http://localhost:
   }
 }
 
-for (const kind of ['other', 'error-page'] as const) {
-  test(`a front end that comes up after its API (${kind}) takes over`, async () => {
-    const server = await standingIn(kind)
-    wait(9000)
-    await server.look()
-    expect(server.found()).toBe('http://localhost:4000/')
+const API = 'http://localhost:4000/v1'
+const WEB = 'http://localhost:4200/'
+
+test("a front end that comes up after its API takes over, if the API still isn't a page", async () => {
+  const server = await standingIn()
+  wait(9000)
+  await server.look()
+  expect(asked).toEqual([])
+  await server.up()
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe(API)
+  // What's shown is asked at the address it's shown at.
+  expect(asked.map((a) => [a.url, a.path])).toEqual([
+    [WEB, '/'],
+    [API, '/v1'],
+  ])
+  await asked[1]?.answer('other')
+  expect(server.found()).toBe(WEB)
+  expect(server.gotPage()).toBe(true)
+  // And that's it: another front end changes nothing.
+  await server.up('Local: http://localhost:5000/', 5000)
+  expect(asked).toHaveLength(2)
+})
+
+test("an API whose address has the app by now isn't left: it passes on what the front end has", async () => {
+  const server = await standingIn()
+  await server.up()
+  await asked[0]?.answer('page')
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe(API)
+})
+
+test("an API makes way only for a front end's own banner", async () => {
+  const server = await standingIn()
+  await server.up('Docs at http://localhost:4300/', 4300)
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe(API)
+  // The same port said first in passing, then by its own banner.
+  await server.up('proxying / to http://localhost:4200')
+  await asked[1]?.answer('page')
+  expect(server.found()).toBe(API)
+  await server.print('  ➜  Local:   http://localhost:4200/')
+  await asked[2]?.answer('page')
+  await asked[3]?.answer('other')
+  expect(server.found()).toBe(WEB)
+})
+
+test('a 404 makes way for any page the server prints, asked where it would open', async () => {
+  const server = await standingIn(404, 'Local: http://localhost:4000/')
+  await server.up('* Listening on http://localhost:4200/app/')
+  expect(asked.map((a) => a.path)).toEqual(['/app/'])
+  await asked[0]?.answer('page')
+  expect(server.found()).toBe('http://localhost:4200/app/')
+})
+
+test('an app that is broken, asks for a password or is still loading makes way for nothing', async () => {
+  for (const status of [500, 503, 401, 403, 0]) {
+    const server = await standingIn()
+    server.shows(status)
     await server.up()
-    expect(asked.map((a) => a.url)).toEqual(['http://localhost:4200/'])
-    expect(server.found()).toBe('http://localhost:4000/')
     await asked[0]?.answer('page')
-    expect(server.found()).toBe('http://localhost:4200/')
-    expect(server.gotPage()).toBe(true)
-    // And that's it: another front end changes nothing.
-    await server.up('Local: http://localhost:5000/', 5000)
-    expect(asked).toHaveLength(1)
-  })
-}
+    await asked[1]?.answer('other')
+    expect(server.found()).toBe(API)
+    stop()
+    await settled()
+    asked = []
+  }
+})
 
 test('one whose address was printed before its port opened takes over too', async () => {
   const server = await standingIn(
-    'other',
-    'API on http://localhost:4000, web on http://localhost:4200',
+    404,
+    'API on http://localhost:4000/, web on http://localhost:4200/',
   )
   expect(asked).toEqual([])
   listening = [listener(4000), listener(4200)]
   open = [4000, 4200]
   await server.look()
   await asked[0]?.answer('page')
-  expect(server.found()).toBe('http://localhost:4200/')
+  expect(server.found()).toBe(WEB)
 })
 
 test('one that answers before its page is ready is waited for', async () => {
-  const server = await standingIn()
+  const server = await standingIn(404)
   await server.up()
   for (const kind of ['slow', 'error-page'] as const) {
     await asked.at(-1)?.answer(kind)
-    expect(server.found()).toBe('http://localhost:4000/')
+    expect(server.found()).toBe(API)
     wait(2000)
     await server.look()
   }
   expect(asked).toHaveLength(3)
   await asked[2]?.answer('page')
-  expect(server.found()).toBe('http://localhost:4200/')
+  expect(server.found()).toBe(WEB)
 })
 
-test('from something in use, the preview never moves', async () => {
-  const server = await standingIn()
-  server.stay()
-  await server.up()
-  await asked[0]?.answer('page')
-  expect(server.asks).toHaveLength(1)
-  expect(server.found()).toBe('http://localhost:4000/')
-  expect(server.gotPage()).toBe(false)
-  // Asked once, for good.
-  wait(5000)
+test('once somebody did something, the preview never moves and nothing is asked', async () => {
+  const server = await standingIn(404)
+  server.shows(null)
   await server.look()
-  await server.up('Local: http://localhost:5000/', 5000)
-  expect(server.asks).toHaveLength(1)
+  await server.up()
+  expect(asked).toEqual([])
+  // Not even when it was while the page was being asked.
+  const other = await standingIn(404)
+  await other.up()
+  other.shows(null)
+  await asked[0]?.answer('page')
+  expect(other.found()).toBe(API)
+  wait(5000)
+  await other.look()
   expect(asked).toHaveLength(1)
 })
 
@@ -797,7 +847,7 @@ for (const [name, kind] of [
 ] as const) {
   test(`from ${name}, the preview never moves`, async () => {
     const server = await starting()
-    server.server.leave = () => true
+    server.server.untouched = () => 404
     listening = [listener(3000)]
     await server.print('Local: http://localhost:3000/')
     await asked[0]?.answer(kind)
@@ -817,12 +867,9 @@ for (const line of [
   '  - Local:   http://localhost:6006/',
   'Prisma Studio is up on http://localhost:4200',
   '[mail] accessible via http://localhost:4200/',
-  'Webpack Bundle Analyzer is started at http://127.0.0.1:4200',
-  '➜  Inspect: http://localhost:4200/__inspect/',
-  'Swagger UI: http://localhost:4200/',
 ]) {
   test(`a page beside the app isn't waited for: ${line}`, async () => {
-    const server = await standingIn()
+    const server = await standingIn(404)
     await server.up(line, line.includes('6006') ? 6006 : 4200)
     await server.look()
     expect(asked).toEqual([])
@@ -830,16 +877,16 @@ for (const line of [
 }
 
 test("a port that isn't the server's own is never moved to", async () => {
-  const server = await standingIn()
+  const server = await standingIn(404)
   open = [4000, 9000]
-  await server.print('proxying to http://localhost:9000')
+  await server.print('  Local:  http://localhost:9000/')
   await server.look()
   expect(asked).toEqual([])
-  expect(server.found()).toBe('http://localhost:4000/')
+  expect(server.found()).toBe(API)
 })
 
 test('a port nobody printed is not asked, and nothing else costs anything meanwhile', async () => {
-  const server = await standingIn()
+  const server = await standingIn(404)
   let looks = 0
   listening = new Proxy([...listening, listener(9229)], {
     get: (target, key) => {
@@ -848,7 +895,7 @@ test('a port nobody printed is not asked, and nothing else costs anything meanwh
     },
   })
   open = [4000, 9229]
-  for (let at = 0; at < 60; at++) {
+  for (let at = 0; at < 30; at++) {
     wait(1000)
     await server.look()
   }
@@ -856,24 +903,23 @@ test('a port nobody printed is not asked, and nothing else costs anything meanwh
   expect(asked).toEqual([])
 })
 
-test('a second API is asked ever more rarely, and not after a minute', async () => {
-  const server = await standingIn()
+test('a second API is asked ever more rarely, and nothing is after half a minute', async () => {
+  const server = await standingIn(404)
   await server.up('Auth on http://localhost:4001', 4001)
-  for (let at = 0; at < 59; at++) {
+  for (let at = 0; at < 29; at++) {
     await asked.at(-1)?.answer('other')
     wait(1000)
     await server.look()
   }
   expect(asked.length).toBeGreaterThanOrEqual(3)
-  expect(asked.length).toBeLessThanOrEqual(7)
+  expect(asked.length).toBeLessThanOrEqual(6)
   await asked.at(-1)?.answer('other')
-  wait(5000)
+  wait(2000)
   await server.look()
-  await asked.at(-1)?.answer('other')
   asked = []
   await server.up()
   expect(asked).toEqual([])
-  expect(server.found()).toBe('http://localhost:4000/')
+  expect(server.found()).toBe(API)
 })
 
 for (const [name, change] of [
@@ -882,12 +928,11 @@ for (const [name, change] of [
   ['was started again', { run: 7 }],
 ] as const) {
   test(`once the server ${name}, a page that answers changes nothing`, async () => {
-    const server = await standingIn()
+    const server = await standingIn(404)
     await server.up()
     Object.assign(server.server, change)
     await asked[0]?.answer('page')
-    expect(server.asks).toEqual([])
-    expect(server.server.state.url).toBe('http://localhost:4000/')
+    expect(server.server.state.url).toBe(API)
   })
 }
 

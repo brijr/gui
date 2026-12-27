@@ -137,8 +137,6 @@ async function stoppedApp({
     patchSetup() {},
     appPageShown: () => false,
     async loadPreview() {},
-    standIn: { opened: () => {} },
-    presence: { outsideActive: false },
     problems: { clearServer() {} },
     patch(patch: { devServer?: DevServerState }) {
       Object.assign(this.state, patch)

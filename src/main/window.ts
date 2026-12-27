@@ -29,7 +29,6 @@ import { getPrefs, setPrefs } from './prefs'
 import { guardAppContents, loadRenderer, PRELOAD } from './renderer'
 import { SheetStills } from './sheet-stills'
 import { speechModel } from './speech-model'
-import { isKey } from './stand-in-page'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
@@ -168,10 +167,7 @@ export class ProjectWindow implements TabHost {
     })
     followSurface(this.win)
     guardAppContents(this.win.webContents)
-    // Typing in the chrome: an address, what to find, a command in the terminal.
-    this.win.webContents.on('input-event', (_event, { type }) => {
-      if (isKey(type)) this.active?.standIn.used()
-    })
+    this.win.webContents.on('input-event', (_event, input) => this.active?.touched(input.type))
     this.stills = new SheetStills(this.win.webContents)
     nativeTheme.on('updated', this.themeChanged)
     this.win.on('resize', () => this.active.layout())

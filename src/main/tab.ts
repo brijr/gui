@@ -200,7 +200,7 @@ import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPr
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
-import { type PreviewActivityOptions, PreviewPresence } from './preview-presence'
+import { PreviewPresence } from './preview-presence'
 import { PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { detectProject, startFramework } from './project'
@@ -235,7 +235,6 @@ import {
 } from './setup'
 import type { StillView } from './sheet-stills'
 import { getShellEnv, refreshShellEnv } from './shell-env'
-import { isKey, isUse, StandInPage } from './stand-in-page'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -711,7 +710,6 @@ export class ProjectTab implements ChatPanelOwner {
    * pointer goes (recording-cursor.ts), sent to `onCursor` as it moves for the recorder to draw.
    */
   traceRecording(onCursor: (frame: CursorFrame) => void) {
-    this.standIn.used()
     const contents = this.preview.webContents
     const trace = new RecordingTrace(contents)
     this.recordingTrace = trace
@@ -926,8 +924,8 @@ export class ProjectTab implements ChatPanelOwner {
       this.preview.webContents.stop()
     },
   })
-  /** What Gui shows until the app's front end is up, if it isn't yet (stand-in-page.ts) */
-  readonly standIn = new StandInPage()
+  /** The address Gui opened by itself at this start and its HTTP status, until `touched` */
+  private opened: { url: string; status: number } | null = null
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
   private keyboardBeforeLoad: WebContents | null = null
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
@@ -1150,9 +1148,7 @@ export class ProjectTab implements ChatPanelOwner {
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.leftChat(false))
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
-    this.chatView.webContents.on('input-event', (_event, { type }) => {
-      if (isKey(type)) this.standIn.used()
-    })
+    this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
       console.error('[gui] failed to load chat', error),
     )
@@ -1329,17 +1325,17 @@ export class ProjectTab implements ChatPanelOwner {
    * The page `webContentsId` asked for at `url` was answered: true when that's this tab's
    * preview, which takes care of it (`EarlyPage.answered`).
    */
-  pageAnswered(
-    webContentsId: number | undefined,
-    url: string,
-    status: number,
-    type: string,
-    answer: Answer,
-  ) {
+  pageAnswered(webContentsId: number | undefined, url: string, status: number, answer: Answer) {
     if (this.disposed || this.preview.webContents.isDestroyed()) return false
-    if (this.preview.webContents.id !== webContentsId) return false
-    this.standIn.answered(url, status, type)
-    return this.early.answered(url, status, answer)
+    return this.preview.webContents.id === webContentsId && this.early.answered(url, status, answer)
+  }
+
+  /**
+   * Somebody, an agent included, did something here: a click, a key or a scroll anywhere in Gui,
+   * never a mere move. What the preview shows stays, for this start (`DevServer.untouched`).
+   */
+  touched(input = 'keyDown') {
+    if (/Down$|^(mouseWheel|gestureScrollBegin|touchStart)$/.test(input)) this.opened = null
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -1696,10 +1692,11 @@ export class ProjectTab implements ChatPanelOwner {
         if (!this.inExpoGo && !elsewhere) this.early.ask(url)
       })
       devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
-      devServer.leave = () => {
-        const { visible } = this.state.preview
-        if (this.website || this.showsPhone || this.stopping) return false
-        return this.standIn.mayGo(visible ? this.preview.webContents.getURL() : null)
+      devServer.untouched = () => {
+        const agent = resources.chat?.busy || this.presence.outsideActive
+        const tool = this.picker.picking || this.recordingTrace || this.website || this.showsPhone
+        const looking = resources.board || this.preview.webContents.isDevToolsOpened()
+        return agent || tool || looking ? null : (this.opened?.status ?? null)
       }
       this.resources.devServer = devServer
       this.apps = apps
@@ -1976,7 +1973,7 @@ export class ProjectTab implements ChatPanelOwner {
           tools: previewTools,
           recordings,
           board: null,
-          onActivity: (options) => (live() ? this.agentActs(options) : () => {}),
+          onActivity: (options) => (live() ? this.presence.begin(options) : () => {}),
         },
         settled: () => this.lingerGuide(),
       }
@@ -2462,7 +2459,7 @@ export class ProjectTab implements ChatPanelOwner {
    * there is stuck in a script (stuck-page.ts). A canvas frees its frames itself (`checkFrame`).
    */
   private ask(load: () => void, again = load) {
-    this.standIn.used()
+    this.touched()
     load()
     if (this.resources.board) return
     if (this.stopping?.again) this.stopping.again = again
@@ -2638,7 +2635,11 @@ export class ProjectTab implements ChatPanelOwner {
             closed: resources.signal,
           })
         : null,
-      (options) => (current() ? this.agentActs(options) : () => {}),
+      (options) => {
+        if (!current()) return () => {}
+        this.touched()
+        return this.presence.begin(options)
+      },
     ).catch((error: unknown) => {
       console.error('[gui] preview tools unavailable', error)
       return null
@@ -2870,7 +2871,6 @@ export class ProjectTab implements ChatPanelOwner {
       // its session is cleared, before this turn's agent can act on it.
       if (turn.status === 'running' && turn.id !== this.runningTurn) {
         this.runningTurn = turn.id
-        this.standIn.used()
         // A reply is starting: the floating chat shows the conversation.
         this.panel.showConversation()
         this.closeWebsite()
@@ -3620,7 +3620,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.heldExit = null
     const was = hadHeldStarting ? 'starting' : this.state.devServer.status
     const wasRunning = was === 'running'
-    // The front end came up after what was shown in its place (`DevServer.leave`).
+    // The front end came up after what was shown in its place (`DevServer.findPage`).
     const moved = wasRunning && !state.attached && state.url !== this.state.devServer.url
     const wasCameUp = this.state.devServer.cameUp
     if (!state.attached || state.status === 'exited' || state.status === 'idle') {
@@ -3657,9 +3657,7 @@ export class ProjectTab implements ChatPanelOwner {
           : state.url)
       if (!this.inExpoGo) {
         void this.loadPreview(targetUrl)
-        // An agent at work may have started it, and goes on with what it sees.
-        if (!this.resources.chat?.busy && !this.presence.outsideActive)
-          this.standIn.opened(targetUrl)
+        this.opened = { url: targetUrl, status: 0 }
       }
       // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
       else if (this.state.preview.url) {
@@ -4129,7 +4127,6 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   toggleDevTools() {
-    this.standIn.used()
     this.preview.webContents.toggleDevTools()
   }
 
@@ -4277,12 +4274,6 @@ export class ProjectTab implements ChatPanelOwner {
     if (error) this.patchPreview({ error: null })
   }
 
-  /** An agent's tool does something with the preview; the call returned ends it. */
-  private agentActs(options: PreviewActivityOptions) {
-    this.standIn.used()
-    return this.presence.begin(options)
-  }
-
   /**
    * Once a load in the preview is over, and Gui done waiting for an app whose server was
    * restarting (app-wait.ts): why the page isn't there, for the agent, or null when it is.
@@ -4351,7 +4342,7 @@ export class ProjectTab implements ChatPanelOwner {
     // clicks into the page meanwhile: then it's theirs.
     wc.on('input-event', (_event, input) => {
       if (!activeWc()) return
-      if (isUse(input.type)) this.standIn.used()
+      this.touched(input.type)
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
       if (this.agentInput) return
       if (USER_GESTURES.has(input.type)) this.externalOpens.userInput()
@@ -4383,9 +4374,10 @@ export class ProjectTab implements ChatPanelOwner {
       this.appWait.shown()
       this.patchPreview({ visible: true, error: null })
     })
-    wc.on('did-navigate', (_event, url) => {
+    wc.on('did-navigate', (_event, url, status) => {
       if (!activeWc()) return
       this.committedUrl = url
+      if (this.opened) this.opened = this.opened.url === url ? { url, status } : null
       const stray = this.early.came()
       if (stray) this.forgetBefore(stray)
       this.scriptFailure = null
@@ -5148,7 +5140,6 @@ export class ProjectTab implements ChatPanelOwner {
 
   async setSelecting(on: boolean) {
     if (on === (this.picker.picking || (this.showsPhone && this.state.preview.selecting))) return
-    this.standIn.used()
     if (!on) {
       this.patchPreview({ selecting: false })
       return

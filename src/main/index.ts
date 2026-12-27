@@ -2129,17 +2129,12 @@ function lockDownSessions() {
     .fromPartition(PREVIEW_PARTITION)
     .webRequest.onHeadersReceived(
       { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame'] },
-      ({ webContentsId, url, statusCode, responseHeaders }, callback) => {
+      ({ webContentsId, url, statusCode }, callback) => {
         const show = () => callback({})
         const again = () => callback(askAgain(url))
         const answer = { show, again }
-        const named = Object.entries(responseHeaders ?? {}).find(
-          ([name]) => name.toLowerCase() === 'content-type',
-        )
-        const type = named?.[1][0] ?? ''
-        const taken = (tab: ProjectTab) =>
-          tab.pageAnswered(webContentsId, url, statusCode, type, answer)
-        if (!allTabs().some(taken)) show()
+        if (!allTabs().some((tab) => tab.pageAnswered(webContentsId, url, statusCode, answer)))
+          show()
       },
     )
   // A script a page asked for just as its server went away: the page won't draw without it.
