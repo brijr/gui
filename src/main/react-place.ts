@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Build } from './source-map-protocol'
@@ -123,7 +124,9 @@ export async function placeNow(
 const built = new Set<string>()
 
 async function isBuilt(script: string, build: Build, saved: number, builtFrom: typeof isBuiltFrom) {
-  const key = `${script}\0${saved}\0${build.code}`
+  // Two saves can have the same time: Windows counts it in steps of 16 ms.
+  const source = createHash('sha256').update(build.source).digest('hex')
+  const key = `${script}\0${saved}\0${source}\0${build.code}`
   if (built.has(key)) return true
   if (!(await builtFrom(script, build))) return false
   if (built.size >= 20) built.clear()
