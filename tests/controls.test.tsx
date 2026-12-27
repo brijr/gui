@@ -18,7 +18,7 @@ const kit = {
   textarea: await import('../src/renderer/src/components/ui/textarea'),
 }
 const { Banner, Message } = await import('../src/renderer/src/lib/surface')
-const { Button, buttonClass, Spinner } = await import('../src/renderer/src/lib/ui')
+const { Button, buttonClass, IconButton, Spinner } = await import('../src/renderer/src/lib/ui')
 const { PathText } = await import('../src/renderer/src/lib/path-text')
 
 const html = renderToStaticMarkup
@@ -45,6 +45,15 @@ describe('a field with a problem', () => {
       expect(tag).toContain('aria-describedby="name-error"')
       expect(tag).toContain('id="name"')
     })
+})
+
+describe('a control with only an icon', () => {
+  const Mark = () => <svg />
+  test('says what it does as the pointer rests on it', () => {
+    expect(html(<Button icon={Mark} aria-label="Record" />)).toContain('title="Record"')
+    expect(html(<IconButton icon={Mark} label="Record" />)).toContain('title="Record"')
+    expect(html(<Button icon={Mark}>Record</Button>)).not.toContain('title=')
+  })
 })
 
 describe('words of any length', () => {

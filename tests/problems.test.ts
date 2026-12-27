@@ -26,3 +26,17 @@ test('what the app itself gets wrong is one, until a good build', () => {
   expect(ofLines(error, error, '    at load (src/App.tsx:1)')).toEqual([error])
   expect(ofLines(error, '9:41:07 AM [vite] hmr update /src/App.tsx')).toEqual([])
 })
+
+test('an error in the browser that the dev server logs too is one error, the browser’s', () => {
+  const problems = new Problems()
+  problems.addServerLine(
+    '9:41:07 AM [vite] (client) [Unhandled error] TypeError: x is not a function',
+  )
+  problems.addConsole('error', 'Uncaught TypeError: x is not a function', 'src/App.tsx:3')
+  problems.addConsole('error', 'Uncaught RangeError: too far', 'src/App.tsx:9')
+  expect(problems.list().map(({ source, message }) => [source, message.split('\n')[0]])).toEqual([
+    ['console', 'Uncaught TypeError: x is not a function'],
+    ['console', 'Uncaught RangeError: too far'],
+  ])
+  problems.dispose()
+})

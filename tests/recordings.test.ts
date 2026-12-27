@@ -15,9 +15,18 @@ const appPath = join(userData, 'app')
 await mkdir(join(appPath, 'native', '.build'), { recursive: true })
 await writeFile(join(appPath, 'native', '.build', 'gui-transcribe'), '#!/bin/sh\nexec sleep 30\n')
 await chmod(join(appPath, 'native', '.build', 'gui-transcribe'), 0o755)
+/** Each scheme of Gui's own, and what its pages may do with it */
+const schemes = new Map<string, Record<string, boolean>>()
 mock.module('electron', () => ({
   app: { getPath: () => userData, isPackaged: false, getAppPath: () => appPath },
-  protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} },
+  protocol: {
+    registerSchemesAsPrivileged: (
+      all: { scheme: string; privileges: Record<string, boolean> }[],
+    ) => {
+      for (const { scheme, privileges } of all) schemes.set(scheme, privileges)
+    },
+    handle: () => {},
+  },
   nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
 }))
 // Electron's
@@ -58,6 +67,11 @@ async function narratedClip(recordings: InstanceType<typeof Recordings>) {
   const clip = await recordings.finish(id, 1500, { audio: WAV })
   return { id, clip }
 }
+
+// The chat's player asks for the clip and its captions with CORS, as a page of another scheme.
+test('a clip with captions can play in the chat', () => {
+  expect(schemes.get('gui-recording')).toMatchObject({ stream: true, corsEnabled: true })
+})
 
 describe('Recordings', () => {
   test('saves the video as it comes, with its duration written in at the end', async () => {

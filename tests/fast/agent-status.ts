@@ -294,6 +294,14 @@ test('an agent switched off is never said to be checking', async () => {
   expect(started).toEqual(['claude'])
 })
 
+test('switched off, it is checked all the same when the user asks to', async () => {
+  setPrefs({ disabledAgents: ['codex'] })
+  store = new AgentHealthStore()
+  await store.checkOnLaunch('claude')
+  await store.checkAgain('codex')
+  expect(started).toEqual(['claude', 'codex'])
+})
+
 test('switched on again, it is checked', async () => {
   setPrefs({ disabledAgents: ['codex'] })
   store = new AgentHealthStore()

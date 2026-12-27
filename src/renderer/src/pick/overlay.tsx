@@ -24,6 +24,7 @@ import {
   ResolvedOutline,
   rectBetween,
 } from './area'
+import { CAPTION_HEIGHT, CAPTION_WIDTH, captionPlace } from './caption-place'
 import { measureSpacing, type SpacingMeasurement, sameBox } from './measure'
 import { fieldHasWords, PickNoteField, voiceFieldView } from './note-field'
 import { RegionSketch, RegionSketchEditor } from './sketch'
@@ -689,14 +690,6 @@ export function PickOverlay() {
   )
 }
 
-/** Between the outline and the caption: 8px clear of the outline's 4px ring */
-const CAPTION_GAP = 12
-/** Between the caption and the view's edges */
-const CAPTION_EDGE = 8
-/** The caption's widest, and about its height for a line or two */
-const CAPTION_WIDTH = 280
-const CAPTION_HEIGHT = 64
-
 /** How long the note on a held website stays after a click */
 const HELD_NOTE_MS = 3000
 /** Between the user's pointer and that note */
@@ -781,7 +774,10 @@ function Guide({ guide }: { guide: GuideOverlay }) {
           <div
             key={`caption-${guide.step}`}
             className="pointer-events-none absolute max-w-70 animate-row-in rounded-lg border border-line bg-overlay px-3 py-2 text-small text-fg shadow-popover motion-reduce:animate-row-fade"
-            style={captionPlace(guide.rect)}
+            style={captionPlace(guide.rect, {
+              width: window.innerWidth,
+              height: window.innerHeight,
+            })}
           >
             {guide.caption}
           </div>
@@ -892,27 +888,6 @@ function notePlace(at: Point) {
   const below = at.y + HELD_NOTE_OFFSET
   if (below + CAPTION_HEIGHT <= window.innerHeight) return { top: below, left: Math.max(8, left) }
   return { bottom: window.innerHeight - at.y + HELD_NOTE_OFFSET, left: Math.max(8, left) }
-}
-
-/**
- * Under what's pointed at, like a tooltip, so it never hides the controls beside it (often the
- * walkthrough's next step); over it when there's no room under. It keeps clear of the
- * outline's ring and inside the view.
- */
-function captionPlace(rect: Rect | null) {
-  if (!rect) return { top: 12, left: 12 }
-  const { innerWidth: width, innerHeight: height } = window
-  const x = Math.min(
-    Math.max(CAPTION_EDGE, rect.x),
-    Math.max(CAPTION_EDGE, width - CAPTION_WIDTH - CAPTION_EDGE),
-  )
-  const below = height - CAPTION_EDGE - (rect.y + rect.height + CAPTION_GAP)
-  const above = rect.y - CAPTION_GAP - CAPTION_EDGE
-  if (below >= CAPTION_HEIGHT || (below >= above && below > 0))
-    return { top: rect.y + rect.height + CAPTION_GAP, left: x }
-  if (above >= CAPTION_HEIGHT) return { bottom: height - rect.y + CAPTION_GAP, left: x }
-  // Bigger than the view: inside its top edge.
-  return { top: Math.max(CAPTION_EDGE, rect.y + CAPTION_GAP), left: x }
 }
 
 const center = (rect: Rect): Point => ({
