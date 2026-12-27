@@ -168,6 +168,8 @@ Each tab runs a loopback MCP server (random port, bearer token) passed to every 
 
 Claude Code gets MCP tools by name only and looks one up, a whole step, before its first call. The few tools nearly every chat uses carry `_meta: {"anthropic/alwaysLoad": true}` (`LOADED_FIRST` in `mcp-server.ts`: screenshot, snapshot, inspect, and console; on a canvas, create frame and frame screenshot), so they're there from the start, at about 800 tokens a chat. Other agents ignore the mark, and Gui's server for outside agents leaves it off.
 
+Claude Code runs calls marked read-only side by side, and the others one at a time, in order. `preview_wait` only reads but isn't marked so, or the look an agent asks for right after it, in the same step, would come before the wait is over. In Claude's plan mode, which refuses unmarked tools, it's refused with the clicks.
+
 Agents are instructed to edit, view, exercise, and recheck before replying; resumed sessions receive updated instructions once when guidance changes.
 
 ## Websites in the preview

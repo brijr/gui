@@ -546,7 +546,9 @@ export function registerPreviewTools(
           .optional()
           .describe(`Timeout/delay in ms (max ${MAX_WAIT_MS})`),
       },
-      annotations: readOnly,
+      // It only reads, but Claude Code runs calls marked read-only side by side: the look the
+      // agent asked for right after a wait came before it was over, and it looked again.
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async (options) => {
       try {
