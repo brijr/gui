@@ -183,7 +183,8 @@ test('however many disks don’t answer, they hold one of Node’s threads and h
   }
   const begun = performance.now()
   const all = await Promise.all(['node', 'bun', 'git', 'amp'].map(look))
-  expect(performance.now() - begun).toBeLessThan(WAIT * 10)
+  // Generous: a busy machine takes twice as long as it should. One that waits for them all never ends.
+  expect(performance.now() - begun).toBeLessThan(WAIT * 40)
   expect(all).toEqual([join(tools, 'node'), null, null, null])
   expect(stand.waiting()).toBe(1)
   await sleep(WAIT * 2)

@@ -610,7 +610,14 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
   }
   await Promise.race([app.close().catch(() => undefined), sleep(20_000)])
   if (child.exitCode === null && child.signalCode === null) {
-    child.kill('SIGKILL')
+    console.log('[e2e] Gui had not quit after 20 s, and was ended')
+    // With all it started in its group: one left with its output open holds up the whole run's end.
+    try {
+      if (process.platform === 'win32' || !child.pid) child.kill('SIGKILL')
+      else process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill('SIGKILL')
+    }
     await sleep(500)
   }
 }

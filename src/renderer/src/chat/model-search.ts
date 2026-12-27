@@ -166,3 +166,13 @@ export function searchSections(
   }
   return numbered(heads, lists)
 }
+
+/**
+ * Whether the effort levels fit side by side in a picker this wide without cutting any
+ * label short; if not, they go one per row. A cautious estimate of the 12px medium text,
+ * 7.5px a character, plus each segment's padding and gap, inside the section's padding.
+ */
+export function segmentsFit(labels: string[], width: number) {
+  const text = labels.reduce((sum, label) => sum + label.length * 7.5, 0)
+  return text + labels.length * 14 <= width - 20
+}
