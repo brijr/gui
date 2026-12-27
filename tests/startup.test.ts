@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 for (const [name, says] of [
   ['imports', 'loading the main process reads and starts nothing early'],
   ['notices', 'a Windows notification stays held once its banner has gone'],
+  ['schemes', 'a clip with captions can play in the chat'],
   ['usage-quit', 'usage data makes no ID unasked, and never holds up an update'],
 ] as const)
   test(says, async () => {

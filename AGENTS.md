@@ -10,6 +10,8 @@ Run `bun run check` before calling the work done. One e2e spec: `bun run test:e2
 
 **Coordinates.** Page, viewport, and scaled view pixels are different types in `src/shared/coords.ts`. Convert explicitly; do not multiply a rect by scale inline.
 
+**Regressions.** A fix brings the check that goes red with the old bug put back: a type or a rule if one can see it, then a unit test, then a window test. See `docs/guardrails.md`.
+
 **Growth.** Transcripts, checkpoints, and terminal output share caps in `src/shared/bounded.ts`.
 
 **GitHub tokens.** `RepoToken` is an installation token for one repo. `UserGitHubToken` is the user's OAuth token. They are not interchangeable.
