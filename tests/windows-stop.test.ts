@@ -34,9 +34,10 @@ class FakePty {
   }
   onData(handler: (chunk: string) => void) {
     this.data.push(handler)
+    return { dispose: () => void this.data.splice(this.data.indexOf(handler), 1) }
   }
   print(chunk: string) {
-    for (const handler of this.data) handler(chunk)
+    for (const handler of [...this.data]) handler(chunk)
   }
   /** node-pty's own word that it ended. */
   tell(exitCode: number) {

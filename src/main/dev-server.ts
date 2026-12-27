@@ -24,6 +24,7 @@ import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { isForOtherSystem } from './installed-packages'
 import { commandShell, wslShell } from './os'
 import { Output } from './output'
+import { answerPortQuestion } from './port-question'
 import {
   expectListeners,
   listenersOf,
@@ -341,6 +342,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       return
     }
     if (taken) this.onEnd(proc, () => taken.release())
+    // An address set in Gui is where the app has to be.
+    if (!url) answerPortQuestion(proc, () => this.looking(run) && !this.stopping)
     if (expoPort && url) void this.waitForExpo(url, expoPort, run)
     else if (url) {
       this.update({ url })

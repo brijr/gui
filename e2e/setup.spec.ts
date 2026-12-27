@@ -377,6 +377,24 @@ test('a server that only says which port it listens on is found and shown', asyn
   await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
 })
 
+test('a server that asks whether to take another port is told yes', async ({ open }) => {
+  // Create React App's words. It waits for a key, and nobody can press one in Gui's log.
+  const session = await open('fresh', (root) =>
+    serverScript(root, [
+      "console.log('Something is already running on port 3000. Probably:\\n  node other.js (pid 1)\\n')",
+      "process.stdout.write('? Would you like to run the app on another port instead? › (Y/n)')",
+      'process.stdin.setRawMode(true)',
+      "const key = await new Promise((resolve) => process.stdin.once('data', resolve))",
+      "if (String(key) !== '\\r') process.exit(1)",
+      'const server = Bun.serve({ port: 0, fetch: page })',
+      "console.log('\\nLocal: http://localhost:' + server.port)",
+    ]),
+  )
+  await waitForPreview(session)
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
+})
+
 test("an API's address printed first doesn't win over the web page", async ({ open }) => {
   const session = await open('fresh', (root) =>
     serverScript(root, [
