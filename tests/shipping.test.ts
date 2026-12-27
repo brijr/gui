@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readdirSync, readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { releases } from '../www/src/changelog'
 
@@ -8,6 +9,11 @@ import { releases } from '../www/src/changelog'
 
 const root = resolve(import.meta.dirname, '..')
 const read = (file: string) => readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n')
+
+// What electron-builder reads its own settings with.
+const yaml = createRequire(join(root, 'node_modules/app-builder-lib/package.json'))('js-yaml') as {
+  load(text: string): unknown
+}
 
 interface Settings {
   directories: { app: string }
@@ -18,7 +24,7 @@ interface Settings {
   linux: { files: string[]; icon: string }
   win: { files: string[] }
 }
-const settings = Bun.YAML.parse(read('electron-builder.yml')) as Settings
+const settings = yaml.load(read('electron-builder.yml')) as Settings
 
 describe('what goes in the package', () => {
   // electron-builder adds "**/*", the whole repository, to a platform's list of exclusions alone.
@@ -70,7 +76,7 @@ describe('what an installed copy updates from', () => {
   })
 
   test('Linux releases publish one at a time, whatever their tag', () => {
-    const { concurrency } = Bun.YAML.parse(read('.github/workflows/release-linux.yml')) as {
+    const { concurrency } = yaml.load(read('.github/workflows/release-linux.yml')) as {
       concurrency: { group: string }
     }
     expect(concurrency.group).not.toContain('${{')

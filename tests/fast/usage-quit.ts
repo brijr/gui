@@ -49,7 +49,7 @@ test('a copy that shares nothing makes no install ID', () => {
 
 test('Restart to Update never waits on usage data', () => {
   shareUsage = true
-  track('project_opened')
+  track('project_opened', { framework: 'vite' } as never)
   autoUpdater.emit('before-quit-for-update')
   expect(held()).toBe(false)
 })
