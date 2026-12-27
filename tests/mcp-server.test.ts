@@ -96,6 +96,7 @@ async function listed(config: McpConfig) {
   return (await reply.json()).result.tools as {
     name: string
     title: string
+    annotations?: Record<string, boolean>
     _meta?: Record<string, unknown>
   }[]
 }
@@ -129,6 +130,24 @@ test('what nearly every chat calls is there from the start, and nothing else is'
     'canvas_create_frame',
     'canvas_screenshot',
   ])
+})
+
+// Claude Code runs calls marked read-only side by side and any other alone, in order. An agent
+// asks for a click, a wait and a look in one step: the look has to come after the wait.
+test('a look asked for right after a wait comes after it, and looks still go together', async () => {
+  const canvas = await startMcpServer(unused, unused, unused, unused)
+  servers.push(canvas)
+  for (const config of [await start(), canvas.session().config()]) {
+    const marks = new Map((await listed(config)).map((tool) => [tool.name, tool.annotations]))
+    // Nor is it marked as something to ask about first: it changes nothing.
+    expect(marks.get('preview_wait')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    })
+    for (const look of ['preview_screenshot', 'preview_snapshot', 'preview_inspect'])
+      expect(marks.get(look)?.readOnlyHint).toBe(true)
+  }
 })
 
 test('a canvas lists its own tools and none that need a dev server, rulers or websites', async () => {

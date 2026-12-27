@@ -349,8 +349,8 @@ export interface AgentPointer {
   paced(): boolean
   /**
    * Before an input at `at`, the pointer goes there (over `ms`, or a glide for the way) and
-   * rests a moment, unless it's `passing` through; with `click` it shows the click as the real
-   * one lands. Resolves when the input may go.
+   * rests a moment, unless it's `passing` through (while the page scrolls); with `click` it
+   * shows the click as the real one lands. Resolves when the input may go.
    */
   move(at: Point, options?: { click?: boolean; ms?: number; passing?: boolean }): Promise<void>
   /**
@@ -452,6 +452,12 @@ const REVEAL_PLAY = `function (ms, samples) {
 
 /** Chromium ends a wheel's scroll half a second after its last event; a snap or fade follows. */
 const AFTER_SCROLL_MS = 1200
+
+/** Runs each to its end before anything else reaches the page, then throws what one of them threw. */
+async function together(moves: (Promise<unknown> | null)[]) {
+  for (const each of await Promise.allSettled(moves))
+    if (each.status === 'rejected') throw each.reason
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -731,7 +737,6 @@ export class PreviewInteractions {
           cssVisualViewport: { clientWidth: number; clientHeight: number }
         }>('Page.getLayoutMetrics')
         point = { x: viewport.clientWidth / 2, y: viewport.clientHeight / 2 }
-        await this.pace.move(point, { passing: true })
       }
       const at = viewportPointFrom(point)
       const wheel = (delta: Point) =>
@@ -744,9 +749,17 @@ export class PreviewInteractions {
         if (this.pace.paced()) {
           // A frame apart, slowing to a stop, at the same spot: the page takes them as one scroll.
           const { deltas, stepMs } = wheelPlan(deltaX, deltaY)
-          this.pace.scroll?.(scrollMs(Math.hypot(deltaX, deltaY)))
-          await this.paced(deltas.length, stepMs, (i) => wheel(deltas[i]))
-        } else await wheel({ x: deltaX, y: deltaY })
+          const ms = scrollMs(Math.hypot(deltaX, deltaY))
+          this.pace.scroll?.(ms)
+          // The pointer heads for the middle while the page scrolls, so both arrive together.
+          await together([
+            selector ? null : this.pace.move(point, { ms, passing: true }),
+            this.paced(deltas.length, stepMs, (i) => wheel(deltas[i])),
+          ])
+        } else {
+          if (!selector) await this.pace.move(point, { passing: true })
+          await wheel({ x: deltaX, y: deltaY })
+        }
         // On screen the page goes on drawing by itself; here it stops with this.
         unseen = await this.unseen()
         if (unseen) await this.scrollAtRest()
@@ -838,12 +851,10 @@ export class PreviewInteractions {
           )
           const ms = scrollMs(distance)
           this.pace.scroll?.(ms)
-          // Both run to the end before anything else reaches the page.
-          const settled = await Promise.allSettled([
+          await together([
             this.call(plan, REVEAL_PLAY, [ms, REVEAL_CURVE], true),
-            point ? this.pace.move(at, { ms, passing: true }) : Promise.resolve(),
+            point ? this.pace.move(at, { ms, passing: true }) : null,
           ])
-          for (const each of settled) if (each.status === 'rejected') throw each.reason
         } finally {
           await this.cmd('Runtime.releaseObject', { objectId: plan }).catch(() => undefined)
         }

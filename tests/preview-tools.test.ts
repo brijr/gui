@@ -1,5 +1,6 @@
 import { describe, expect, jest, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { EncodableImage } from '../src/main/agent-image'
 
 // The agent's page tools against a stand-in page: what they refuse and what they return.
@@ -37,6 +38,7 @@ const { changedStyles, PreviewTools, VITE_ALLOWED_HOSTS_HINT, viteAllowedHostsHi
   await import('../src/main/preview-tools')
 const { describeClip, registerPreviewTools } = await import('../src/main/mcp-preview-tools')
 const { LATE_PARTS_MS, PageArrival } = await import('../src/main/page-arrival')
+const { scrollMs, wheelPlan } = await import('../src/main/input-pace')
 const { Problems } = await import('../src/main/problems')
 const { logTail, LOG_LINE_MAX, LOG_TAIL_MAX } = await import('../src/main/startup')
 type Deps = ConstructorParameters<typeof PreviewTools>[0]
@@ -49,7 +51,8 @@ function page(options: {
   origins?: string[]
   live?: () => boolean
   scroll?: number
-  onGlide?: () => void
+  /** While the pointer glides; it lasts as long as what this returns */
+  onGlide?: () => unknown
   /** The user watches the page: typing and the wheel take their time */
   paced?: boolean
   /** Each protocol command, as it's sent */
@@ -251,7 +254,7 @@ function page(options: {
       paced: () => options.paced ?? false,
       move: async (at: { x: number; y: number }, moveOptions?: Record<string, unknown>) => {
         pointerMoves.push({ at, options: moveOptions })
-        options.onGlide?.()
+        await options.onGlide?.()
       },
       scroll: (ms?: number) => {
         pointerScrolls.push(ms)
@@ -380,6 +383,111 @@ describe('input the user watches goes at a pace they can follow', () => {
     expect(deltas.length).toBeGreaterThan(5)
     expect(deltas.reduce((sum, delta) => sum + delta, 0)).toBeCloseTo(600, 6)
     expect(deltas[0]).toBeGreaterThan(deltas[deltas.length - 1])
+  })
+
+  /** A page whose pointer glides until `land`, and where its wheels are up to. */
+  function gliding(options: Parameters<typeof page>[0] = {}) {
+    let land = () => {}
+    const landed = new Promise<void>((resolve) => (land = resolve))
+    let wheels = 0
+    const waiting: { at: number; go: () => void }[] = []
+    const set = page({
+      paced: true,
+      onGlide: () => landed,
+      ...options,
+      onCommand: (method) => {
+        if (method !== 'Input.dispatchMouseEvent') return
+        wheels++
+        for (const each of waiting) if (wheels >= each.at) each.go()
+      },
+    })
+    return {
+      ...set,
+      land,
+      count: () => wheels,
+      /** Resolves once `at` wheels reached the page */
+      wheel: (at: number) =>
+        new Promise<void>((go) => (wheels >= at ? go() : waiting.push({ at, go }))),
+    }
+  }
+
+  test('the page scrolls while the pointer glides to its middle, as long as the scroll', async () => {
+    const { tools, wheeled, pointerMoves, pointerScrolls, wheel, land } = gliding()
+    let over = false
+    const scrolling = tools
+      .shown()
+      .input((interactions) => interactions.scroll(600))
+      .then(() => (over = true))
+    // All of it, with the pointer still on its way.
+    await wheel(wheelPlan(0, 600).deltas.length)
+    await sleep(30)
+    expect(wheeled().reduce((sum, delta) => sum + delta, 0)).toBeCloseTo(600, 6)
+    expect(pointerMoves).toEqual([
+      { at: { x: 400, y: 300 }, options: { ms: scrollMs(600), passing: true } },
+    ])
+    expect(pointerScrolls).toEqual([scrollMs(600)])
+    // What comes next (a click) waits for the pointer.
+    expect(over).toBe(false)
+    land()
+    await scrolling
+    expect(over).toBe(true)
+  })
+
+  test('scrolling inside an element, the pointer is there before the page moves', async () => {
+    const { tools, wheeled, pointerMoves, wheel, land } = gliding()
+    const scrolling = tools.shown().input((interactions) => interactions.scroll(600, 0, '#list'))
+    await sleep(100)
+    expect(pointerMoves).toHaveLength(1)
+    // It rests there, and takes its own time.
+    expect(pointerMoves[0].options).toBeUndefined()
+    expect(wheeled()).toEqual([])
+    land()
+    await wheel(1)
+    await scrolling
+    expect(pointerMoves).toHaveLength(1)
+
+    const unpaced = page({})
+    await unpaced.tools.shown().input((interactions) => interactions.scroll(600, 0, '#list'))
+    expect(unpaced.pointerMoves).toHaveLength(1)
+    expect(unpaced.wheeled()).toEqual([600])
+  })
+
+  test('with nothing paced, the pointer is there before the one wheel', async () => {
+    const { tools, wheeled, pointerMoves, land } = gliding({ paced: false })
+    const scrolling = tools.shown().input((interactions) => interactions.scroll(600))
+    await sleep(100)
+    expect(pointerMoves).toEqual([{ at: { x: 400, y: 300 }, options: { passing: true } }])
+    expect(wheeled()).toEqual([])
+    land()
+    await scrolling
+    expect(wheeled()).toEqual([600])
+  })
+
+  test('the page closing mid-scroll ends both, with one error and nothing left behind', async () => {
+    let live = true
+    const unhandled: unknown[] = []
+    const note = (error: unknown) => unhandled.push(error)
+    process.on('unhandledRejection', note)
+    try {
+      const { tools, wheel, count, land } = gliding({ live: () => live })
+      let ended = false
+      const scrolling = tools.shown().input((interactions) => interactions.scroll(3000))
+      scrolling.catch(() => undefined).finally(() => (ended = true))
+      await wheel(3)
+      live = false
+      const sent = count()
+      await sleep(100)
+      expect(count()).toBeLessThanOrEqual(sent + 1)
+      // The pointer is still on its way: nothing else may reach the page yet.
+      expect(ended).toBe(false)
+      land()
+      await expect(scrolling).rejects.toThrow(/project was closed/)
+      await sleep(20)
+      expect(unhandled).toEqual([])
+      expect(tools.inputting).toBe(false)
+    } finally {
+      process.off('unhandledRejection', note)
+    }
   })
 
   test('preview_motion scrolls at once, so its film starts as the scroll lands', async () => {
@@ -890,9 +998,9 @@ describe('preview polish: no highlight strobe, no off-screen screenshot scroll, 
   test('selector-less preview_scroll moves the pointer to viewport center and signals scroll tracking', async () => {
     const { tools, pointerMoves, pointerScrolls } = page({ paced: true })
     await tools.shown().input((interactions) => interactions.scroll(400))
-    expect(pointerMoves).toEqual([{ at: { x: 400, y: 300 }, options: { passing: true } }])
-    expect(pointerScrolls).toHaveLength(1)
-    expect(pointerScrolls[0]).toBeGreaterThan(0)
+    const ms = scrollMs(400)
+    expect(pointerMoves).toEqual([{ at: { x: 400, y: 300 }, options: { ms, passing: true } }])
+    expect(pointerScrolls).toEqual([ms])
   })
 
   test('selector-less preview_press ensures pointer visibility at the focused element and shows keycap', async () => {

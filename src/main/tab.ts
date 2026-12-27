@@ -143,9 +143,10 @@ import { AppWait, nothingAnswered } from './app-wait'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
 import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
+import { renderAndSave } from './board-export'
 import { BoardSession } from './board-session'
 import { createBoardTools } from './board-tool-workflow'
-import { branchStatus } from './branch'
+import { branchStatus, followBranch } from './branch'
 import { CanvasGit, type CommitOutcome, commitMessage } from './canvas-git'
 import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
 import { availableModels, type BoardLayout, ChatController } from './chat'
@@ -192,6 +193,7 @@ import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
+import { pngOf } from './png'
 import { menuLabel, popupMenu } from './popup-menu'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
@@ -366,11 +368,16 @@ const DEFAULT_EXPORT: FrameExport = { kind: 'png', scale: FRAME_EXPORT_SCALE }
 /** 1× and 3× files carry their scale so they don't overwrite the 2× one. */
 const exportSuffix = (format: FrameExport) =>
   format.kind === 'png' && format.scale !== FRAME_EXPORT_SCALE ? `@${format.scale}x` : ''
-const exportBytes = async (board: BoardSession, id: string, format: FrameExport) => {
-  if (format.kind === 'pdf') return board.pdf(id)
+/** Renders a frame to export; its file's bytes are made apart, as the next one renders. */
+const renderExport = async (board: BoardSession, id: string, format: FrameExport) => {
+  if (format.kind === 'pdf') {
+    const pdf = await board.pdf(id)
+    return async () => pdf
+  }
   const frame = board.frame(id)
   const scale = frame ? exportScale(frame.width, frame.height, format.scale) : format.scale
-  return (await board.screenshot(id, scale)).toPNG()
+  const shot = await board.screenshot(id, scale)
+  return () => pngOf(shot)
 }
 /**
  * A frame's page that hasn't committed (stuck behind a page that hung) or still hasn't loaded
@@ -1649,7 +1656,17 @@ export class ProjectTab implements ChatPanelOwner {
 
       // At the root, like the agent: a monorepo's app is a `cd` away.
       const terminals = new Terminals(project.root)
-      terminals.on('data', (output) => this.send(Events.terminalData, output))
+      const printed = followBranch(project.root, {
+        shown: () => this.state.branch?.branch,
+        // Nothing is fetched: the user's own git may be at work.
+        changed: () => {
+          if (current()) void this.refreshBranch(false)
+        },
+      })
+      terminals.on('data', (output) => {
+        this.send(Events.terminalData, output)
+        printed()
+      })
       terminals.on('change', () => this.patchDrawer({ terminals: terminals.list() }))
       this.resources.terminals = terminals
 
@@ -5999,8 +6016,9 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * The toolbar's branch, from the HEAD file: on open, focus and a turn's end. How far behind it
-   * is follows once git has counted (`countBehind`). `inUse`: the user is at this window.
+   * The toolbar's branch, from the HEAD file: on open, focus, a turn's end, and a checkout in a
+   * terminal here (`followBranch`). How far behind it is follows once git has counted
+   * (`countBehind`). `inUse`: the user is at this window.
    */
   async refreshBranch(inUse = this.host.win.isFocused()) {
     const root = this.state.project?.root
@@ -8374,7 +8392,10 @@ export class ProjectTab implements ChatPanelOwner {
     if (canceled || !filePath) return
     try {
       if (format === 'html') await writeFile(filePath, await readFile(await board.ownPage(id)))
-      else await writeFile(filePath, await exportBytes(board, id, format))
+      else {
+        const bytes = await renderExport(board, id, format)
+        await writeFile(filePath, await bytes())
+      }
     } catch (error) {
       frameError(error)
     }
@@ -8406,12 +8427,13 @@ export class ProjectTab implements ChatPanelOwner {
     // Each frame renders in turn, a second or so apiece: the Dock icon shows how far it is.
     const win = this.host.win
     try {
-      for (const [i, { id, path }] of files.entries()) {
+      await renderAndSave(files, async ({ id, path }, i) => {
         if (!win.isDestroyed()) win.setProgressBar(i / files.length)
         const file = join(dir, ...path.split('/'))
         await mkdir(dirname(file), { recursive: true })
-        await writeFile(file, await exportBytes(board, id, format))
-      }
+        const bytes = await renderExport(board, id, format)
+        return async () => writeFile(file, await bytes())
+      })
       shell.showItemInFolder(join(dir, files[0].path.split('/')[0]))
     } catch (error) {
       frameError(error)

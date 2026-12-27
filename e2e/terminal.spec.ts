@@ -215,6 +215,26 @@ test('⌘J opens a terminal at the project root; it takes keys, copy and paste, 
   await waitForOutput(session, first, /cleared-5/, 'output after ⌘K')
 })
 
+test('a branch switched in a terminal shows in the toolbar at once', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', env: SHELL })
+  const state = await session.waitForPreview()
+  const first = state.branch?.branch
+  if (!first) throw new Error('No branch')
+  await clickMenu(session, 'Show Terminal')
+  const terminal = (await drawerWith(session, 1)).terminals[0]?.id
+  if (!terminal) throw new Error('No terminal')
+  await waitForFocus(session, terminal)
+
+  // Main hears nothing of the window being focused, so only the terminal can tell it.
+  const shown = (branch: string) =>
+    waitFor(async () => (await session.state()).branch?.branch === branch, `${branch} shown`)
+  await run(session, 'git checkout -q -b from-terminal')
+  await shown('from-terminal')
+  await expect(session.chrome.getByText('from-terminal').first()).toBeVisible()
+  await run(session, `git checkout ${first}`)
+  await shown(first)
+})
+
 test('a second terminal, closing one, exit and restart, other tabs, and ⌘W', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', env: SHELL })
   const { activeTab: projectTab } = await session.waitForPreview()
@@ -807,11 +827,14 @@ test("the drawer's top edge drags it taller; the preview, the shell and the logs
   await edge.focus()
   await chrome.keyboard.press('ArrowDown')
   await expect.poll(drawn).toEqual({ height: 408, now: 408 })
+  await chrome.keyboard.press('ArrowDown')
+  await expect.poll(async () => (await session.state()).drawerHeight).toBe(392)
+  // Back up, but no taller than that: GitHub's Macs have a short screen, with room for 433.
   await chrome.keyboard.press('ArrowUp')
   await chrome.keyboard.press('ArrowUp')
   await sleep(500)
-  await expect.poll(drawn).toEqual({ height: 440, now: 440 })
-  await expect.poll(async () => (await session.state()).drawerHeight).toBe(440)
+  await expect.poll(drawn).toEqual({ height: 424, now: 424 })
+  await expect.poll(async () => (await session.state()).drawerHeight).toBe(424)
 
   // As far as it goes, it leaves the canvas a strip; never under its minimum.
   await drag(-2000)
