@@ -1723,9 +1723,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
-      if (!hasDevServerConfig(project) && !project.staticSite && !choosing) {
-        this.watchForApp(project.root)
-      }
+      if (!hasDevServerConfig(project) && !project.staticSite) this.watchForApp(project.root)
 
       void this.setUpAndStart()
       const recent = await withChats(await addRecent({ root, name: project.name }))
@@ -3175,7 +3173,7 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * A project with no dev script yet, like a new empty one, gets one once the agent (or the
    * user) writes its package.json or an index.html. Gui starts it then, instead of waiting for
-   * a reopen.
+   * a reopen. Also while Gui asks which app to show: an app of the root's own needs no asking.
    */
   private watchForApp(root: string) {
     try {
@@ -3213,7 +3211,8 @@ export class ProjectTab implements ChatPanelOwner {
       lookupProjectSetting(getPrefs().apps, root) ?? null,
       defaultPm,
     )
-    if (!project.devCommand && !project.staticSite && !choosing) {
+    const found = !!project.devCommand || project.staticSite
+    if (!found && !choosing && this.apps.length === 0) {
       // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
       // card and the agent hear the one that's true now.
       if (devServer === this.resources.devServer && this.appWatcher) this.patch({ project })
@@ -3221,7 +3220,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer || !this.appWatcher) return
-    this.stopWatchingForApp()
+    if (found) this.stopWatchingForApp()
     this.apps = apps
     devServer.setCwd(appRoot(project))
     this.patch({ project, setup })
@@ -6782,6 +6781,7 @@ export class ProjectTab implements ChatPanelOwner {
     const devServer = this.resources.devServer
     const root = this.state.project?.root
     if (!devServer || !root) return
+    this.stopWatchingForApp()
     this.switchingApp = devServer
     try {
       await devServer.stopAndWait()
@@ -6901,7 +6901,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.resources.startWatch?.close()
       this.resources.startWatch = null
     }
-    if (hasDevServerConfig(project) || project.staticSite || choosing) this.stopWatchingForApp()
+    if (hasDevServerConfig(project) || project.staticSite) this.stopWatchingForApp()
     else if (!this.appWatcher) this.watchForApp(root)
     await this.setUpAndStart()
   }

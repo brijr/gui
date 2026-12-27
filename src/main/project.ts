@@ -702,22 +702,23 @@ function appScore(pkg: PackageJson, script: DevScript): number {
   return library ? 0 : 1
 }
 
-interface Workspace extends WorkspaceApp {
+export interface Workspace extends WorkspaceApp {
   script: DevScript | null
   /** Its package.json name, for `turbo --filter` */
   packageName: string | null
   /** Its package.json, if it's an Expo app */
   expo: PackageJson | false
-  /** An Expo app beside what there is to run without it: offered, but no reason to ask. */
+  /** Beside the app there is to run (an Expo app, a docs folder): offered, but no reason to ask. */
   beside: boolean
+  /** It has a web framework, rather than only a script that may start one. */
+  web: boolean
 }
 
 /** The repo root's own app, when it's offered next to workspace apps. */
 export const ROOT_APP_DIR = '.'
 
-/** Workspace packages with a dev script, keeping only the most app-like ones and Expo apps. */
-async function findApps(root: string, pkg: PackageJson | null): Promise<Workspace[]> {
-  const dirs = await expandPatterns(root, await workspacePatterns(root, pkg))
+/** The packages in `dirs` with a dev script, keeping only the most app-like ones and Expo apps. */
+async function findApps(root: string, dirs: string[]): Promise<Workspace[]> {
   const found = await Promise.all(
     dirs.map(async (dir) => {
       const child = await readPackageJson(join(root, dir))
@@ -735,8 +736,36 @@ async function findApps(root: string, pkg: PackageJson | null): Promise<Workspac
   const apps = best > 0 || !scored.some((entry) => entry.expo)
   return scored.flatMap(({ score, ...app }) => {
     if (!app.expo && (!apps || score < best)) return []
-    return [{ ...app, beside: score < (apps ? best : 0) }]
+    return [{ ...app, beside: score < (apps ? best : 0), web: score === 2 }]
   })
+}
+
+/** Folders that hold something beside a project's app: its docs, an example, what a test runs. */
+const BESIDE_FOLDER =
+  /^(?:docs?|documentation|examples?|samples?|demos?|templates?|fixtures?|playgrounds?|tests?|e2e|vendor|third[-_]party)$/i
+/** Folders everyone has, which hold projects rather than being one. */
+const PERSONAL_FOLDER = /^(?:Desktop|Documents|Downloads)$/i
+/** A folder with more folders than this, or more web apps, holds projects. */
+const MAX_FOLDERS = 100
+const MAX_APP_FOLDERS = 5
+
+/**
+ * The web apps right inside a project that has nothing to start itself (`frontend/` beside a
+ * Python `backend/`). None in a folder that holds whole projects. An app with a repository of its
+ * own (a submodule, a clone) may not be this project's: like a docs folder's, it's only offered.
+ */
+export async function appFolders(root: string, home = homedir()): Promise<Workspace[]> {
+  if (PERSONAL_FOLDER.test(basename(root)) || (await realRelative(root, home)) !== null) return []
+  const dirs = await expandPatterns(root, ['*'])
+  if (dirs.length > MAX_FOLDERS) return []
+  const isRepo = (dir: string) => exists(join(root, dir, '.git'))
+  const apps = (await findApps(root, dirs)).filter((app) => app.web)
+  if (apps.length === 0 || apps.length > MAX_APP_FOLDERS) return []
+  const repos = new Set(
+    (await Promise.all(dirs.map(isRepo))).flatMap((is, i) => (is ? dirs[i] : [])),
+  )
+  if (repos.size > 1 && !(await isRepo(''))) return []
+  return apps.map((app) => ({ ...app, beside: BESIDE_FOLDER.test(app.dir) || repos.has(app.dir) }))
 }
 
 export interface DetectedProject {
@@ -754,7 +783,8 @@ export interface DetectedProject {
  * Finds what to run. A monorepo can hold several apps: workspace packages with a dev
  * script, plus the root's own app when its dev script isn't one that starts every
  * package at once (turbo, `pnpm -r`). Gui runs the remembered `preferredApp`, the only
- * one there is, or (with several) the one the user picks.
+ * one there is, or (with several) the one the user picks. With nothing to start in any of
+ * these, the web apps in the folders right inside the root count (`appFolders`).
  */
 export async function detectProject(
   root: string,
@@ -802,18 +832,31 @@ export async function detectProject(
           packageName: null,
           expo: rootExpo,
           beside: !rootScript,
+          web: false,
         }
       : null
-  const candidates = [...(rootApp ? [rootApp] : []), ...(await findApps(root, pkg))]
+  const packages = await expandPatterns(root, await workspacePatterns(root, pkg))
+  const candidates = [...(rootApp ? [rootApp] : []), ...(await findApps(root, packages))]
   // Nothing to choose between: the root's script, runner or not.
   if (candidates.length <= 1 && (rootApp || candidates.length === 0)) {
-    const staticSite =
-      !unreadable &&
-      !rootScript &&
-      !rootExpo &&
-      !rootChoice.production &&
-      (await hasStaticIndex(root))
-    return { project: run(rootScript, null, rootExpo, null, staticSite), apps: [], choosing: false }
+    const nothing = !unreadable && !rootScript && !rootExpo && !rootChoice.production
+    const staticSite = nothing && (await hasStaticIndex(root))
+    const folders = nothing && !staticSite ? await appFolders(root) : []
+    if (folders.length === 0)
+      return {
+        project: run(rootScript, null, rootExpo, null, staticSite),
+        apps: [],
+        choosing: false,
+      }
+    const apps = folders.map(({ dir, name }) => ({ dir, name }))
+    const [only, another] = folders.filter((app) => !app.beside)
+    const chosen = folders.find((app) => app.dir === preferredApp) ?? (another ? undefined : only)
+    if (!chosen?.script) return { project: run(null, null), apps, choosing: true }
+    // It's a package of its own, so its own lockfile says what installs and runs it.
+    const dir = join(root, chosen.dir)
+    const manager = await detectPackageManager(dir, await readPackageJson(dir), fallback)
+    const found = run(chosen.script, chosen.dir, false, `${manager} run ${chosen.script.name}`)
+    return { project: { ...found, packageManager: manager }, apps, choosing: false }
   }
 
   const apps = candidates.map(({ dir, name }) => ({ dir, name }))

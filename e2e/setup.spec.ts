@@ -242,6 +242,81 @@ test('a project with nothing to start yet starts once its package.json appears',
   await expect(preview.locator('h1')).toHaveText('Gui fresh fixture')
 })
 
+/** Moves the fixture's app into `folder`, so its root has nothing to start. */
+function moveInto(root: string, folder: string) {
+  mkdirSync(join(root, folder))
+  for (const name of ['package.json', 'server.js', 'vendor'])
+    renameSync(join(root, name), join(root, folder, name))
+}
+
+test('a web app in a folder of a project with nothing else to start is installed and shown', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    moveInto(root, 'frontend')
+    mkdirSync(join(root, 'backend'))
+    writeFileSync(join(root, 'backend', 'main.py'), '')
+    // A web framework, installed offline like the fixture's other package.
+    mkdirSync(join(root, 'frontend', 'vendor', 'vite'))
+    writeFileSync(
+      join(root, 'frontend', 'vendor', 'vite', 'package.json'),
+      '{ "name": "vite", "version": "7.0.0" }',
+    )
+    const file = join(root, 'frontend', 'package.json')
+    const pkg = JSON.parse(readFileSync(file, 'utf8'))
+    pkg.devDependencies = { vite: 'file:./vendor/vite' }
+    writeFileSync(file, JSON.stringify(pkg))
+  })
+  const { root } = session.fixture
+  const state = await waitForPreview(session)
+  expect(state.project).toMatchObject({ root, appDir: 'frontend', devCommand: 'bun run dev' })
+  expect(existsSync(join(root, 'frontend', 'node_modules', 'greeting'))).toBe(true)
+  expect(existsSync(join(root, 'node_modules'))).toBe(false)
+  expect(devServerPids(join(root, 'frontend')).length).toBeGreaterThan(0)
+  await expect((await session.previewPage()).locator('h1')).toHaveText('Gui fresh fixture')
+
+  // Restart runs the same one; an app of the root's own takes over.
+  await session.chrome.evaluate(() => window.gui.restartDevServer())
+  await waitForUp(session)
+  expect((await session.state()).project?.appDir).toBe('frontend')
+  writeFileSync(
+    join(root, 'package.json'),
+    '{ "scripts": { "dev": "cd frontend && bun run dev" } }',
+  )
+  await waitFor(async () => {
+    const { project, devServer } = await session.state()
+    return project?.appDir === null && devServer.status !== 'exited'
+  }, 'the root’s own script to be read')
+})
+
+test('an app in docs is offered, and one that then appears at the root starts by itself', async ({
+  open,
+}) => {
+  const session = await open('fresh', (root) => {
+    mkdirSync(join(root, 'docs'))
+    writeFileSync(
+      join(root, 'docs', 'package.json'),
+      '{ "name": "manual", "scripts": { "dev": "vite" }, "devDependencies": { "vite": "7" } }',
+    )
+    renameSync(join(root, 'package.json'), join(root, 'package.later.json'))
+  })
+  const { root } = session.fixture
+  const asking = await waitFor(async () => {
+    const state = await session.state()
+    return state.setup?.apps ? state : null
+  }, 'the app chooser')
+  expect(asking.setup?.apps).toEqual([{ dir: 'docs', name: 'manual' }])
+  expect(asking.devServer.status).toBe('idle')
+  await expect(session.chrome.getByRole('button', { name: /manual/ })).toBeVisible()
+  await session.shot('docs-offered')
+
+  renameSync(join(root, 'package.later.json'), join(root, 'package.json'))
+  const state = await waitForPreview(session)
+  expect(state.project?.appDir).toBeNull()
+  expect(state.setup).toBeNull()
+  await expect((await session.previewPage()).locator('h1')).toHaveText('Gui fresh fixture')
+})
+
 test('a failed install says so in the address bar and offers its output', async ({ open }) => {
   const session = await open('fresh', (root) => {
     const pkg = join(root, 'package.json')
