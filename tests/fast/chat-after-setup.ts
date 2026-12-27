@@ -168,7 +168,8 @@ for (const signedOut of ['start', 'turn'] as const) {
   chat.setSelection([{ ...PICK, id: 'el-2', selector: '#next' }])
   const before = await prompts()
   const end = ended()
-  await signIn()
+  // Its session, which no message ever reached, can't be picked back up; nobody needs telling.
+  await signIn({ forgets: true })
   assert.equal(turns().length, 1)
   assert.equal(turns()[0]?.status, 'running')
   await end
