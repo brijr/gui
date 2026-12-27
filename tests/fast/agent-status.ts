@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { IS_WINDOWS } from '../../src/shared/platform'
 import { AGENTS, type AgentHealth, type AgentId, type ModelSettings } from '../../src/shared/types'
 
 // Isolated process, run by tests/agent-status.test.ts with `bun test`: the store starts agent
@@ -36,6 +37,17 @@ class AgentAuthError extends Error {
 }
 /** Agents whose check finds the user isn't signed in */
 const signedOut = new Set<AgentId>()
+/** Agents that start only once this settles, as on a slow computer */
+let slow: Promise<void> | null = null
+/** An agent that's up says whether it's signed in once this settles; the browser sign-in, too */
+let report: Promise<void> | null = null
+let browser: Promise<void> | null = null
+/** Agents that can't be reached: offline, or a crash */
+const failing = new Set<AgentId>()
+/** Agents whose CLI isn't on the PATH */
+const missing = new Set<AgentId>()
+/** Sessions ended before they were up */
+let givenUp = 0
 /**
  * Agents that start a session signed out, and only say so once it's up (Claude's adapter,
  * AgentSession.signInRequired), with Claude's sign-in
@@ -84,7 +96,7 @@ mock.module('../../src/main/agents', () => ({
       agents: AGENTS.map((agent) => ({
         ...agent,
         command: null,
-        installed: true,
+        installed: !missing.has(agent.id),
         installUrl: null,
         terminalSignIn: null,
       })),
@@ -97,27 +109,51 @@ mock.module('../../src/main/agent', () => ({
   forgetVersions: () => undefined,
   installedVersion: async () => null,
   AgentSession: class {
-    constructor(readonly agentId: AgentId) {}
+    private end = () => {}
+    private ended = new Promise<never>((_resolve, reject) => {
+      this.end = () => reject(new Error('Agent was stopped'))
+    })
+    constructor(readonly agentId: AgentId) {
+      this.ended.catch(() => undefined)
+    }
     async start() {
       started.push(this.agentId)
       checks.running++
       checks.most = Math.max(checks.most, checks.running)
-      await new Promise((resolve) => setTimeout(resolve, 2))
-      checks.running--
+      try {
+        await Promise.race([
+          slow ?? new Promise((resolve) => setTimeout(resolve, 2)),
+          this.ended,
+        ]).catch((error) => {
+          givenUp++
+          throw error
+        })
+      } finally {
+        checks.running--
+      }
+      if (failing.has(this.agentId)) throw new Error('fetch failed')
       if (gone.has(this.agentId)) throw new AgentMissingError(`${this.agentId} isn't installed.`)
       if (signedOut.has(this.agentId)) throw new AgentAuthError(`Sign in to ${this.agentId}.`)
       return { models: lists.get(this.agentId) ?? null }
     }
     async signInRequired() {
-      return saysSignedOut.has(this.agentId)
-        ? new AgentAuthError(`${this.agentId} is not signed in.`, [CLAUDE_LOGIN])
+      const { agentId } = this
+      if (report) {
+        // Ended meanwhile, it needs no sign-in (agent.ts).
+        const ended = await Promise.race([report.then(() => false), this.ended.catch(() => true)])
+        if (ended) return null
+      }
+      return saysSignedOut.has(agentId)
+        ? new AgentAuthError(`${agentId} is not signed in.`, [CLAUDE_LOGIN])
         : null
     }
     async setConfigOption(configId: string, value: string) {
       switched.push([configId, value])
       return null
     }
-    dispose() {}
+    dispose() {
+      this.end()
+    }
   },
 }))
 mock.module('../../src/main/analytics', () => ({
@@ -132,10 +168,11 @@ mock.module('../../src/main/process', () => ({
     const child = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null }
     child.pid = 1
     child.exitCode = null
-    setTimeout(() => {
+    const done = browser ?? new Promise((resolve) => setTimeout(resolve, 2))
+    void done.then(() => {
       child.exitCode = 0
       child.emit('exit', 0)
-    }, 2)
+    })
     return child
   },
   killProcessGroup: () => undefined,
@@ -161,7 +198,19 @@ mock.module('../../src/main/agent-binaries', () => ({
   pinnedAgent: (id: AgentId) => (id === 'claude' || id === 'codex' ? id : null),
   requireAgentBinary: async () => ({ path: '', version: '1', source: 'own' }),
 }))
-mock.module('../../src/main/shell-env', () => ({ getShellEnv: async () => ({}) }))
+/** Reads of the login shell for a missing program (shell-env.ts), and what each finds */
+const reads: boolean[] = []
+/** The PATH there is, and the one a new read of the login shell gives */
+let path = '/none'
+let nextPath = '/none'
+mock.module('../../src/main/shell-env', () => ({
+  getShellEnv: async () => ({ PATH: path }),
+  refreshShellEnv: async (has: (env: NodeJS.ProcessEnv) => Promise<boolean>) => {
+    const found = await has({ PATH: nextPath })
+    reads.push(found)
+    if (found) path = nextPath
+  },
+}))
 mock.module('../../src/main/terminal', () => ({ runInTerminal: async () => undefined }))
 
 const { AgentHealthStore, agentHealth } = await import('../../src/main/agent-status')
@@ -202,6 +251,15 @@ beforeEach(() => {
   scanning = Promise.resolve()
   codexTooOld = false
   binaries.clear()
+  slow = null
+  report = null
+  browser = null
+  failing.clear()
+  missing.clear()
+  givenUp = 0
+  reads.length = 0
+  path = '/none'
+  nextPath = '/none'
 })
 afterEach(() => {
   // A store left listening would answer the next test's switches too.
@@ -576,4 +634,177 @@ test('setting it up is what downloads Gui’s copy', async () => {
   await store.checkOnLaunch('claude')
   await store.connect('codex')
   expect(installs).toEqual(['codex'])
+})
+
+// An agent in use that was signed out or missing is looked at again as the user comes back to Gui:
+// they read "sign in" or "isn't installed", did that in a terminal, and nothing changed in Gui.
+
+const AGAIN = 40
+const back = () => new AgentHealthStore(Date.now, true, AGAIN)
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+test('signed in to in a terminal: ready on return, with nothing shown until then', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  const seen = watch('claude')
+  // Back too early: asked, and the card and its button stay.
+  await store.onAppFocus()
+  await until(() => started.filter((id) => id === 'claude').length === 2)
+  await pause(10)
+  expect(seen).toEqual([])
+  saysSignedOut.delete('claude')
+  await store.onAppFocus()
+  await until(() => statusOf('claude') === 'ready')
+  expect(seen).toEqual(['ready'])
+  expect(tracked).toContainEqual({ event: 'agent_connected', props: { agent: 'claude' } })
+  // Codex isn't in use, and a ready agent isn't asked.
+  const { length } = started
+  await store.onAppFocus()
+  await pause(AGAIN * 2)
+  expect(started.length).toBe(length)
+  expect(started.filter((id) => id === 'codex').length).toBe(1)
+})
+
+test('fifty window switches ask twice: at the first, and once after the last', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = new AgentHealthStore(Date.now, true, 1000)
+  await store.checkOnLaunch('claude')
+  started.length = 0
+  checks.most = 0
+  for (let i = 0; i < 50; i++) await store.onAppFocus()
+  await until(() => started.length > 0)
+  await pause(50)
+  expect(started).toEqual(['claude'])
+  // The sign-in finished meanwhile: nobody has to come back once more.
+  saysSignedOut.delete('claude')
+  for (let i = 0; i < 400 && statusOf('claude') !== 'ready'; i++) await pause(10)
+  expect(statusOf('claude')).toBe('ready')
+  expect(started).toEqual(['claude', 'claude'])
+  expect(checks.most).toBe(1)
+})
+
+test('an agent that can’t be reached stays signed out, with its button', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  const before = JSON.stringify(store.list())
+  failing.add('claude')
+  await store.onAppFocus()
+  await until(() => started.filter((id) => id === 'claude').length === 2)
+  await pause(10)
+  expect(JSON.stringify(store.list())).toBe(before)
+})
+
+test('Sign in pressed while it is being asked goes ahead at once', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  let answer = () => {}
+  slow = new Promise((resolve) => {
+    answer = resolve
+  })
+  await store.onAppFocus()
+  await until(() => started.filter((id) => id === 'claude').length === 2)
+  const signIn = store.connect('claude')
+  await until(() => signIns.length === 1)
+  expect(givenUp).toBe(1)
+  answer()
+  await signIn
+  expect(statusOf('claude')).toBe('ready')
+  expect(signIns.length).toBe(1)
+})
+
+test('Sign in pressed just before it answers isn’t undone by the answer', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  report = new Promise(() => {})
+  await store.onAppFocus()
+  await until(() => started.filter((id) => id === 'claude').length === 2)
+  await pause(10)
+  let finish = () => {}
+  browser = new Promise((resolve) => {
+    finish = resolve
+  })
+  const seen = watch('claude')
+  const signIn = store.connect('claude')
+  report = null
+  await pause(20)
+  expect(seen).toEqual(['signing-in'])
+  finish()
+  await signIn
+  expect(seen).toEqual(['signing-in', 'checking', 'ready'])
+})
+
+test('a login only a message found refused is not said to be ready again', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  saysSignedOut.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  // Signed in to since, and revoked later: a check can't tell, and would say ready.
+  saysSignedOut.delete('claude')
+  await store.check('claude')
+  expect(statusOf('claude')).toBe('ready')
+  store.signedOut('claude', new AgentAuthError('Login expired.', [CLAUDE_LOGIN]) as never)
+  started.length = 0
+  await store.onAppFocus()
+  await pause(AGAIN)
+  expect(started).toEqual([])
+  expect(statusOf('claude')).toBe('signed-out')
+})
+
+test('an agent switched off, or not in use, is not asked', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  for (const id of ['claude', 'codex', 'opencode'] as const) signedOut.add(id)
+  store = back()
+  await store.checkOnLaunch('claude')
+  await store.check('opencode')
+  setPrefs({ disabledAgents: ['claude'] })
+  started.length = 0
+  await store.onAppFocus()
+  await pause(AGAIN)
+  expect(started).toEqual([])
+  // An open tab's chat runs on it.
+  store.inUse = (id) => id === 'opencode'
+  signedOut.delete('opencode')
+  await store.onAppFocus()
+  await until(() => statusOf('opencode') === 'ready')
+  expect(started).toEqual(['opencode'])
+})
+
+test('missing agents in use have the PATH read again, the others don’t', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'opencode' })
+  missing.add('opencode').add('amp')
+  store = back()
+  await store.checkOnLaunch('opencode')
+  expect(statusOf('opencode')).toBe('not-installed')
+  await store.onAppFocus()
+  await until(() => reads.length === 1)
+  expect(reads).toEqual([false])
+  // Its installer put a new folder on the PATH.
+  nextPath = userData
+  writeFileSync(join(userData, IS_WINDOWS ? 'opencode.exe' : 'opencode'), '', { mode: 0o755 })
+  await store.onAppFocus()
+  await until(() => reads.length === 2)
+  expect(reads).toEqual([false, true])
+  // On the PATH and still not usable: reading that again finds nothing new.
+  await pause(AGAIN * 2)
+  await store.onAppFocus()
+  await pause(AGAIN * 2)
+  expect(reads.length).toBe(2)
+  setPrefs({ disabledAgents: ['opencode'] })
+  path = '/none'
+  await store.onAppFocus()
+  await pause(AGAIN)
+  expect(reads.length).toBe(2)
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  await store.onAppFocus()
+  await pause(AGAIN)
+  expect(reads.length).toBe(2)
 })

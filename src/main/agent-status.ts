@@ -35,11 +35,12 @@ import { type AgentUnavailable, agentUnavailable, usageAgent } from './analytics
 import { diskFile } from './coalesced-file'
 import { openExternal } from './desktop-open'
 import { AgentInWslError, AgentTooOldError, describeError, TimeoutError } from './errors'
+import { findExecutable } from './executables'
 import { ModelCache } from './model-cache'
 import { getPrefs, isAgentEnabled, prefsEvents, savedAgentSettings } from './prefs'
 import type { ChildProcess } from './process'
 import { killProcessGroup, spawnProcess } from './process'
-import { getShellEnv } from './shell-env'
+import { getShellEnv, refreshShellEnv } from './shell-env'
 import { runInTerminal } from './terminal'
 
 const CHECK_TIMEOUT_MS = 45_000
@@ -79,6 +80,12 @@ const BACKGROUND_CHECKS = 2
 const BACKGROUND_CHECK_AGE_MS = 24 * 60 * 60_000
 /** Download progress is pushed to every window; a 100 MB download has thousands of chunks. */
 const PROGRESS_INTERVAL_MS = 150
+/**
+ * As the user comes back to Gui, agents in use that weren't signed in or installed are looked at
+ * again (`lookAgain`), this long after the last look at the soonest: a look starts the agent, or
+ * the login shell. Whoever comes back sooner has it once that's over.
+ */
+const LOOK_AGAIN_MS = 10_000
 /** An agent that becomes ready from one of these was just connected (usage data, analytics.ts). */
 const NOT_CONNECTED = new Set<AgentHealth['status']>([
   'not-installed',
@@ -151,6 +158,16 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   private terminalSignIns = new Map<AgentId, NonNullable<AgentDefinition['terminalSignIn']>>()
   /** Signing in in Terminal right now; checked again when the user comes back to Gui */
   private awaitingTerminal = new Set<AgentId>()
+  /**
+   * Agents whose own check found them signed out, so another can tell when that's over. When only
+   * a message did (its login was revoked), a check may well say ready.
+   */
+  private foundSignedOut = new Set<AgentId>()
+  /** Asking a signed-out agent again without a word; what the user asks of it ends this */
+  private asking: AgentSession | null = null
+  /** `lookAgain` under way, and whether the user came back since it began */
+  private looking = false
+  private cameBack = false
   /** Each agent's model list from its last check, this launch's or an earlier one's */
   private modelCache = new ModelCache(
     () => join(app.getPath('userData'), 'agent-models.json'),
@@ -170,6 +187,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   constructor(
     private readonly now: () => number = Date.now,
     private readonly opensTerminal = !IS_WINDOWS,
+    private readonly lookAgainMs = LOOK_AGAIN_MS,
   ) {
     super()
     // Every window and every chat listens.
@@ -414,7 +432,61 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     const preferred = this.health.get(getPrefs().agentId)
     if (preferred?.enabled && preferred.status === 'unknown') ids.add(preferred.id)
     for (const id of await this.newlyInstalled()) ids.add(id)
-    await Promise.all([...[...ids].map((id) => this.check(id)), this.checkUpdated()])
+    const checks = [...[...ids].map((id) => this.check(id)), this.checkUpdated()]
+    this.cameBack = true
+    if (!this.looking) void this.lookAgain()
+    await Promise.all(checks)
+  }
+
+  /**
+   * Whether an agent in use was signed in to, or installed, in a terminal since. Nothing shows
+   * until it was: mostly it wasn't, and the user is back for something else.
+   */
+  private async lookAgain() {
+    this.looking = true
+    try {
+      while (this.cameBack && !this.disposed) {
+        this.cameBack = false
+        const signedOut = this.list().filter(({ id }) => this.mayAskAgain(id))
+        const missing = this.list().filter(
+          ({ id, enabled, status }) => enabled && status === 'not-installed' && this.inUse(id),
+        )
+        if (signedOut.length === 0 && missing.length === 0) return
+        for (const { id } of signedOut) {
+          if (this.mayAskAgain(id)) await this.probe(id, undefined, true)
+        }
+        if (missing.length > 0) await this.readPathFor(missing)
+        await new Promise((resolve) => setTimeout(resolve, this.lookAgainMs))
+      }
+    } catch (error) {
+      console.error('[gui] looking at the agents again failed', error)
+    } finally {
+      this.looking = false
+    }
+  }
+
+  private mayAskAgain(id: AgentId) {
+    const agent = this.health.get(id)
+    if (!agent?.enabled || agent.status !== 'signed-out' || this.running.has(id)) return false
+    return this.inUse(id) && this.foundSignedOut.has(id) && !this.disposed
+  }
+
+  /**
+   * An installer may have put a new folder on the PATH: reads it again for these, unless they're on
+   * the one there is (and can't be used). With one found, `onAppFocus` runs again (index.ts).
+   */
+  private async readPathFor(missing: AgentHealth[]) {
+    const commands = missing.map(({ id, command }) => command ?? pinnedAgent(id) ?? id)
+    const onPath = async (path: string | undefined, command: string) =>
+      (await findExecutable(command, path, { wait: false })) !== null
+    const { PATH } = await getShellEnv()
+    const wanted: string[] = []
+    for (const command of commands) if (!(await onPath(PATH, command))) wanted.push(command)
+    if (wanted.length === 0) return
+    await refreshShellEnv(async (env) => {
+      const found = await Promise.all(wanted.map((command) => onPath(env.PATH, command)))
+      return found.includes(true)
+    }, false)
   }
 
   /**
@@ -479,6 +551,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   private exclusive(id: AgentId, run: () => Promise<void>) {
     const pending = this.running.get(id)
     if (pending) return pending
+    if (this.asking?.agentId === id) this.asking.dispose()
     const task = run()
       .catch((error: unknown) => this.unexpected(id, error))
       .finally(() => this.running.delete(id))
@@ -605,19 +678,22 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (changed) this.emit('change', this.list())
   }
 
-  private async probe(id: AgentId, authenticate: string | undefined) {
+  /** `quietly`: shows nothing, and changes nothing unless the agent is ready. */
+  private async probe(id: AgentId, authenticate: string | undefined, quietly = false) {
     const pinned = pinnedAgent(id)
     /** It wasn't usable before this check: installing, or signing in. */
     const connecting = NOT_CONNECTED.has(this.health.get(id)?.status ?? 'unknown')
     if (!pinned && this.health.get(id)?.status === 'not-installed') return
-    this.set(id, {
-      status: authenticate ? 'signing-in' : 'checking',
-      message: authenticate ? 'Continue in your browser to sign in…' : null,
-      detail: null,
-      inWsl: false,
-      update: null,
-    })
-    if (pinned) {
+    if (!quietly) {
+      this.set(id, {
+        status: authenticate ? 'signing-in' : 'checking',
+        message: authenticate ? 'Continue in your browser to sign in…' : null,
+        detail: null,
+        inWsl: false,
+        update: null,
+      })
+    }
+    if (pinned && !quietly) {
       try {
         const binary = await agentBinary(pinned)
         if (binary.kind === 'missing') {
@@ -651,9 +727,10 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       // In the check: a folder the system won't make (Windows has said ENOENT) is its error.
       const dir = join(app.getPath('userData'), 'agent-check')
       await mkdir(dir, { recursive: true, mode: 0o700 })
-      if (this.disposed) return
+      if (this.disposed || (quietly && !this.mayAskAgain(id))) return
       session = new AgentSession(id, dir, noopHandlers)
       this.sessions.add(session)
+      if (quietly) this.asking = session
       const info = await withTimeout(
         session.start({ mcpServers: [], authenticate }),
         authenticate ? SIGN_IN_TIMEOUT_MS : CHECK_TIMEOUT_MS,
@@ -663,9 +740,11 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       // message would be what finds out.
       const signIn = await session.signInRequired(AUTH_REPORT_MS)
       if (signIn) throw signIn
-      this.methods.delete(id)
       await this.listSavedProvider(session, info.models)
       await this.learnFastMode(session, info.models)
+      if (quietly && !this.mayAskAgain(id)) return
+      this.methods.delete(id)
+      this.foundSignedOut.delete(id)
       // So the chat can offer the agent's models before its own session starts.
       this.set(id, {
         status: 'ready',
@@ -676,8 +755,10 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       })
       if (connecting) track('agent_connected', { agent: usageAgent(id) })
     } catch (error) {
+      if (quietly) return
       if (!(error instanceof AgentMissingError)) this.countUnavailable(id, agentUnavailable(error))
       if (error instanceof AgentAuthError) {
+        this.foundSignedOut.add(id)
         this.signedOut(id, error)
       } else if (error instanceof AgentMissingError && !pinned) {
         // Gone since Gui found it: Not installed, with its install page, not an error to retry.
@@ -706,6 +787,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (session) {
         this.sessions.delete(session)
         session.dispose()
+        if (this.asking === session) this.asking = null
       }
     }
   }

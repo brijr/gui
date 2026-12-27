@@ -79,7 +79,10 @@ mock.module('../../src/main/agent-binaries', () => ({
   pinnedAgent: (id: AgentId) => (id === 'claude' || id === 'codex' ? id : null),
   requireAgentBinary: async () => ({ path: '', version: '1', source: 'yours' }),
 }))
-mock.module('../../src/main/shell-env', () => ({ getShellEnv: async () => ({}) }))
+mock.module('../../src/main/shell-env', () => ({
+  getShellEnv: async () => ({}),
+  refreshShellEnv: async () => undefined,
+}))
 mock.module('../../src/main/terminal', () => ({ runInTerminal: async () => undefined }))
 
 const { AgentHealthStore, agentHealth } = await import('../../src/main/agent-status')

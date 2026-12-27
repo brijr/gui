@@ -96,6 +96,7 @@ mock.module('../../src/main/shell-env', () => ({
   getShellEnv: async () => ({ PATH: bin, HOME: dir }),
   loginShellPath: () => bin,
   onShellEnvArrived: () => noop,
+  refreshShellEnv: async () => undefined,
   addToPath: async () => undefined,
 }))
 /** Commands run in the user's terminal, which can fail to open. */
