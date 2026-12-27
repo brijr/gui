@@ -176,16 +176,20 @@ describe('StaticServer', () => {
     })
     servers.push(server)
 
-    const heard = async (before: number) => {
-      for (const end = Date.now() + 5000; changes === before && Date.now() < end; )
+    const heard = async (before: number, ms = 5000) => {
+      for (const end = Date.now() + ms; changes === before && Date.now() < end; )
         await new Promise((resolve) => setTimeout(resolve, 10))
       return changes > before
     }
 
-    // macOS can say that `makeSite` made the files after the watching began, and on a busy Mac
-    // late. It keeps their order: once this change is heard, and nothing more comes, that was it.
-    await writeFile(join(root, 'index.html'), '<h1>v2</h1>')
-    expect(await heard(0)).toBe(true)
+    // macOS can miss a change made in the first moments of watching (some 20 ms), so this one is
+    // made again until it's heard. It can also say late that `makeSite` made the files, but keeps
+    // the order: once nothing more comes, that was it.
+    for (let save = 0; changes === 0 && save < 20; save++) {
+      await writeFile(join(root, 'index.html'), `<h1>v2.${save}</h1>`)
+      await heard(0, 500)
+    }
+    expect(changes).toBeGreaterThan(0)
     for (let last = 0; last !== changes; ) {
       last = changes
       await new Promise((resolve) => setTimeout(resolve, 400))
@@ -198,7 +202,7 @@ describe('StaticServer', () => {
 
     await writeFile(join(root, 'index.html'), '<h1>v3</h1>')
     expect(await heard(before)).toBe(true)
-  })
+  }, 20_000)
 
   test('supports single byte-range requests, streaming, 416 out of bounds, and empty files', async () => {
     const { root } = await makeSite({
