@@ -72,7 +72,7 @@ const contents = () =>
 const before = contents()
 const cutOff = update()
 let early = ''
-cutOff.ended.then((how) => {
+void cutOff.ended.then((how) => {
   early = how
 })
 while (!existsSync(newVersion)) {

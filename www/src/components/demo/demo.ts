@@ -457,7 +457,7 @@ function demo(root: HTMLElement, page: HTMLElement, openers: NodeListOf<HTMLElem
       shrinkBack = out(page, { transform: full }, { duration: 640, easing: EASE })
     }
 
-    settled([shrinkBack]).then(() => {
+    void settled([shrinkBack]).then(() => {
       if (state !== 'closing') return
       const top = page.scrollTop
       cancelAnimationFrame(frame)

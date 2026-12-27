@@ -150,7 +150,7 @@ test('a server that stopped takes its page along', () => {
 test('a page on screen is not stopped with the server', () => {
   const it = preview()
   it.early.ask(APP)
-  it.open(APP)
+  void it.open(APP)
   it.early.drop()
   expect(it.stops()).toBe(0)
 })
@@ -200,7 +200,7 @@ for (const status of [400, 404, 500]) {
 test('an error shows as it comes in every load after the first', () => {
   const it = preview()
   it.early.ask(APP)
-  it.open(APP)
+  void it.open(APP)
   it.answer()
   it.go(APP)
   it.answer(500)
@@ -210,7 +210,7 @@ test('an error shows as it comes in every load after the first', () => {
 test('nor is it asked for again when the user went elsewhere and back meanwhile', () => {
   const it = preview()
   it.early.ask(APP)
-  it.open(APP)
+  void it.open(APP)
   it.go(`${APP}about`)
   it.go(APP)
   it.answer(500)
@@ -220,7 +220,7 @@ test('nor is it asked for again when the user went elsewhere and back meanwhile'
 test('what a taken page sends you on to is not held back', () => {
   const it = preview()
   it.early.ask(APP)
-  it.open(APP)
+  void it.open(APP)
   let shows = 0
   const answer = { show: () => shows++, again: () => shows-- }
   expect(it.early.answered(APP, 307, answer)).toBe(false)
@@ -323,7 +323,7 @@ test('only the early page is held back, and only while it is on its way', () => 
 test('a form posted to a taken page a service worker made gets its error', () => {
   const it = preview()
   it.early.ask(APP)
-  it.early.take(APP, true)
+  void it.early.take(APP, true)
   it.early.came()
   it.early.stopped()
   it.go(APP)
@@ -336,13 +336,13 @@ test('an early page that got into the history is told to the one after it, once'
   const it = preview()
   it.early.ask(API)
   it.fail()()
-  it.open(APP)
+  void it.open(APP)
   expect(it.early.came()).toBe(API)
   expect(it.early.came()).toBeNull()
 
   it.early.ask(API)
   it.early.came()
-  it.open(APP)
+  void it.open(APP)
   expect(it.early.came()).toBe(API)
   expect(it.early.came()).toBeNull()
 
@@ -350,13 +350,13 @@ test('an early page that got into the history is told to the one after it, once'
   it.early.ask(`${API}v1`)
   it.early.drop()
   it.early.failed(`${API}v1`)
-  it.open(APP)
+  void it.open(APP)
   expect(it.early.came()).toBe(`${API}v1`)
   expect(it.early.came()).toBeNull()
 
   // The app's own isn't one.
   it.early.ask(APP)
-  it.open(APP)
+  void it.open(APP)
   expect(it.early.came()).toBeNull()
 })
 
@@ -364,7 +364,7 @@ test("one that was held back never got there: that's an earlier page of the user
   const it = preview()
   it.early.ask(API)
   it.answer()
-  it.open(APP)
+  void it.open(APP)
   expect(it.early.came()).toBeNull()
 })
 
@@ -372,7 +372,7 @@ test("the app's own page stays behind Back, though it failed", () => {
   const it = preview()
   it.early.ask(APP)
   it.fail()()
-  it.open(APP)
+  void it.open(APP)
   it.fail()()
   it.go(API)
   expect(it.early.came()).toBeNull()

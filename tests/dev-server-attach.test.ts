@@ -252,7 +252,7 @@ describe('DevServer.attach lifecycle', () => {
     await waitFor(() => dev.logs().includes('back'), 'the log again')
     expect(dev.logs()).not.toContain('OUTSIDE')
     expect(dev.logs()).not.toContain('ENVSECRET')
-    dev.dispose()
+    void dev.dispose()
   })
 
   test('drops partial first line on >64 KiB log write bursts', async () => {

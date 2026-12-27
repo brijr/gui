@@ -10,8 +10,8 @@ test('reopening waits for every retiring owner of the same root', async () => {
   const second = new Promise<void>((resolve) => {
     secondDone = resolve
   })
-  retireProject('/tmp/gui-handoff/same', first)
-  retireProject('/tmp/gui-handoff/same/../same', second)
+  void retireProject('/tmp/gui-handoff/same', first)
+  void retireProject('/tmp/gui-handoff/same/../same', second)
   let reopened = false
   const waiting = waitForRetiredProject('/tmp/gui-handoff/same').then(() => {
     reopened = true
