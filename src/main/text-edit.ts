@@ -122,8 +122,12 @@ function isPlain(text: string, source: string, start: number, end: number) {
   )
 }
 
-/** What `replaceText` may go by of where an element was written. */
+/**
+ * What `replaceText` may go by of where an element was written. A line that's only near is no
+ * help in telling two texts apart.
+ */
 export function writtenAt(source: SourceLocation | null | undefined) {
+  if (source?.approximate) return { line: null, column: null }
   return { line: source?.line ?? null, column: (source?.atTag && source.column) || null }
 }
 

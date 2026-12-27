@@ -175,6 +175,13 @@ test('a column counts only where the tag is known to start', () => {
   expect(writtenAt(null)).toEqual({ line: null, column: null })
 })
 
+test('a line that is only near doesn’t choose between two texts', () => {
+  const near = writtenAt({ file: 'a.tsx', line: 1, approximate: true })
+  const twice = `<p>Hi</p>${'\n'.repeat(30)}<p>Hi</p>`
+  expect(replaceText(twice, 'Hi', 'Hey', near.line)).toBeNull()
+  expect(replaceText('<p>Hi</p>', 'Hi', 'Hey', near.line)).toBe('<p>Hey</p>')
+})
+
 test('nothing changed is nothing to write', () => {
   expect(replaceText('<p>Same</p>', 'Same', '  Same ', null)).toBeNull()
 })
