@@ -11,7 +11,7 @@ import {
   type SetupConsent,
   type WindowState,
 } from '../../src/shared/types'
-import { agentHomes } from './agent-homes'
+import { agentHomes, agentPath } from './agent-homes'
 import { electronExecutable, REPO_ROOT, sleep, waitFor } from './env'
 import type { FixtureCopy, FixtureName } from './fixtures'
 
@@ -19,7 +19,7 @@ const TRUSTED_FILE = 'trusted-projects.json'
 const RECENT_FILE = 'recent-projects.json'
 const PREFS_FILE = 'prefs.json'
 
-/** Canvases need WebGL 2. GitHub's Linux machines have no graphics card, so it's drawn in software. */
+/** Canvases need WebGL 2. GitHub's machines have no graphics card, so it's drawn in software. */
 const SOFTWARE_GRAPHICS = process.platform === 'linux' ? ['--enable-unsafe-swiftshader'] : []
 /** The chat floating over the preview, as most specs expect, rather than the sidebar. */
 const FLOATING_PREFS = { chatSidebar: false, chatCorner: { x: 'right', y: 'bottom' } }
@@ -689,6 +689,7 @@ export async function launchGui(
       // the test's profile rather than the developer's ~/.local/state.
       AMP_ACP_STATE_DIR: join(copy.userData, 'amp-acp'),
       ...agentHomes(copy.base),
+      PATH: agentPath(copy.base),
       GUI_AGENT_STAND_INS: standInsFile(copy),
       ...options.env,
       GUI_OPEN: options.open === 'recent' ? '' : copy.root,

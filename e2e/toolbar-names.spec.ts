@@ -297,6 +297,7 @@ test('short of room, an open name gives way before any tool goes into “…”,
   const widest = await session.app.evaluate(({ screen }) =>
     Math.min(1440, screen.getPrimaryDisplay().workAreaSize.width),
   )
+  test.skip(widest < 1200, 'This display has no room for an open name beside the chat')
   await resize(session, widest)
   await toggleDesign(session, true)
   let now = await settled(session)

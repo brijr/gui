@@ -61,7 +61,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
       expect(images[name]?.src, name).toMatch(/^data:image\/png;base64,/)
     }
     // Sized against a plain circle: it fills the box; a chevron is narrower, a laptop wider.
-    expect(images.circle).toMatchObject({ width: 1, height: 1 })
+    // Within a pixel or so of its edges, which macOS versions round their own way.
+    expect(images.circle?.height).toBe(1)
+    expect(images.circle?.width).toBeCloseTo(1, 1)
     expect(images['chevron.right']?.width).toBeLessThan(1)
     expect(images.laptopcomputer?.width).toBeGreaterThan(1)
     const symbol = chrome.locator('[data-symbol="folder.badge.plus"]').first()

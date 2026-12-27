@@ -265,6 +265,9 @@ async function expectFrame(session: GuiSession, id: Viewport, { docked = false }
   return settled
 }
 
+/** The viewport menu's items but Android's, which is there on a computer with its emulator. */
+const withoutAndroid = (items: string[]) => items.filter((item) => item !== 'Android')
+
 test('each viewport lays the page out at its device size, scaled to fit the window', async ({
   launch,
 }) => {
@@ -291,7 +294,7 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   // As large as the screen allows: whatever the canvas, the page is exactly the device's size.
   await session.app.evaluate(setContentSize, LARGE_WINDOW)
   await sleep(300)
-  expect(await chooseFromButtonMenu(session.app, viewport, 'Laptop')).toEqual(
+  expect(withoutAndroid(await chooseFromButtonMenu(session.app, viewport, 'Laptop'))).toEqual(
     // The phones and tablets after them, the phones this machine can show, then Rotate and a way
     // to add a size of one's own.
     [
@@ -436,7 +439,7 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   ])
 
   // It's in the menu, after the devices, and comes back from there.
-  expect(await chooseFromButtonMenu(app, viewport, 'Laptop')).toEqual([
+  expect(withoutAndroid(await chooseFromButtonMenu(app, viewport, 'Laptop'))).toEqual([
     ...VIEWPORTS.map(({ name }) => name),
     'Devices',
     'Small laptop',
@@ -476,7 +479,7 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   expect((await session.state()).preview.viewport).toBe('1024x700')
   await expect(viewport).toHaveAccessibleName('Viewport: 1024 × 700')
   // Still the menu's, first, so Electron doesn't check Desktop in its place.
-  expect(await chooseFromButtonMenu(app, viewport, 'Mobile')).toEqual([
+  expect(withoutAndroid(await chooseFromButtonMenu(app, viewport, 'Mobile'))).toEqual([
     '1024 × 700',
     ...VIEWPORTS.map(({ name }) => name),
     'Devices',

@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 
 /** The variable each agent takes its settings folder from. Its login goes with the folder. */
 const HOMES = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' }
@@ -21,4 +21,20 @@ export function agentHomes(base: string): { GUI_E2E_AGENT_ENV: string } {
     env[variable] = home
   }
   return { GUI_E2E_AGENT_ENV: JSON.stringify(env) }
+}
+
+/** Agents that tests give a stand-in to, by the command that says one is installed */
+const INSTALLED = ['agy', 'grok', 'muse', 'opencode', 'pi']
+
+/**
+ * The PATH, with those agents found on it, as on a developer's computer. Without one, Gui holds
+ * messages until it's installed, whatever its stand-in. These come last and do nothing: Gui
+ * starts only an agent's stand-in, never the agent.
+ */
+export function agentPath(base: string) {
+  const bin = join(base, 'agent-bin')
+  mkdirSync(bin, { recursive: true })
+  for (const command of INSTALLED)
+    writeFileSync(join(bin, command), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+  return [process.env.PATH, bin].filter(Boolean).join(delimiter)
 }
