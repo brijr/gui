@@ -1,28 +1,55 @@
 import { describe, expect, test } from 'bun:test'
-import {
-  childEnv,
-  endInput,
-  execFile,
-  isInheritedAgentMarker,
-  scrubInheritedEnv,
-} from '../src/main/process'
+import { childEnv, endInput, execFile, scrubInheritedEnv } from '../src/main/process'
 
 describe('child process env', () => {
-  test('inherited agent session vars are stripped before a login shell', () => {
-    expect(isInheritedAgentMarker('CLAUDECODE')).toBe(true)
-    expect(isInheritedAgentMarker('CODEX_THREAD_ID')).toBe(true)
-    expect(isInheritedAgentMarker('CODEX_HOME')).toBe(true)
-    expect(isInheritedAgentMarker('PATH')).toBe(false)
-    const env = scrubInheritedEnv({
-      PATH: '/usr/bin',
-      CLAUDECODE: '1',
-      CODEX_THREAD_ID: 't',
-      CLAUDE_CODE_USE_BEDROCK: '1',
-    })
-    expect(env.PATH).toBe('/usr/bin')
-    expect(env.CLAUDECODE).toBeUndefined()
-    expect(env.CODEX_THREAD_ID).toBeUndefined()
-    expect(env.CLAUDE_CODE_USE_BEDROCK).toBeUndefined()
+  const signIns = Object.fromEntries(
+    [
+      'CLAUDE_CODE_OAUTH_TOKEN',
+      'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+      'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+      'CLAUDE_CODE_USE_BEDROCK',
+      'CLAUDE_CODE_USE_FOUNDRY',
+      'CLAUDE_CODE_USE_MANTLE',
+      'CLAUDE_CODE_USE_VERTEX',
+      'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
+      'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+      'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+      'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+      'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+      'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+      'CLAUDE_CODE_CLIENT_CERT',
+      'CLAUDE_CODE_CLIENT_KEY',
+      'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+      'CODEX_ACCESS_TOKEN',
+      'CODEX_CA_CERTIFICATE',
+      'CODEX_HOME',
+    ].map((name) => [name, 'made-up']),
+  )
+  const session = {
+    CODEX_API_KEY: 'made-up',
+    CLAUDE_CODE_SSE_PORT: '1',
+    CLAUDE_CODE_MESSAGING_SOCKET: '/s',
+    CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: '3',
+    CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'x',
+  }
+
+  test('sign-ins set for the whole computer reach what Gui starts, session vars never do', () => {
+    const env = scrubInheritedEnv({ PATH: '/usr/bin', ...signIns, ...session }, false)
+    expect(env).toEqual({ PATH: '/usr/bin', ...signIns })
+  })
+
+  test.each([
+    'AI_AGENT',
+    'CLAUDECODE',
+    'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CODE_SESSION_ID',
+    'CODEX_CI',
+    'CODEX_SANDBOX',
+    'CODEX_THREAD_ID',
+    'GEMINI_CLI',
+  ])('started by another agent (%s), nothing of Claude Code’s or Codex’s gets through', (above) => {
+    const env = { PATH: '/usr/bin', ...signIns, ...session, [above]: '1' }
+    expect(scrubInheritedEnv(env, false)).toEqual({ PATH: '/usr/bin' })
   })
 
   test('spawn env drops session markers and Electron flags, keeps profile agent settings', () => {

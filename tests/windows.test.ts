@@ -102,9 +102,9 @@ describe('Windows environment names', () => {
   })
 
   test('inherited agent markers are dropped in any case on Windows', () => {
-    expect(scrubInheritedEnv({ ClaudeCode: '1', claude_code_x: '1', Path: 'p' }, true)).toEqual({
-      Path: 'p',
-    })
+    const own = { Path: 'p', codex_home: 'C:\\codex' }
+    expect(scrubInheritedEnv({ ...own, claude_code_x: '1' }, true)).toEqual(own)
+    expect(scrubInheritedEnv({ ...own, ClaudeCode: '1' }, true)).toEqual({ Path: 'p' })
   })
 
   test('envValue finds a variable in any case', () => {

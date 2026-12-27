@@ -47,20 +47,55 @@ const AGENT_MARKERS = new Set([
   'OPENCODE',
   'QWEN_CODE',
 ])
+/** What only something an agent started has, whatever kind it is: a command, a hook, a tool server */
+const AGENT_ABOVE = new Set([
+  ...AGENT_MARKERS,
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CLAUDE_CODE_SESSION_ID',
+  'CODEX_CI',
+  'CODEX_SANDBOX',
+])
 /**
- * Session variables from a parent agent. Settings like CLAUDE_CODE_USE_BEDROCK in a shell
- * profile come back with the login shell's env and are not stripped after that.
+ * Claude Code's and Codex's own variables: a parent agent's session (ids, ports, sockets), or
+ * settings. Those in a shell profile come back with the login shell's env and aren't stripped.
  */
 const AGENT_MARKER_PREFIXES = ['CLAUDE_CODE_', 'CODEX_']
+/**
+ * The ones that say how the user signs in. Set for the whole computer (Windows' environment
+ * variables, launchctl, environment.d), no shell profile brings them back, so they're kept,
+ * unless there's an agent above Gui: then they may be that agent's. No CODEX_API_KEY: only
+ * `codex exec` reads it, not the Codex that Gui runs.
+ */
+const SIGN_INS = new Set([
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+  'CLAUDE_CODE_CLIENT_CERT',
+  'CLAUDE_CODE_CLIENT_KEY',
+  'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+  'CODEX_ACCESS_TOKEN',
+  'CODEX_CA_CERTIFICATE',
+  'CODEX_HOME',
+])
 
 /** Windows matches variable names without regard to case (`Path` is `PATH`); Unix doesn't. */
 const envName = (key: string, windows = IS_WINDOWS) => (windows ? key.toUpperCase() : key)
 
-/** Session markers on inherited process.env (a parent agent). Prefixes are not re-applied after the login shell, so profile settings like CLAUDE_CODE_USE_BEDROCK still reach agents. */
-export const isInheritedAgentMarker = (key: string, windows = IS_WINDOWS) => {
-  const name = envName(key, windows)
-  return AGENT_MARKERS.has(name) || AGENT_MARKER_PREFIXES.some((prefix) => name.startsWith(prefix))
-}
+/** Whether a variable Gui itself was started with stays out of what it starts (`agentAbove`: see SIGN_INS). */
+const isInheritedAgentMarker = (name: string, agentAbove: boolean) =>
+  AGENT_MARKERS.has(name) ||
+  (AGENT_MARKER_PREFIXES.some((prefix) => name.startsWith(prefix)) &&
+    (agentAbove || !SIGN_INS.has(name)))
 
 /**
  * What the AppImage runtime exports for Gui itself. zsh runs every command with an exported
@@ -176,7 +211,10 @@ export function childEnv(
  */
 export function scrubInheritedEnv(env: NodeJS.ProcessEnv, windows = IS_WINDOWS): NodeJS.ProcessEnv {
   const next = { ...env }
-  for (const key of Object.keys(next)) if (isInheritedAgentMarker(key, windows)) delete next[key]
+  const agentAbove = Object.keys(next).some((key) => AGENT_ABOVE.has(envName(key, windows)))
+  for (const key of Object.keys(next)) {
+    if (isInheritedAgentMarker(envName(key, windows), agentAbove)) delete next[key]
+  }
   if (!windows) delete next.NODE_OPTIONS
   scrubAppImage(next)
   return next
