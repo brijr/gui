@@ -182,7 +182,7 @@ import { loadRecent, onRecentMoved, withChats } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
-import { linuxPasswordStore } from './secure-storage'
+import { linuxPasswordStore, withoutPortalKey } from './secure-storage'
 import {
   addViewportPreset,
   archiveRecentChat,
@@ -301,6 +301,11 @@ applyVoiceTestSwitches()
 // Before ready, or Chromium has already picked where safeStorage keeps its key.
 const passwordStore = linuxPasswordStore(process.platform, process.argv, process.env)
 if (passwordStore) app.commandLine.appendSwitch('password-store', passwordStore)
+const disabled = withoutPortalKey(
+  process.platform,
+  app.commandLine.getSwitchValue('disable-features'),
+)
+if (disabled) app.commandLine.appendSwitch('disable-features', disabled)
 
 if (!app.commandLine.hasSwitch('user-data-dir')) {
   const appData = app.getPath('appData')

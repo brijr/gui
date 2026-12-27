@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import {
   KEYRING_HELP,
   linuxPasswordStore,
   NO_KEYRING,
   secureStorageProblem,
+  withoutPortalKey,
 } from '../src/main/secure-storage'
 
 const backend = (name: string) => () => name
@@ -74,5 +76,29 @@ describe('linuxPasswordStore', () => {
   test('macOS and Windows pass nothing', () => {
     expect(linuxPasswordStore('darwin', ['gui'], { XDG_CURRENT_DESKTOP: 'Hyprland' })).toBeNull()
     expect(linuxPasswordStore('win32', ['gui'], {})).toBeNull()
+  })
+})
+
+describe('withoutPortalKey', () => {
+  test('on Linux no page waits for a key from the desktop’s portal', () => {
+    expect(withoutPortalKey('linux', '')).toBe('DbusSecretPortal')
+  })
+
+  test('features turned off already stay off', () => {
+    expect(withoutPortalKey('linux', 'Vulkan,WaylandWpColorManagerV1')).toBe(
+      'Vulkan,WaylandWpColorManagerV1,DbusSecretPortal',
+    )
+  })
+
+  test('macOS and Windows pass nothing', () => {
+    expect(withoutPortalKey('darwin', '')).toBeNull()
+    expect(withoutPortalKey('win32', 'Vulkan')).toBeNull()
+  })
+
+  test('Gui passes it before Electron is ready', () => {
+    const main = readFileSync('src/main/index.ts', 'utf8')
+    const passed = main.indexOf("appendSwitch('disable-features', disabled)")
+    expect(passed).toBeGreaterThan(0)
+    expect(passed).toBeLessThan(main.indexOf('app.whenReady()'))
   })
 })

@@ -55,3 +55,17 @@ export function linuxPasswordStore(
     env.KDE_FULL_SESSION !== undefined
   return kde ? null : 'gnome-libsecret'
 }
+
+/**
+ * The `--disable-features` Gui should pass Chromium, given those it was `asked` for already, or
+ * null to leave them alone.
+ *
+ * On Linux, Chromium also asks the desktop's portal for a key. That key is for reading only:
+ * what's stored (cookies, the session) is locked with the one from the keyring, or Chromium's
+ * own where there's none, in every version Gui has shipped. But no page with cookies loads until
+ * the portal has answered, which took 46 s where it was stuck. So it isn't asked.
+ */
+export function withoutPortalKey(platform: NodeJS.Platform, asked: string): string | null {
+  if (platform !== 'linux') return null
+  return asked ? `${asked},DbusSecretPortal` : 'DbusSecretPortal'
+}
