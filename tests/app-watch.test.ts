@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AppChange } from '../src/main/app-watch'
+import { IS_WINDOWS } from '../src/shared/platform'
 import type { WindowState, WorkspaceApp } from '../src/shared/types'
 import { ELECTRON_EXPORTS } from './electron-stand-in'
 
@@ -13,6 +14,8 @@ const { ProjectTab } = await import('../src/main/tab')
 const { AppWatch } = await import('../src/main/app-watch')
 
 const VITE = '{ "scripts": { "dev": "vite" }, "devDependencies": { "vite": "7" } }'
+/** What an install puts into `.bin` for it */
+const VITE_BIN = IS_WINDOWS ? 'vite.cmd' : 'vite'
 const roots: string[] = []
 const watches: { close(): void }[] = []
 afterAll(() => {
@@ -117,7 +120,7 @@ test('an app from a terminal is only offered until its packages are there', asyn
   expect(later()).toBe(1)
   writeFileSync(join(root, 'my-app/node_modules/vite/package.json'), '{ "bin": "vite.js" }')
   mkdirSync(join(root, 'my-app/node_modules/.bin'))
-  writeFileSync(join(root, 'my-app/node_modules/.bin/vite'), '')
+  writeFileSync(join(root, `my-app/node_modules/.bin/${VITE_BIN}`), '')
   // The install writes its lockfile last: a start before it would soon be followed by another.
   await look('folder')
   expect(now()).toMatchObject({ runs: null, asks: ['my-app'], starts: 0 })
@@ -133,7 +136,7 @@ test('an app installed without a lockfile starts once nothing changes any more',
   mkdirSync(join(root, 'my-app/node_modules/.bin'), { recursive: true })
   mkdirSync(join(root, 'my-app/node_modules/vite'))
   writeFileSync(join(root, 'my-app/node_modules/vite/package.json'), '{ "bin": "vite.js" }')
-  writeFileSync(join(root, 'my-app/node_modules/.bin/vite'), '')
+  writeFileSync(join(root, `my-app/node_modules/.bin/${VITE_BIN}`), '')
   await look('folder')
   expect(now()).toMatchObject({ asks: ['my-app'], starts: 0 })
   expect(later()).toBe(1)
@@ -311,11 +314,13 @@ test.concurrent('packages, hidden folders, build output, logs and temporary file
   await sleep(200)
   for (let i = 0; i < 100; i++) rmSync(join(root, `tmp-${i}.txt`))
   await sleep(2 * HEARD_MS)
-  expect(seen.looks).toBe(0)
+  // Of so many at once, Windows may only say that something changed.
+  const { looks } = seen
+  expect(looks).toBeLessThanOrEqual(IS_WINDOWS ? 1 : 0)
   // It still hears of one.
   write('package.json')
   await sleep(HEARD_MS)
-  expect(seen.looks).toBeGreaterThan(0)
+  expect(seen.looks).toBeGreaterThan(looks)
 }, 20_000)
 
 test.concurrent('a file that comes and goes all the time puts nothing off', async () => {
