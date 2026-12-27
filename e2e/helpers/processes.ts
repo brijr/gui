@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
 
-const LSOF = '/usr/sbin/lsof'
+const LSOF = process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof'
 
 function lsof(args: string[]): string {
   const result = spawnSync(LSOF, args, {

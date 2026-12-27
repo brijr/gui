@@ -471,7 +471,7 @@ test('Enter queues by default and ⌘↩ steers; Send now steers from the queue;
 
   // ⌘↩ sends into the reply under way instead.
   await box.fill('STEER-C with cmd')
-  await box.press('Meta+Enter')
+  await box.press('ControlOrMeta+Enter')
   await waitFor(
     async () => steeredInto(await session.chatSnapshot()).join('|') === 'STEER-C with cmd',
     'C to steer',
@@ -520,7 +520,7 @@ test('Enter queues by default and ⌘↩ steers; Send now steers from the queue;
   )
   await expect.poll(allowItem).toBe(true)
   await box.fill('STEER-D held while asked')
-  await box.press('Meta+Enter')
+  await box.press('ControlOrMeta+Enter')
   await waitFor(async () => recorded().includes('ANSWER allow'), 'the card to be allowed')
   await expect(box).toHaveText('STEER-D held while asked')
   expect(await queued(session)).toEqual([])
@@ -575,7 +575,7 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
     'B to steer',
   )
   await box.fill('SWAP-C with cmd')
-  await box.press('Meta+Enter')
+  await box.press('ControlOrMeta+Enter')
   await waitFor(
     async () => prompts(await queued(session)).join('|') === 'SWAP-C with cmd',
     'C to be queued',
@@ -605,7 +605,7 @@ test('an agent that takes no message mid-reply always queues, and keeps Send nex
   await expect(button).toHaveAttribute('title', 'Queue message (↩)')
   await box.press('Enter')
   await box.fill('PLAIN-C with cmd')
-  await box.press('Meta+Enter')
+  await box.press('ControlOrMeta+Enter')
   await waitFor(
     async () => prompts(await queued(session)).join('|') === 'PLAIN-B from Enter|PLAIN-C with cmd',
     'B and C to be queued',
@@ -648,7 +648,7 @@ test('after Stop, a message sent to steer is queued, never steered into the stop
   await waitFor(async () => !(await session.chatSnapshot()).meta.canSteer, 'Stop to end steering')
   const box = session.chat.locator('[data-composer]')
   await box.fill('STOP-B after stop')
-  await box.press('Meta+Enter')
+  await box.press('ControlOrMeta+Enter')
   await waitFor(
     async () => prompts(await queued(session)).join('|') === 'STOP-B after stop',
     'B to be queued',

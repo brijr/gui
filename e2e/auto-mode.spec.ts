@@ -484,7 +484,7 @@ test('after two requests answered by hand in Ask, the third card offers to turn 
   await expect(cardOf(first).getByRole('button', { name: 'Allow', exact: true })).toBeVisible()
   await expect(autoHint(cardOf(first))).toHaveCount(0)
   await elementShot(cardOf(first), testInfo, 'card')
-  await chat.getByRole('textbox', { name: /^Message / }).press('Meta+Enter')
+  await chat.getByRole('textbox', { name: /^Message / }).press('ControlOrMeta+Enter')
   await waitFor(async () => (await cardsOf(session, 0)).length === 2, 'the second card')
   const second = await openCard(session, 0, 'execute')
   await expect(cardOf(second).getByRole('button', { name: 'Allow', exact: true })).toBeVisible()

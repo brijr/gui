@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { THIS_COMPUTER } from '../src/shared/platform'
 import { waitFor } from './helpers/env'
 import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -617,7 +618,9 @@ test('a website reaches nothing on this Mac, opens nothing else, and stops posti
     [toRedirect, afterRedirect],
   ]) {
     expect(action.isError, text(action)).not.toBe(true)
-    expect((text(action) + text(after)).split('nor open an address on this Mac')).toHaveLength(2)
+    expect(
+      (text(action) + text(after)).split(`nor open an address on ${THIS_COMPUTER}`),
+    ).toHaveLength(2)
     expect(pageData(after).url).toBe(`${site.url}/hostile`)
     expect(pageData(after).text).toContain('Hostile')
   }

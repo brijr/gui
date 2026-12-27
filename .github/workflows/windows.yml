@@ -8,7 +8,8 @@
 #
 #   gh run download <run id> --name windows-arm64   # or windows-x64
 #
-# Runs by hand (Actions → Windows → Run workflow) and on pushes to windows/** branches. By hand
+# Runs every Monday, on pull requests that touch how Gui is packaged or updated on Windows, by hand
+# (Actions → Windows → Run workflow) and on pushes to windows/** branches. By hand
 # it can also check the speech engine with its real model (scripts/check-windows-speech.ts):
 #
 #   gh workflow run windows.yml --ref <branch> -f speech=true
@@ -23,6 +24,17 @@ on:
         default: false
   push:
     branches: ['windows/**']
+  pull_request:
+    paths:
+      - build/installer.nsh
+      - electron-builder.yml
+      - scripts/*windows*
+      - scripts/before-pack.cjs
+      - scripts/check-launch.ts
+      - src/main/updates.ts
+      - .github/workflows/windows.yml
+  schedule:
+    - cron: '41 10 * * 1'
 
 permissions: {}
 

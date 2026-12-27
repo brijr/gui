@@ -37,10 +37,11 @@ const FAKE_CLI = `#!/bin/sh\necho "${CLI_OUTPUT}"\n`
 const NOWHERE = '@gui-e2e/not-installed'
 const AGENT: AgentId = 'codex'
 
-/** The two Macs the real manifest covers; the app picks its own key from platform and arch. */
+/** What the tests run on; the app picks its own key from platform and arch. */
 const PLATFORMS = [
   { key: 'darwin-arm64', triple: 'aarch64-apple-darwin' },
   { key: 'darwin-x64', triple: 'x86_64-apple-darwin' },
+  { key: 'linux-x64', triple: 'x86_64-unknown-linux-musl' },
 ]
 
 // Shaped like the real codex entry: one npm package, a per-platform version suffix.

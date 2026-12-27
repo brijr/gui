@@ -382,7 +382,7 @@ test('typed text stays text when an image goes, and ⌘Z then undoes the typing'
   await expect(field).toHaveText('Keep [Image 1] typed after')
   await expect(field).toBeFocused()
 
-  await field.press('Meta+z')
+  await field.press('ControlOrMeta+z')
   await expect(field).toHaveText('Keep [Image 1] typed')
   await field.pressSequentially('then more')
   await field.press('Enter')
@@ -422,7 +422,7 @@ test('pasted text goes in once, as plain text, and never as an image', async ({ 
     buffer: Buffer.from(red.data, 'base64'),
   })
   await expect(pieces).toHaveCount(1)
-  await field.press('Meta+a')
+  await field.press('ControlOrMeta+a')
   await field.press('Backspace')
   await expect(pieces).toHaveCount(0)
 
@@ -430,7 +430,7 @@ test('pasted text goes in once, as plain text, and never as an image', async ({ 
   await expect(field).toHaveText('make it pop')
 
   // Rich text, and the transcript's own image chip, come in as their plain text.
-  await field.press('Meta+a')
+  await field.press('ControlOrMeta+a')
   await field.press('Backspace')
   await expect(field).toHaveText('')
   await chat.evaluate(paste, {
@@ -443,7 +443,7 @@ test('pasted text goes in once, as plain text, and never as an image', async ({ 
   await expect(field.locator('b, strong')).toHaveCount(0)
 
   // Lines stay lines, and a long paste goes in whole.
-  await field.press('Meta+a')
+  await field.press('ControlOrMeta+a')
   await field.press('Backspace')
   await expect(field).toHaveText('')
   const long = Array.from({ length: 400 }, (_, i) => `line ${i} ${'x'.repeat(60)}`).join('\n')

@@ -108,7 +108,7 @@ async function zoomToFit(session: GuiSession) {
       )
       return inView ? JSON.stringify(frames.map((r) => [r.x, r.y, r.width, r.height])) : null
     })
-  await session.chrome.keyboard.press('Meta+0')
+  await session.chrome.keyboard.press('ControlOrMeta+0')
   let last: string | null = null
   await waitFor(async () => {
     const now = await view()
@@ -219,7 +219,7 @@ test('a canvas opens from the start screen and its frames are moved, undone, dup
 
   // ⌘D on the board duplicates the selection, as in Figma, and doesn't open Design mode.
   await chrome.locator('[data-frame="desktop"]').last().click()
-  await chrome.keyboard.press('Meta+d')
+  await chrome.keyboard.press('ControlOrMeta+d')
   await waitFor(
     async () => (await board(session)).frames.some((frame) => frame.id === 'desktop-copy'),
     'the copy',
@@ -1087,7 +1087,7 @@ test('⌘C and ⌘V copy frames onto the same canvas and another, as one undo st
   const mobile = chrome.locator('[data-frame="mobile"]').last()
   await mobile.click()
   await expect(mobile).toHaveAttribute('aria-selected', 'true')
-  await chrome.keyboard.press('Meta+c')
+  await chrome.keyboard.press('ControlOrMeta+c')
   const copied = await waitFor(clipboard, 'the frame on the clipboard')
   expect(copied.types.sort()).toEqual(['image/png', 'web application/x.gui-frames'])
   expect(JSON.parse(copied.text ?? '')).toMatchObject({
@@ -1096,7 +1096,7 @@ test('⌘C and ⌘V copy frames onto the same canvas and another, as one undo st
   })
 
   // ⌘V on the same canvas: a new frame beside the original, selected; ⌘Z takes it back.
-  await chrome.keyboard.press('Meta+v')
+  await chrome.keyboard.press('ControlOrMeta+v')
   const pasted = await waitFor(async () => {
     const state = await board(session)
     const added = state.frames.find((frame) => !['desktop', 'mobile'].includes(frame.id))
@@ -1134,7 +1134,7 @@ test('⌘C and ⌘V copy frames onto the same canvas and another, as one undo st
   }, 'a second canvas')
   const area = chrome.getByRole('application')
   await area.focus()
-  await chrome.keyboard.press('Meta+v')
+  await chrome.keyboard.press('ControlOrMeta+v')
   const there = await waitFor(async () => {
     const state = await board(session)
     return state.id === second.id && state.frames.length === 1 && state.selection.length

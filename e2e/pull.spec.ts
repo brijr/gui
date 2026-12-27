@@ -203,7 +203,10 @@ test('from the keyboard, new commits open to their words, and the project button
   await expect(get).toBeVisible()
   const closed = await width(session)
 
-  const project = session.chrome.locator('header [aria-haspopup="menu"]').first()
+  // Linux has Gui's own menu button before it.
+  const project = session.chrome
+    .locator('header [aria-haspopup="menu"]:not([aria-label="Menu"])')
+    .first()
   await project.focus()
   await session.chrome.keyboard.press('Tab')
   await expect(get).toBeFocused()

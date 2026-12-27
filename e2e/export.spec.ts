@@ -39,6 +39,10 @@ async function exportAs(session: GuiSession, id: string, label: string, file: st
 }
 
 test('a frame exports as one-page PDF and as a PNG named for its scale', async ({ launch }) => {
+  test.skip(
+    process.platform === 'linux',
+    'Linux draws its own menus, not the one stood in for here',
+  )
   const session = await launch({ fixture: 'vite', open: 'recent' })
   await session.chrome.getByRole('button', { name: /New canvas/ }).click()
   await installToolAgent(session)

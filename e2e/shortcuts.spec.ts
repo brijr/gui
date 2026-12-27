@@ -578,7 +578,7 @@ test('every shortcut in the registry is in the app menu, and ⌘/ lists them all
       }
       window.addEventListener('keydown', record, { once: true })
     })
-    await field.press('Meta+d')
+    await field.press('ControlOrMeta+d')
     await expect
       .poll(() =>
         field.evaluate((el) => (el instanceof HTMLInputElement ? el.value : el.textContent)),
@@ -726,7 +726,7 @@ test('⌘↩ and ⌘⌫ answer the waiting card once, never with Always, and not
   expect(await keys()).toEqual({ allow: false, dontAllow: false })
   await clickMenu(session, 'Allow')
   await composer.focus()
-  await chat.keyboard.press('Meta+Backspace')
+  await chat.keyboard.press('ControlOrMeta+Backspace')
   expect((await session.chatSnapshot()).turns).toHaveLength(0)
 
   expect(await chat.evaluate(() => window.gui.send('ASK 4'))).toBe(true)
@@ -755,11 +755,11 @@ test('⌘↩ and ⌘⌫ answer the waiting card once, never with Always, and not
   // ⌘⌫ in the composer with text deletes it; empty, it answers Don’t allow.
   await waitingCard(session, 'npm run step-2')
   await composer.fill('scratch that')
-  await composer.press('Meta+Backspace')
+  await composer.press('ControlOrMeta+Backspace')
   await expect(composer).toHaveText('')
   await sleep(300)
   expect(outcomes()).toHaveLength(1)
-  await composer.press('Meta+Backspace')
+  await composer.press('ControlOrMeta+Backspace')
   expect((await answered(outcomes, 2))[1]?.outcome).toEqual({
     outcome: 'selected',
     optionId: 'reject',
@@ -768,7 +768,7 @@ test('⌘↩ and ⌘⌫ answer the waiting card once, never with Always, and not
   // ⌘↩ with a draft answers Allow, and the draft stays unsent.
   await waitingCard(session, 'npm run step-3')
   await composer.fill('next, the header')
-  await composer.press('Meta+Enter')
+  await composer.press('ControlOrMeta+Enter')
   expect((await answered(outcomes, 3))[2]?.outcome.optionId).toBe('allow')
   await expect(composer).toHaveText('next, the header')
   expect((await session.chatSnapshot()).meta.queue).toEqual([])
@@ -821,9 +821,9 @@ test('in a terminal, ⌘D and ⌘↩ go on to the app, and ⌘⌫ deletes the li
   })
   // A line typed, then ⌘D (Design Mode), ⌘↩ (Allow) and ⌘⌫ (here, the line).
   await session.chrome.keyboard.type(' echo stray-$((3+4))')
-  await session.chrome.keyboard.press('Meta+d')
-  await session.chrome.keyboard.press('Meta+Enter')
-  await session.chrome.keyboard.press('Meta+Backspace')
+  await session.chrome.keyboard.press('ControlOrMeta+d')
+  await session.chrome.keyboard.press('ControlOrMeta+Enter')
+  await session.chrome.keyboard.press('ControlOrMeta+Backspace')
   const keys = await session.chrome.evaluate(
     () => (window as unknown as { guiKeys: { key: string; handled: boolean }[] }).guiKeys,
   )

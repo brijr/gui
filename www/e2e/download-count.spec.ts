@@ -1,5 +1,11 @@
 import { expect, test } from '@playwright/test'
 
+// The page offers the download for the visitor's own system.
+test.use({
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+})
+
 test('the home page shows the live download count next to Download for Mac', async ({ page }) => {
   await page.route('**/downloads', (route) => route.fulfill({ json: { downloads: 198 } }))
   await page.goto('/')
