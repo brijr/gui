@@ -5284,7 +5284,7 @@ export class ProjectTab implements ChatPanelOwner {
       const board = this.resources.board
       const file = board?.openId
         ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-        : element?.source
+        : element?.source && !element.source.agentEdits
           ? await resolveEditableSource(project.root, element.source.file)
           : null
       if (chat !== this.resources.chat) return

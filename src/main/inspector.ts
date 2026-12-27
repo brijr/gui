@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { nativeTheme, type WebContents } from 'electron'
 import {
   CROP_MARGIN,
@@ -15,6 +16,7 @@ import {
 import { ACCENT, FILL } from '../shared/theme'
 import type { ElementContext, Point, Rect, SourceLocation } from '../shared/types'
 import { hintWords } from '../shared/voice'
+import { locateWritten, parseWritten, WRITTEN } from './framework-source'
 import {
   type BackgroundLayer,
   type ContrastInfo,
@@ -160,6 +162,8 @@ const PROPERTY_DEFAULTS: Record<string, string[]> = {
 }
 const MAX_HTML = 4000
 const REACT_TIMEOUT_MS = 4000
+/** It only reads what's there; the page can be stuck in a script of its own. */
+const WRITTEN_TIMEOUT_MS = 1000
 
 /**
  * Attributes some dev servers put on elements, naming the file (and `line:column`) that
@@ -854,11 +858,23 @@ export class Inspector extends EventEmitter<InspectorEvents> {
           allowedOrigin: options.allowedOrigin,
         })
       : null
+    // What React didn't render, Svelte or Preact may have.
+    const written =
+      projectRoot === null || remote || reactSource || react?.componentStack.length
+        ? null
+        : await this.writtenSource(backendNodeId)
+    const writtenSource =
+      written && projectRoot !== null
+        ? await locateWritten(written, projectRoot, textFromHtml(rawHtml))
+        : null
     // Pages React didn't render (Astro) can still name their source in dev-mode attributes.
     const source =
       reactSource ??
+      writtenSource ??
       (resolveSources ? await sourceFromAttributes(lineage, projectRoot, remote) : null)
-    const reactStack = react?.componentStack ?? []
+    const reactStack = writtenSource
+      ? fileStack(written?.files.map((file) => ({ file, loc: null })) ?? [])
+      : (react?.componentStack ?? [])
     const componentStack =
       reactSource || reactStack.length > 0 || !resolveSources ? reactStack : fileStack(lineage)
 
@@ -1368,6 +1384,12 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     } finally {
       if (objectId) void this.cmd('Runtime.releaseObject', { objectId }).catch(() => undefined)
     }
+  }
+
+  /** Where Svelte or Preact say the element was written; null when neither drew it. */
+  private async writtenSource(backendNodeId: number) {
+    const asked = this.callOn(backendNodeId, WRITTEN).catch(() => null)
+    return parseWritten(await Promise.race([asked, sleep(WRITTEN_TIMEOUT_MS, null)]))
   }
 
   /** The element and `pad` around it, within the viewport; where, in page coordinates. */

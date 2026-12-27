@@ -26,10 +26,11 @@ Main accepts these messages only from the top frame of a view owned by a tab as 
 
 An edit starts only from main after a double-click in design mode's overlay (Gui's own view over the page, which page scripts cannot reach). It runs only in an open project or canvas frame on a local address, at the point main asked about, one edit at a time, and its end message must carry the ID main issued.
 
-Main locates the element itself through the Chrome DevTools Protocol. Everything else (old text, new text, and which file rendered the element from React debug data or Astro source attributes) comes from the page, so main trusts none of it:
+Main locates the element itself through the Chrome DevTools Protocol. Everything else (old text, new text, and which file rendered the element from the debug data of React, Svelte, or Preact, or Astro source attributes) comes from the page, so main trusts none of it:
 
 - Every direct rewrite is its own turn in chat, checkpointed before and after like an agent's turn, so **Undo** restores the file.
 - Gui rewrites a file directly only when swapping plain text for plain text: the file must be JSX, Astro, or HTML; the old text must be all that single element holds between its opening and closing tags (never inside `<script>` or `<style>`); and neither text may contain characters that are not literal in markup (`<`, `>`, braces, backslashes, character references, percent escapes, a comment's end, control characters, or a quote that could close a surrounding string or attribute).
+- What Svelte or Preact drew is never rewritten directly. The page names a file and a place; Gui opens the file only if it's really inside the project (after links are followed), not in `node_modules`, and at most 2 MB, and only to see whether the element is still written there. The edit goes to the agent.
 - String literals, attribute values, matching code, and other files in the project are left untouched.
 - Any edit that does not meet those rules goes to the agent with Gui's fixed message (`"Change this text."`). The old and new text travel in a fenced `<text_edit_…>` block, one line each, marked as untrusted like selected-element context, and stay separate from any queued message text even if you edit it.
 

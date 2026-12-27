@@ -101,7 +101,7 @@ The code has four layers: Electron main (`src/main`), preloads (`src/preload`), 
 ## Not yet
 
 - Quick direct-manipulation style tweaks
-- Vue and Svelte source mapping, and exact Next.js webpack mapping
+- Vue source mapping, and exact Next.js webpack mapping
 - Parallel variations
 
 ## Contributing

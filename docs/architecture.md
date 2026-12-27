@@ -80,6 +80,7 @@ While design mode is active, a transparent overlay view draws outlines, labels, 
 
 - React 19 records creation sites in `_debugStack`, which Gui resolves through the dev server's source maps (exact for Vite and Next.js Turbopack; approximate for Next.js webpack).
 - Astro pages resolve through `data-astro-source-file` and `data-astro-source-loc` attributes emitted by Astro's dev server.
+- Svelte (5 and 4) and Preact elements resolve through what their dev builds keep in the page: `__svelte_meta` on the element, `__source` in the tree below Preact's container (`framework-source.ts`). A page can hold old places (Svelte sends no update when an edit only moved lines), so a line counts as exact only if the file on disk still has the element's tag right there, the tags of the elements near it where the page says, and the words the page shows (`stillThere` in `source-place.ts`). Otherwise it's approximate. What a package drew is named by where the app uses it.
 - Server-rendered pages wait for hydration before reading fibers.
 - Source-map fetching, parsing, and lookup run in a bounded background worker so large maps do not block main.
 

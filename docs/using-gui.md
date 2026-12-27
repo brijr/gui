@@ -81,7 +81,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
 - If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
-- Any app on a local dev server works. For React (Vite and Next.js), Astro, and Expo, Gui also maps each element back to its source file and line.
+- Any app on a local dev server works. For React (Vite and Next.js), Svelte, Preact, Astro, and Expo, Gui also maps each element back to its source file and line.
 
 ### Tabs and notifications
 
