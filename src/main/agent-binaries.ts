@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, join } from 'node:path'
+import { basename, delimiter, dirname, join, resolve as resolvePath, sep } from 'node:path'
 import { app } from 'electron'
 import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
@@ -12,7 +12,7 @@ import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { folderFor } from './node-paths'
 import { tarPath } from './os'
-import { folders } from './path-folders'
+import { folders, isExecutableFile } from './path-folders'
 import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
 
@@ -28,6 +28,11 @@ export const VERSION_TIMEOUT_MS = 30_000
 const COMMON_BIN_DIRS = ['.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin']
 const SYSTEM_BIN_DIRS = IS_WINDOWS ? [] : ['/opt/homebrew/bin', '/usr/local/bin']
 const COMMANDS = { claude: 'claude', codex: 'codex' } as const
+/** The npm package each CLI comes in, and the file in it that npm's launcher starts */
+const PACKAGES = {
+  claude: ['@anthropic-ai/claude-code', 'bin/claude.exe'],
+  codex: ['@openai/codex', 'bin/codex.js'],
+} as const
 /**
  * How the user updates their own CLI. `codex update` finds how Codex was installed (npm, bun,
  * Homebrew or the standalone installer) and runs that one's update.
@@ -185,6 +190,62 @@ export async function cliVersion(path: string, env: NodeJS.ProcessEnv) {
   return (await readCliVersion(path, env)).version
 }
 
+/** What a launcher starts with the arguments it got: from its own folder, or a whole path */
+const LAUNCHED = /"(?:%~dp0\\|%dp0%\\)?([^"%\r\n]+\.(?:exe|js|cmd))"\s+%\*/gi
+/** Volta's launchers name no path: it keeps each package in a folder of its own beside them. */
+const VOLTA = /^volta run %~n0 %\*/im
+/** Sets a variable that no package manager's launcher does: somebody's own, with a purpose. */
+const OWN_SETTING = /\bset\s+(?:\/\w\s+)?"?(?!(?:dp0|_prog|PATHEXT|NODE_PATH|PATH)=)\w+=/i
+
+/**
+ * Windows: the program in the CLI's own npm package behind `<command>.cmd` in `dir`, the batch
+ * file npm, pnpm, Yarn and Volta put on the PATH. It's only read, never run: the adapters can't
+ * start a batch file. Null when there's none, or it starts anything else.
+ */
+export async function behindLauncher(
+  dir: string,
+  id: PinnedAgentId,
+  spec: AgentBinary,
+): Promise<string | null> {
+  const name = `${COMMANDS[id]}.cmd`
+  const [pkg, starts] = PACKAGES[id]
+  const packaged = join('node_modules', pkg, starts).toLowerCase()
+  try {
+    let launcher = await folders.find(dir, [name])
+    // Yarn's and Volta's lead to another one, beside the package.
+    for (let hop = 0; launcher && hop < 2; hop++) {
+      const text = await readFile(launcher, 'utf8')
+      if (OWN_SETTING.test(text)) return null
+      const folder = dirname(launcher)
+      const named = [...text.matchAll(LAUNCHED)].map(([, path = '']) =>
+        resolvePath(folder, path.replaceAll('\\', sep)),
+      )
+      const program = named.find((path) => path.toLowerCase().endsWith(packaged))
+      if (program) return await packagedProgram(program, spec)
+      launcher = VOLTA.test(text)
+        ? join(folder, '..', 'tools', 'image', 'packages', pkg, name)
+        : (named.find((path) => basename(path).toLowerCase() === name) ?? null)
+    }
+  } catch {
+    // Gone or unreadable: nothing Gui can run.
+  }
+  return null
+}
+
+/**
+ * What `file` of an npm package comes down to: itself, or, for Codex's script, the program for
+ * this computer, which npm puts in the package's own node_modules or beside the package.
+ */
+async function packagedProgram(file: string, spec: AgentBinary) {
+  if (!file.endsWith('.js')) return (await isExecutableFile(file)) ? file : null
+  const root = await realpath(dirname(dirname(file)))
+  for (const modules of [join(root, 'node_modules'), join(root, '..', '..')]) {
+    const program = join(modules, spec.devDir, spec.bin)
+    if (await isExecutableFile(program)) return program
+  }
+  return null
+}
+
 /**
  * The user's own install: first on their login-shell PATH, then where installers put it. One
  * Gui can run wins over one before it that it can't: an old copy can linger ahead of the one
@@ -201,24 +262,29 @@ async function findInstalled(id: PinnedAgentId, spec: AgentBinary) {
       ...SYSTEM_BIN_DIRS,
     ]),
   ]
-  // Windows: only a real program. The adapters start the CLI themselves, and can't start
-  // a batch file (npm's claude.cmd); Gui's own copy is used then.
-  const name = IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id]
-  const look = async () => {
-    let first: { path: string; version: string } | null = null
+  type Found = { path: string; version: string } | null
+  const runs = (found: Found) => found !== null && compatible(id, found.version, spec)
+  const look = async (find: (dir: string) => Promise<string | null>) => {
+    let first: Found = null
     for (const dir of dirs) {
-      const path = await folders.find(dir, [name])
-      const version = path && (await cliVersion(path, env))
+      const path = await find(dir)
+      // On Windows, a file that isn't a program (npm 12 leaves one unless told to run the
+      // package's script) throws rather than fails.
+      const version = path && (await cliVersion(path, env).catch(() => null))
       if (!version) continue
       if (compatible(id, version, spec)) return { path, version }
       first ??= { path, version }
     }
     return first
   }
+  const name = IS_WINDOWS ? `${COMMANDS[id]}.exe` : COMMANDS[id]
+  const program = (dir: string) => folders.find(dir, [name])
+  let found = await look(program)
   // None, or none it can run: it may be on a slow disk that hasn't answered yet.
-  const found = await look()
-  if (found && compatible(id, found.version, spec)) return found
-  return (await folders.read(dirs)) ? look() : found
+  if (!runs(found) && (await folders.read(dirs))) found = await look(program)
+  if (!IS_WINDOWS || runs(found)) return found
+  const behind = await look((dir) => behindLauncher(dir, id, spec))
+  return runs(behind) ? behind : (found ?? behind)
 }
 
 async function resolve(id: PinnedAgentId): Promise<BinaryStatus> {
@@ -266,7 +332,12 @@ export function forgetBinaries(id?: PinnedAgentId) {
 
 /** The CLI to run, or an error saying what's needed when there's none. */
 export async function requireAgentBinary(id: PinnedAgentId): Promise<ResolvedBinary> {
-  const status = await agentBinary(id)
+  let status = await agentBinary(id)
+  // Not there any more: pnpm keeps each version in a folder of its own, gone after an update.
+  if (status.kind === 'ready' && !(await isExecutable(status.binary.path))) {
+    forgetBinaries(id)
+    status = await agentBinary(id)
+  }
   if (status.kind === 'ready') return status.binary
   throw new AgentMissingError(missingMessage(id, status))
 }
