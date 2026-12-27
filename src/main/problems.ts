@@ -72,7 +72,7 @@ export interface ConsoleEntry {
 export class Problems extends EventEmitter<{ change: [problems: Problem[]] }> {
   private messages: ConsoleEntry[] = []
   private serverErrors: Problem[] = []
-  /** Strictly increasing console timestamps, so ordering against an HMR mark is exact. */
+  /** Strictly increasing timestamps, so the order of errors, and against an HMR mark, is exact. */
   private clock = 0
   /** When the hot update in progress started; errors after it come from the new code. */
   private hmrStart: number | null = null
@@ -134,7 +134,7 @@ export class Problems extends EventEmitter<{ change: [problems: Problem[]] }> {
     if (!SERVER_ERROR.test(line) || NOT_AN_ERROR.test(line) || STACK_FRAME.test(line)) return
     const message = line.slice(0, MAX_TEXT)
     if (this.serverErrors.some((p) => p.message === message)) return
-    this.serverErrors.push({ id: randomUUID(), source: 'server', message, at: Date.now() })
+    this.serverErrors.push({ id: randomUUID(), source: 'server', message, at: this.tick() })
     if (this.serverErrors.length > MAX_SERVER_ERRORS) this.serverErrors.shift()
     this.changed()
   }

@@ -730,6 +730,22 @@ describe("a screenshot's text gives the app's current errors", () => {
     expect(rest).toEqual([])
   })
 
+  test("the page's and the server's stay in order when they come at the same moment", () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      const problems = new Problems()
+      problems.addConsole('error', 'first', '')
+      problems.addConsole('error', 'second', '')
+      problems.addServerLine('[vite] Internal server error: third')
+      problems.addConsole('error', 'fourth', '')
+      const order = problems.list().map((p) => p.message.replace(/.* /, ''))
+      problems.dispose()
+      expect(order).toEqual(['first', 'second', 'third', 'fourth'])
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   test("fenced as preview_console's are, a few of them, cut short, with how many more in Gui's own words", async () => {
     const problems = new Problems()
     // A page that would pass its own words off as Gui's: a fence of its own, then "all clear".
