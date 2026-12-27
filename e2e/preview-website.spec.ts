@@ -387,7 +387,7 @@ test('the agent opens a website in the preview, uses it with its pointer, and go
   await expect((await session.previewPage()).locator('body')).toBeVisible()
 })
 
-test('Codex acts on the app alone, and on a website or its frames only by the tools it asks about', async ({
+test('Codex acts on the app at once, and on a website, its frames or what can’t be taken back by the tools it asks about', async ({
   launch,
 }) => {
   const session = await launchWithSite(launch, {}, 'codex')
@@ -402,6 +402,7 @@ test('Codex acts on the app alone, and on a website or its frames only by the to
     `import { useState } from 'react'
 export default function App() {
   const [count, setCount] = useState(0)
+  const [gone, setGone] = useState('Gone:')
   return <main>
     <h1>Shop</h1>
     <button id="add" onClick={() => setCount(count + 1)}>Added {count}</button>
@@ -410,6 +411,18 @@ export default function App() {
     <iframe id="mine" srcDoc={\`<button style="position:fixed;inset:0" onclick="parent.document.title='Mine clicked'">Mine</button>\`}></iframe>
     <a id="away" href="${framed}/away">Leave</a>
     <a id="moved" href="/">Moves on</a>
+    <button id="delete" onClick={() => setGone(gone + ' button')}>Delete list</button>
+    <button id="icon" onClick={() => setGone(gone + ' icon')}>
+      <svg className="lucide lucide-trash-2" width="16" height="16"><path d="M3 6h18" stroke="red" /></svg>
+    </button>
+    <div role="alertdialog"><button id="continue" onClick={() => setGone(gone + ' dialog')}>Continue</button></div>
+    <form id="chat" onSubmit={(event) => { event.preventDefault(); setGone(gone + ' sent') }}>
+      <input id="message" /><button>Send</button>
+    </form>
+    <form onSubmit={(event) => { event.preventDefault(); setCount(count + 1) }}>
+      <input id="search" /><button>Search</button>
+    </form>
+    <output id="gone">{gone}</output>
   </main>
 }`,
   )
@@ -419,8 +432,8 @@ export default function App() {
   await expect(theirs).toBeVisible()
 
   const act = (name: string, args: object) => ({ name, args: { ...args } })
-  const outside = (tool: string, args: object) => act(`${tool}_outside_app`, args)
-  const refused = 'call the tool of this name ending in _outside_app'
+  const askFirst = (tool: string, args: object) => act(`${tool}_ask_first`, args)
+  const refused = 'call the tool of this name ending in _ask_first'
 
   // On the app, and in a frame of its own: at once. In another site's: not by these.
   const [added, named, mine, into, focused, filmed] = await ask(session, [
@@ -437,9 +450,34 @@ export default function App() {
   expect(await app.title()).toBe('Mine clicked')
   for (const result of [into, focused, filmed]) expect(text(result)).toContain(refused)
   await expect(theirs).toHaveText('0')
-  const [clicked] = await ask(session, [outside('preview_click', { selector: '#theirs' })])
+  const [clicked] = await ask(session, [askFirst('preview_click', { selector: '#theirs' })])
   expect(clicked.isError, text(clicked)).not.toBe(true)
   await expect(theirs).toHaveText('1')
+
+  // What can't be taken back, by its words, its icon, the dialog it's in, or the form Enter sends.
+  const lasting = [
+    act('preview_click', { selector: '#delete' }),
+    act('preview_click', { selector: '#icon' }),
+    act('preview_press', { selector: '#continue', key: 'Enter' }),
+    act('preview_type', { selector: '#message', text: 'Hello', submit: true }),
+  ]
+  const held = await ask(session, [
+    ...lasting,
+    act('preview_type', { selector: '#search', text: 'Lamp', submit: true }),
+  ])
+  for (const result of held.slice(0, 4)) {
+    expect(text(result)).toContain('looks like it deletes')
+    expect(text(result)).toContain(refused)
+  }
+  expect(held[4].isError, text(held[4])).not.toBe(true)
+  await expect(app.locator('#add')).toHaveText('Added 2')
+  await expect(app.locator('#gone')).toHaveText('Gone:')
+  await expect(app.locator('#message')).toHaveValue('')
+  await ask(
+    session,
+    lasting.map(({ name, args }) => askFirst(name, args)),
+  )
+  await expect(app.locator('#gone')).toHaveText('Gone: button icon dialog sent')
 
   // A website and the app by turns, in one message.
   const steps = await ask(session, [
@@ -447,7 +485,7 @@ export default function App() {
     act('preview_type', { selector: '#email', text: 'secret plans' }),
     act('preview_click', { selector: '#email' }),
     { name: 'preview_snapshot' },
-    outside('preview_type', { selector: '#email', text: 'test@example.com' }),
+    askFirst('preview_type', { selector: '#email', text: 'test@example.com' }),
     { name: 'preview_snapshot' },
     { name: 'preview_navigate', args: { path: '/' } },
     act('preview_click', { selector: '#add' }),
@@ -474,7 +512,7 @@ export default function App() {
       { wait: 1500 },
       act('preview_click', { selector: '#field' }),
       act('preview_press', { key: 'Enter' }),
-      outside('preview_click', { selector: '#field' }),
+      askFirst('preview_click', { selector: '#field' }),
       { name: 'preview_navigate', args: { path: '/' } },
     ])
     expect(left[1].isError, text(left[1])).not.toBe(true)

@@ -71,7 +71,7 @@ const PAGE_ACTIONS = [
   'preview_type',
 ]
 
-const OUTSIDE_APP = PAGE_ACTIONS.map((name) => `${name}_outside_app`)
+const ASK_FIRST = PAGE_ACTIONS.map((name) => `${name}_ask_first`)
 
 const MARKS: Record<string, string> = {
   ...Object.fromEntries(PAGE_ACTIONS.map((name) => [name, 'destroys outside'])),
@@ -118,8 +118,9 @@ const expected = (names: readonly string[], codex = false) => ({
   ...Object.fromEntries(
     names.map((name) => [name, codex && PAGE_ACTIONS.includes(name) ? 'changes' : MARKS[name]]),
   ),
-  // The same actions anywhere but the user's own app (own-app-only.test.ts).
-  ...(codex ? Object.fromEntries(OUTSIDE_APP.map((name) => [name, 'destroys outside'])) : {}),
+  // The same actions, as they were: for anywhere but the user's own app, and for what can't be
+  // taken back there (own-app-only.test.ts).
+  ...(codex ? Object.fromEntries(ASK_FIRST.map((name) => [name, 'destroys outside'])) : {}),
 })
 const words = (marks: Map<string, Marks>) =>
   Object.fromEntries([...marks].map(([name, mark]) => [name, inWords(mark)]))
@@ -149,12 +150,12 @@ test('agents outside Gui are told what they always were, Codex too', async () =>
 test('Codex still asks before a website is loaded or acted on, and before anything on a canvas is deleted or replaced', async () => {
   const project = asked(await inChat(false, true, 'codex'))
   const canvas = asked(await inChat(true, true, 'codex'))
-  expect(project).toEqual([...OUTSIDE_APP, 'preview_open_website'].sort())
+  expect(project).toEqual([...ASK_FIRST, 'preview_open_website'].sort())
   expect(canvas).toEqual([
     'canvas_delete_frames',
     'canvas_screenshot_url',
     'canvas_section',
-    ...OUTSIDE_APP,
+    ...ASK_FIRST,
   ])
   for (const name of ASK_FIRST_TOOLS) expect([...project, ...canvas]).toContain(name)
   // What it asked about before, for comparison: those, and every action on the page.

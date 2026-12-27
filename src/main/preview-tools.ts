@@ -380,9 +380,9 @@ export class PageTools {
   readonly interactions: PreviewInteractions
   /** The same input with no pace of its own (`input`'s `atOnce`) */
   private readonly atOnce: PreviewInteractions
-  /** Both, never into another site's frame (`input`'s `ownAppOnly`) */
-  private readonly inOwnFrames: PreviewInteractions
-  private readonly inOwnFramesAtOnce: PreviewInteractions
+  /** Both, for what an agent isn't asked about (`input`'s `ownAppOnly`) */
+  private readonly unasked: PreviewInteractions
+  private readonly unaskedAtOnce: PreviewInteractions
   /** How many of the agent's inputs are reaching the page now (`input`) */
   private inputs = 0
 
@@ -398,19 +398,19 @@ export class PageTools {
     }
     const website = page.kind === 'website'
     const assertLoaded = () => this.assertLoaded()
-    const interactions = (atOnce: boolean, ownFramesOnly: boolean) =>
+    const interactions = (atOnce: boolean, unasked: boolean) =>
       new PreviewInteractions(
         page.inspector,
         page.viewScale,
         assertLoaded,
         atOnce ? { ...pace, paced: () => false } : pace,
         website,
-        ownFramesOnly,
+        unasked,
       )
     this.interactions = interactions(false, false)
     this.atOnce = interactions(true, false)
-    this.inOwnFrames = interactions(false, true)
-    this.inOwnFramesAtOnce = interactions(true, true)
+    this.unasked = interactions(false, true)
+    this.unaskedAtOnce = interactions(true, true)
   }
 
   /**
@@ -418,17 +418,18 @@ export class PageTools {
    * they reach the page (`inputting`), so Gui doesn't take them for the user's: its Esc doesn't
    * close a canvas frame, nor its click hide the chat. `atOnce`: scrolling and typing go at
    * once even while the user watches (preview_motion films what follows the input).
-   * `ownAppOnly`: only on the user's own app, not a website, nor another site's frame in the app.
+   * `ownAppOnly`: only on the user's own app, not a website, nor another site's frame in the app,
+   * nor on what looks like it can't be taken back there (TO_ASK_ABOUT).
    */
   async input<T>(
     action: (interactions: PreviewInteractions) => Promise<T>,
     { atOnce = false, ownAppOnly = false } = {},
   ): Promise<T> {
     if (ownAppOnly && this.page.kind === 'website') throw new Error(NOT_OWN_APP)
-    const paced = ownAppOnly ? this.inOwnFrames : this.interactions
+    const paced = ownAppOnly ? this.unasked : this.interactions
     this.inputs++
     try {
-      return await action(atOnce ? (ownAppOnly ? this.inOwnFramesAtOnce : this.atOnce) : paced)
+      return await action(atOnce ? (ownAppOnly ? this.unaskedAtOnce : this.atOnce) : paced)
     } finally {
       this.inputs--
     }

@@ -5,7 +5,7 @@ import { DEVICE_NAMES } from '../shared/device'
 import { viewportSpec } from '../shared/types'
 import { viewportForWidth } from './agent-viewport'
 import { failure, type ToolServer, text, untrusted } from './mcp-results'
-import { NOT_OWN_APP, OUTSIDE_APP, PREVIEW_KEYS } from './preview-interactions'
+import { ASK_FIRST, NOT_OWN_APP, PREVIEW_KEYS } from './preview-interactions'
 import { motionTool } from './preview-motion-format'
 import type { PreviewActivityOptions } from './preview-presence'
 import { MAX_WAIT_MS, type PageTools, type PreviewTools } from './preview-tools'
@@ -258,8 +258,8 @@ export function registerPreviewTools(
   allowWebsites = true,
   onActivity?: (options: PreviewActivityOptions) => () => void,
   /**
-   * The tools that act on the page do so on the user's own app only, and elsewhere name the one
-   * to use instead (mcp-server.ts PAGE_ACTIONS)
+   * The tools that act on the page do so on the user's own app only, and elsewhere, or for what
+   * may not be taken back, name the one to use instead (mcp-server.ts PAGE_ACTIONS)
    */
   ownAppOnly = false,
 ) {
@@ -351,7 +351,7 @@ export function registerPreviewTools(
   const actionAnnotations = { readOnlyHint: false, destructiveHint: true, openWorldHint: true }
   /** What the tools that act on the page act on, in their descriptions. */
   const actedOn = ownAppOnly
-    ? `the user's own app (anywhere else: the tool of this name ending in ${OUTSIDE_APP})`
+    ? `the user's own app (anywhere else, or to delete, pay, buy, send, publish, invite or sign out: the tool of this name ending in ${ASK_FIRST})`
     : shownPage
   /** The phone in the page's place, for a tool that acts on it: it may show anything. */
   const phoneToActOn = () => {
