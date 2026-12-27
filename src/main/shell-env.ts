@@ -5,7 +5,7 @@ import { app } from 'electron'
 import { IS_LINUX, IS_WINDOWS } from '../shared/platform'
 import { nodeBinDir, nodeExecutable } from './node-paths'
 import { DEFAULT_SHELL } from './os'
-import { execFile, isElectronFlag, scrubInheritedEnv } from './process'
+import { endInput, execFile, isElectronFlag, scrubInheritedEnv } from './process'
 import { readRegistryPath } from './windows-processes'
 
 const MARKER = '__GUI_ENV__'
@@ -211,6 +211,8 @@ export function readLoginShell(timeoutMs: number): Promise<string | null> {
         resolve(!error && start >= 0 && stdout.includes('\0', start) ? stdout : null)
       },
     )
+    // A profile that asks something hears at once that no answer comes, rather than wait for one.
+    endInput(child)
     // Not when its output closes: something a profile leaves running can hold that open.
     child.stdout?.on('data', (chunk: string) => {
       const from = output.length - END.length

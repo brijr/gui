@@ -295,6 +295,13 @@ describe.skipIf(process.platform === 'win32')('running the login shell', () => {
     expect(await readLoginShell(10_000)).toBeNull()
   })
 
+  test('a profile that asks something isn’t waited for: it goes on without an answer', async () => {
+    await useShell('printf "Update? [y/n] "\nread answer\nexport ANSWER="$answer"')
+    const env = await shellEnvLoader(readLoginShell, home).get()
+    expect(env).toMatchObject({ PROFILE: 'read', ANSWER: '' })
+    expect(loginShellPath(env)).not.toBeNull()
+  })
+
   test('a profile that ends the shell gave no environment, whatever it exits with', async () => {
     await useShell('echo Bye\nexit 0')
     expect(await readLoginShell(10_000)).toBeNull()
