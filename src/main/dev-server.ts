@@ -868,8 +868,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private noteLater(url: string, banner: boolean) {
     const { later } = this
     const port = portOf(url)
-    if (!later || later.size >= MAX_PRINTED || (later.has(port) && !banner)) return
-    if (later.get(port)?.banner) return
+    const known = later?.get(port)
+    if (!later || later.size >= MAX_PRINTED || (known && (known.banner || !banner))) return
     later.set(port, { url, banner, next: 0, gap: LATER_TRY_MS })
     this.wakeFind()
   }

@@ -764,6 +764,7 @@ test("an API makes way only for a front end's own banner", async () => {
   const server = await standingIn()
   await server.up('Docs at http://localhost:4300/', 4300)
   await asked[0]?.answer('page')
+  expect(asked).toHaveLength(1)
   expect(server.found()).toBe(API)
   // The same port said first in passing, then by its own banner.
   await server.up('proxying / to http://localhost:4200')
@@ -839,6 +840,27 @@ test('once somebody did something, the preview never moves and nothing is asked'
   wait(5000)
   await other.look()
   expect(asked).toHaveLength(1)
+  // Nor in the last moment, while what's shown is asked once more.
+  const last = await standingIn()
+  await last.up()
+  await asked[0]?.answer('page')
+  last.shows(null)
+  await asked[1]?.answer('other')
+  expect(last.found()).toBe(API)
+})
+
+test('a banner said again starts nothing over, and only the first ten addresses count', async () => {
+  const server = await standingIn(404)
+  await server.up()
+  await asked[0]?.answer('other')
+  await server.print('  ➜  Local:   http://localhost:4200/')
+  expect(asked).toHaveLength(1)
+  for (let port = 4301; port <= 4310; port++) await server.print(`see http://localhost:${port}/`)
+  listening = [listener(4000), listener(4308), listener(4309)]
+  open = [4000, 4308, 4309]
+  await server.look()
+  await asked[1]?.answer('other')
+  expect(asked.slice(1).map((a) => a.url)).toEqual(['http://localhost:4308/'])
 })
 
 for (const [name, kind] of [
@@ -909,13 +931,17 @@ test('a second API is asked ever more rarely, and nothing is after half a minute
   for (let at = 0; at < 29; at++) {
     await asked.at(-1)?.answer('other')
     wait(1000)
+    // However often it says so.
+    await server.print(`GET http://localhost:4001/${at} 200`)
     await server.look()
   }
+  await asked.at(-1)?.answer('other')
   expect(asked.length).toBeGreaterThanOrEqual(3)
   expect(asked.length).toBeLessThanOrEqual(6)
-  await asked.at(-1)?.answer('other')
+  const before = asked.length
   wait(2000)
   await server.look()
+  expect(asked).toHaveLength(before)
   asked = []
   await server.up()
   expect(asked).toEqual([])
