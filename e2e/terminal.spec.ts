@@ -827,11 +827,14 @@ test("the drawer's top edge drags it taller; the preview, the shell and the logs
   await edge.focus()
   await chrome.keyboard.press('ArrowDown')
   await expect.poll(drawn).toEqual({ height: 408, now: 408 })
+  await chrome.keyboard.press('ArrowDown')
+  await expect.poll(async () => (await session.state()).drawerHeight).toBe(392)
+  // Back up, but no taller than that: GitHub's Macs have a short screen, with room for 433.
   await chrome.keyboard.press('ArrowUp')
   await chrome.keyboard.press('ArrowUp')
   await sleep(500)
-  await expect.poll(drawn).toEqual({ height: 440, now: 440 })
-  await expect.poll(async () => (await session.state()).drawerHeight).toBe(440)
+  await expect.poll(drawn).toEqual({ height: 424, now: 424 })
+  await expect.poll(async () => (await session.state()).drawerHeight).toBe(424)
 
   // As far as it goes, it leaves the canvas a strip; never under its minimum.
   await drag(-2000)
