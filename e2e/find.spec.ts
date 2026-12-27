@@ -59,9 +59,12 @@ test('Find in the preview counts the matches and steps through them', async ({ l
   await field.press('Shift+Enter')
   await expect(status).toHaveText('2 of 3')
 
-  // Nothing found says so; the step buttons have nothing to step to.
+  // Nothing found says so; the step buttons have nothing to step to, and stay where they were.
+  const next = bar.getByRole('button', { name: 'Next match' })
+  const place = await next.boundingBox()
   await field.fill('haystack')
   await expect(status).toHaveText('No matches')
+  expect((await next.boundingBox())?.x).toBe(place?.x)
   await expect(bar.getByRole('button', { name: 'Next match' })).toBeDisabled()
 
   // Esc closes it; ⌘F again brings it back with what was typed, selected to type over.

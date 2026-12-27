@@ -296,6 +296,20 @@ export const rules: Rule[] = [
       }),
   },
   {
+    name: 'no-spinning-cursor',
+    instead:
+      'The spinning cursor over a whole area reads as a hang. Show the work on the control that started it: Button’s `pending`.',
+    fixed: ['3a99e441'],
+    files: /^src\/renderer\/src\/(?!components\/ui\/button\.tsx$)/,
+    bad: [
+      `const c = busy ? 'cursor-progress' : 'cursor-default'`,
+      `const c = 'fixed inset-0 data-busy:cursor-wait'`,
+    ],
+    good: [`const c = 'cursor-crosshair'`],
+    find: (source) =>
+      source.nodes.filter((node) => /\bcursor-(progress|wait)\b/.test(words(node) ?? '')),
+  },
+  {
     name: 'still-with-reduced-motion',
     instead:
       'With Reduce Motion on the list goes and the length stays, so everything on it animates. Add `motion-reduce:transition-none`, or `motion-safe:` on the duration.',
