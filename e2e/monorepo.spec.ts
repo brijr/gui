@@ -20,6 +20,7 @@ import { FIXTURES, git } from './helpers/fixtures'
 import { namedSites, siteArgs } from './helpers/named-site'
 import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
 import { type GuiSession, launchGui } from './helpers/session'
+import { ask, installToolAgent } from './helpers/tool-agent'
 
 // Monorepos and non-React pages. Opening one app's folder of a monorepo opens the monorepo
 // (installs, the agent and checkpoints work from its root) with that app chosen; the
@@ -219,6 +220,37 @@ test('only a workspace app folder leads to its monorepo', async () => {
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+})
+
+// As `create-next-app` leaves it in a folder that holds an app and its server, say.
+test('what the agent changes in an app with a git repository of its own is listed and undone', async ({
+  open,
+}) => {
+  const { session, root } = await open('monorepo', {
+    prepare: (root) => {
+      const app = join(root, 'apps', 'web')
+      git(app, 'init', '--quiet')
+      git(app, 'add', '-A')
+      git(app, 'commit', '--quiet', '-m', 'app')
+    },
+  })
+  await waitFor(async () => (await session.state()).setup?.apps?.length, 'the choice of an app')
+  await session.chrome.evaluate(() => window.gui.chooseApp('apps/web'))
+  await waitForPreview(session)
+  await installToolAgent(session)
+  const file = 'apps/web/server.js'
+  const was = readFileSync(join(root, file), 'utf8')
+  await ask(session, [{ write: { path: file, text: `${was}// the agent's\n` } }])
+
+  await session.expandChat()
+  const result = session.chat.getByRole('region', { name: 'Result' })
+  await expect(result).toContainText('1 file changed')
+  await session.shot('inner-repository-changed')
+  await result.getByRole('button', { name: 'Undo', exact: true }).click()
+  await expect(result.getByText('Undone', { exact: true })).toBeVisible()
+  expect(readFileSync(join(root, file), 'utf8')).toBe(was)
+  expect(git(join(root, 'apps', 'web'), 'status', '--porcelain')).toBe('')
+  await session.shot('inner-repository-undone')
 })
 
 test('opening an app folder inside a monorepo opens the monorepo with that app', async ({

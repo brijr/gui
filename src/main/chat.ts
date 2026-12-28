@@ -3524,19 +3524,25 @@ export class ChatController extends EventEmitter<ChatEvents> {
    */
   private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', alone: LeftAlone[]) {
     const reasons: Record<LeftAlone['why'], string> = {
-      repository: `Gui doesn’t record folders with a git repository of their own, so it can’t ${action.toLowerCase()} changes to them.`,
+      repository: 'Gui has no saved version of a git repository there to go back to.',
+      lost: 'Gui doesn’t record repositories themselves.',
       added: 'Files were added or changed there since, and they would be lost.',
       // Many reasons come to this, from an ignored file to one saved a moment ago.
       unrecorded:
         'Gui may not have a saved copy of what was there, or another program has it open.',
       ignored: 'Your repository ignores it, so you or your app may have changed it.',
     }
-    for (const why of ['repository', 'added', 'ignored', 'unrecorded'] as const) {
+    for (const why of ['repository', 'lost', 'added', 'ignored', 'unrecorded'] as const) {
       const names = alone.filter((each) => each.why === why).map((each) => each.name)
       if (names.length === 0) continue
       const more = names.length - LEFT_ALONE_LIST_MAX
       const listed = names.slice(0, LEFT_ALONE_LIST_MAX).join(', ')
-      const text = `${action} left ${listed}${more > 0 ? ` and ${more} more` : ''} alone. ${reasons[why]}`
+      const what = `${listed}${more > 0 ? ` and ${more} more` : ''}`
+      const did =
+        why === 'lost'
+          ? `${action} put back files in ${what}, but not its git repository.`
+          : `${action} left ${what} alone.`
+      const text = `${did} ${reasons[why]}`
       if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) continue
       this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
     }

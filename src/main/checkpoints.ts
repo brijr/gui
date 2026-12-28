@@ -19,6 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { BOARD_MANIFEST } from '../shared/board'
 import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shared/bounded'
 import { IS_WINDOWS } from '../shared/platform'
+import { writeFileAtomic } from './atomic-file'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
 import { endInput, execFile, NO_LIMIT, NO_PROTOCOL, readLimit } from './process'
@@ -115,6 +116,13 @@ const LEFT_OUT = 'gui-left-out: '
 const MANY_IGNORED = 20
 /** How git lists a folder with a repository of its own: a link to its commit, not its files. */
 const LINK = '160000'
+/**
+ * In a project's store, the folders with a repository of their own that are recorded as files all
+ * the same (`openUp`).
+ */
+const OPENED = 'gui-opened.json'
+/** A file in the index that is nowhere else, for a moment: with one, git lists a folder's files. */
+const SEED = '.gui-seed'
 /** Each checkpoint is a commit of its own under this prefix, so one nothing needs can go. */
 const KEEP_REF = 'refs/gui/checkpoints/'
 /** How often a project's store is pruned, at most. */
@@ -158,6 +166,8 @@ interface LeftOut {
   paths: string[]
   /** Those git ignored, by name or by kind (`shorten`). An older Gui's snapshots don't say. */
   ignored?: string[]
+  /** Not left out themselves, but their `.git` is: folders with a repository of their own (`openUp`) */
+  opened?: string[]
 }
 
 /** A turn an undo takes back: the checkpoints from before and after it, and what differs. */
@@ -188,8 +198,9 @@ export interface LeftAlone {
    * `repository`: a folder with a git repository of its own (`nested`). `unrecorded`: no
    * checkpoint holds what is, or was, there. `added`: files put there since are in the way.
    * `ignored`: the repository the project is a folder in ignores it (`theirs`).
+   * `lost`: not left alone, but its files are back without the repository the turn deleted.
    */
-  why: 'repository' | 'unrecorded' | 'added' | 'ignored'
+  why: 'repository' | 'unrecorded' | 'added' | 'ignored' | 'lost'
   /** Which of the files asked for that goes for */
   files: string[]
 }
@@ -264,6 +275,8 @@ export interface CheckpointOptions {
    * `frames/`, which undoing its first turn would otherwise take away with the turn's pages.
    */
   keepDirs?: string[]
+  /** The folder (relative to the project) of the app that's open; null for the project itself. */
+  app?: () => string | null
 }
 
 export class Checkpoints {
@@ -281,6 +294,9 @@ export class Checkpoints {
   private gitBin: string | null = null
   /** What the repository around the project last said it ignores (`theirs`) */
   private ignoredAround = new Set<string>()
+  /** `CheckpointOptions.app` as this turn began; `turnBegins` until its first snapshot. */
+  private app: string | null = null
+  private turnBegins = false
 
   constructor(
     projectRoot: string,
@@ -327,8 +343,12 @@ export class Checkpoints {
   private async take(message: string): Promise<{ sha: string; began: number }> {
     const repo = await this.ready()
     const began = Date.now()
+    // The same for all of a turn: a folder recorded another way at its end would be all changes.
+    if (this.turnBegins) this.app = this.options.app?.() ?? null
+    this.turnBegins = false
     // First, because `leftOut` can't list a project with a link behind a symlink.
     const index = await this.index(repo)
+    const opened = await this.openUp(repo, index)
     const leftOut = await this.leftOut(repo, index, stored.get(this.key))
     const { secrets, large, small, noCommit, linkedDirs, closed, ignored } = leftOut
     const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
@@ -357,6 +377,7 @@ export class Checkpoints {
     const left: LeftOut = {
       paths: [...new Set([...large, ...noCommit, ...unreadable])],
       ignored: shorten(ignored),
+      ...(opened.length > 0 ? { opened } : {}),
     }
     const note = `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
     const commit: ['commit-tree', ...string[]] = ['commit-tree', tree, '-F', '-']
@@ -408,6 +429,7 @@ export class Checkpoints {
     })
     const tail = previous.then(() => mine)
     turnSlots.set(this.key, tail)
+    this.turnBegins = true
     void tail.then(() => {
       if (turnSlots.get(this.key) === tail) turnSlots.delete(this.key)
     })
@@ -684,8 +706,13 @@ export class Checkpoints {
     const recorded = await this.recorded(repo, asked)
     plan.recorded = recorded
     const at = (from: string, file: string) => recorded.get(from)?.entries.get(file)
-    const nested = await this.nested(repo, files, (file, path) =>
-      [sha, last.sha, sources.get(file)?.[0] ?? sha].some((from) => at(from, path)?.mode === LINK),
+    const opened = new Map([...recorded].map(([from, { left }]) => [from, new Set(left.opened)]))
+    const nested = await this.nested(
+      repo,
+      files,
+      (file, path) =>
+        [sha, last.sha, ...(sources.get(file) ?? [])].some((from) => at(from, path)?.mode === LINK),
+      (file, path) => sources.get(file)?.every((from) => opened.get(from)?.has(path)) === true,
     )
     for (const [file, folder] of nested) leave(file, folder, 'repository')
     const missed = new Set(recorded.get(last.sha)?.left.paths)
@@ -832,6 +859,14 @@ export class Checkpoints {
       if (write.has(file) && !remove.has(inTheWay)) leave(file, inTheWay, 'added')
     }
     await this.requireHeld(repo, [...write.values()])
+    // Files go back to a folder whose repository one of the turns deleted. The repository doesn't.
+    const lost = undo.flatMap(({ before, after }) =>
+      [...(opened.get(before) ?? [])].filter((folder) => !opened.get(after)?.has(folder)),
+    )
+    for (const file of lost.length > 0 ? write.keys() : []) {
+      const name = within(file, new Set(lost))
+      if (name && !(await hasRepository(repo.root, name))) left.set(file, { name, why: 'lost' })
+    }
     return plan
   }
 
@@ -1123,11 +1158,16 @@ export class Checkpoints {
    * deleted), or when it holds a `.git` now, however it was recorded. A path that is itself a
    * folder now, with a repository somewhere in it, counts too: checking a file (or a symlink)
    * out there deletes the whole folder.
+   *
+   * Not so for the files in a folder that was recorded as files with its repository there
+   * (`isOpened`, `openUp`): putting those back leaves its `.git` as it is. All of them or none:
+   * when one of the files has to stay, so do the others.
    */
   private async nested(
     repo: Repo,
     files: string[],
     isLink: (file: string, path: string) => boolean,
+    isOpened: (file: string, path: string) => boolean,
   ): Promise<Map<string, string>> {
     const held = new Set<string>()
     await inBatches([...new Set([...files, ...ancestorDirs(files)])], async (path) => {
@@ -1137,10 +1177,16 @@ export class Checkpoints {
     const found = new Map<string, string>()
     await inBatches(files, async (file) => {
       const folder =
-        upTo(file).find((path) => held.has(path) || isLink(file, path)) ??
-        (await repositoryIn(repo.root, file))
+        upTo(file).find(
+          (path) => isLink(file, path) || (held.has(path) && !isOpened(file, path)),
+        ) ?? (await repositoryIn(repo.root, file))
       if (folder) found.set(file, folder)
     })
+    const folders = new Set(found.values())
+    for (const file of files) {
+      const folder = within(file, folders)
+      if (folder) found.set(file, folder)
+    }
     return found
   }
 
@@ -1484,6 +1530,55 @@ export class Checkpoints {
       await this.git(repo, ['update-index', '--force-remove', '--', ...batch])
     }
     return { files, links }
+  }
+
+  /**
+   * Has git record the files of a folder with a repository of its own, instead of a link to its
+   * commit, when the app that's open is in it: the agent works there, and a link says nothing of
+   * what it changed. A folder once recorded so stays so, for the undo of earlier turns. Returns
+   * those folders, outermost first, and takes them out of `index`'s links.
+   *
+   * It takes one file under the folder in the index. Git then lists the folder like any other,
+   * with the ignore files in it, never opens its `.git`, and `add` drops that file again. Other
+   * repositories stay links: a project can hold very many (worktrees, a folder of clones). So
+   * does one the project ignores, whose files git wouldn't list.
+   */
+  private async openUp(
+    repo: Repo,
+    { files, links }: { files: string[]; links: Map<string, string> },
+  ): Promise<string[]> {
+    const list = join(repo.gitDir, OPENED)
+    const known: string[] = await readFile(list, 'utf8')
+      .then(JSON.parse)
+      .catch(() => [])
+    const opened: string[] = []
+    const seeds: string[] = []
+    for (const folder of [...new Set([...known, ...(this.app ? upTo(this.app) : [])])].sort()) {
+      if (!(await hasRepository(repo.root, folder))) continue
+      if (!files.some((file) => file.startsWith(`${folder}/`))) {
+        // It takes no `--literal-pathspecs`, and names as written all the same after the "./".
+        const asked = ['check-ignore', '--quiet', '--no-index', '--', `./${folder}`]
+        const ignored = await this.git(repo, asked, { literal: false }).then(
+          () => true,
+          () => false,
+        )
+        if (ignored) continue
+        seeds.push(folder)
+      }
+      opened.push(folder)
+    }
+    if (seeds.length > 0) {
+      const empty = (await this.git(repo, ['hash-object', '-w', '--stdin'], { input: '' })).trim()
+      const entries = seeds.flatMap((folder) => [
+        '--cacheinfo',
+        `100644,${empty},${folder}/${SEED}`,
+      ])
+      // It takes the place of the folder's link, if there is one.
+      await this.git(repo, ['update-index', '--add', '--replace', ...entries])
+      for (const folder of seeds) links.delete(folder)
+    }
+    if (opened.join('\0') !== known.join('\0')) await writeFileAtomic(list, JSON.stringify(opened))
+    return opened
   }
 
   /**
@@ -2252,6 +2347,15 @@ async function holdsOnly(
     else if (!ok(path) && !ok(path.normalize())) return false
   }
   return true
+}
+
+/** Whether `folder` is in the project, not by way of a link, and has a git repository of its own. */
+async function hasRepository(root: string, folder: string): Promise<boolean> {
+  for (const path of upTo(folder)) {
+    const info = await lstat(join(root, path)).catch(() => null)
+    if (!info?.isDirectory()) return false
+  }
+  return (await lstat(join(root, folder, '.git')).catch(() => null)) !== null
 }
 
 /** Whether no process has the number `pid`; false when that can't be told. */

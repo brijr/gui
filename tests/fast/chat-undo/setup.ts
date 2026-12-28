@@ -120,7 +120,13 @@ export type Files = Record<string, string | null>
 type Saved = Awaited<ReturnType<typeof history.loadHistory>>
 type Layout = ConstructorParameters<typeof ChatController>[2]['layout']
 
-export async function open(name: string, files: Files, saved: Saved = null, layout?: Layout) {
+export async function open(
+  name: string,
+  files: Files,
+  saved: Saved = null,
+  layout?: Layout,
+  app: string | null = null,
+) {
   const root = join(userData, name)
   const put = (changes: Files) => {
     for (const [file, text] of Object.entries(changes)) {
@@ -139,7 +145,8 @@ export async function open(name: string, files: Files, saved: Saved = null, layo
     GIT_CONFIG_NOSYSTEM: '1',
   }
   const file = await history.claimHistoryFile(root)
-  const chat = new ChatController(root, new Checkpoints(root, join(userData, 'store'), env), {
+  const points = new Checkpoints(root, join(userData, 'store'), env, { app: () => app })
+  const chat = new ChatController(root, points, {
     agentId: 'claude',
     docked: false,
     saved,
@@ -152,6 +159,7 @@ export async function open(name: string, files: Files, saved: Saved = null, layo
   })
   return {
     chat,
+    root,
     put,
     async turn(changes: Files) {
       const edit = { before: 'old', after: 'new' }

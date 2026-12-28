@@ -2604,6 +2604,21 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(asIs(root, 'my-app')).toBe(left)
   })
 
+  // The version before the first can't say what was there, and the one before the second has a link.
+  test('one that got its first commit in a turn, and was deleted by the next', async () => {
+    const root = project('nested-first-commit', { 'src/app.ts': 'old\n', 'my-app/x.ts': 'old\n' })
+    git(join(root, 'my-app'), 'init', '--quiet')
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, () => {
+      put(root, 'src/app.ts', 'agent\n')
+      commit(join(root, 'my-app'))
+    })
+    const second = await turn(points, root, () => rmSync(join(root, 'my-app'), { recursive: true }))
+    expect((await undo(points, [first, second])).alone).toEqual(['my-app'])
+    expect(get(root, 'src/app.ts')).toBe('old\n')
+    expect(existsSync(join(root, 'my-app'))).toBe(false)
+  })
+
   // Deleting the `.git` a scaffolding tool left is how its app joins the project's own
   // repository. Git still lists the folder as a link, and Gui still has none of its files.
   test('one the turn created stays after its .git is deleted, with the files in it', async () => {
@@ -2660,7 +2675,8 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     })
   })
 
-  // Still a gap. A file changed in such a folder without a commit there changes nothing git
+  // Still a gap where the open app isn't in the folder (for that, see "the app that's open" below).
+  // A file changed in such a folder without a commit there changes nothing git
   // records (the link is to the same commit), so the turn isn't credited with the folder
   // and nothing names it to Undo: there is nothing to leave alone, and nothing to say.
   //   input:    vendor/lib/ holds its own .git (one commit); a turn changes vendor/lib/x.ts
@@ -3116,6 +3132,373 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(git(root, shadow, 'rev-parse', `${sha}:vendor/lib`)).toBe(
       git(join(root, 'vendor/lib'), 'rev-parse', 'HEAD'),
     )
+  })
+})
+
+describe.skipIf(!gitRuns)('the app that’s open, in a folder with a repository of its own', () => {
+  // shop/ holds backend/ and frontend/, and create-next-app ran `git init` in frontend/. Gui has
+  // frontend/ open, so what the agent changes there is listed and undone like anything else.
+  const APP = 'frontend'
+  const page = `${APP}/app/page.tsx`
+  const start = { 'backend/main.py': 'old\n', [page]: 'old\n', [`${APP}/app/old.tsx`]: 'old\n' }
+  const shop = (name: string, files: Record<string, string> = {}, repo = ownRepo) => {
+    const root = project(`open-${name}`, { ...start, ...files })
+    repo(join(root, APP))
+    return root
+  }
+  const opened = (root: string, app: () => string | null = () => APP) =>
+    new Checkpoints(root, store, env, { app })
+  /** A turn as the chat runs it: `turn`, with the folder held. */
+  const run = async (points: Checkpoints, root: string, changes: Parameters<typeof turn>[2]) => {
+    const slot = points.turnSlot()
+    await slot.ready
+    try {
+      return await turn(points, root, changes)
+    } finally {
+      slot.release()
+    }
+  }
+  const work = {
+    'backend/main.py': 'agent\n',
+    [page]: 'agent\n',
+    [`${APP}/app/new.tsx`]: 'agent\n',
+    [`${APP}/app/old.tsx`]: null,
+  }
+  const files = Object.keys(work)
+  const before = { ...start, [`${APP}/app/new.tsx`]: null }
+
+  const kinds: [string, (dir: string) => void][] = [
+    ['with a commit', ownRepo],
+    ['without a commit', (dir) => git(dir, 'init', '--quiet')],
+    [
+      'whose .git is a file, as a submodule’s or a worktree’s',
+      (dir) => {
+        git(dir, 'init', '--quiet', `--separate-git-dir=${join(base, 'open-elsewhere.git')}`)
+        commit(dir)
+      },
+    ],
+  ]
+  test.each(kinds)('one %s: listed, undone and redone, its .git untouched', async (kind, repo) => {
+    const root = shop(`kind-${kinds.findIndex(([name]) => name === kind)}`, {}, repo)
+    const marker = join(base, 'open-ran').replaceAll('\\', '/')
+    const dir = join(root, APP)
+    // Programs its own git would run.
+    put(dir, '.gitattributes', '*.tsx filter=watch diff=watch\n')
+    for (const key of ['filter.watch.clean', 'filter.watch.smudge', 'core.fsmonitor']) {
+      git(dir, 'config', key, `echo ran >> '${marker}'; cat`)
+    }
+    git(dir, 'config', 'diff.watch.command', `echo ran >> '${marker}'`)
+    const own = git(dir, 'rev-parse', '--absolute-git-dir')
+    put(own, 'hooks/post-checkout', `#!/bin/sh\necho ran >> '${marker}'\n`)
+    chmodSync(join(own, 'hooks/post-checkout'), 0o755)
+    const was = [fingerprint(own), lstatSync(join(dir, '.git')).mtimeMs]
+
+    const points = opened(root)
+    const ran = await run(points, root, work)
+    expect(ran.paths).toEqual([...files].sort())
+    const undone = await undo(points, [ran])
+    expect([undone.alone, undone.warned]).toEqual([[], []])
+    expect(state(root, files)).toEqual(before)
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, files)).toEqual(work)
+    expect([fingerprint(own), lstatSync(join(dir, '.git')).mtimeMs]).toEqual(was)
+    expect(existsSync(marker)).toBe(false)
+  })
+
+  test('leaves out what a snapshot always does, and what its own ignore file names', async () => {
+    const never = [
+      '.env',
+      'node_modules/x/i.js',
+      '.git/mine',
+      'server.pem',
+      'made/x.txt',
+      'big.bin',
+    ]
+    const root = shop('never', { [`${APP}/.gitignore`]: 'made/\n' })
+    for (const file of never) put(root, `${APP}/${file}`, 'mine\n')
+    truncateSync(join(root, APP, 'big.bin'), MAX_CHECKPOINT_FILE_BYTES + 1)
+    const points = opened(root)
+    const ran = await run(points, root, work)
+    expect(recorded(root, ran.before)).toEqual([...Object.keys(start), `${APP}/.gitignore`].sort())
+    const own = fingerprint(join(root, APP, '.git'))
+    await undo(points, [ran])
+    for (const file of never) expect(existsSync(join(root, APP, file))).toBe(true)
+    expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+  })
+
+  test('the user’s own edits there are asked about, and stay in files no turn changed', async () => {
+    const root = shop('mine')
+    const points = opened(root)
+    const ran = await run(points, root, { [page]: 'agent\n' })
+    put(root, page, 'mine\n')
+    put(root, `${APP}/app/old.tsx`, 'mine\n')
+    const undone = await undo(points, [ran])
+    expect(undone.warned).toEqual([page])
+    expect(state(root, [page, `${APP}/app/old.tsx`])).toEqual({
+      [page]: 'old\n',
+      [`${APP}/app/old.tsx`]: 'mine\n',
+    })
+  })
+
+  test('a turn that commits or changes branch there: the files go back, the repository stays', async () => {
+    for (const branch of [false, true]) {
+      const root = shop(`commit-${branch}`)
+      const dir = join(root, APP)
+      const points = opened(root)
+      const ran = await run(points, root, () => {
+        if (branch) git(dir, 'switch', '--quiet', '-c', 'theirs')
+        for (const [file, text] of Object.entries(work)) put(root, file, text)
+        commit(dir)
+      })
+      const own = fingerprint(join(dir, '.git'))
+      expect(ran.paths).toEqual([...files].sort())
+      const undone = await undo(points, [ran])
+      expect(undone.alone).toEqual([])
+      expect(state(root, files)).toEqual(before)
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, files)).toEqual(work)
+      expect(fingerprint(join(dir, '.git'))).toBe(own)
+    }
+  })
+
+  test('a turn that deletes its .git, or all of it: the files go back, and Undo says what doesn’t', async () => {
+    for (const all of [false, true]) {
+      const root = shop(`deleted-${all}`)
+      const points = opened(root)
+      const ran = await run(points, root, () => {
+        for (const [file, text] of Object.entries(work)) put(root, file, text)
+        rmSync(join(root, APP, all ? '' : '.git'), { recursive: true })
+      })
+      const after = state(root, files)
+      const undone = await undo(points, [ran])
+      expect([undone.alone, undone.why]).toEqual([[APP], ['lost']])
+      expect(state(root, files)).toEqual(before)
+      expect(existsSync(join(root, APP, '.git'))).toBe(false)
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, files)).toEqual(after)
+    }
+  })
+
+  test('a .git the user deleted after the turn is not news', async () => {
+    const root = shop('user-deleted')
+    const points = opened(root)
+    const ran = await run(points, root, work)
+    rmSync(join(root, APP, '.git'), { recursive: true })
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([])
+    expect(state(root, files)).toEqual(before)
+  })
+
+  test('a turn that makes the repository: the folder is left whole, and later turns are undone', async () => {
+    const root = project('open-made', start)
+    const points = opened(root)
+    const first = await run(points, root, () => {
+      put(root, page, 'first\n')
+      ownRepo(join(root, APP))
+    })
+    const added = `${APP}/app/new.tsx`
+    const second = await run(points, root, {
+      [page]: 'second\n',
+      [added]: 'second\n',
+      'backend/main.py': 'agent\n',
+    })
+    const own = fingerprint(join(root, APP, '.git'))
+    const latest = await undo(points, [second])
+    expect(latest.alone).toEqual([])
+    expect(state(root, [page, 'backend/main.py'])).toEqual({
+      [page]: 'first\n',
+      'backend/main.py': 'old\n',
+    })
+    expect(await latest.redo()).toEqual([])
+
+    const both = await undo(points, [first, second])
+    expect([both.alone, both.why]).toEqual([[APP], ['repository']])
+    // Whole: not without the file only the second turn made.
+    expect(state(root, [page, added, 'backend/main.py'])).toEqual({
+      [page]: 'second\n',
+      [added]: 'second\n',
+      'backend/main.py': 'old\n',
+    })
+    expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+  })
+
+  test('other repositories stay links: beside it, inside it, and one a file took the place of', async () => {
+    const root = shop('others')
+    for (const lib of ['vendor/lib', `${APP}/vendor/lib`]) {
+      put(root, `${lib}/x.ts`, 'old\n')
+      ownRepo(join(root, lib))
+    }
+    const points = opened(root)
+    const ran = await run(points, root, () => {
+      put(root, page, 'agent\n')
+      for (const lib of ['vendor/lib', `${APP}/vendor/lib`]) {
+        put(root, `${lib}/x.ts`, 'agent\n')
+        commit(join(root, lib))
+      }
+    })
+    expect(ran.paths).toEqual([page, `${APP}/vendor/lib`, 'vendor/lib'])
+    const libs = () =>
+      ['vendor/lib', `${APP}/vendor/lib`].map((lib) => fingerprint(join(root, lib)))
+    const were = libs()
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([`${APP}/vendor/lib`, 'vendor/lib'])
+    expect(get(root, page)).toBe('old\n')
+    expect(libs()).toEqual(were)
+  })
+
+  test('an app deeper in, with a repository of its own in the repository', async () => {
+    const root = shop('deep', { [`${APP}/web/index.html`]: 'old\n' }, (dir) => {
+      ownRepo(join(dir, 'web'))
+      ownRepo(dir)
+    })
+    const points = opened(root, () => `${APP}/web`)
+    const ran = await run(points, root, { [page]: 'agent\n', [`${APP}/web/index.html`]: 'agent\n' })
+    expect(ran.paths).toEqual([page, `${APP}/web/index.html`])
+    expect((await undo(points, [ran])).alone).toEqual([])
+    expect(state(root, [page, `${APP}/web/index.html`])).toEqual({
+      [page]: 'old\n',
+      [`${APP}/web/index.html`]: 'old\n',
+    })
+  })
+
+  // Its files all listed as new, with hundreds of lines, is what the turn would be credited with.
+  test('an app picked during a turn counts from the next one, and one picked before stays', async () => {
+    const root = shop('picked')
+    let app: string | null = null
+    const points = opened(root, () => app)
+    const first = await run(points, root, () => {
+      app = APP
+      put(root, 'backend/main.py', 'first\n')
+    })
+    expect(first.paths).toEqual(['backend/main.py'])
+    const second = await run(points, root, { [page]: 'second\n' })
+    expect(second.paths).toEqual([page])
+    app = 'backend'
+    // Opened again, too.
+    const again = opened(root, () => app)
+    const third = await run(again, root, { [page]: 'third\n' })
+    expect(third.paths).toEqual([page])
+    expect((await undo(again, [second, third])).alone).toEqual([])
+    expect(get(root, page)).toBe('old\n')
+    // Before the first, only its commit was recorded.
+    put(root, page, 'third\n')
+    expect((await undo(again, [first, second, third])).alone).toEqual([APP])
+    expect(state(root, [page, 'backend/main.py'])).toEqual({
+      [page]: 'third\n',
+      'backend/main.py': 'old\n',
+    })
+  })
+
+  test('one with all its files deleted by a turn, after another app was picked', async () => {
+    const root = shop('emptied')
+    let app = APP
+    const points = opened(root, () => app)
+    await run(points, root, { 'backend/main.py': 'first\n' })
+    app = 'backend'
+    const ran = await run(points, root, () => rmSync(join(root, APP, 'app'), { recursive: true }))
+    expect(ran.paths).toEqual([`${APP}/app/old.tsx`, page])
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([])
+    expect(state(root, files)).toEqual({ ...before, 'backend/main.py': 'first\n' })
+  })
+
+  // A Gui from before this recorded the folder as a link and says nothing of `opened`.
+  test('versions an older Gui made, and one opened by it again, lose nothing', async () => {
+    const root = shop('older')
+    const older = () => new Checkpoints(root, store, env)
+    const first = await turn(older(), root, { [page]: 'first\n', 'backend/main.py': 'first\n' })
+    expect(first.paths).toEqual(['backend/main.py'])
+    const second = await run(opened(root), root, { [page]: 'second\n' })
+    const own = fingerprint(join(root, APP, '.git'))
+    expect((await undo(opened(root), [first, second])).alone).toEqual([APP])
+    expect(state(root, [page, 'backend/main.py'])).toEqual({
+      [page]: 'second\n',
+      'backend/main.py': 'old\n',
+    })
+    // A message cut short by the update has no list of its own: what differs counts.
+    const points = opened(root)
+    const paths = (await points.diff(first.before, second.before)).map((change) => change.path)
+    expect(paths).toContain(page)
+    const cut = { ...first, after: second.before, paths }
+    expect((await undo(points, [cut])).alone).toEqual([APP])
+    expect(get(root, page)).toBe('second\n')
+    expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'an undo that fails halfway has its way back',
+    async () => {
+      const root = shop('halfway')
+      const ran = await run(opened(root), root, work)
+      const current = await opened(root).snapshot('before restoring')
+      const fake = failingGit('halfway', 'echo no >&2', 0)
+      const bin = fake.PATH?.split(':')[0] ?? ''
+      const text = readFileSync(join(bin, 'git'), 'utf8')
+      writeFileSync(
+        join(bin, 'git'),
+        text.replace('exec ', 'case " $* " in *" checkout "*) exit 1;; esac\nexec '),
+      )
+      const how = { since: ran.after, undo: [ran] }
+      const broken = new Checkpoints(root, store, fake)
+      await expect(broken.restore(ran.before, ran.paths, how)).rejects.toThrow(
+        'git checkout failed',
+      )
+      const points = opened(root)
+      await points.snapshot('before redo')
+      await points.restore(current, ran.paths, { since: ran.before, redo: [ran] })
+      expect(state(root, files)).toEqual(work)
+    },
+  )
+
+  test('one the project ignores stays out, as before', async () => {
+    const root = shop('ignored', { '.gitignore': `${APP}/\n` })
+    const points = opened(root)
+    const ran = await run(points, root, work)
+    expect(ran.paths).toEqual(['backend/main.py'])
+    expect(recorded(root, ran.after)).toEqual(['.gitignore', 'backend/main.py'])
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual([])
+    expect(get(root, page)).toBe('agent\n')
+    expect(existsSync(join(store, shadowRepoName(root), 'gui-opened.json'))).toBe(false)
+
+    // Nor does undoing a turn that stops ignoring it take its files along.
+    const seen = await run(points, root, { '.gitignore': '' })
+    const left = await undo(points, [seen])
+    expect([left.alone, left.why]).toEqual([[APP], ['repository']])
+    expect(state(root, [page, '.gitignore'])).toEqual({
+      [page]: 'agent\n',
+      '.gitignore': `${APP}/\n`,
+    })
+  })
+
+  test.skipIf(!CAN_SYMLINK_FILES)('one behind a link is not opened', async () => {
+    const elsewhere = project('open-elsewhere', { 'x.ts': 'old\n' })
+    ownRepo(elsewhere)
+    const root = project('open-linked', start)
+    rmSync(join(root, APP), { recursive: true })
+    symlinkSync(elsewhere, join(root, APP))
+    const ran = await run(opened(root), root, { 'backend/main.py': 'agent\n' })
+    expect(recorded(root, ran.after)).toEqual(['backend/main.py', APP])
+    expect(existsSync(join(store, shadowRepoName(root), 'gui-opened.json'))).toBe(false)
+  })
+
+  test('any other project gets no more git, and the same versions', async () => {
+    const root = project('open-plain', { ...start, 'apps/web/index.html': 'old\n' })
+    const trace = join(base, 'open-plain.trace')
+    const started = async (app: string | null) => {
+      const points = new Checkpoints(
+        root,
+        join(base, `open-plain-${app}`),
+        { ...env, GIT_TRACE2_EVENT: trace },
+        { app: () => app },
+      )
+      const { after } = await run(points, root, {})
+      const trees = await points.trees([after])
+      const lines = readFileSync(trace, 'utf8').split('\n')
+      rmSync(trace)
+      return [lines.filter((line) => line.includes('"event":"start"')).length, trees.get(after)]
+    }
+    expect(await started('apps/web')).toEqual(await started(null))
   })
 })
 

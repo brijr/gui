@@ -2773,6 +2773,7 @@ export class ProjectTab implements ChatPanelOwner {
       referenced: () => chatReferences(root).then((found) => found?.checkpoints ?? null),
       // A canvas's folders stay, even when undoing its first turn empties them.
       keepDirs: board ? [FRAMES_DIR, 'assets'] : undefined,
+      app: () => (current() ? (this.state.project?.appDir ?? null) : null),
     })
     const chat = new ChatController(root, checkpoints, {
       agentId: inheritedAgent ?? this.state.agentId,

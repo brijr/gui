@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { execFileSync } from '../../../src/main/process'
+import { check, open } from './setup'
+
+const start = { 'app.ts': 'old\n', 'web/page.tsx': 'old\n', 'lib/x.ts': 'old\n' }
+const changed = { 'app.ts': 'turn\n', 'web/page.tsx': 'turn\n' }
+const init = (dir: string) => execFileSync('git', ['init', '--quiet'], { cwd: dir })
+
+// The app that's open has a repository of its own in the project, as `create-next-app` makes.
+await check('Undoing changes to an app with a repository of its own', async () => {
+  const tab = await open('inner', start, null, undefined, 'web')
+  init(join(tab.root, 'web'))
+  const id = await tab.turn(changed)
+  const files = tab.chat
+    .snapshot()
+    .turns[0].changes?.map(({ path, additions }) => [path, additions])
+  assert.deepEqual(
+    files,
+    Object.keys(changed).map((path) => [path, 1]),
+  )
+  await tab.chat.restoreTurn(id)
+  tab.has(start)
+  await tab.chat.redo()
+  tab.has({ ...start, ...changed })
+  assert.deepEqual(tab.notes(id), [])
+  await tab.close()
+})
+
+await check('What the message says of a repository', async () => {
+  const tab = await open('inner-said', start, null, undefined, 'web')
+  init(join(tab.root, 'web'))
+  const first = await tab.turn(changed)
+  rmSync(join(tab.root, 'web/.git'), { recursive: true })
+  const second = await tab.turn({ 'web/page.tsx': 'second\n' })
+  init(join(tab.root, 'lib'))
+  init(join(tab.root, 'web'))
+  await tab.chat.restoreTurn(second)
+  tab.has({ ...start, ...changed, 'web/page.tsx': 'second\n' })
+  assert.deepEqual(tab.notes(second), [
+    'Undo left web alone. Gui has no saved version of a git repository there to go back to.',
+  ])
+  assert.deepEqual(tab.notes(first), [])
+  await tab.chat.redo()
+  const third = await tab.turn(changed)
+  rmSync(join(tab.root, 'web/.git'), { recursive: true })
+  await tab.turn({ 'app.ts': 'third\n' })
+  await tab.chat.restoreTurn(third)
+  // The user deleted that one.
+  assert.deepEqual(tab.notes(third), [])
+  await tab.close()
+})
+
+await check('What it says of one the turn deleted', async () => {
+  const tab = await open('inner-deleted', { ...start, 'web/.git/HEAD': '' }, null, undefined, 'web')
+  const id = await tab.turn({ ...changed, 'web/.git/HEAD': null, 'web/.git': null })
+  await tab.chat.restoreTurn(id)
+  tab.has(start)
+  const said =
+    'Undo put back files in web, but not its git repository. Gui doesn’t record repositories themselves.'
+  assert.deepEqual(tab.notes(id), [said])
+  await tab.chat.redo()
+  tab.has(changed)
+  assert.deepEqual(tab.notes(id), [said])
+  await tab.close()
+})
