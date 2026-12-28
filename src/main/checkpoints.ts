@@ -288,6 +288,8 @@ export class Checkpoints {
   /** What the last plan was to write, which git has: `restore` doesn't ask again after `changes` */
   private held = new Set<string>()
   private gitBin: string | null = null
+  /** What only the user's repository ignores, by its last answer (`heedRepository`) */
+  private theirs = new Set<string>()
   /** The user's repository was too slow to answer: not to be asked before this (`ASK_AGAIN_MS`) */
   private askFrom = 0
 
@@ -338,21 +340,21 @@ export class Checkpoints {
     const repo = await this.ready()
     const began = Date.now()
     // First, because `leftOut` can't list a project with a link behind a symlink.
-    const [index, { outer, drop }] = await Promise.all([
+    const [index, { outer, first }] = await Promise.all([
       this.index(repo),
       this.heedRepository(repo),
     ])
     // An older Gui recorded these; from here on they are the user's alone.
-    const dropped = index.files.filter((path) => isUnderAny(path, drop))
+    const dropped = first ? index.files.filter((path) => isUnderAny(path, this.theirs)) : []
     if (dropped.length > 0) {
       const input = dropped.join('\0')
       await this.git(repo, ['update-index', '--force-remove', '-z', '--stdin'], { input })
-      index.files = index.files.filter((path) => !isUnderAny(path, drop))
+      index.files = index.files.filter((path) => !isUnderAny(path, this.theirs))
       for (const path of dropped) index.links.delete(path)
     }
     const leftOut = await this.leftOut(repo, index, stored.get(this.key))
-    const { secrets, large, small, noCommit, linkedDirs, closed, ignored } = leftOut
-    const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
+    const { secrets, large, small, noCommit, linkedDirs, closed, ignored, unruled } = leftOut
+    const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed, ...unruled]
     stored.delete(this.key)
     await this.pack(repo, small)
     const unreadable = [
@@ -401,23 +403,23 @@ export class Checkpoints {
    * the project's own ignore file.
    *
    * It only reads, and nothing depends on it: without an answer, the last one holds.
-   * Returns whether there has been one (`outer`), and after the first in this store, what an
-   * older Gui may have recorded that is to go from the index (`drop`).
+   * Returns whether there has been one (`outer`), and whether this is the `first` in this store:
+   * an older Gui may have recorded some of what it names.
    */
-  private async heedRepository(repo: Repo): Promise<{ outer: boolean; drop: Set<string> }> {
+  private async heedRepository(repo: Repo): Promise<{ outer: boolean; first: boolean }> {
     const file = join(repo.gitDir, 'info', 'exclude')
     const rules = await readFile(file, 'latin1').catch(() => '')
     const outer = rules.startsWith(OWN_RULES + REPOSITORY_RULES)
     const paths = await this.askInTime(() => this.ignoredThere(repo.root))
-    if (!paths) return { outer, drop: new Set() }
+    if (!paths) return { outer, first: false }
     const wanted = `${OWN_RULES}${REPOSITORY_RULES}${paths.map(ruleFor).join('')}`
     try {
       if (rules !== wanted) await writeFile(file, wanted, 'latin1')
     } catch {
-      return { outer: false, drop: new Set() }
+      return { outer: false, first: false }
     }
-    const drop = outer ? [] : paths.map((path) => utf8(path).replace(/\/$/, ''))
-    return { outer: true, drop: new Set(drop) }
+    this.theirs = new Set(paths.map((path) => utf8(path).replace(/\/$/, '')))
+    return { outer: true, first: !outer }
   }
 
   /** What `ask` finds out from the user's repository, or null when it can't, or not in time. */
@@ -1406,7 +1408,9 @@ export class Checkpoints {
    * can't look into (`closed`), which git skips by itself, with a warning. It only warns of an
    * ignore file it can't read, too, and goes on without its rules: this fails instead. Of the
    * new and changed files that are left, `small` has the ones to `pack`: those that changed since
-   * `storeEarly` began (`since`), or all. For `storeEarly` itself it's null.
+   * `storeEarly` began (`since`), or all. For `storeEarly` itself it's null. `unruled` are new
+   * files the user's repository ignores though the shadow one doesn't: a `!` in an ignore file in
+   * the project goes before all Gui tells it, but not before a rule for the folder it's in.
    */
   private async leftOut(
     repo: Repo,
@@ -1420,6 +1424,7 @@ export class Checkpoints {
     linkedDirs: string[]
     closed: string[]
     ignored: string[]
+    unruled: string[]
   }> {
     const warnings: string[] = []
     // `matching`: a folder stands for all in it only when a rule ignores the folder itself.
@@ -1430,6 +1435,7 @@ export class Checkpoints {
     // `status` says nothing of these, even when a file has taken a repository's place.
     const changed = [...links.keys()]
     const ignored: string[] = []
+    const unruled: string[] = []
     // Two letters for each: how the index differs from git's last commit (nothing here), and
     // the disk from the index.
     for (const line of splitNul(await this.git(repo, status, { warnings }))) {
@@ -1439,7 +1445,13 @@ export class Checkpoints {
         if (!mayHoldSecrets(path)) ignored.push(path.replace(/\/$/, ''))
         continue
       }
-      if (line.startsWith('??')) all.push(path)
+      if (line.startsWith('??')) {
+        if (isUnderAny(path, this.theirs)) {
+          unruled.push(path.replace(/\/$/, ''))
+          continue
+        }
+        all.push(path)
+      }
       if (line[1] !== ' ') changed.push(path)
     }
     // On POSIX, git records directory symlinks as 120000 link entries and never walks into
@@ -1490,7 +1502,8 @@ export class Checkpoints {
       if (rules) throw new Error(`git add failed: ${rules} can’t be read`)
       closed.push(...found.folders)
     }
-    return { secrets, large, small, noCommit, linkedDirs, closed, ignored }
+    ignored.push(...unruled.filter((path) => !mayHoldSecrets(path)))
+    return { secrets, large, small, noCommit, linkedDirs, closed, ignored, unruled }
   }
 
   /**

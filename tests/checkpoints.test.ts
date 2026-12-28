@@ -2298,6 +2298,24 @@ describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', (
     })
   })
 
+  test('an ignore file in an ignored folder brings nothing back', async () => {
+    // Git looks into the folder for the file it tracks there, and still ignores the others.
+    const { repo, root } = inRepo('inner', { '.gitignore': 'data/\n' }, {})
+    put(root, 'data/.gitignore', '!*.db\n')
+    put(root, 'data/a.db', 'one\n')
+    git(repo, 'add', '-f', 'web/data/.gitignore')
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { 'data/a.db': 'two\n', 'data/b.db': 'two\n', 'x.ts': '' })
+    expect(ran.paths).toEqual(['x.ts'])
+    expect((await undo(points, [ran])).alone).toEqual([])
+    expect(state(root, ['data/a.db', 'data/b.db', 'x.ts'])).toEqual({
+      'data/a.db': 'two\n',
+      'data/b.db': 'two\n',
+      'x.ts': null,
+    })
+    expect(recorded(root, await points.snapshot('now'))).toContain('data/.gitignore')
+  })
+
   test('new files beside ignored ones are the turn’s, and go', async () => {
     const { root } = inRepo('beside', { '.gitignore': '*.sqlite\n' }, { 'db/a.sqlite': 'one\n' })
     const points = new Checkpoints(root, store, env)
@@ -2362,7 +2380,7 @@ describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', (
     async function older<T>(root: string, use: (points: Checkpoints) => Promise<T>): Promise<T> {
       const points = new Checkpoints(root, store, env)
       Object.assign(points, {
-        heedRepository: async () => ({ outer: false, drop: new Set() }),
+        heedRepository: async () => ({ outer: false, first: false }),
         ignoredOf: async () => new Set(),
       })
       return use(points)
