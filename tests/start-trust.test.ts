@@ -16,7 +16,9 @@ const {
   startChanged,
   startLines,
 } = await import('../src/main/start-scripts')
-const { startFiles, startSignature, isStartFile } = await import('../src/main/start-watch')
+const { startFiles, startPackages, startSignature, isStartFile } = await import(
+  '../src/main/start-watch'
+)
 
 const dirs: string[] = []
 const scratch = () => {
@@ -463,8 +465,9 @@ describe('keeping dependencies in sync', () => {
     write(root, {
       'package.json': { scripts: { dev: 'vite' }, dependencies: { react: '19', zod: '4' } },
     })
-    expect((await installsNeeded(project)).map((t) => t.dir)).toEqual([''])
-    await recordInstalled(project, '')
+    const [target] = await installsNeeded(project)
+    expect(target.dir).toBe('')
+    await recordInstalled(project, target)
     expect(await installsNeeded(project)).toEqual([])
     write(root, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}' })
     expect((await installsNeeded(project)).map((t) => t.dir)).toEqual([''])
@@ -537,6 +540,48 @@ describe('restarting when what the app starts from changes', () => {
       if (signature !== before && !broken) needless++
     }
     expect(needless).toBe(0)
+  })
+
+  test('a package.json changed since Gui read it is told, and the app starts from the older one', async () => {
+    const root = scratch()
+    const app = { scripts: { dev: 'node server.js' }, dependencies: { a: '1', b: '1' } }
+    write(root, { 'package.json': app })
+    const project = info(root)
+    const read = await startPackages(project)
+    const before = await startSignature(project)
+    expect(await startFiles(project, read)).toEqual({
+      signature: before,
+      broken: false,
+      late: false,
+    })
+
+    write(root, { 'package.json': { ...app, dependencies: { a: '1', b: '2' } } })
+    expect(await startFiles(project, read)).toEqual({
+      signature: before,
+      broken: false,
+      late: true,
+    })
+    expect(await startSignature(project)).not.toBe(before)
+
+    // Half an edit isn't one yet: it counts once it's whole.
+    write(root, { 'package.json': '{ "scripts": ' })
+    const broken = await startFiles(project, read)
+    expect(broken).toMatchObject({ broken: true, late: false })
+    expect(broken.signature).toBe(await startSignature(project))
+
+    // What an install writes: another lockfile, and the same package.json in another order.
+    const { scripts, dependencies } = app
+    const tidied = { devDependencies: {}, dependencies: { b: '1', a: '1' }, scripts }
+    write(root, { 'package.json': { ...tidied, packageManager: 'yarn@4.19.0' }, 'yarn.lock': '1' })
+    const installed = await startFiles(project, read)
+    expect(installed).toEqual({
+      signature: await startSignature(project),
+      broken: false,
+      late: false,
+    })
+    // From then on another package manager counts.
+    write(root, { 'package.json': { scripts, dependencies, packageManager: 'pnpm@10.0.0' } })
+    expect(await startSignature(project)).not.toBe(installed.signature)
   })
 
   test('env and config files count unless the dev server reloads them itself', async () => {

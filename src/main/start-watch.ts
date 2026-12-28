@@ -9,6 +9,7 @@ import {
   hasPackageJson,
   LOCKFILES,
   type PackageJson,
+  packageFields,
   readPackageJson,
 } from './project'
 import { ENV_EXAMPLES, fileStamp } from './setup'
@@ -46,7 +47,6 @@ const START_FIELDS = [
   'devDependencies',
   'optionalDependencies',
   'workspaces',
-  'packageManager',
 ] as const
 /** The folders whose files decide how the app starts: the project root and the app's own. */
 export function startDirs(project: ProjectInfo): string[] {
@@ -73,16 +73,29 @@ export function isStartFile(name: string, selfReloading: boolean): boolean {
 }
 
 /**
+ * What package.json says about how the app starts, in each folder it starts from. Not its
+ * packageManager: Corepack writes that itself, during an install.
+ */
+export async function startPackages(project: ProjectInfo): Promise<string> {
+  return packageFields(await Promise.all(startDirs(project).map(readPackageJson)), START_FIELDS)
+}
+
+/**
  * What the app starts from. `signature` is one hash of package.json's scripts and dependencies,
  * the lockfiles, and (for a dev server that doesn't reload them itself) env and config files:
  * a change event whose files still hash the same (a save with no change, an install that rewrote
  * the lockfile as it was) doesn't restart anything. `broken` is whether a package.json couldn't be
  * read: half an edit, a merge conflict. Both come from the same read, or a file mended between two
  * would look changed but whole.
+ *
+ * `read`: what package.json said when Gui looked at how to start the app (`startPackages`), which
+ * is what the signature is of then. `late` is whether it has changed since: the app about to start
+ * doesn't know. A broken one says nothing, and counts once it's mended.
  */
 export async function startFiles(
   project: ProjectInfo,
-): Promise<{ signature: string; broken: boolean }> {
+  read: string | null = null,
+): Promise<{ signature: string; broken: boolean; late: boolean }> {
   const dirs = startDirs(project)
   const dirData = await Promise.all(
     dirs.map(async (dir) => {
@@ -105,14 +118,22 @@ export async function startFiles(
     }),
   )
   const hash = createHash('sha256')
+  const broken = (
+    await Promise.all(dirData.map(({ dir, pkg }) => !pkg && hasPackageJson(dir)))
+  ).includes(true)
+  const packages = packageFields(
+    dirData.map(({ pkg }) => pkg),
+    START_FIELDS,
+  )
+  const late = read !== null && !broken && read !== packages
+  hash.update(late ? read : packages)
   for (const { dir, pkg, files, stamps } of stamped) {
-    hash.update(JSON.stringify(START_FIELDS.map((field) => pkg?.[field as keyof typeof pkg])))
+    hash.update(`\0${JSON.stringify(pkg?.packageManager)}`)
     for (let i = 0; i < files.length; i++) {
       hash.update(`\0${dir}/${files[i]}\0${stamps[i]}`)
     }
   }
-  const broken = await Promise.all(dirData.map(({ dir, pkg }) => !pkg && hasPackageJson(dir)))
-  return { signature: hash.digest('hex'), broken: broken.includes(true) }
+  return { signature: hash.digest('hex'), broken, late }
 }
 
 /** What the app starts from as one hash (`startFiles`). */

@@ -183,6 +183,20 @@ export async function readPackageJson(dir: string): Promise<PackageJson | null> 
   }
 }
 
+/**
+ * What `fields` of these package.jsons say, to compare: in any order, and an empty list of
+ * packages is none. Yarn sorts them, and drops empty ones, when it installs.
+ */
+export function packageFields(pkgs: (PackageJson | null)[], fields: readonly string[]): string {
+  const plain = (_key: string, value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    const entries = Object.entries(value)
+    return entries.length ? Object.fromEntries(entries.sort(([a], [b]) => (a < b ? -1 : 1))) : null
+  }
+  const said = pkgs.map((pkg) => fields.map((field) => pkg?.[field as keyof PackageJson]))
+  return JSON.stringify(said, plain)
+}
+
 /** Whether `dir` has a package.json at all, readable or not (a link leading nowhere is one too). */
 export const hasPackageJson = (dir: string) =>
   lstat(join(dir, 'package.json')).then(
