@@ -236,6 +236,8 @@ test.concurrent('it stops looking for more once nothing new came for a while', a
   const { watch, write, looks, seen } = await watched()
   const inside = watch as unknown as { until: number; timer: unknown }
   write('my-app/README.md', '')
+  // A busy Windows can take seconds to say that something changed.
+  for (let tries = 0; !inside.until && tries < 100; tries++) await sleep(100)
   await sleep(HEARD_MS)
   const { until } = inside
   expect(until - Date.now()).toBeGreaterThan(9 * 60_000)
