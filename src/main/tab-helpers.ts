@@ -15,6 +15,7 @@ import {
 import { encodeWithin, fitWithin } from './agent-image'
 import { SENSITIVE_PATH } from './auto-approve'
 import { isOutside, projectEditPath } from './chat-paths'
+import { appEnding } from './crash-reports'
 import type { DeveloperToolsStatus } from './developer-tools'
 import { isLoopback } from './loopback'
 import { mayHoldSecrets } from './secret-files'
@@ -248,7 +249,9 @@ export function shownTools(status: DeveloperToolsStatus): TabState['developerToo
   return status === 'missing' || status === 'installing' ? status : null
 }
 
+/** Quitting stops an export halfway. That isn't news, and a box would hold Gui open until OK. */
 export function frameError(error: unknown) {
+  if (appEnding()) return
   dialog.showErrorBox(
     'Couldn’t export the frame',
     error instanceof Error ? error.message : String(error),
