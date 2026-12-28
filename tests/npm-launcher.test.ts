@@ -178,7 +178,7 @@ test.skipIf(process.platform === 'win32')(
     // The whole report, so a failure in there is shown here.
     const report = `${result.stdout}${result.stderr}`
     expect(report).toContain('\n 0 fail\n')
-    expect(report).toContain('\n 6 pass\n')
+    expect(report).toContain('\n 10 pass\n')
   },
   20_000,
 )

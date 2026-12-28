@@ -6,7 +6,8 @@ import { agentBinaries } from '../../scripts/agent-binaries'
 import * as platform from '../../src/shared/platform'
 
 // Isolated process, run by tests/npm-launcher.test.ts: which Claude Code Gui takes on Windows
-// when some are programs and some only have npm's launcher on the PATH. Gui is told it's on
+// when some are programs and some only have npm's launcher on the PATH, and what it hands Amp's
+// adapter. Gui is told it's on
 // Windows; the programs are scripts that print a version, so real Windows can't run this.
 
 const dir = mkdtempSync(join(tmpdir(), 'gui-launcher-pick-'))
@@ -34,7 +35,7 @@ const here = `${process.platform}-${process.arch}`
 Object.assign(globalThis, {
   __GUI_AGENT_BINARIES__: { ...manifest, claude: { [here]: manifest.claude['win32-x64'] } },
 })
-const { agentBinary, forgetBinaries, requireAgentBinary } = await import(
+const { agentBinary, ampProgram, forgetBinaries, requireAgentBinary } = await import(
   '../../src/main/agent-binaries'
 )
 
@@ -106,4 +107,71 @@ test('a version that went with an update isn’t run again: its successor is', a
   rmSync(join(pnpm, 'store'), { recursive: true })
   npm('pnpm', prints('2.1.311'), at('2'))
   expect(await requireAgentBinary('claude')).toEqual(ready(join(pnpm, at('2')), '2.1.311').binary)
+})
+
+const AMP = 'node_modules/@ampcode/cli/bin/amp.exe'
+/** `amp.cmd` in the folder `name`, starting `target`, with Amp's program at `program`. */
+function amp(name: string, target: string, program = join(name, target)) {
+  put(join(dir, program), prints('0.0.1'))
+  const line = `@"%~dp0\\${target.replaceAll('/', '\\')}"   %*\r\n`
+  return put(join(dir, name, 'amp.cmd'), line)
+}
+
+test('Amp: its own program, whichever package and package manager it came by', async () => {
+  const nested = `node_modules/@sourcegraph/amp/${AMP}`
+  const pnpm = `global/5/.pnpm/@ampcode+cli@0.0.1/${AMP}`
+  for (const [name, target] of [
+    ['amp-npm', AMP],
+    ['amp-npm-old-name', nested],
+    ['amp-pnpm', pnpm],
+  ] as const) {
+    expect(await ampProgram(amp(name, target))).toBe(join(dir, name, target))
+  }
+  const modules = join(dir, 'amp-yarn/global')
+  put(join(modules, 'node_modules/.bin/amp.cmd'), '@"%~dp0\\..\\@ampcode\\cli\\bin\\amp.exe"   %*')
+  put(join(modules, AMP), prints('0.0.1'))
+  const yarn = put(
+    join(dir, 'amp-yarn/bin/amp.cmd'),
+    '@"%~dp0\\..\\global\\node_modules\\.bin\\amp.cmd"   %*',
+  )
+  expect(await ampProgram(yarn)).toBe(join(modules, AMP))
+})
+
+test('Amp from Volta, under either name', async () => {
+  for (const pkg of ['@sourcegraph/amp', '@ampcode/cli']) {
+    const volta = `amp-volta-${pkg.length}`
+    const launcher = put(join(dir, volta, 'bin/amp.cmd'), '@echo off\nvolta run %~n0 %*\n')
+    const image = `${volta}/tools/image/packages/${pkg}`
+    amp(image, AMP)
+    expect(await ampProgram(launcher)).toBe(join(dir, image, AMP))
+  }
+})
+
+test('an Amp that is a program is handed over as it is, without a look', async () => {
+  for (const path of ['C:\\Amp\\amp.exe', '/usr/local/bin/amp']) {
+    expect(await ampProgram(path)).toBe(path)
+  }
+})
+
+test('an amp.cmd that leads to no program of Amp’s says so, rather than fail to start', async () => {
+  const script = 'node_modules/@sourcegraph/amp/dist/main.js'
+  const launchers = [
+    // Amp from before it came as a program.
+    amp('amp-script', script),
+    put(join(dir, 'amp-own/amp.cmd'), `@set "AMP_URL=http://x" & "%~dp0\\..\\amp-npm\\${AMP}" %*`),
+    put(join(dir, 'amp-other/amp.cmd'), '@"%~dp0\\tools\\amp.exe" %*'),
+    put(join(dir, 'amp-gone/amp.cmd'), `@"%~dp0\\${AMP.replaceAll('/', '\\')}" %*`),
+    join(dir, 'amp-nowhere/amp.cmd'),
+    // Somebody's own, in a folder where Volta keeps Amp too.
+    put(join(dir, 'amp-volta-12/own/amp.cmd'), '@"%~dp0\\amp.exe" %*'),
+    put(join(dir, 'amp-unreadable/amp.cmd'), ''),
+  ]
+  chmodSync(join(dir, 'amp-unreadable/amp.cmd'), 0o111)
+  for (const launcher of launchers) {
+    const failure = await ampProgram(launcher).catch((error: unknown) => error)
+    expect(failure).toMatchObject({
+      message: expect.stringContaining('Gui can’t start this copy of Amp.'),
+      detail: expect.stringContaining(launcher),
+    })
+  }
 })

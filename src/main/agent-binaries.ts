@@ -28,11 +28,14 @@ export const VERSION_TIMEOUT_MS = 30_000
 const COMMON_BIN_DIRS = ['.local/bin', '.claude/local', '.npm-global/bin', '.bun/bin']
 const SYSTEM_BIN_DIRS = IS_WINDOWS ? [] : ['/opt/homebrew/bin', '/usr/local/bin']
 const COMMANDS = { claude: 'claude', codex: 'codex' } as const
-/** The npm package each CLI comes in, and the file in it that npm's launcher starts */
+/** The npm package each CLI comes in, and the file of it that npm's launcher starts */
 const PACKAGES = {
-  claude: ['@anthropic-ai/claude-code', 'bin/claude.exe'],
-  codex: ['@openai/codex', 'bin/codex.js'],
+  claude: ['@anthropic-ai/claude-code', '@anthropic-ai/claude-code/bin/claude.exe'],
+  codex: ['@openai/codex', '@openai/codex/bin/codex.js'],
 } as const
+/** Amp comes in the second package, which the first brings along; `amp` is either's. */
+const AMP_PACKAGES = ['@sourcegraph/amp', '@ampcode/cli']
+const AMP_PROGRAM = '@ampcode/cli/bin/amp.exe'
 /**
  * How the user updates their own CLI. `codex update` finds how Codex was installed (npm, bun,
  * Homebrew or the standalone installer) and runs that one's update.
@@ -207,27 +210,52 @@ export async function behindLauncher(
   id: PinnedAgentId,
   spec: AgentBinary,
 ): Promise<string | null> {
-  const name = `${COMMANDS[id]}.cmd`
   const [pkg, starts] = PACKAGES[id]
-  const packaged = join('node_modules', pkg, starts).toLowerCase()
   try {
-    let launcher = await folders.find(dir, [name])
-    // Yarn's and Volta's lead to another one, beside the package.
-    for (let hop = 0; launcher && hop < 2; hop++) {
-      const text = await readFile(launcher, 'utf8')
-      if (OWN_SETTING.test(text)) return null
-      const folder = dirname(launcher)
-      const named = [...text.matchAll(LAUNCHED)].map(([, path = '']) =>
-        resolvePath(folder, path.replaceAll('\\', sep)),
-      )
-      const program = named.find((path) => path.toLowerCase().endsWith(packaged))
-      if (program) return await packagedProgram(program, spec)
-      launcher = VOLTA.test(text)
-        ? join(folder, '..', 'tools', 'image', 'packages', pkg, name)
-        : (named.find((path) => basename(path).toLowerCase() === name) ?? null)
-    }
+    const file = await launchedFile(dir, `${COMMANDS[id]}.cmd`, starts, [pkg])
+    return file && (await packagedProgram(file, spec))
   } catch {
     // Gone or unreadable: nothing Gui can run.
+    return null
+  }
+}
+
+/**
+ * Amp's own program for its adapter, which can't start a batch file either: `cliPath`, or on
+ * Windows, where that's npm's `amp.cmd`, the program behind it. An Amp from before it came as a
+ * program has none.
+ */
+export async function ampProgram(cliPath: string): Promise<string> {
+  if (!IS_WINDOWS || !/\.(cmd|bat)$/i.test(cliPath)) return cliPath
+  const file = await launchedFile(dirname(cliPath), 'amp.cmd', AMP_PROGRAM, AMP_PACKAGES).catch(
+    () => null,
+  )
+  if (file && (await isExecutableFile(file))) return file
+  throw new DetailedError(
+    'Gui can’t start this copy of Amp. Install Amp again from ampcode.com, then try again.',
+    `\`${cliPath}\` doesn’t start Amp’s own program.`,
+  )
+}
+
+/** The file of a package, `<package>/<path in it>`, that the batch file `name` in `dir` starts. */
+async function launchedFile(dir: string, name: string, starts: string, packages: string[]) {
+  const packaged = join('node_modules', starts).toLowerCase()
+  let launcher = await folders.find(dir, [name])
+  // Yarn's and Volta's lead to another one, beside the package.
+  for (let hop = 0; launcher && hop < 2; hop++) {
+    const text = await readFile(launcher, 'utf8')
+    if (OWN_SETTING.test(text)) return null
+    const folder = dirname(launcher)
+    const named = [...text.matchAll(LAUNCHED)].map(([, path = '']) =>
+      resolvePath(folder, path.replaceAll('\\', sep)),
+    )
+    const file = named.find((path) => path.toLowerCase().endsWith(packaged))
+    if (file) return file
+    launcher = named.find((path) => basename(path).toLowerCase() === name) ?? null
+    if (!VOLTA.test(text)) continue
+    for (const pkg of packages) {
+      launcher ??= await folders.find(join(folder, '..', 'tools', 'image', 'packages', pkg), [name])
+    }
   }
   return null
 }
