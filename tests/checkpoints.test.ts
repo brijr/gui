@@ -2314,6 +2314,11 @@ describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', (
       'x.ts': null,
     })
     expect(recorded(root, await points.snapshot('now'))).toContain('data/.gitignore')
+    // And once a turn takes the rule away, they were there before it.
+    const bared = await turn(points, root, () => put(repo, '.gitignore', ''))
+    expect(bared.paths).toEqual(['data/a.db', 'data/b.db'])
+    expect((await undo(points, [bared])).alone).toEqual(bared.paths)
+    expect(state(root, bared.paths)).toEqual({ 'data/a.db': 'two\n', 'data/b.db': 'two\n' })
   })
 
   test('new files beside ignored ones are the turn’s, and go', async () => {
