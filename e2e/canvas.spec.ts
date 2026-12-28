@@ -588,6 +588,9 @@ test('zoomed out, the board shows small thumbnails, and full ones zoomed in, nev
   const small = (width: number) => width > 0 && width <= SMALL_THUMB_WIDTH
   const full = (width: number) => width === THUMB_WIDTH
   await chrome.locator('[role="application"]').focus()
+  // Both frames about the middle, so both stay in view zoomed in: the board sometimes starts on
+  // the second alone, and the first then left the view before its full copy was needed.
+  await chrome.keyboard.press('Shift+Digit1')
   await zoomUntil('-', small, 'small thumbnails')
   await zoomUntil('=', full, 'full thumbnails')
   await zoomUntil('-', small, 'small thumbnails again')
