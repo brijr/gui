@@ -16,7 +16,6 @@ import {
   type MessageBoxOptions,
   nativeImage,
   net,
-  screen,
   shell,
   View,
   type WebContents,
@@ -208,6 +207,7 @@ import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
 import { pngOf } from './png'
+import { pointerOnScreen } from './pointer-place'
 import { wantsPopUp } from './pop-ups'
 import { menuLabel, popupMenu } from './popup-menu'
 import { portOwners } from './port-owners'
@@ -6317,7 +6317,8 @@ export class ProjectTab implements ChatPanelOwner {
    * it at once, without waiting for it to move; null when it's elsewhere.
    */
   private cursorOverPreview(): Point | null {
-    const cursor = screen.getCursorScreenPoint()
+    const cursor = pointerOnScreen(this.host.win)
+    if (!cursor) return null
     const content = this.host.win.getContentBounds()
     const { x, y, width, height } = this.placement
     const at = { x: cursor.x - content.x - x, y: cursor.y - content.y - y }

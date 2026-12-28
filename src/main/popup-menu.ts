@@ -4,7 +4,6 @@ import {
   Menu,
   type MenuItem,
   type MenuItemConstructorOptions,
-  screen,
   type WebContents,
   WebContentsView,
   webContents,
@@ -12,6 +11,7 @@ import {
 import { IS_LINUX, IS_MAC, REVEAL_IN_FILES } from '../shared/platform'
 import { acceleratorKeys } from '../shared/shortcuts'
 import { POPUP_MENU } from '../shared/theme'
+import { pointerOnScreen } from './pointer-place'
 import { smallPage } from './small-page'
 import { hideWindowTooltip } from './tooltip'
 
@@ -1297,7 +1297,7 @@ function windowPopupMenu(win: BrowserWindow): WindowPopupMenu {
 
 /**
  * Computes window-relative popup coordinates from an explicit anchor or the OS cursor.
- * When no anchor is passed and the cursor isn't usable (such as `{0, 0}` on Wayland or outside the
+ * When no anchor is passed and the cursor isn't usable (`{0, 0}`: nobody can say, or outside the
  * window when opened from a keyboard shortcut), falls back to a centered spot below the toolbar.
  */
 export function resolveMenuOrigin({
@@ -1336,7 +1336,7 @@ function menuOrigin(win: BrowserWindow, x?: number, y?: number): { x: number; y:
   return resolveMenuOrigin({
     x,
     y,
-    cursor: screen.getCursorScreenPoint(),
+    cursor: pointerOnScreen(win) ?? { x: 0, y: 0 },
     bounds: win.getContentBounds(),
   })
 }

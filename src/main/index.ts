@@ -167,6 +167,7 @@ import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
 import { isEditingText } from './page-script'
 import { folders } from './path-folders'
+import { followPointer } from './pointer-place'
 import { isPopUp, ownWindows } from './pop-ups'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
@@ -254,6 +255,7 @@ import {
 if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
 app.setName('Gui')
 keepInBackground()
+followPointer((wc) => allTabs().some((tab) => tab.agentInput && tab.ownsPreview(wc)))
 
 /** What a data folder holds once it's been used; a fresh one only has Chromium's files. */
 const OWN_DATA = ['prefs.json', 'trusted-projects.json', 'recent-projects.json', 'chats', 'agents']
