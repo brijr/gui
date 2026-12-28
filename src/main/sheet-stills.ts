@@ -30,10 +30,11 @@ export interface StillView {
 }
 
 /**
- * How long a sheet waits on its pictures before it opens without them, as it did before there
- * were any: from the shortcut to the sheet starting to open, never much more than this.
+ * How long a sheet waits on its pictures before it opens without them, over an empty window:
+ * from the shortcut to the sheet starting to open, never much more than this. They take about
+ * 60 ms, and several times that on a slow or busy computer.
  */
-const STILLS_WAIT_MS = 120
+const STILLS_WAIT_MS = 400
 /** A page's JPEG, at the screen's resolution: under the scrim, no different from the page. */
 const STILLS_JPEG_QUALITY = 92
 /** How long the views get to draw again over their pictures before those go anyway. */

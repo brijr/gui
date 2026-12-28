@@ -28,10 +28,10 @@ interface ViewPlace {
 
 /**
  * The longest from the shortcut to the sheet starting to open. Main waits on the pictures for
- * 120 ms at most, then opens it as it did before there were any; the rest is room for a slow
- * machine (here it opens in 50–100 ms).
+ * 400 ms at most, then opens it over an empty window; the rest is room for a slow machine (here
+ * it opens in 50–100 ms).
  */
-const OPENS_WITHIN_MS = 400
+const OPENS_WITHIN_MS = 700
 
 /** Runs in main: the window's views, bottom to top: whose page, whether it shows, where. */
 function placeViews({ BrowserWindow, WebContentsView }: ElectronModule): ViewPlace[] {
