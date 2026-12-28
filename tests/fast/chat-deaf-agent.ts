@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { Writable } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -27,13 +29,17 @@ Object.assign(Writable, {
   toWeb: (stdin: Writable) => {
     const earlier = times('deaf')
     const full = () => times('deaf') > earlier && !existsSync(finish(planFile, 'hear'))
-    let gone = false
+    let gone: Error | null = null
+    // Its end is heard of here first when something is on its way to it.
+    stdin.on('error', (error) => {
+      gone ??= error
+    })
     stdin.once('close', () => {
-      gone = true
+      gone ??= new Error('write EPIPE')
     })
     const write = async (bytes: Uint8Array) => {
       while (full() && !gone) await sleep(5)
-      if (gone) throw new Error('write EPIPE')
+      if (gone) throw gone
       stdin.write(bytes)
     }
     return new WritableStream<Uint8Array>({ write })
@@ -86,6 +92,23 @@ try {
     assert.deepEqual(statuses(chat), [])
     await until('it was stopped', () => !alive(hung))
   })
+
+  // An agent can be gone a moment before its pipe closes: what's written then fails, and no more.
+  const gone = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  const closed = once(gone, 'close')
+  await once(gone, 'spawn')
+  const pipe = Writable.toWeb(gone.stdin).getWriter()
+  pipe.closed.catch(() => undefined)
+  gone.kill('SIGKILL')
+  // Nothing here hears of its end meanwhile.
+  Bun.sleepSync(300)
+  await pipe.write(new TextEncoder().encode(BIG)).catch(() => undefined)
+  await closed
+  await sleep(50)
+  assert.deepEqual(unhandled, [])
+  await assert.rejects(pipe.write(new Uint8Array(1)))
 
   // One that was only busy hears it, once, and goes on with the chat.
   await scene({ deaf: true }, async (chat) => {
