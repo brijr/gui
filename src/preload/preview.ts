@@ -48,13 +48,13 @@ function copyAt(target: EventTarget | null): HTMLElement | null {
 ipcRenderer.on(PreviewText.begin, (_event, at: unknown) => {
   if (editing || starting || !isPoint(at)) return
   const el = copyAt(document.elementFromPoint(at.x, at.y))
-  if (!el) return
-  const before = el.textContent ?? ''
+  // Main hears of it too when there's nothing to edit: picking goes on then.
+  const before = el?.textContent ?? ''
   starting = true
   ipcRenderer
     .invoke(PreviewText.start, { x: at.x, y: at.y }, before)
     .then((id: unknown) => {
-      if (typeof id !== 'string') return
+      if (!el || typeof id !== 'string') return
       if (!el.isConnected || el.textContent !== before) {
         ipcRenderer.send(PreviewText.end, id, null)
         return

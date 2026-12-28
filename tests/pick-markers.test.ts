@@ -7,6 +7,7 @@ import {
   draftText,
   insertPieces,
   pieceIds,
+  putBackPieces,
   removePieces,
   replaceText,
   serializeDraft,
@@ -82,6 +83,23 @@ test('a pick dropped from outside takes its marker, and the rest renumber', () =
   const draft = twoNotes()
   const dropped = draft.apply(removePieces(draft, 'pick', ['heading']))
   expect(serializeDraft(dropped.doc).text).toBe('make this shorter [Selection 1] make it blue')
+})
+
+test('a pick dropped and at once back has its marker where it was, unless more was typed', () => {
+  const before = twoNotes()
+  const removal = removePieces(before, 'pick', ['heading'])
+  const without = before.apply(removal)
+  const back = putBackPieces(without, removal, 'pick', ['heading'])
+  expect(back && serializeDraft(without.apply(back).doc)).toEqual(serializeDraft(before.doc))
+  expect(back && without.apply(back).selection.head).toBe(before.selection.head)
+  const both = removePieces(before, 'pick', ['heading', 'button'])
+  const neither = before.apply(both)
+  const all = putBackPieces(neither, both, 'pick', ['heading', 'button'])
+  expect(all && neither.apply(all).doc.eq(before.doc)).toBe(true)
+
+  expect(putBackPieces(neither, both, 'pick', ['heading'])).toBeNull()
+  expect(putBackPieces(without, removal, 'pick', ['link'])).toBeNull()
+  expect(putBackPieces(typed(without, 'x'), removal, 'pick', ['heading'])).toBeNull()
 })
 
 test('a marker moved after another swaps their numbers', () => {

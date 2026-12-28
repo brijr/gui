@@ -1,7 +1,7 @@
 import { copyFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type AgentId, CUSTOM_AGENT_PREFIX, isRegion, type Picked } from '../src/shared/types'
-import { electronExecutable, waitFor } from './helpers/env'
+import { electronExecutable, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -588,6 +588,71 @@ test('a click picks at once, and its marker comes without a wait', async ({ laun
   expect(await selecting(session)).toBe(true)
   const [only] = await selection(session)
   expect(only && !isRegion(only) ? only.tag : null).toBe('button')
+})
+
+// A double-click edits text in place (text-edit.spec). Where there's none to edit, its first
+// click still picked what's there: that stays, and Design mode with it, ready to be typed about.
+test('a double-click with no text to edit keeps what it picked, to type about at once', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await preview.evaluate(() => {
+    const drawing = '<svg width="80" height="40"><rect width="80" height="40"/></svg>'
+    const host = document.createElement('div')
+    host.innerHTML = `<style>.kind { display: block; width: 160px; height: 40px; margin: 8px 0 }</style>
+      <input class="kind" value="A field"><div class="kind" id="icon">${drawing}</div>
+      <canvas class="kind"></canvas><p class="kind" contenteditable>The app’s own editor</p>`
+    host.addEventListener('dblclick', () => host.setAttribute('data-heard', ''))
+    document.body.prepend(host)
+  })
+  const overlay = await session.pickPage()
+  const box = async (selector: string) => {
+    const { x, y } = await session.viewBox(selector)
+    return { x: x + 30, y: y + 20 }
+  }
+  const twice = async (selector: string, clicks = 2) => {
+    const at = await box(selector)
+    for (let i = 0; i < clicks; i++) await session.overlayGesture(at)
+  }
+  const tags = async () =>
+    (await selection(session)).map((picked) => (isRegion(picked) ? 'area' : picked.tag))
+
+  await session.startPicking()
+  await twice('input.kind')
+  await expect(markers(session)).toHaveCount(1)
+  await keyboardInChat(session)
+  await typeToFocused(session, 'make it wider')
+  expect(await written(session)).toMatch(/^1\S.* make it wider$/)
+  expect(await selecting(session)).toBe(true)
+
+  // Three quick clicks are no different, and each thing joins what's picked already.
+  await twice('#icon svg', 3)
+  await expect(markers(session)).toHaveCount(2)
+  await twice('canvas.kind')
+  await expect(markers(session)).toHaveCount(3)
+  await twice('p.kind', 4)
+  await expect(markers(session)).toHaveCount(4)
+  expect(await tags()).toEqual(['input', 'rect', 'canvas', 'p'])
+
+  // One click drops what's picked already; two leave it, still outlined in the page.
+  await sleep(1200)
+  await twice('canvas.kind')
+  await sleep(700)
+  expect(await tags()).toEqual(['input', 'rect', 'canvas', 'p'])
+  await expect(markers(session)).toHaveCount(4)
+  await expect(overlay.locator('[data-pick-badge]')).toHaveText(['1', '2', '3', '4'])
+  await sleep(1200)
+  await session.overlayGesture(await box('canvas.kind'))
+  await expect.poll(tags).toEqual(['input', 'rect', 'p'])
+  expect(await selecting(session)).toBe(true)
+
+  // Nothing of it reached the page, and text is still edited, with the picks as they were.
+  await expect(preview.locator('[data-heard]')).toHaveCount(0)
+  await session.editText('h1')
+  expect(await selecting(session)).toBe(false)
+  expect(await tags()).toEqual(['input', 'rect', 'p'])
 })
 
 test('holding Option in design mode shows spacing redlines to parent and picked elements', async ({

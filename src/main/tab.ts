@@ -359,6 +359,18 @@ const ZOOM_PATCH_MS = 80
 const FRAME_PATCH_MS = 120
 /** The id a pick goes by in the overlay while it's read, before it has its own */
 const PENDING_PICK = 'pending'
+/** What a click in the overlay did, for when a second one makes it a double-click */
+interface ClickPick {
+  /** The selection before it */
+  before: Picked[]
+  /** Its pick isn't wanted any more: the text there is being edited */
+  dropped: boolean
+  /** A second click followed */
+  twice: boolean
+  /** What it took out of the selection, having been picked already */
+  unpicked: { id: string; node: number } | null
+}
+
 /** Dropped picks kept to come back with their markers (`droppedPicks`) */
 const MAX_DROPPED_PICKS = 50
 /** How long dev_server_restart waits for the app; agents give up on a tool call after about a minute. */
@@ -851,13 +863,13 @@ export class ProjectTab implements ChatPanelOwner {
    * Where Design mode was just double-clicked, in the viewport's CSS pixels, for the page to
    * edit the text there (`editTextAt`): the only edit `startTextEdit` lets begin, once.
    */
-  private textEditAsked: { at: Point; until: number } | null = null
+  private textEditAsked: { at: Point; until: number; click: ClickPick | null } | null = null
   /**
    * The pick a click in Design mode just made, while a second click could still make it a
    * double-click: that edits the text instead, and the pick is dropped, the selection back to
    * what it was (`before`).
    */
-  private clickPick: { before: Picked[]; dropped: boolean } | null = null
+  private clickPick: ClickPick | null = null
   /** The screenshot menu is open or its capture is running. */
   private screenshotting = false
   /** The app's address as a phone was last sent it */
@@ -3383,6 +3395,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.remoteSelection = []
     this.activeNoteDraft = null
     this.clickPick = null
+    this.textEditAsked = null
     if (this.state.preview.selecting) {
       this.state = { ...this.state, preview: { ...this.state.preview, selecting: false } }
     }
@@ -5609,7 +5622,12 @@ export class ProjectTab implements ChatPanelOwner {
     if (!this.picker.picking) return
     // The overlay makes a second click here soon after a double-click (`editTextAt`), which
     // drops this pick.
-    const click = { before: this.currentSelection(), dropped: false }
+    const click: ClickPick = {
+      before: this.currentSelection(),
+      dropped: false,
+      twice: false,
+      unpicked: null,
+    }
     this.clickPick = click
     this.queuePick(async () => {
       if (click.dropped) return
@@ -5617,6 +5635,8 @@ export class ProjectTab implements ChatPanelOwner {
       if (node === null || click.dropped) return
       const already = [...this.pickedNodes].find(([, picked]) => picked === node)?.[0]
       if (already) {
+        if (click.twice) return
+        click.unpicked = { id: already, node }
         this.removePick(already)
         return
       }
@@ -5673,33 +5693,37 @@ export class ProjectTab implements ChatPanelOwner {
   // Editing the page's text in place (src/preload/preview.ts)
 
   /**
-   * Design mode was double-clicked at `at` (the overlay's coordinates): picking ends, and the
-   * page is asked to edit the text there in place, if it's copy. Only Design mode starts an
-   * edit, so a double-click that selects a word in the app stays just that.
+   * Design mode was double-clicked at `at` (the overlay's coordinates): the page is asked to
+   * edit the text there in place, if it's copy, and picking goes on until it says so
+   * (`startTextEdit`). Only Design mode starts an edit, so a double-click that selects a word
+   * in the app stays just that.
    */
   editTextAt(at: Point) {
     // Remote preview tabs never attempt local text editing.
     if (!this.picker.picking || this.textEdit || this.state.remote) return
-    const page = this.picker.toPagePoint(at)
-    void this.setSelecting(false)
-    // The double-click's first click picked: that pick goes, and its marker with it.
+    const wc = this.preview.webContents
+    if (wc.isDestroyed()) return
+    // A third click, before the page answered the second.
+    if (this.textEditAsked && this.textEditAsked.until > Date.now()) return
     const click = this.clickPick
     this.clickPick = null
-    if (click && !click.dropped) {
-      click.dropped = true
+    if (click) click.twice = true
+    if (click?.unpicked) {
+      // Clicking what's picked drops it; clicking it twice doesn't.
+      this.pickedNodes.set(click.unpicked.id, click.unpicked.node)
       this.resources.chat?.setSelection(click.before)
     }
-    this.textEditAsked = { at: page, until: Date.now() + TEXT_EDIT_ASK_MS }
-    const wc = this.preview.webContents
-    wc.focus()
+    const page = this.picker.toPagePoint(at)
+    this.textEditAsked = { at: page, until: Date.now() + TEXT_EDIT_ASK_MS, click }
     wc.send(PreviewText.begin, page)
   }
 
   /**
    * The page found copy to edit where Design mode was double-clicked (`editTextAt`), at `at`
    * (its CSS pixels in the viewport): it may be edited there when it's the app's (or a canvas
-   * frame's). The element under `at` is found now, before typing moves it. An id for the
-   * edit, or null.
+   * frame's), and picking ends. The element under `at` is found now, before typing moves it.
+   * An id for the edit, or null. With nothing to edit there (`before` is empty) picking goes
+   * on, and what the first click picked stays, ready to be written about.
    */
   startTextEdit(at: Point, before: string): string | null {
     const asked = this.textEditAsked
@@ -5707,10 +5731,24 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.state.remote) return null
     if (!asked || asked.until < Date.now() || asked.at.x !== at.x || asked.at.y !== at.y)
       return null
-    if (!this.state.project || !this.resources.chat || this.picker.picking) return null
+    const chat = this.resources.chat
+    if (!this.state.project || !chat || !this.picker.picking) return null
     if (!this.state.preview.selectable || this.textEdit) return null
+    if (!before) {
+      // The second click took the keyboard to the page; a pick still being read brings it back.
+      if (chat.meta.selection.length > 0) this.panel.focusAfterPick()
+      return null
+    }
+    const node = this.inspector.nodeAt(at)
+    void this.setSelecting(false)
+    // The double-click's first click picked: that pick goes, and its marker with it.
+    if (asked.click) {
+      asked.click.dropped = true
+      chat.setSelection(asked.click.before)
+    }
+    this.preview.webContents.focus()
     const id = randomUUID()
-    this.textEdit = { id, before, node: this.inspector.nodeAt(at) }
+    this.textEdit = { id, before, node }
     return id
   }
 

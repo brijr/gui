@@ -261,6 +261,25 @@ export function removePieces(state: EditorState, kind: PieceKind, ids: string[])
 }
 
 /**
+ * The pieces `removal` (`removePieces`) took out, back where they were; null when they aren't
+ * just `ids`, or the draft has changed since.
+ */
+export function putBackPieces(
+  state: EditorState,
+  removal: Transaction,
+  kind: PieceKind,
+  ids: string[],
+): Transaction | null {
+  const left = pieceIds(removal.doc, kind)
+  const taken = pieceIds(removal.before, kind).filter((id) => !left.includes(id))
+  if (state.doc !== removal.doc || taken.join() !== ids.join()) return null
+  const tr = state.tr
+  for (let i = removal.steps.length - 1; i >= 0; i--)
+    tr.step(removal.steps[i].invert(removal.docs[i]))
+  return tr.setMeta('addToHistory', false)
+}
+
+/**
  * The draft changed to read `next` (a `draftText`, its pieces as OBJECT in the same order),
  * with the caret at `caret`: only the part that differs is replaced, so pieces outside it
  * stay as they are and the change undoes in one step. A slash command chosen from the menu

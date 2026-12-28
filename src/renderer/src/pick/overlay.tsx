@@ -112,15 +112,19 @@ export function PickOverlay() {
    * interval makes it a double-click, which edits the text there.
    */
   const clicked = useRef<{ at: Point; time: number } | null>(null)
-  /** A press at `at` is a double-click's second: the click before it was there, just now. */
+  /**
+   * A press at `at` is a double-click's second: the click before it was there, just now. So is
+   * a quick third, which would otherwise drop what the first one picked.
+   */
   const secondClick = (at: Point) => {
     const first = clicked.current
-    clicked.current = null
-    return (
+    const time = performance.now()
+    const second =
       !!first &&
-      performance.now() - first.time < (state.doubleClickMs ?? SECOND_CLICK_MS) &&
+      time - first.time < (state.doubleClickMs ?? SECOND_CLICK_MS) &&
       Math.hypot(at.x - first.at.x, at.y - first.at.y) < DRAG_THRESHOLD
-    )
+    clicked.current = second ? { at, time } : null
+    return second
   }
   const pending = useRef<{ at: Point | null; frame: number | null }>({ at: null, frame: null })
 

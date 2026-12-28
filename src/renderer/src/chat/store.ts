@@ -24,6 +24,7 @@ import {
   insertPieces,
   type PieceKind,
   pieceIds,
+  putBackPieces,
   removePieces,
   replaceText,
   schema,
@@ -197,6 +198,8 @@ const restoring = new Set<string>()
 let sendingPicks = new Set<string>()
 /** The draft's markers as of the last sync, in order. */
 let syncedPicks: string[] = []
+/** The last markers taken out with their picks: a double-click's second click brings them back. */
+let takenOut: Transaction | null = null
 let syncQueued = false
 
 /** A pick the draft can draw: picked now, or seen lately. */
@@ -247,8 +250,17 @@ function syncPicks() {
   const fresh = picks
     .map((pick) => pick.id)
     .filter((id) => !marked.includes(id) && !was.has(id) && !dropping.has(id))
-  if (gone.length) editDraft((current) => removePieces(current, 'pick', gone))
-  if (fresh.length) editDraft((current) => insertPieces(current, 'pick', fresh))
+  if (gone.length)
+    editDraft((current) => {
+      takenOut = removePieces(current, 'pick', gone)
+      return takenOut
+    })
+  if (fresh.length)
+    editDraft(
+      (current) =>
+        (takenOut && putBackPieces(current, takenOut, 'pick', fresh)) ||
+        insertPieces(current, 'pick', fresh),
+    )
   const order = pieceIds(useChat.getState().draft.doc, 'pick')
   syncedPicks = order
   const named = order.filter((id) => picked.has(id))
