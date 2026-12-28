@@ -478,6 +478,48 @@ test('nothing a name served before the yes runs in the app', async ({ launch }) 
   await expect.poll(title).toBe('later')
 })
 
+test('a window the app opened at a name closes when that name becomes the app, or no longer is', async ({
+  launch,
+}) => {
+  const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
+  const session = await launch({ fixture: 'vite', args: siteArgs(proxy) })
+  await session.waitForPreview()
+  const { devServer } = await session.state()
+  const url = proxy.url('myapp.test')
+  /** The user clicks in the app, and it opens a window at the name. */
+  const popUp = async () => {
+    await inPage(
+      session,
+      `void addEventListener('click', () => open(${JSON.stringify(url)}, 'pop-up', 'width=500,height=500'), { once: true })`,
+    )
+    await session.app.evaluate(({ webContents }, app) => {
+      const page = webContents.getAllWebContents().find((it) => it.getURL() === app)
+      for (const type of ['mouseDown', 'mouseUp'] as const)
+        page?.sendInputEvent({ type, x: 5, y: 5, button: 'left', clickCount: 1 })
+    }, devServer.url)
+    await expect.poll(windows).toEqual([url])
+  }
+  const windows = () =>
+    session.app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .map((win) => win.webContents.getURL())
+        .filter((at) => at.startsWith('https:')),
+    )
+
+  await popUp()
+  await type(session, url)
+  await answer(session, YES)
+  await shown(session, url, 'app')
+  expect(await windows()).toEqual([])
+
+  await type(session, devServer.url ?? '')
+  await shown(session, devServer.url ?? '', 'app')
+  await popUp()
+  const settings = await settingsPage(session)
+  await settings.getByRole('button', { name: /^Revoke myapp\.test/ }).click()
+  await expect.poll(windows).toEqual([])
+})
+
 // Chromium starts a process in the place of the one a yes ends, and may give it the app's page if
 // that's of the same site. On a slow computer it's still on its way out then, and takes the page
 // along without a word. Here it's held until the page was asked for, then ended.
