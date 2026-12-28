@@ -334,18 +334,26 @@ describe('the script in the page', () => {
 
   test('goes in once and out again', async () => {
     const { sent, inspector: it } = inspector()
-    it.noteSources(false)
+    it.takeNotes(null)
     expect(sent).toEqual([])
-    it.noteSources(true)
-    it.noteSources(true)
+    it.takeNotes(NOTE_SOURCES)
+    it.takeNotes(NOTE_SOURCES)
     expect(sent).toEqual(ON)
-    it.noteSources(false)
+    it.takeNotes(null)
     await sleep(0)
     expect(sent.splice(0)).toEqual([
       ...ON,
       'Page.removeScriptToEvaluateOnNewDocument 2',
       'Page.disable',
     ])
+  })
+
+  test('gives way to another one, and the page’s events stay on', async () => {
+    const { sent, inspector: it } = inspector()
+    it.takeNotes(NOTE_SOURCES)
+    it.takeNotes('other')
+    await sleep(0)
+    expect(sent).toEqual([...ON, ...ON, 'Page.removeScriptToEvaluateOnNewDocument 2'])
   })
 
   test('comes back when the session closed, unless it’s off or the page is gone', async () => {
@@ -356,16 +364,16 @@ describe('the script in the page', () => {
       await sleep(5)
       return sent
     }
-    it.noteSources(true)
+    it.takeNotes(NOTE_SOURCES)
     expect(await closed()).toEqual(ON)
     expect(await closed()).toEqual(ON)
-    it.noteSources(false)
+    it.takeNotes(null)
     expect(await closed()).toEqual([])
-    it.noteSources(true)
+    it.takeNotes(NOTE_SOURCES)
     wc.isDestroyed = () => true
     expect(await closed()).toEqual([])
     wc.isDestroyed = () => false
-    it.noteSources(true)
+    it.takeNotes(NOTE_SOURCES)
     sent.length = 0
     it.dispose()
     await sleep(5)
@@ -375,17 +383,17 @@ describe('the script in the page', () => {
 
   test('off and on at once leaves it in; a page that’s gone is no error', async () => {
     const { sent, dbg, inspector: it } = inspector()
-    it.noteSources(true)
-    it.noteSources(false)
-    it.noteSources(true)
+    it.takeNotes(NOTE_SOURCES)
+    it.takeNotes(null)
+    it.takeNotes(NOTE_SOURCES)
     await sleep(0)
     expect(sent).toEqual([...ON, ...ON, 'Page.removeScriptToEvaluateOnNewDocument 2'])
     dbg.attached = false
     dbg.attach = () => {
       throw new Error('gone')
     }
-    it.noteSources(false)
-    it.noteSources(true)
+    it.takeNotes(null)
+    it.takeNotes(NOTE_SOURCES)
     await sleep(0)
   })
 })

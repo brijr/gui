@@ -26,14 +26,7 @@ import {
   type MatchedStylesPayload,
   type PlatformFontUsage,
 } from './inspect-details'
-import {
-  addSources,
-  locateNoted,
-  NOTE_SOURCES,
-  NOTES_WORLD,
-  READ_SOURCES,
-  type SourceTag,
-} from './noted-source'
+import { addSources, locateNoted, NOTES_WORLD, READ_SOURCES, type SourceTag } from './noted-source'
 import { PageArrival } from './page-arrival'
 import { awaitCapture, drawnAgain, onScreen, ownScriptsCame, whileDrawing } from './page-capture'
 import { type PlaceFacts, placeNow } from './react-place'
@@ -886,7 +879,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     this.dbg.on('detach', () => {
       this.noting = null
       setImmediate(() => {
-        if (this.wantsNotes && !this.wc.isDestroyed()) this.noteSources(true)
+        if (this.wantsNotes && !this.wc.isDestroyed()) this.takeNotes(this.wantsNotes)
       })
     })
     wc.on('did-navigate', this.onNavigated)
@@ -1181,19 +1174,21 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     })
   }
 
-  /** The script that notes sources, while it's in the page's (`noteSources`) */
+  /** The script that takes notes, while it's in the page's (`takeNotes`) */
   private noting: Promise<string | null> | null = null
-  private wantsNotes = false
+  private wantsNotes: string | null = null
 
   /**
-   * From the next page on, notes the source attributes the page takes off its elements
-   * (noted-source.ts), or no longer does. The script only runs while the Page domain is on, and
-   * not in the first page a view ever has (tab.ts gives each a blank one). Not awaited: before
-   * that page there's no renderer to answer.
+   * From the next page on, runs `script` in Gui's own world before the page's scripts, or none
+   * any more: it notes the source attributes the page takes off its elements (noted-source.ts),
+   * or the texts it changes (served-text.ts). It only runs while the Page domain is on, and not
+   * in the first page a view ever has (tab.ts gives each a blank one). Not awaited: before that
+   * page there's no renderer to answer.
    */
-  noteSources(on: boolean) {
-    this.wantsNotes = on
-    if (on === (this.noting !== null)) return
+  takeNotes(script: string | null) {
+    const same = script === this.wantsNotes
+    this.wantsNotes = script
+    if ((same || !script) && (script !== null) === (this.noting !== null)) return
     const before = this.noting
     this.noting = null
     try {
@@ -1205,16 +1200,15 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     const send = async <T>(method: string, params?: object) =>
       // guard-ok bounded-page-calls: nothing waits for these
       (await this.dbg.sendCommand(method, params)) as T
-    if (on) {
+    if (script) {
       void send('Page.enable').catch(() => undefined)
       this.noting = send<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', {
-        source: NOTE_SOURCES,
+        source: script,
         worldName: NOTES_WORLD,
       }).then(
         ({ identifier }) => identifier,
         () => null,
       )
-      return
     }
     void before?.then((identifier) => {
       if (identifier)
@@ -1226,6 +1220,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   /** Adds what was noted about the element and those around it to its `lineage`. */
   private async addNotedSources(backendNodeId: number, lineage: (SourceTag | null)[]) {
     if (!this.noting && !lineage.some(Boolean)) return
+    addSources(lineage, await this.askNotes(backendNodeId, READ_SOURCES))
+  }
+
+  /** What `fn`, called on the element in the world of the notes, says; null when it doesn't. */
+  async askNotes(backendNodeId: number, fn: string, args: unknown[] = []): Promise<unknown> {
     const read = async () => {
       const { frameTree } = await this.cmd<{ frameTree: { frame: { id: string } } }>(
         'Page.getFrameTree',
@@ -1234,10 +1233,9 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         frameId: frameTree.frame.id,
         worldName: NOTES_WORLD,
       })
-      return this.callOn(backendNodeId, READ_SOURCES, [], world.executionContextId)
+      return this.callOn(backendNodeId, fn, args, world.executionContextId)
     }
-    const answer = await Promise.race([read().catch(() => null), sleep(NOTES_TIMEOUT_MS, null)])
-    addSources(lineage, answer)
+    return Promise.race([read().catch(() => null), sleep(NOTES_TIMEOUT_MS, null)])
   }
 
   /** backendNodeId of the element's parent element (null for documentElement or detached). */
@@ -1458,7 +1456,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
 
   dispose() {
     this.removeAllListeners()
-    this.wantsNotes = false
+    this.wantsNotes = null
     this.dropHighlight()
     if (this.cssIdle) clearTimeout(this.cssIdle)
     this.cssIdle = null

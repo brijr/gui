@@ -195,6 +195,7 @@ import { type Leaving, nameGuard } from './name-guard'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
 import { olderNode, oldestAllowed } from './node-version'
+import { NOTE_SOURCES } from './noted-source'
 import { isOtherLanguage } from './other-language'
 import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedback'
 import type { OutsideTarget } from './outside-mcp'
@@ -229,6 +230,7 @@ import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from
 import { isAllowedAppUrl } from './remote-url'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
 import { appRunningIn, stopAppAt } from './running-app'
+import { findServed, NOTE_TEXTS } from './served-text'
 import {
   createEnvFile,
   detectEnv,
@@ -3376,7 +3378,7 @@ export class ProjectTab implements ChatPanelOwner {
     const closed = this.disposeProjectResources()
     this.problems.clear()
     void this.inspector.clearHighlight()
-    this.inspector.noteSources(false)
+    this.inspector.takeNotes(null)
     this.setPreviewVisible(false)
     // For remote previews, switch back to the local partition (destroying the remote WebContents)
     // so a `beforeunload` handler on an untrusted page cannot block teardown or outlive revocation.
@@ -5683,7 +5685,17 @@ export class ProjectTab implements ChatPanelOwner {
       const element = await inspected(true)
       // What the app's server said, or else the page itself; only text whose place is sure is
       // Gui's to change.
-      const drawn = element?.source?.atTag ? element : await inspected(false)
+      let drawn = element?.source?.atTag ? element : await inspected(false)
+      // A plain HTML page names no source: Gui's own server knows the file, and the text's place
+      // in it is looked up.
+      if (drawn && !drawn.source && node !== null && project.staticSite && this.appPageShown()) {
+        const source = findServed(
+          (fn, args) => this.inspector.askNotes(node, fn, args),
+          project.root,
+          before,
+        )
+        drawn = { ...drawn, source: await source.catch(() => null) }
+      }
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const place = board?.openId ? null : writtenAt(drawn)
@@ -6672,12 +6684,17 @@ export class ProjectTab implements ChatPanelOwner {
       )
   }
 
-  /** Has the preview note where Astro's elements were written, which its toolbar takes away. */
+  /**
+   * Has the preview note where Astro's elements were written, which its toolbar takes away, or
+   * which texts of a plain HTML page are no longer the file's.
+   */
   private async noteSources(project: ProjectInfo) {
+    if (project.staticSite) return this.inspector.takeNotes(NOTE_TEXTS)
     const astro =
       startFramework(project, false) === 'astro' ||
       (await dependencyRange('astro', [appRoot(project)])) !== null
-    if (this.state.project === project && !this.disposed) this.inspector.noteSources(astro)
+    if (this.state.project === project && !this.disposed)
+      this.inspector.takeNotes(astro ? NOTE_SOURCES : null)
   }
 
   /**

@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as base, expect } from '@playwright/test'
-import { waitFor } from './helpers/env'
+import { sleep, waitFor } from './helpers/env'
 import { FIXTURES, type FixtureCopy, git } from './helpers/fixtures'
 import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
 import { type GuiSession, launchGui } from './helpers/session'
@@ -152,6 +152,76 @@ console.log('Local: ' + server.url)
 
   const upgraded = await session.previewPage()
   await expect(upgraded.locator('h1')).toHaveText('From dev script', { timeout: 30_000 })
+})
+
+test('text of a plain HTML page is written to its file at once, the one that was clicked, with Undo', async ({
+  openStatic,
+}) => {
+  // Windows line ends, words that are there twice, and a script that makes and changes texts.
+  const html = `<!doctype html>
+<html>
+  <head><meta charset="utf-8" /><title>Shop</title></head>
+  <body style="height: 4000px">
+    <h1>Our shop &amp; café</h1>
+    <p class="first">Open all day</p>
+    <p class="second">Open all day</p>
+    <p class="script"></p>
+    <p class="changed">Before</p>
+    <p class="after">Closed on Monday</p>
+    <script>
+      document.querySelector('.script').textContent = ['Made', 'here'].join(' ')
+      document.querySelector('.changed').firstChild.data = ['Closed', 'on', 'Monday'].join(' ')
+      document.querySelector('.after').remove()
+    </script>
+  </body>
+</html>
+`.replaceAll('\n', '\r\n')
+  const { session, root } = await openStatic({
+    'index.html': '<h1>Home</h1>',
+    'shop/index.html': html,
+  })
+  const file = join(root, 'shop/index.html')
+  await session.declineConsentDialogs()
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await preview.evaluate(() => location.assign('/shop/'))
+  const second = preview.locator('.second')
+  await expect(second).toHaveText('Open all day')
+
+  // Put back with Esc, it's still the file's own.
+  await session.editText('.second')
+  await preview.keyboard.type('Thrown away')
+  await preview.keyboard.press('Escape')
+  await preview.evaluate(() => window.scrollTo(0, 120))
+  await session.editText('.second')
+  await preview.keyboard.type('Open at night – é')
+  const scrolled = await preview.evaluate(() => window.scrollY)
+  expect(scrolled).toBeGreaterThan(50)
+  await preview.keyboard.press('Enter')
+  const edited = html.replace('second">Open all day', 'second">Open at night – é')
+  await waitFor(async () => readFileSync(file, 'utf8') === edited, 'the file to be rewritten')
+  const written = async () => (await session.chatSnapshot()).turns[0] ?? null
+  const turn = await waitFor(written, 'the edit to show in the chat')
+  expect(turn.editedFile).toBe('shop/index.html')
+  // The page is loaded again, from the file, where it was scrolled to.
+  await expect(preview.locator('.first')).toHaveText('Open all day')
+  await expect(second).toHaveText('Open at night – é')
+  await expect.poll(() => preview.evaluate(() => window.scrollY)).toBe(scrolled)
+
+  await session.expandChat()
+  const line = session.chat.locator(`[data-direct-edit="${turn.id}"]`)
+  await line.getByRole('button', { name: 'Undo' }).click()
+  await waitFor(async () => readFileSync(file, 'utf8') === html, 'the edit to be undone')
+  await expect(second).toHaveText('Open all day')
+
+  // What a script made, or gave the words of another text, is the agent's: the file stays.
+  for (const which of ['.script', '.changed']) {
+    await session.editText(which)
+    await preview.keyboard.type('Not in the file')
+    await preview.keyboard.press('Enter')
+    await sleep(1500)
+    expect(readFileSync(file, 'utf8')).toBe(html)
+  }
 })
 
 test('a folder with no package.json and its index.html only in docs/ says why nothing starts', async ({

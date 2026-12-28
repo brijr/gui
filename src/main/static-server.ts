@@ -1,4 +1,4 @@
-import { createReadStream } from 'node:fs'
+import { createReadStream, type Stats } from 'node:fs'
 import { realpath, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -38,6 +38,11 @@ const CONTENT_TYPES: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
+/** Tells the page, and so Gui, which file it is, as saved when (read by served-text.ts). */
+function servedAs(file: string, info: Stats) {
+  return { 'Server-Timing': `gui;desc="${encodeURIComponent(file)} ${info.ctimeMs}"` }
+}
+
 export interface StaticServerOptions {
   /** Called (debounced) when a visible file in the project changes. */
   onChange?: () => void
@@ -58,6 +63,8 @@ type StaticReply =
       size: number
       type: string
       rangeHeader: string | null
+      /** A page's: which file it is, for the edits made in it (served-text.ts) */
+      page: Record<string, string>
     }
 
 const textReply = (
@@ -89,19 +96,19 @@ function isAllowedHost(host: string | undefined, port: number): boolean {
 /**
  * Resolves `candidate` through symlinks and verifies it stays inside `rootReal` without
  * passing through any hidden file or folder (`.git`, `.env`, etc.). Returns the real file
- * path and size when it's a regular file, or null otherwise.
+ * path and its stats when it's a regular file, or null otherwise.
  */
 async function resolveContainedFile(
   rootReal: string,
   candidate: string,
-): Promise<{ path: string; size: number } | null> {
+): Promise<{ path: string; info: Stats } | null> {
   const real = await realpath(candidate).catch(() => null)
   if (!real || (real !== rootReal && !real.startsWith(rootReal + sep))) return null
   const rel = relative(rootReal, real)
   if (!rel || isAbsolute(rel) || rel.startsWith('..')) return null
   if (rel.split(sep).some((part) => part.startsWith('.'))) return null
   const info = await stat(real).catch(() => null)
-  return info?.isFile() ? { path: real, size: info.size } : null
+  return info?.isFile() ? { path: real, info } : null
 }
 
 /**
@@ -161,12 +168,13 @@ export class StaticServer {
       return
     }
 
-    const { path, size, type } = reply
+    const { path, size, type, page } = reply
     const baseHeaders: Record<string, string | number> = {
       'Content-Type': type,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Accept-Ranges': 'bytes',
+      ...page,
     }
     const range = parseRange(reply.rangeHeader, size)
     if (range === 'unsatisfiable') {
@@ -254,7 +262,7 @@ export class StaticServer {
     const info = await stat(realTarget).catch(() => null)
     if (!info) return textReply(404, 'Not found')
 
-    let file: { path: string; size: number } | null = null
+    let file: { path: string; info: Stats } | null = null
     if (info.isDirectory()) {
       const indexFile = await resolveContainedFile(this.rootReal, join(realTarget, 'index.html'))
       if (!indexFile) return textReply(404, 'Not found')
@@ -278,7 +286,9 @@ export class StaticServer {
     if (!file) return textReply(404, 'Not found')
 
     const type = CONTENT_TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream'
-    return { kind: 'file', path: file.path, size: file.size, type, rangeHeader }
+    const name = relative(this.rootReal, file.path).split(sep).join('/')
+    const page = type.startsWith('text/html') ? servedAs(name, file.info) : {}
+    return { kind: 'file', path: file.path, size: file.info.size, type, rangeHeader, page }
   }
 
   close(): Promise<void> {

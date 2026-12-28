@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebContents } from 'electron'
 import { Inspector } from '../src/main/inspector'
+import { NOTE_SOURCES } from '../src/main/noted-source'
 
 let projectRoot: string
 beforeEach(() => {
@@ -43,7 +44,7 @@ async function pick(
     getURL: () => 'http://localhost:5173/',
   })
   const inspector = new Inspector(wc as unknown as WebContents, () => 1)
-  inspector.noteSources(true)
+  inspector.takeNotes(NOTE_SOURCES)
   try {
     return await inspector.inspect(7, projectRoot, 'http://localhost:5173', {
       screenshot: false,
