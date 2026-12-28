@@ -252,6 +252,8 @@ Stopping attaches a playable clip to your next message. Your agent gets timestam
 
 The status dot at the left of the address bar shows your dev server's state. Click it to restart or stop the server, view logs, or open your app in a regular browser. If the server stops or crashes, the preview dims behind a card so a stale page never looks live, and console or build errors appear above the message box with a **Fix** button. An app that a mistake stopped starts again when you save the fix; on Linux, Gui only notices files right in the project's and the app's own folder.
 
+When you click something in your app that opens a pop-up, such as **Sign in with Google**, or a file the app made, such as a PDF, it opens in a small window beside Gui. Its title bar shows the address of the page in it: check that before you type a password. Some providers refuse to sign you in inside another app; then use **Open in Browser** from the status dot. Ordinary links still open in the preview or in your browser. A pop-up closes with its tab, and an agent's clicks don't open any.
+
 Press ⌘J to open the bottom drawer with dev server logs and built-in terminals:
 
 - Each terminal runs your own login shell at the project root.
