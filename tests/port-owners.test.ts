@@ -50,15 +50,19 @@ const settled = async (promise: Promise<void> | null) => {
   return done
 }
 
+/** The file is written one change at a time: after this one, none asked before is still to come. */
+async function written() {
+  const { ports } = await owners()
+  ports.take('http://localhost:1/', '/last')
+  await until(() => kept()?.['http://localhost:1'], 'the last note')
+}
+
 const errors = console.error
 beforeEach(() => {
   userData = mkdtempSync(join(tmpdir(), 'gui-ports-'))
 })
 afterEach(async () => {
-  // The file is written one change at a time: after this one, none of the test's is still to come.
-  const { ports } = await owners()
-  ports.take('http://localhost:1/', '/last')
-  await until(() => kept()?.['http://localhost:1'], 'the last note')
+  await written()
   console.error = errors
   rmSync(userData, { recursive: true, force: true })
 })
@@ -72,6 +76,15 @@ test('an ordinary start waits for nothing, and clears nothing', async () => {
   expect(asked).toEqual([])
   await until(() => kept()?.['http://localhost:5174'] === BLOG, 'the note')
   expect(kept()).toEqual({ 'http://localhost:5173': SHOP, 'http://localhost:5174': BLOG })
+
+  // The file is left alone while nothing changes.
+  await written()
+  rmSync(file())
+  ports.take(AT, SHOP)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(kept()).toBeNull()
+  ports.take('http://localhost:5175/', SHOP)
+  await until(() => kept()?.['http://localhost:5175'], 'the note')
 
   // Nor after Gui was closed and opened.
   const later = await owners()
@@ -181,7 +194,7 @@ test('it keeps the addresses used last, however many a plain folder goes through
   ports.take('http://localhost:3000/', SHOP)
   for (let port = 50_000; port < 50_199; port++) {
     ports.take(`http://localhost:${port}/`, SHOP)
-    ports.take(AT, SHOP)
+    if (port === 50_100) ports.take(AT, SHOP)
   }
   // Of the 201, the one not used since is forgotten.
   expect(ports.take('http://localhost:3000/', BLOG)).toBeNull()
