@@ -13,7 +13,7 @@ export const WAITS = {
   /** With no byte for this long, a download gives up. */
   stalledMs: 60_000,
   /** A way that's asked and hasn't answered for this long isn't the only one asked any more. */
-  aloneMs: 5_000,
+  aloneMs: 2_000,
 }
 const STALLED = 'The download stopped responding. Check your connection and try again.'
 
@@ -96,7 +96,8 @@ export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
 
 /**
  * The first answer `get` finds good, by any of `ways`: the next one is asked when those before it
- * fail or are slow, as with a proxy that's still set but gone. The others are stopped.
+ * fail or are slow, as where a firewall drops what doesn't go through the proxy. The others are
+ * stopped.
  */
 async function firstOf(
   ways: Ask[],
@@ -125,14 +126,14 @@ async function firstOf(
   } catch (error) {
     // What a server said tells more than that another way brought no answer.
     const { errors } = error as AggregateError
-    throw errors.findLast((each) => !(each instanceof NoConnection)) ?? errors.at(-1)
+    throw errors.find((each) => !(each instanceof NoConnection)) ?? errors[0]
   } finally {
     for (const other of others) other.abort()
   }
 }
 
 /**
- * Asks like the system, or directly where that doesn't get the file. When the connection then
+ * Asks directly, or like the system where that doesn't get the file. When the connection then
  * breaks partway, or brings nothing for a while, the answer goes on with the rest of the file from
  * a new one, so whoever reads it sees one whole file. It keeps asking until `download` gives up, a
  * minute after the last byte. Given anything but exactly the rest, it fails as the lost connection
@@ -142,7 +143,7 @@ async function firstOf(
 export const askForTheRest = ({
   quietMs = 30_000,
   pauseMs = 1_000,
-  ways = [askLikeTheSystem, askDirectly],
+  ways = [askDirectly, askLikeTheSystem],
 } = {}): Ask[] =>
   ways.map((ask) => async (url, options) => {
     const answer = await ask(url, options)

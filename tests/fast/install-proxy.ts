@@ -73,9 +73,11 @@ mock.module('../../src/main/shell-env', () => ({
 }))
 /** What Node's `fetch` was asked for */
 const directly: string[] = []
+let blocked = true
 globalThis.fetch = Object.assign(async (url: unknown) => {
   directly.push(String(url))
-  throw new TypeError('fetch failed')
+  if (blocked) throw new TypeError('fetch failed')
+  return new Response(cli)
 }, globalThis.fetch)
 
 const platform = `${process.platform}-${process.arch}`
@@ -94,21 +96,32 @@ const { nodeRuntime } = await import('../../src/main/node-runtime')
 
 beforeEach(() => {
   for (const list of [asked, made, directly]) list.length = 0
+  blocked = true
+  rmSync(join(data, 'agents'), { recursive: true, force: true })
+})
+const installed = join(data, 'agents', 'codex', folderFor('9.9.9'), 'package', 'codex')
+const file = `${REGISTRY}/@openai/codex/-/codex-9.9.9.tgz`
+
+test('the system’s proxy hears of nothing where an agent’s CLI comes without it', async () => {
+  blocked = false
+  await installAgentBinary('codex', () => undefined, new AbortController().signal)
+  expect(readFileSync(installed, 'utf8')).toBe('the CLI')
+  expect(directly).toEqual([file])
+  expect([...asked, ...made]).toEqual([])
 })
 
 test('an agent’s CLI comes through the system’s proxy, and nothing of it is kept elsewhere', async () => {
   await installAgentBinary('codex', () => undefined, new AbortController().signal)
-  const installed = join(data, 'agents', 'codex', folderFor('9.9.9'), 'package', 'codex')
   expect(readFileSync(installed, 'utf8')).toBe('the CLI')
-  expect(asked).toEqual([`${REGISTRY}/@openai/codex/-/codex-9.9.9.tgz`])
-  expect(directly).toEqual([])
+  expect(directly).toEqual([file])
+  expect(asked).toEqual([file])
   // No cookies or passwords, and a session in memory (`persist:` would keep it) without a cache.
   const keepsNothing = { credentials: 'omit', cache: 'no-store' }
   const session = ['downloads', { cache: false }]
   expect(made).toEqual([{ redirect: 'manual', ...keepsNothing, session }])
 })
 
-test('Node.js is asked for through the system’s proxy, then directly', async () => {
+test('Node.js is asked for directly, then through the system’s proxy', async () => {
   await nodeRuntime.install()
   expect(asked).toHaveLength(1)
   expect(asked[0]).toStartWith('https://nodejs.org/dist/')

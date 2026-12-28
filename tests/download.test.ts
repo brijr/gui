@@ -318,9 +318,9 @@ describe('a download on a company’s or school’s network', () => {
   afterEach(() => void Object.assign(WAITS, real))
   afterAll(() => rm(dir, { recursive: true, force: true }))
 
-  async function get(system: Ask, direct: Ask, signal = new AbortController().signal) {
+  async function get(direct: Ask, system: Ask, signal = new AbortController().signal) {
     const path = join(dir, 'file')
-    const ask = askForTheRest({ quietMs: 5_000, pauseMs: 1, ways: [system, direct] })
+    const ask = askForTheRest({ quietMs: 5_000, pauseMs: 1, ways: [direct, system] })
     const digest = await download(url, path, {
       what: 'Claude Code',
       algorithm: 'sha512',
@@ -333,15 +333,15 @@ describe('a download on a company’s or school’s network', () => {
   }
   const whole = { digest: sha512, bytes: file }
 
-  test('asks the system’s way alone when that works', async () => {
-    expect(await get(way('system', part), way('direct', part))).toEqual(whole)
-    expect(asked).toEqual(['system'])
+  test('asks directly alone, as on any other network, when that works', async () => {
+    expect(await get(way('direct', part), way('system', part))).toEqual(whole)
+    expect(asked).toEqual(['direct'])
   })
 
   test.each<[string, Answer]>([
     ['can’t be reached', unreachable],
-    ['is a proxy that wants a password', () => page(407)],
-    ['is a proxy that gets no further', () => page(502)],
+    ['is blocked', () => page(403)],
+    ['gets an error', () => page(502)],
     ['gives a sign-in page for the file', () => page()],
     ['gives an empty answer', () => new Response(null, { status: 200 })],
     [
@@ -358,52 +358,55 @@ describe('a download on a company’s or school’s network', () => {
               headers: { location: 'https://login.example.com/' },
             }),
     ],
-  ])('asks directly for all of it when the system’s way %s', async (_, answer) => {
-    expect(await get(way('system', answer), way('direct', part))).toEqual(whole)
-    expect(asked.filter((name) => name !== 'system')).toEqual(['direct'])
+  ])('asks like the system for all of it when the direct way %s', async (_, answer) => {
+    expect(await get(way('direct', answer), way('system', part))).toEqual(whole)
+    expect(asked.filter((name) => name !== 'direct')).toEqual(['system'])
   })
 
   test('says what the network answered when nothing gets the file', async () => {
-    const direct = way('direct', unreachable)
-    const failure = (answer: Answer) =>
-      get(way('system', answer), direct).catch((error: unknown) => error)
-    expect(await failure(() => page())).toHaveProperty(
-      'message',
-      'Couldn’t download Claude Code: a web page came instead of it.',
-    )
-    expect(await failure(() => page(407))).toHaveProperty(
-      'message',
-      'Couldn’t download Claude Code (407).',
-    )
-    const offline = await failure(() => {
+    const failure = (direct: Answer, system: Answer) =>
+      get(way('direct', direct), way('system', system)).catch((error: unknown) => error)
+    const offline = () => {
       throw new Error('net::ERR_INTERNET_DISCONNECTED')
-    })
-    expect(offline).toBeInstanceOf(NoConnection)
-    expect(offline).toHaveProperty('message', 'fetch failed')
+    }
+    const web = 'Couldn’t download Claude Code: a web page came instead of it.'
+    const status = 'Couldn’t download Claude Code (407).'
+    // What came directly goes first, as it did when that was the only way.
+    expect(await failure(() => page(), unreachable)).toHaveProperty('message', web)
+    expect(
+      await failure(
+        () => page(),
+        () => page(407),
+      ),
+    ).toHaveProperty('message', web)
+    expect(await failure(unreachable, () => page(407))).toHaveProperty('message', status)
+    const nothing = await failure(unreachable, offline)
+    expect(nothing).toBeInstanceOf(NoConnection)
+    expect(nothing).toHaveProperty('message', 'fetch failed')
   })
 
-  test('asks directly too when the system’s way is slow, and stops the other', async () => {
+  test('asks like the system too when the direct way is slow, and stops the other', async () => {
     WAITS.aloneMs = 20
-    expect(await get(way('system', silent), way('direct', part))).toEqual(whole)
-    expect(asked).toEqual(['system', 'direct'])
-    expect(signals.system.aborted).toBe(true)
-    expect(signals.direct.aborted).toBe(false)
+    expect(await get(way('direct', silent), way('system', part))).toEqual(whole)
+    expect(asked).toEqual(['direct', 'system'])
+    expect(signals.direct.aborted).toBe(true)
+    expect(signals.system.aborted).toBe(false)
   })
 
   test('waits for the slow way when the other one fails', async () => {
     WAITS.aloneMs = 20
     const slow: Answer = async (at) => {
-      while (!asked.includes('direct')) await sleep(5)
+      while (!asked.includes('system')) await sleep(5)
       await sleep(20)
       return part(at)
     }
-    expect(await get(way('system', slow), way('direct', unreachable))).toEqual(whole)
-    expect(asked).toEqual(['system', 'direct'])
+    expect(await get(way('direct', slow), way('system', unreachable))).toEqual(whole)
+    expect(asked).toEqual(['direct', 'system'])
   })
 
   test('gives up on a way that never answers', async () => {
     Object.assign(WAITS, { aloneMs: 20, stalledMs: 100 })
-    const failed = get(way('system', silent), way('direct', unreachable))
+    const failed = get(way('direct', silent), way('system', unreachable))
     await expect(failed).rejects.toBeInstanceOf(NoConnection)
   })
 
@@ -421,33 +424,33 @@ describe('a download on a company’s or school’s network', () => {
     const steady = new Response(body as unknown as BodyInit, { headers: part(0).headers })
     expect(
       await get(
-        way('system', () => steady),
-        way('direct', unreachable),
+        way('direct', () => steady),
+        way('system', unreachable),
       ),
     ).toEqual(whole)
-    expect(asked).toEqual(['system'])
-    expect(signals.system.aborted).toBe(false)
+    expect(asked).toEqual(['direct'])
+    expect(signals.direct.aborted).toBe(false)
   })
 
   test('stops both when it’s stopped', async () => {
     WAITS.aloneMs = 20
     const stop = new AbortController()
-    const direct: Answer = (at, url, signal) => {
+    const system: Answer = (at, url, signal) => {
       setTimeout(() => stop.abort(), 20)
       return silent(at, url, signal)
     }
-    const failed = get(way('system', silent), way('direct', direct), stop.signal)
+    const failed = get(way('direct', silent), way('system', system), stop.signal)
     await expect(failed).rejects.toHaveProperty('name', 'AbortError')
-    expect([signals.system.aborted, signals.direct.aborted]).toEqual([true, true])
+    expect([signals.direct.aborted, signals.system.aborted]).toEqual([true, true])
   })
 
   test('goes on the way that brought the first part', async () => {
-    expect(await get(way('system', half, part), way('direct', part))).toEqual(whole)
-    expect(asked).toEqual(['system', 'system 100000'])
+    expect(await get(way('direct', half, part), way('system', part))).toEqual(whole)
+    expect(asked).toEqual(['direct', 'direct 100000'])
     asked = []
-    const direct = way('direct', half, part)
-    expect(await get(way('system', unreachable), direct)).toEqual(whole)
-    expect(asked).toEqual(['system', 'direct', 'direct 100000'])
+    const system = way('system', half, part)
+    expect(await get(way('direct', unreachable), system)).toEqual(whole)
+    expect(asked).toEqual(['direct', 'system', 'system 100000'])
   })
 
   test.each<[string, Answer]>([
@@ -455,30 +458,30 @@ describe('a download on a company’s or school’s network', () => {
     ['a sign-in page as if it were the rest', () => page(206)],
     ['an error', () => page(502)],
     ['nothing', unreachable],
-  ])('gets the rest directly when the system’s way gives %s for it', async (_, answer) => {
-    expect(await get(way('system', half, answer), way('direct', part))).toEqual(whole)
-    expect(asked).toEqual(['system', 'system 100000', 'direct 100000'])
+  ])('gets the rest like the system when the direct way gives %s for it', async (_, answer) => {
+    expect(await get(way('direct', half, answer), way('system', part))).toEqual(whole)
+    expect(asked).toEqual(['direct', 'direct 100000', 'system 100000'])
   })
 
   test('keeps nothing of a page given for the rest, and asks no more', async () => {
     const failed = get(
-      way('system', half, () => page()),
-      way('direct', unreachable),
+      way('direct', half, () => page()),
+      way('system', unreachable),
     )
     await expect(failed).rejects.toBeInstanceOf(NoConnection)
-    expect(asked).toEqual(['system', 'system 100000', 'direct 100000'])
+    expect(asked).toEqual(['direct', 'direct 100000', 'system 100000'])
     expect(await readFile(join(dir, 'file'))).toEqual(file.subarray(0, 100_000))
   })
 
   test('keeps asking both ways while neither answers', async () => {
-    const system = way('system', half, unreachable, unreachable, part)
-    expect(await get(system, way('direct', unreachable))).toEqual(whole)
-    expect(asked.filter((name) => name === 'system 100000')).toHaveLength(3)
+    const direct = way('direct', half, unreachable, unreachable, part)
+    expect(await get(direct, way('system', unreachable))).toEqual(whole)
+    expect(asked.filter((name) => name === 'direct 100000')).toHaveLength(3)
   })
 
   test('its digest still tells when a proxy changed the file', async () => {
     const changed = () => new Response(Buffer.alloc(file.length))
-    const { digest } = await get(way('system', changed), way('direct', part))
+    const { digest } = await get(way('direct', changed), way('system', part))
     expect(digest).not.toBe(sha512)
   })
 })
