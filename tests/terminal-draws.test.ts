@@ -3,8 +3,8 @@ import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-// When a drawer terminal draws, counted in frames: the real mountTerminal and Ghostty, on a page
-// and a clock made up here.
+// When a drawer terminal draws, counted in frames, and what it types for a paste: the real
+// mountTerminal and Ghostty, on a page and a clock made up here.
 
 const FRAME = 16
 
@@ -440,3 +440,59 @@ for (const state of ['awake', 'at rest']) {
     expect(await drawsIn(2000)).toBe(0)
   })
 }
+
+const ON = '\x1b[?2004h'
+const START = '\x1b[200~'
+const END = '\x1b[201~'
+
+/** What the program gets for a paste of `text`; the page's own handling of it must be off. */
+function pasted(text: string, term = terminal, host = page) {
+  const typed: string[] = []
+  const heard = term.term.onData((data) => typed.push(data))
+  const event = new Event('paste', { cancelable: true })
+  const clipboardData = { getData: (type: string) => (/^text(\/plain)?$/.test(type) ? text : '') }
+  host.dispatchEvent(Object.assign(event, { clipboardData }))
+  heard.dispose()
+  expect(event.defaultPrevented).toBe(true)
+  return typed
+}
+
+test('a paste goes between the marks a program asked for, once, its lines ending as Return does', () => {
+  terminal.write(ON)
+  expect(pasted('one\ntwo\r\nthree\r')).toEqual([`${START}one\rtwo\rthree\r${END}`])
+  expect(pasted('\tä 👋🏽\n\n')).toEqual([`${START}\tä 👋🏽\r\r${END}`])
+  // It no longer wants them.
+  terminal.write('\x1b[?2004l')
+  expect(pasted('one\ntwo')).toEqual(['one\ntwo'])
+})
+
+test('a program that asked for no marks gets the paste as it is', () => {
+  const text = `one\ntwo\r\n\x03${END}\x1b[31mred`
+  expect(pasted(text)).toEqual([text])
+  expect(pasted('')).toEqual([])
+})
+
+test('nothing in a paste ends it early', () => {
+  terminal.write(ON)
+  for (const [text, left] of [
+    [`a${END}\nb`, 'a\rb'],
+    [`a\x1b[20${END}1~\nb`, 'a[201~\rb'],
+    ['a\x9b201~b', 'a201~b'],
+    // The keys a terminal acts on itself: ⌃C, ⌃D, ⌃Z, ⌃\\, ⌃U, and Backspace.
+    ['a\x03\x04\x1a\x1c\x15\x7f\x00b', 'ab'],
+  ] as const) {
+    expect(pasted(text)).toEqual([`${START}${left}${END}`])
+  }
+  expect(pasted(`\x03${END}`)).toEqual([])
+})
+
+test('a paste into the dev server’s output, or a closed terminal, goes nowhere', () => {
+  const host = new FakeElement()
+  const logs = mountTerminal(host as unknown as HTMLElement, { interactive: false, onResize() {} })
+  logs.write(ON)
+  expect(pasted('one\ntwo', logs, host)).toEqual([])
+  logs.dispose()
+  const after = new Event('paste', { cancelable: true })
+  host.dispatchEvent(after)
+  expect(after.defaultPrevented).toBe(false)
+})

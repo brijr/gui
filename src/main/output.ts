@@ -15,6 +15,13 @@ const BATCH = 256 * 1024
  */
 const HIGH_WATER = 512 * 1024
 const LOW_WATER = 128 * 1024
+/**
+ * How a program asks for marks around what's pasted into it, and takes that back. An agent asks
+ * once, as it starts, so it outlives what's kept of its output: a view that starts over from
+ * what's kept hears it too, or a paste of several lines would be sent at the first of them.
+ */
+const PASTE_MARKS_ON = '\u001b[?2004h'
+const PASTE_MARKS_OFF = '\u001b[?2004l'
 /** Longest a program is held for a view that isn't catching up (a hidden window draws rarely). */
 const STALL_MS = 1000
 
@@ -37,6 +44,8 @@ export interface OutputOptions {
  */
 export class Output {
   private text = ''
+  /** `PASTE_MARKS_ON` when the output let go of left them on */
+  private pasteMarks = ''
   /** Where the output so far ends */
   private end = 0
   /** Sent to the view, up to here */
@@ -57,7 +66,7 @@ export class Output {
 
   /** All main keeps, for a view to start from. */
   snapshot(): OutputChunk {
-    return { id: this.id, data: this.text, end: this.end }
+    return { id: this.id, data: this.pasteMarks + this.text, end: this.end }
   }
 
   append(chunk: string) {
@@ -66,7 +75,7 @@ export class Output {
     if (this.text.length > MAX_OUTPUT + TRIM_SLACK) {
       // From the start of a line, so drawing it again doesn't begin inside an escape sequence.
       const kept = this.text.slice(-MAX_OUTPUT)
-      this.text = kept.slice(kept.indexOf('\n') + 1)
+      this.keepFrom(this.text.length - kept.length + kept.indexOf('\n') + 1)
     }
     // Out of sight it's only kept, and the program goes on.
     if (!this.streaming) return
@@ -77,7 +86,15 @@ export class Output {
 
   /** ⌘K: forgets what was printed, except the line the cursor is on (the prompt). */
   clear() {
-    this.text = this.text.slice(this.text.lastIndexOf('\n') + 1)
+    this.keepFrom(this.text.lastIndexOf('\n') + 1)
+  }
+
+  /** Lets go of what's before `at`. */
+  private keepFrom(at: number) {
+    const gone = this.text.slice(0, at)
+    const [on, off] = [gone.lastIndexOf(PASTE_MARKS_ON), gone.lastIndexOf(PASTE_MARKS_OFF)]
+    if (on !== off) this.pasteMarks = on > off ? PASTE_MARKS_ON : ''
+    this.text = this.text.slice(at)
   }
 
   /** On screen or not: only output on screen is sent, and only its program is ever held. */
@@ -126,8 +143,13 @@ export class Output {
     if (this.sent - this.drawn >= HIGH_WATER) return
     // What's new since; or, if some of it was already let go (it printed a lot out of sight),
     // all that's left, which the view starts over with.
-    const start = this.end - this.text.length
-    const data = this.text.slice(Math.max(0, this.sent - start))
+    const missed = this.end - this.text.length - this.sent
+    // The view takes a chunk that begins past what it drew as starting over, so the marks, which
+    // aren't counted in it, only go with one that still does with them in front.
+    const data =
+      missed > this.pasteMarks.length
+        ? this.pasteMarks + this.text
+        : this.text.slice(Math.max(0, -missed))
     this.sent = this.end
     this.options.send({ id: this.id, data, end: this.end })
   }

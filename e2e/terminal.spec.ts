@@ -215,6 +215,57 @@ test('⌘J opens a terminal at the project root; it takes keys, copy and paste, 
   await waitForOutput(session, first, /cleared-5/, 'output after ⌘K')
 })
 
+test('lines pasted at once wait for Return, after a lot of output and in another tab too', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', env: SHELL })
+  const { activeTab } = await session.waitForPreview()
+  await clickMenu(session, 'Show Terminal')
+  const id = (await drawerWith(session, 1)).terminals[0]?.id
+  if (!id) throw new Error('No terminal')
+  await waitForFocus(session, id)
+  // What a paste gives whatever has the keyboard, but for the clipboard, which is the user's.
+  const paste = (text: string) =>
+    session.chrome.evaluate((value) => {
+      const clipboardData = new DataTransfer()
+      clipboardData.setData('text/plain', value)
+      const event = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true })
+      document.activeElement?.dispatchEvent(event)
+    }, text)
+
+  // zsh asks for marks around a paste: it shows the lines, and runs none before Return.
+  await run(session, 'echo ready-$((1+1))')
+  await waitForOutput(session, id, /ready-2/, 'the shell')
+  await paste('echo one-$((1+1))\necho two-$((2+2))\necho three-$((3+3))')
+  await waitForOutput(session, id, /echo three-/, 'the pasted lines')
+  await sleep(500)
+  expect(await output(session, id)).not.toMatch(/(one-2|two-4)/)
+  await session.chrome.keyboard.press('Enter')
+  await waitForOutput(session, id, /one-2[\s\S]*two-4[\s\S]*three-6/, 'all three to run')
+
+  // A program that asked once, as agents do, long before the last of its output Gui keeps.
+  const program = `process.stdin.setRawMode(true)
+process.stdout.write('\\x1b[?2004h' + ('x'.repeat(99) + '\\r\\n').repeat(8000) + 'listening\\r\\n')
+process.stdin.on('data', (data) => {
+  if (String(data) === '\\x03') process.exit()
+  process.stdout.write('got ' + JSON.stringify(String(data)) + '\\r\\n')
+})
+`
+  writeFileSync(join(session.fixture.root, 'prompt.mjs'), program)
+  await run(session, 'node prompt.mjs')
+  await waitForOutput(session, id, /listening/, 'the program')
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await waitFor(async () => (await session.state()).project === null, 'the new tab')
+  await session.chrome.evaluate((tab) => window.gui.selectTab(tab), activeTab)
+  await expect.poll(() => screenText(panel(session, id))).toContain('listening')
+  await panel(session, id).click()
+  await waitForFocus(session, id)
+  await paste('first\nsecond')
+  const [, got] = await waitForOutput(session, id, /got (".*")/, 'the paste')
+  expect(JSON.parse(got ?? '')).toBe('\x1b[200~first\rsecond\x1b[201~')
+  await session.chrome.keyboard.press('Control+C')
+})
+
 test('a branch switched in a terminal shows in the toolbar at once', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', env: SHELL })
   const state = await session.waitForPreview()

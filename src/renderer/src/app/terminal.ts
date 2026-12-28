@@ -249,6 +249,16 @@ export function mountTerminal(
     event.preventDefault()
   }
   el.addEventListener('copy', copy)
+  // Every paste, before Ghostty hears of it: it would type the text as it is, and a shell would
+  // run each line of it. Its own `paste` puts the marks around it that a program asked for.
+  const paste = (event: ClipboardEvent) => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    const text = event.clipboardData?.getData('text/plain') ?? ''
+    const pasted = term.hasBracketedPaste() ? betweenMarks(text) : text
+    if (pasted) term.paste(pasted)
+  }
+  el.addEventListener('paste', paste, { capture: true })
 
   let reportedCols = -1
   let reportedRows = -1
@@ -304,6 +314,7 @@ export function mountTerminal(
       clearTimeout(settleTimer)
       observer.disconnect()
       el.removeEventListener('copy', copy)
+      el.removeEventListener('paste', paste, { capture: true })
       hosts.delete(el)
       delete (el as { terminalText?: string }).terminalText
       delete (el as { terminalRendering?: boolean }).terminalRendering
@@ -311,6 +322,21 @@ export function mountTerminal(
       releaseListeners()
     },
   }
+}
+
+/**
+ * `text` as it goes between the marks of a paste: a line ends as Return does, and nothing in it
+ * can end the paste early, so that what follows would count as typed. That's the end mark, and
+ * the control characters a terminal acts on itself (⌃C, ⌃D, ⌃Z); tabs stay.
+ */
+function betweenMarks(text: string) {
+  return (
+    text
+      .replaceAll('\x1b[201~', '')
+      .replace(/\r?\n/g, '\r')
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters
+      .replace(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/g, '')
+  )
 }
 
 /** Calls `heard` each time `target`'s method `name` is called. */
