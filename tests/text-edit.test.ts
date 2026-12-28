@@ -1,14 +1,27 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from '@babel/parser'
-import { replaceText, rewriteText, writtenAt } from '../src/main/text-edit'
+import {
+  losesSpace,
+  replaceText,
+  rewriteText,
+  type TagPlace,
+  writtenAt,
+} from '../src/main/text-edit'
 
 // Text double-clicked in the preview is rewritten in its source only when that's plainly safe;
 // everything else goes to the agent (null here). Both texts come from the page, whose scripts
 // can set them to anything, so the second half of this file checks every rewrite against a
 // real parser: whatever the page sends, the file's code and markup stay as they were.
+
+/** Where an element's tag was written; without a column, React 18 named the line. */
+const at = (line: number, tag: string, column: number | null = null): TagPlace => ({
+  line,
+  column,
+  tag,
+})
 
 test('JSX copy is rewritten where it is, even wrapped across lines', () => {
   const source = `export function Hero() {
@@ -19,7 +32,7 @@ test('JSX copy is rewritten where it is, even wrapped across lines', () => {
     </h1>
   )
 }`
-  expect(replaceText(source, 'Build something people love', 'Ship it today', 3)).toBe(
+  expect(replaceText(source, 'Build something people love', 'Ship it today', at(3, 'h1'))).toBe(
     source.replace('Build something\n      people love', 'Ship it today'),
   )
 })
@@ -68,8 +81,8 @@ test('the old text has to be plain too: it cannot take markup or code out with i
 })
 
 test('text that is not in the source as written is left to the agent', () => {
-  expect(replaceText('<p>{greeting}, {name}</p>', 'Hello, Ada', 'Hi, Ada', 1)).toBeNull()
-  expect(replaceText('<p>Don&apos;t stop</p>', "Don't stop", 'Keep going', 1)).toBeNull()
+  expect(replaceText('<p>{greeting}, {name}</p>', 'Hello, Ada', 'Hi, Ada', at(1, 'p'))).toBeNull()
+  expect(replaceText('<p>Don&apos;t stop</p>', "Don't stop", 'Keep going', at(1, 'p'))).toBeNull()
 })
 
 test('only whole copy matches, not part of a word or identifier', () => {
@@ -88,10 +101,11 @@ test('repeated copy is told apart by where the element was written, or not at al
     '</main>',
   ].join('\n')
   expect(replaceText(source, 'Learn more', 'Read on', null)).toBeNull()
-  expect(replaceText(source, 'Learn more', 'Read on', 5)).toBe(
+  expect(replaceText(source, 'Learn more', 'Read on', at(5, 'a'))).toBe(
     source.replace(/Learn more(?![\s\S]*Learn more)/, 'Read on'),
   )
-  expect(replaceText(source, 'Learn more', 'Read on', 30)).toBeNull()
+  for (const line of [0, 1, 4, 6, 30])
+    expect(replaceText(source, 'Learn more', 'Read on', at(line, 'a'))).toBeNull()
 })
 
 describe('with the place of the element’s own tag, only its text is meant', () => {
@@ -108,8 +122,8 @@ describe('with the place of the element’s own tag, only its text is meant', ()
     '}',
     'export const Other = () => <h2>Pricing</h2>',
   ].join('\n')
-  const edit = (before: string, line: number, column: number) =>
-    replaceText(source, before, 'New words', line, column)
+  const edit = (before: string, line: number, column: number, tag = 'p') =>
+    replaceText(source, before, 'New words', at(line, tag, column))
   const lines = (text: string | null) =>
     text?.split('\n').flatMap((now, i) => (now === source.split('\n')[i] ? [] : [i + 1, now]))
 
@@ -118,7 +132,7 @@ describe('with the place of the element’s own tag, only its text is meant', ()
     expect(lines(edit('Learn more', 3, 22))).toEqual([3, '    <p>Learn more</p><p>New words</p>'])
     expect(lines(edit('Learn more', 4, 5))).toEqual([4, '    <Pill>New words</Pill>'])
     expect(lines(edit('Read this', 6, 5))).toEqual([7, '      New words'])
-    expect(lines(edit('Pricing', 11, 28))).toEqual([
+    expect(lines(edit('Pricing', 11, 28, 'h2'))).toEqual([
       11,
       'export const Other = () => <h2>New words</h2>',
     ])
@@ -126,16 +140,12 @@ describe('with the place of the element’s own tag, only its text is meant', ()
 
   test('text that came from a prop, a list or a database isn’t the same words elsewhere', () => {
     // A card titled “Pricing”: the file says that once, in another component.
-    expect(edit('Pricing', 2, 20)).toBeNull()
-    expect(edit('Read this', 5, 30)).toBeNull()
-    expect(edit('Learn more', 2, 20)).toBeNull()
+    expect(edit('Pricing', 2, 19, 'h2')).toBeNull()
+    expect(edit('Read this', 5, 30, 'li')).toBeNull()
+    expect(edit('Learn more', 2, 19, 'h2')).toBeNull()
   })
 
   test('a line or column off is another element', () => {
-    // Nor is it the only one near.
-    const far = `<b>{title}</b>\n<b>Hi</b>${'\n'.repeat(40)}<b>Hi</b>`
-    expect(replaceText(far, 'Hi', 'Hey', 1, 1)).toBeNull()
-    expect(replaceText(far, 'Hi', 'Hey', 1)).not.toBeNull()
     for (const [line, column] of [
       [3, 4],
       [3, 6],
@@ -148,9 +158,61 @@ describe('with the place of the element’s own tag, only its text is meant', ()
       expect(edit('Learn more', line, column)).toBeNull()
   })
 
-  test('without a column the rules are the ones there were', () => {
-    expect(lines(replaceText(source, 'Pricing', 'New words', 2))).toHaveLength(2)
-    expect(replaceText(source, 'Learn more', 'New words', 3)).toBeNull()
+  test('without a column, it’s the one tag of the line that can be the element’s', () => {
+    const line = (text: string, tag = 'h2') =>
+      replaceText(`<h1>Hi</h1>\n${text}\n<h2>Hi</h2>`, 'Hi', 'New', at(2, tag))?.split('\n')[1]
+    expect(line('  <i>a</i><h2 className="b">Hi</h2>')).toBe('  <i>a</i><h2 className="b">New</h2>')
+    expect(line('<Card>Hi</Card>')).toBe('<Card>New</Card>')
+    for (const text of [
+      '<h2>{title}</h2><h2>Hi</h2>',
+      '<h2>{title}</h2><Title>Hi</Title>',
+      '<ui.Title /><h2>Hi</h2>',
+      '<h2>{title}</h2>',
+      '{title}',
+      '<h3>Hi</h3>',
+    ])
+      expect(line(text), text).toBeUndefined()
+  })
+
+  test('a column some tools count in bytes isn’t taken for another tag’s', () => {
+    // In bytes, the first <b> is where the second one is by characters.
+    const source = `<i>${'é'.repeat(9)}</i><b>Hi</b><b>Hi</b>`
+    const column = new TextEncoder().encode(source.slice(0, source.indexOf('<b>'))).length + 1
+    expect(source.slice(column - 1)).toBe('<b>Hi</b>')
+    expect(replaceText(source, 'Hi', 'New', at(1, 'b', column))).toBeNull()
+    // The only one it can be is it, however it's counted.
+    const only = `<i>${'é'.repeat(9)}</i><b>Hi</b>`
+    for (const column of [17, 26])
+      expect(replaceText(only, 'Hi', 'New', at(1, 'b', column))).toBe(only.replace('Hi', 'New'))
+  })
+
+  test('a component’s text isn’t changed for an attribute that says the same', () => {
+    const tip = '<Tip label="Save  it" onClick={() => save()}>Save it</Tip>'
+    expect(replaceText(tip, 'Save it', 'Keep', at(1, 'span', 1))).toBeNull()
+    expect(replaceText(tip, 'Save it', 'Keep', at(1, 'span'))).toBeNull()
+    const own = '<a title="Save it">Save it</a>'
+    expect(replaceText(own, 'Save it', 'Keep', at(1, 'a', 1))).toBe('<a title="Save it">Keep</a>')
+  })
+
+  test('a menu’s item from a list isn’t the heading with the same words', () => {
+    const page = `const items = ['Overview', 'Orders']
+export const Nav = () => <nav>{items.map((i) => (
+  <a key={i}>{i}</a>
+))}</nav>
+export const Page = () => <h1>Overview</h1>
+`
+    expect(replaceText(page, 'Overview', 'Home', at(3, 'a', 3))).toBeNull()
+    expect(replaceText(page, 'Overview', 'Home', at(3, 'a'))).toBeNull()
+    expect(replaceText(page, 'Overview', 'Home', at(5, 'h1', 27))).toBe(
+      page.replace('<h1>Overview', '<h1>Home'),
+    )
+  })
+
+  test('line endings, tabs and a byte order mark stay as they were', () => {
+    const source = '\uFEFFconst a = 1\r\n\t\t<p>\r\n\t\t\tHi\r\n\t\t\tyou\r\n\t\t</p>\r\n'
+    expect(replaceText(source, 'Hi you', 'New', at(2, 'p', 3))).toBe(
+      source.replace('Hi\r\n\t\t\tyou', 'New'),
+    )
   })
 
   test('in the file too', async () => {
@@ -158,9 +220,9 @@ describe('with the place of the element’s own tag, only its text is meant', ()
     try {
       const file = join(dir, 'card.tsx')
       await writeFile(file, source)
-      expect(await rewriteText(file, 'Pricing', 'New words', 2, 20)).toBe(false)
+      expect(await rewriteText(file, 'Pricing', 'New words', at(2, 'h2', 19))).toBe(false)
       expect(await readFile(file, 'utf8')).toBe(source)
-      expect(await rewriteText(file, 'Learn more', 'New words', 3, 22)).toBe(true)
+      expect(await rewriteText(file, 'Learn more', 'New words', at(3, 'p', 22))).toBe(true)
       expect(await readFile(file, 'utf8')).toBe(edit('Learn more', 3, 22) ?? '')
     } finally {
       await rm(dir, { recursive: true, force: true })
@@ -168,18 +230,25 @@ describe('with the place of the element’s own tag, only its text is meant', ()
   })
 })
 
-test('a column counts only where the tag is known to start', () => {
+test('only a source that is known to be right says where text may change', () => {
   const source = { file: 'a.tsx', line: 3, column: 5, approximate: false }
-  expect(writtenAt({ ...source, atTag: true })).toEqual({ line: 3, column: 5 })
-  expect(writtenAt(source)).toEqual({ line: 3, column: null })
-  expect(writtenAt(null)).toEqual({ line: null, column: null })
+  expect(writtenAt({ tag: 'p', source })).toEqual({ line: 3, column: 5, tag: 'p' })
+  expect(writtenAt({ tag: 'p', source: { ...source, column: undefined } })).toEqual(at(3, 'p'))
+  expect(writtenAt({ tag: 'p', source: { ...source, approximate: true } })).toBeNull()
+  expect(writtenAt({ tag: 'p', source: { ...source, swapped: true } })).toBeNull()
+  expect(writtenAt({ tag: 'p', source: { ...source, agentEdits: true } })).toBeNull()
+  expect(writtenAt({ tag: 'p', source: null })).toBeNull()
+  expect(writtenAt(null)).toBeNull()
 })
 
-test('a line that is only near doesn’t choose between two texts', () => {
-  const near = writtenAt({ file: 'a.tsx', line: 1, approximate: true })
-  const twice = `<p>Hi</p>${'\n'.repeat(30)}<p>Hi</p>`
-  expect(replaceText(twice, 'Hi', 'Hey', near.line)).toBeNull()
-  expect(replaceText('<p>Hi</p>', 'Hi', 'Hey', near.line)).toBe('<p>Hey</p>')
+test('text whose spaces or line breaks show isn’t made one line', () => {
+  for (const kept of ['pre', 'pre-wrap', 'pre-line', 'break-spaces']) {
+    expect(losesSpace('\n  two  spaces\n  and lines\n', kept)).toBe(true)
+    expect(losesSpace(' one line ', kept)).toBe(false)
+  }
+  expect(losesSpace('\n  wrapped\n  in the source\n', 'normal')).toBe(false)
+  expect(losesSpace('wrapped\r\n\tin a frame')).toBe(false)
+  expect(losesSpace('10\u00a0€')).toBe(true)
 })
 
 test('nothing changed is nothing to write', () => {
@@ -519,7 +588,8 @@ describe('a JS or JSX file keeps its code whatever the page sends', () => {
   test('hostile old text never takes code or markup out, wherever it points', () => {
     for (const run of runs(TSX)) {
       for (const after of ['x', 'Plain words', '']) {
-        const next = replaceText(TSX, run, after, null) ?? replaceText(TSX, run, after, 19)
+        const next =
+          replaceText(TSX, run, after, null) ?? replaceText(TSX, run, after, at(19, 'h1'))
         if (next !== null) expect(shape(next), `${run} → ${after}`).toEqual(before)
       }
     }
@@ -662,6 +732,17 @@ describe('which files are rewritten', () => {
       expect(await rewriteText(file, 'Hello there', 'Hi', null), name).toBe(false)
       expect(await readFile(file, 'utf8')).toBe('<h1>Hello there</h1>\n')
     }
+  })
+
+  test('a file saved after the place was found, or not in UTF-8, is left alone', async () => {
+    const file = await write('App.tsx', '<h1>Hello there</h1>\n')
+    const { ctimeMs } = await stat(file)
+    expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs)).toBe(false)
+    expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs + 1)).toBe(true)
+    const latin = new Uint8Array([...'<h1>Hi</h1><p>caf'].map((c) => c.charCodeAt(0)).concat(0xe9))
+    await writeFile(file, latin)
+    expect(await rewriteText(file, 'Hi', 'Hey', null)).toBe(false)
+    expect(new Uint8Array(await readFile(file))).toEqual(latin)
   })
 
   test('hostile text is written as text or not at all', async () => {

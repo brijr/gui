@@ -1,10 +1,10 @@
+import { isUtf8 } from 'node:buffer'
 import { readFile, stat, writeFile } from 'node:fs/promises'
-import type { SourceLocation } from '../shared/types'
+import type { ElementContext } from '../shared/types'
+import { offsetOf } from './jsx-source'
 
 /** Source files larger than this aren't rewritten in place; the agent edits them. */
 const MAX_SOURCE_BYTES = 2_000_000
-/** How far below an element's tag its text may sit and still be the one meant (JSX wraps). */
-const NEAR_LINES = 12
 /**
  * The files page copy is rewritten in: JSX, Astro and HTML, whose rules for text the checks
  * below know. The page says which file wrote an element, so every other file in the project
@@ -38,9 +38,9 @@ export function collapseText(text: string) {
  * - `before` must be all that an element holds, between its own opening and closing tags
  *   (`<h1 …>` and `</h1>`, whitespace aside). Text anywhere else (a string, an attribute, a
  *   comment, code that happens to read the same) isn't touched.
- * - It must be there once, or once near `line` (where the element was written). With `column`
- *   too, the element's own tag starts right there, and only its text is meant: the same words
- *   elsewhere in the file aren't what the page showed (they came from a prop, or a database).
+ * - With `place`, where the element was written, only its own text is meant (`ownTag`). The
+ *   same words elsewhere in the file aren't what the page showed: that came from a prop, a list
+ *   or a database. Without (a canvas frame, a page of its own), they must be there once.
  * - Neither text may hold anything that isn't literal wherever markup can sit: see
  *   `NOT_PLAIN`, and a quote that could end a string or attribute the markup is inside.
  *
@@ -51,37 +51,47 @@ export function replaceText(
   source: string,
   before: string,
   after: string,
-  line: number | null,
-  column: number | null = null,
+  place: TagPlace | null = null,
 ): string | null {
   const old = collapseText(before)
   const next = collapseText(after)
   if (!old || next === old) return null
+  const own = place && ownTag(source, place)
   const pattern = new RegExp(old.split(' ').map(escapeRegExp).join('\\s+'), 'g')
-  const found: { start: number; end: number; tag: number }[] = []
+  const found: { start: number; end: number }[] = []
   for (const match of source.matchAll(pattern)) {
     const start = match.index
     const end = start + match[0].length
     const tag = tagAround(source, start, end)
-    if (tag !== null) found.push({ start, end, tag })
+    if (tag === null || (place && tag !== own)) continue
+    // A component gets both its attributes and its text: which of them the page shows is
+    // only sure when the words aren't in both.
+    const given = place && !source.startsWith(`<${place.tag}`, tag)
+    if (given && collapseText(source.slice(tag, start)).includes(old)) return null
+    found.push({ start, end })
   }
-  const own = line !== null && column !== null
-  let target = own
-    ? found.find(({ tag }) => lineOf(source, tag) === line && columnOf(source, tag) === column)
-    : found.length === 1
-      ? found[0]
-      : null
-  if (!target && !own && found.length > 1 && line !== null) {
-    const near = found.filter(({ start }) => {
-      const at = lineOf(source, start)
-      return at >= line && at <= line + NEAR_LINES
-    })
-    if (near.length === 1) target = near[0]
-  }
-  if (!target) return null
-  const { start, end } = target
+  if (found.length !== 1) return null
+  const [{ start, end }] = found
   if (!isPlain(old, source, start, end) || !isPlain(next, source, start, end)) return null
   return source.slice(0, start) + next + source.slice(end)
+}
+
+/**
+ * Where the tag at `place` starts: at its column, or if that isn't known (React 18 names only
+ * the line), the one tag of the line that can be the element's: by its name, or a component,
+ * which can draw anything.
+ */
+function ownTag(source: string, { line, column, tag }: TagPlace): number | null {
+  const from = offsetOf(source, line, 1)
+  if (from < 0) return null
+  const [text] = source.slice(from).split('\n', 1)
+  let at = [...text.matchAll(/<([A-Za-z_$][\w$.:-]*)/g)].filter(
+    ([, name]) => name === tag || /^[^a-z]|\./.test(name),
+  )
+  // Past other characters, a tool may count in bytes, which can be another tag's column here.
+  if (column && /^[\t\x20-\x7e]*$/.test(text.slice(0, column - 1)))
+    at = at.filter(({ index }) => index === column - 1)
+  return at.length === 1 ? from + at[0].index : null
 }
 
 /**
@@ -122,47 +132,61 @@ function isPlain(text: string, source: string, start: number, end: number) {
   )
 }
 
+/** Where an element's own tag was written: from 1, the column if it's known. */
+export interface TagPlace {
+  line: number
+  column: number | null
+  /** What the element is */
+  tag: string
+}
+
 /**
- * What `replaceText` may go by of where an element was written. A line that's only near is no
- * help in telling two texts apart.
+ * Where the text of the page's `element` may be rewritten: only where its source is known to be
+ * in the file as it is now. A place that's only near, or a file alone, is the agent's to look into.
  */
-export function writtenAt(source: SourceLocation | null | undefined) {
-  if (source?.approximate) return { line: null, column: null }
-  return { line: source?.line ?? null, column: (source?.atTag && source.column) || null }
+export function writtenAt(
+  element: Pick<ElementContext, 'source' | 'tag'> | null | undefined,
+): TagPlace | null {
+  const source = element?.source
+  if (!source || source.approximate || source.swapped || source.agentEdits) return null
+  return { line: source.line, column: source.column ?? null, tag: element.tag }
+}
+
+/**
+ * Whether one line of plain text would lose something of `text`, as the page has it: line breaks
+ * and spaces it shows as they are (`<pre>`), or a space that doesn't break.
+ */
+export function losesSpace(text: string, whiteSpace = '') {
+  const kept = /^(?:pre|break)/.test(whiteSpace) && /\s{2}|[^\S ]/.test(text.trim())
+  return kept || /[^\S\t\n\f\r ]/.test(text.trim())
 }
 
 /**
  * Rewrites the page copy `before` as `after` in `file`, as `replaceText` would; whether it
- * did. The dev server's hot reload, or the canvas's, shows the change.
+ * did. The dev server's hot reload, or the canvas's, shows the change. `place` was found at
+ * `since`: a file saved later can have moved it.
  */
 export async function rewriteText(
   file: string,
   before: string,
   after: string,
-  line: number | null,
-  column: number | null = null,
+  place: TagPlace | null = null,
+  since = Number.POSITIVE_INFINITY,
 ): Promise<boolean> {
   try {
-    if (!REWRITABLE.test(file) || (await stat(file)).size > MAX_SOURCE_BYTES) return false
-    const source = await readFile(file, 'utf8')
-    const next = replaceText(source, before, after, line, column)
+    if (!REWRITABLE.test(file)) return false
+    const info = await stat(file)
+    if (info.size > MAX_SOURCE_BYTES || info.ctimeMs >= since) return false
+    const bytes = await readFile(file)
+    // Written back as text, other bytes would be lost.
+    if (!isUtf8(bytes)) return false
+    const next = replaceText(bytes.toString('utf8'), before, after, place)
     if (next === null) return false
     await writeFile(file, next)
     return true
   } catch {
     return false
   }
-}
-
-function lineOf(source: string, index: number) {
-  let line = 1
-  for (let i = source.indexOf('\n'); i !== -1 && i < index; i = source.indexOf('\n', i + 1)) line++
-  return line
-}
-
-/** 1-based, as in a `SourceLocation` */
-function columnOf(source: string, index: number) {
-  return index - source.lastIndexOf('\n', index - 1)
 }
 
 function escapeRegExp(text: string) {

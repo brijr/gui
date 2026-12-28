@@ -13,15 +13,22 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(projectRoot, { recursive: true, force: true }))
 
-/** The place Gui names for an element about which the page says `info`. */
-async function sourceOf(info: object, remote = false) {
+/** An element about which the page says `info`, with these computed styles. */
+async function pick(
+  info: object,
+  remote = false,
+  styles: Record<string, string> = {},
+  said?: string,
+) {
+  const computedStyle = Object.entries(styles).map(([name, value]) => ({ name, value }))
   const answers: Record<string, unknown> = {
     'DOM.describeNode': { node: { localName: 'p' } },
     'DOM.getOuterHTML': { outerHTML: '<p>Hi</p>' },
     'DOM.pushNodesByBackendIdsToFrontend': { nodeIds: [1] },
     'DOM.resolveNode': { object: { objectId: '1' } },
     'Runtime.callFunctionOn': { result: { value: { selector: 'p', componentStack: [], ...info } } },
-    'CSS.getComputedStyleForNode': { computedStyle: [] },
+    'CSS.getComputedStyleForNode': { computedStyle },
+    'Page.getFrameTree': { frameTree: { frame: { id: 'main' } } },
     'Page.getLayoutMetrics': { cssLayoutViewport: { clientWidth: 800, clientHeight: 600 } },
   }
   const dbg = Object.assign(new EventEmitter(), {
@@ -36,16 +43,20 @@ async function sourceOf(info: object, remote = false) {
     getURL: () => 'http://localhost:5173/',
   })
   const inspector = new Inspector(wc as unknown as WebContents, () => 1)
+  inspector.noteSources(true)
   try {
-    const picked = await inspector.inspect(7, projectRoot, 'http://localhost:5173', {
+    return await inspector.inspect(7, projectRoot, 'http://localhost:5173', {
       screenshot: false,
       remote,
+      said,
     })
-    return picked.source
   } finally {
     inspector.dispose()
   }
 }
+
+/** The place Gui names for it. */
+const sourceOf = async (info: object, remote = false) => (await pick(info, remote)).source
 
 const facts = (more = {}) => ({
   since: Date.now() + 10_000, // the page loaded well after the save
@@ -109,4 +120,29 @@ test('Vue: the file of the component that drew it, and its tag there', async () 
   writeFileSync(join(projectRoot, 'src/App.tsx'), 'x')
   for (const other of [vueFile.replace('.vue', '.tsx'), join(tmpdir(), 'x.vue'), '../x.vue', 5])
     expect(await sourceOf({ vueFile: other, facts: facts({ look }) })).toBeNull()
+})
+
+test('an element whose spaces or line breaks show says so', async () => {
+  const whiteSpace = async (collapse: string, wrap: string) =>
+    (await pick({}, false, { 'white-space-collapse': collapse, 'text-wrap-mode': wrap })).styles[
+      'white-space'
+    ]
+  expect(await whiteSpace('preserve', 'nowrap')).toBe('pre')
+  expect(await whiteSpace('preserve', 'wrap')).toBe('pre-wrap')
+  expect(await whiteSpace('preserve-breaks', 'wrap')).toBe('pre-line')
+  expect(await whiteSpace('break-spaces', 'wrap')).toBe('break-spaces')
+  expect(await whiteSpace('collapse', 'wrap')).toBeUndefined()
+})
+
+test('while its text is edited, an element is told by the words it had', async () => {
+  // What an Astro page says of it, with the new words in it already
+  const file = join(projectRoot, 'src/index.astro')
+  writeFileSync(file, '<main>\n  <p>Hi</p>\n</main>\n')
+  const lineage = [{ file, loc: '2:6', tag: 'p', taken: false }]
+  const source = async (text: string, said?: string) =>
+    (await pick({ lineage, others: [], text }, false, {}, said)).source
+  const found = { file: 'src/index.astro', line: 2, column: 3, approximate: false }
+  expect(await source('Hey', 'Hi')).toEqual(found)
+  expect(await source('Hey')).toEqual({ ...found, approximate: true })
+  expect(await source('Hi', 'Ho')).toEqual({ ...found, approximate: true })
 })

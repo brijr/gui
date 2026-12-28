@@ -297,7 +297,7 @@ import {
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
-import { collapseText, rewriteText, writtenAt } from './text-edit'
+import { collapseText, losesSpace, rewriteText, writtenAt } from './text-edit'
 import { openAsText } from './text-editor'
 import { thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
@@ -5673,27 +5673,32 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project || !chat) return
     this.queuePick(async () => {
       const node = await edit.node
+      const since = Date.now()
       const inspected = (served: boolean) =>
         node === null
           ? null
-          : this.inspectElement(node, project, { screenshot: false, served }).catch(() => null)
+          : this.inspectElement(node, project, { screenshot: false, served, said: before }).catch(
+              () => null,
+            )
       const element = await inspected(true)
-      // Where the element's own tag is known to start, only its text may change; else it goes by
-      // what the page itself says of the source.
-      const source = element?.source?.atTag ? element.source : (await inspected(false))?.source
+      // What the app's server said, or else the page itself; only text whose place is sure is
+      // Gui's to change.
+      const drawn = element?.source?.atTag ? element : await inspected(false)
       if (chat !== this.resources.chat) return
       const board = this.resources.board
-      const file = board?.openId
-        ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-        : source && !source.swapped && !source.agentEdits
-          ? await resolveEditableSource(project.root, source.file)
-          : null
+      const place = board?.openId ? null : writtenAt(drawn)
+      const file = losesSpace(edit.before, drawn?.styles['white-space'])
+        ? null
+        : board?.openId
+          ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
+          : place && drawn?.source
+            ? await resolveEditableSource(project.root, drawn.source.file)
+            : null
       if (chat !== this.resources.chat) return
-      const { line, column } = writtenAt(board?.openId ? null : source)
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
       const written = { before, after: collapseText(after) }
-      const write = () => rewriteText(file || '', before, after, line, column)
+      const write = () => rewriteText(file || '', before, after, place, since)
       if (file && (await chat.writeTextEdit(written, file, write))) {
         // The chat's line for it is the only sign a file changed, and holds its Undo.
         if (chat === this.resources.chat && this.panel.untuck()) this.layout()
@@ -6321,7 +6326,7 @@ export class ProjectTab implements ChatPanelOwner {
   private async inspectElement(
     nodeId: number,
     project: ProjectInfo,
-    options: { screenshot?: boolean; served?: boolean } = {},
+    options: { screenshot?: boolean; served?: boolean; said?: string } = {},
   ) {
     if (this.state.remote) {
       return this.inspector.inspect(nodeId, this.state.remote.root, this.state.remote.origin, {

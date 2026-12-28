@@ -92,6 +92,34 @@ test('double-click in Design mode edits page text in place; Return writes it, wi
   await expect(line.getByRole('button', { name: 'Undo' })).toBeVisible()
 })
 
+// A menu's item comes from a list; the heading only happens to say the same.
+test('text from a list goes to the agent, not into the heading with the same words', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const file = join(session.fixture.root, 'src/App.tsx')
+  const page = `const items = ['Overview', 'Orders']
+const Nav = () => <nav>{items.map((i) => <a key={i}>{i}</a>)}</nav>
+export default function App() {
+  return <main><Nav /><h1>Overview</h1></main>
+}
+`
+  writeFileSync(file, page)
+  const preview = await session.previewPage()
+  await expect(preview.locator('nav a')).toHaveCount(2)
+  await session.editText('nav a:first-child')
+  await preview.keyboard.type('Home')
+  await preview.keyboard.press('Enter')
+  const passedOn = async () => {
+    const { meta, turns } = await session.chatSnapshot()
+    return turns[0] ?? meta.queue[0] ?? null
+  }
+  const edit = await waitFor(passedOn, 'the edit to go to the agent')
+  expect(edit.textEdit).toEqual({ before: 'Overview', after: 'Home' })
+  expect(readFileSync(file, 'utf8')).toBe(page)
+})
+
 // What a Next.js server component drew says only where its built code is; Gui asks the app's
 // server for the source. Of two texts that read the same, only the one clicked is rewritten.
 test('text a Next.js server component drew is written to its own source, with Undo', async ({

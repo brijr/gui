@@ -345,7 +345,7 @@ test('what Svelte and Preact drew names its file and line, as long as the file h
 
 test('Astro-style source attributes map a picked element to its file', async ({ open }) => {
   // Astro 4's toolbar leaves them on the page.
-  const { session } = await open('astro-like', {
+  const { session, root } = await open('astro-like', {
     prepare: (root) => writeFileSync(join(root, 'astro-4'), ''),
   })
   await waitForPreview(session)
@@ -365,6 +365,16 @@ test('Astro-style source attributes map a picked element to its file', async ({ 
   expect(selection.text).toBe('Get started')
   expect(Object.keys(selection.styles)).toContain('font-family')
   expect(selection.screenshot).toMatch(/^data:image\/png;base64,/)
+
+  // Text is written to the element's own source.
+  const hero = join(root, 'src/components/Hero.astro')
+  const source = readFileSync(hero, 'utf8')
+  const preview = await session.previewPage()
+  await session.editText('h1')
+  await preview.keyboard.type('Changed')
+  await preview.keyboard.press('Enter')
+  await waitFor(async () => readFileSync(hero, 'utf8') !== source, 'the source to be rewritten')
+  expect(readFileSync(hero, 'utf8')).toBe(source.replace('Gui Astro-like fixture', 'Changed'))
 })
 
 test('an Astro page still says where its elements are written once the toolbar took that away', async ({

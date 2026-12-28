@@ -156,6 +156,12 @@ const BOX_SHORTHANDS: Record<string, string[]> = {
     'border-bottom-left-radius',
   ],
 }
+/** `white-space` by its longhand `white-space-collapse`, where it keeps any */
+const WHITE_SPACE: Record<string, string> = {
+  preserve: 'pre-wrap',
+  'preserve-breaks': 'pre-line',
+  'break-spaces': 'break-spaces',
+}
 const DEFAULT_STYLE_VALUES = new Set([
   '',
   'none',
@@ -795,9 +801,15 @@ function shadowShows(shadow: string) {
 /**
  * The shorthands STYLE_KEYS reads that the protocol only gives as longhands: `outline` (when
  * there is one) and `transition` (when anything transitions), as "color style width" and
- * "property duration easing delay, …".
+ * "property duration easing delay, …"; and `white-space`, when spaces or line breaks show.
  */
 function foldShorthands(computed: Map<string, string>) {
+  const kept = WHITE_SPACE[computed.get('white-space-collapse') ?? '']
+  if (!computed.has('white-space') && kept)
+    computed.set(
+      'white-space',
+      kept === 'pre-wrap' && computed.get('text-wrap-mode') === 'nowrap' ? 'pre' : kept,
+    )
   const outline = computed.get('outline-style')
   if (!computed.has('outline') && outline && outline !== 'none')
     computed.set(
@@ -1022,6 +1034,8 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       repoRoot?: string
       /** false: not by asking the app's server (`resolveServed`) */
       served?: boolean
+      /** The words the element had before they were edited in the page */
+      said?: string
     } = {},
   ): Promise<ElementContext> {
     await this.ready()
@@ -1047,6 +1061,8 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     )
     const react = await pendingReact
     if (projectRoot !== null && !options.remote) await this.addNotedSources(backendNodeId, lineage)
+    const near = lineage[0]?.seen?.near
+    if (near && options.said !== undefined) near.text = options.said
 
     const attributes: Record<string, string> = {}
     const attrs = described.node.attributes ?? []
