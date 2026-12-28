@@ -76,13 +76,17 @@ const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files'
 
 export function useImageDrop(canvas: boolean) {
   const [dropping, setDropping] = useState(false)
+  const accept = (event: DragEvent<HTMLElement>) => {
+    if (!hasFiles(event)) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+    setDropping(true)
+  }
   const handlers = {
-    onDragOver: (event: DragEvent<HTMLElement>) => {
-      if (!hasFiles(event)) return
-      event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
-      setDropping(true)
-    },
+    // What it comes onto (the cover too, as that appears) is asked once as it enters. With the
+    // pointer still, the Mac and Linux don't ask again: without a yes here, the files are lost.
+    onDragEnter: accept,
+    onDragOver: accept,
     onDragLeave: (event: DragEvent<HTMLElement>) => {
       const next = event.relatedTarget
       if (next instanceof Node && event.currentTarget.contains(next)) return

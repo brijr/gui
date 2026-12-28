@@ -209,15 +209,24 @@ test('files and folders drop anywhere on the chat, up to ten, and wait in the qu
   const header = await chat.locator('[data-chat-panel] header').first().boundingBox()
   if (!header) throw new Error('No header to drop on')
   const cdp = await chat.context().newCDPSession(chat)
-  const drag = (type: 'dragEnter' | 'dragOver' | 'drop', paths: string[]) =>
+  const drag = (type: 'dragEnter' | 'dragOver' | 'drop', paths: string[], text?: string) =>
     cdp.send('Input.dispatchDragEvent', {
       type,
       x: header.x + header.width / 2,
       y: header.y + header.height / 2,
-      data: { items: [], files: paths, dragOperationsMask: 1 },
+      data: {
+        items: text ? [{ mimeType: 'text/plain', data: text }] : [],
+        files: paths,
+        dragOperationsMask: 1,
+      },
     })
+  // Words dragged over it aren't files.
+  await drag('dragEnter', [], 'words')
+  await drag('drop', [], 'words')
+  await expect(overlay).toHaveCount(0)
+  await expect(field).toHaveText('')
+  // Let go as they come over it, with no move after: the Mac and Linux don't ask again.
   await drag('dragEnter', [folder, notes[0]])
-  await drag('dragOver', [folder, notes[0]])
   await expect(overlay).toBeVisible()
   await drag('drop', [folder, notes[0]])
   await expect(overlay).toHaveCount(0)
