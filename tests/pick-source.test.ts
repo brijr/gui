@@ -19,11 +19,12 @@ async function pick(
   remote = false,
   styles: Record<string, string> = {},
   said?: string,
+  html = '<p>Hi</p>',
 ) {
   const computedStyle = Object.entries(styles).map(([name, value]) => ({ name, value }))
   const answers: Record<string, unknown> = {
     'DOM.describeNode': { node: { localName: 'p' } },
-    'DOM.getOuterHTML': { outerHTML: '<p>Hi</p>' },
+    'DOM.getOuterHTML': { outerHTML: html },
     'DOM.pushNodesByBackendIdsToFrontend': { nodeIds: [1] },
     'DOM.resolveNode': { object: { objectId: '1' } },
     'Runtime.callFunctionOn': { result: { value: { selector: 'p', componentStack: [], ...info } } },
@@ -135,14 +136,25 @@ test('an element whose spaces or line breaks show says so', async () => {
 })
 
 test('while its text is edited, an element is told by the words it had', async () => {
-  // What an Astro page says of it, with the new words in it already
-  const file = join(projectRoot, 'src/index.astro')
-  writeFileSync(file, '<main>\n  <p>Hi</p>\n</main>\n')
-  const lineage = [{ file, loc: '2:6', tag: 'p', taken: false }]
-  const source = async (text: string, said?: string) =>
-    (await pick({ lineage, others: [], text }, false, {}, said)).source
-  const found = { file: 'src/index.astro', line: 2, column: 3, approximate: false }
-  expect(await source('Hey', 'Hi')).toEqual(found)
-  expect(await source('Hey')).toEqual({ ...found, approximate: true })
-  expect(await source('Hi', 'Ho')).toEqual({ ...found, approximate: true })
+  // What Astro 4 to 7 and Svelte say of it, with the new words in the page already
+  const [astro, svelte] = ['src/index.astro', 'src/App.svelte'].map((file) => {
+    writeFileSync(join(projectRoot, file), '<main>\n  <p>Hi</p>\n</main>\n')
+    return join(projectRoot, file)
+  })
+  const noted = (taken: boolean) => (text: string) => ({
+    lineage: [{ file: astro, loc: '2:6', tag: 'p', taken }],
+    others: [],
+    text,
+  })
+  const place = { file: svelte, line: 2, column: 3, tag: 'p' }
+  const written = () => ({ place, near: false, others: [], files: [svelte] })
+  for (const says of [noted(false), noted(true), written]) {
+    const isExact = async (text: string, said?: string) => {
+      const { source } = await pick(says(text), false, {}, said, `<p>${text}</p>`)
+      return source?.line === 2 && !source.approximate
+    }
+    expect(await isExact('Hey', 'Hi')).toBe(true)
+    expect(await isExact('Hey')).toBe(false)
+    expect(await isExact('Hi', 'Ho')).toBe(false)
+  }
 })

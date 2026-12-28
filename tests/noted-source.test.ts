@@ -258,7 +258,7 @@ describe('against the file as it is now', () => {
   afterAll(() => rmSync(base, { recursive: true, force: true }))
 
   test('exact when all of it is there', async () => {
-    const found = { file: 'a.astro', agentEdits: true, approximate: false } as const
+    const found = { file: 'a.astro', approximate: false } as const
     const twin = place('4:6', 'p', 'Same words', [['3:6', 'p'], ...AROUND])
     expect(await locateNoted(twin, 'a.astro', root)).toEqual({ ...found, line: 4, column: 3 })
     const title = place('5:6', 'b', 'Anything', AROUND)
@@ -287,16 +287,9 @@ describe('against the file as it is now', () => {
     const component = { file: 'a.astro', loc: null, seen: { tag: '', taken: true, near: null } }
     expect(await locateNoted(component, 'a.astro', root)).toEqual({
       file: 'a.astro',
-      agentEdits: true,
       line: 1,
       approximate: true,
     })
-  })
-
-  test('attributes still on the page leave a text edit to Gui, as before', async () => {
-    const on = place('2:7', 'h1', 'Garden shop')
-    on.seen.taken = false
-    expect(await locateNoted(on, 'a.astro', root)).not.toHaveProperty('agentEdits')
   })
 
   test('nothing is read outside the project', async () => {

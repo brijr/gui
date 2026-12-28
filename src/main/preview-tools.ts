@@ -609,7 +609,7 @@ export class PageTools {
       styles: element.styles,
       ...details,
       ...(element.componentStack.length ? { componentStack: element.componentStack } : {}),
-      ...(element.source ? { source: { ...element.source, agentEdits: undefined } } : {}),
+      ...(element.source ? { source: element.source } : {}),
       ...(forced.length ? { states } : {}),
     }
   }

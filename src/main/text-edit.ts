@@ -6,11 +6,11 @@ import { offsetOf } from './jsx-source'
 /** Source files larger than this aren't rewritten in place; the agent edits them. */
 const MAX_SOURCE_BYTES = 2_000_000
 /**
- * The files page copy is rewritten in: JSX, Astro and HTML, whose rules for text the checks
- * below know. The page says which file wrote an element, so every other file in the project
- * (config, scripts, data, other languages' templates) is the agent's to change.
+ * The files page copy is rewritten in: JSX, Vue, Svelte, Astro and HTML, whose rules for text
+ * the checks below know. The page says which file wrote an element, so every other file in the
+ * project (config, scripts, data, other languages' templates) is the agent's to change.
  */
-const REWRITABLE = /\.(?:jsx?|tsx|astro|html?)$/i
+const REWRITABLE = /\.(?:jsx?|tsx|vue|svelte|astro|html?)$/i
 /** An opening tag longer than this isn't looked for; the agent takes the edit. */
 const MAX_TAG = 2000
 /** Elements whose content is code rather than text. */
@@ -23,6 +23,9 @@ const CLOSING_TAG = /^<\/([A-Za-z][\w.:-]*)\s*>/
  * a comment's end, and control characters.
  */
 const NOT_PLAIN = /[<>{}\\]|&[#a-z0-9]|%[0-9a-f]{2}|\*\/|\p{Cc}/iu
+/** Where a tag says itself what the element holds, or how it's read, what's written in it may not be shown. */
+const OWN_CONTENT =
+  /\b(?:v-(?:text|html|pre)|set:(?:text|html)|is:raw|innerHTML|innerText|textContent)\b/i
 const QUOTES = ['"', "'", '`']
 
 /** Text as the page shows it: runs of whitespace are one space, none at either end. */
@@ -68,6 +71,7 @@ export function replaceText(
     // only sure when the words aren't in both.
     const given = place && !source.startsWith(`<${place.tag}`, tag)
     if (given && collapseText(source.slice(tag, start)).includes(old)) return null
+    if (place && OWN_CONTENT.test(source.slice(tag, start))) return null
     found.push({ start, end })
   }
   if (found.length !== 1) return null
@@ -148,7 +152,7 @@ export function writtenAt(
   element: Pick<ElementContext, 'source' | 'tag'> | null | undefined,
 ): TagPlace | null {
   const source = element?.source
-  if (!source || source.approximate || source.swapped || source.agentEdits) return null
+  if (!source || source.approximate || source.swapped) return null
   return { line: source.line, column: source.column ?? null, tag: element.tag }
 }
 

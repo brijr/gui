@@ -125,7 +125,7 @@ Hover a marker to highlight its element and see its source file. Backspace remov
 - Click any selected badge on the page to attach an inline note that travels with that selection.
 - Click the pencil button on any selected area to draw on it in red. ⌘Z undoes a stroke, and Done, Return or Esc finishes. Your agent gets the area's screenshot with the drawing on it.
 - Hold Option (Alt on Windows and Linux) while hovering another element to measure pixel spacing to the last selected element, or to its container.
-- Double-click text while in design mode to edit it in place. Press Return or click away to keep the change, or Esc to revert. When the words are written right there in the element's own JSX or HTML (in Astro, up to version 4), Gui changes them directly, as a line in chat you can undo. Anything else, such as text from a prop, a list, or another file, goes to your agent. Outside design mode, double-clicking selects text in your app as usual.
+- Double-click text while in design mode to edit it in place. Press Return or click away to keep the change, or Esc to revert. When the words are written right there in the element's own JSX, HTML, Vue, Svelte or Astro markup, Gui changes them directly, as a line in chat you can undo. Anything else, such as text from a prop, a list, or another file, goes to your agent. Outside design mode, double-clicking selects text in your app as usual.
 
 ### Voice mode (macOS 26+)
 

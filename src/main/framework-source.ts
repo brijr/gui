@@ -37,6 +37,14 @@ export const WRITTEN = `function () {
     place = written(node)
     near = true
   }
+  // Hydrating, Svelte 5 gives its places out in order, also to elements that aren't the template's
+  // own: a component's, {@html}'s. Those have a comment beside them, every one after them is off,
+  // and the last are left without. (SvelteKit's own script never has one.)
+  const isIts = (node) => { const at = node && written(node); return !!at && at.file === place.file }
+  const beside = (node, way, is) => { for (let at = node[way]; at; at = at[way]) if (is(at)) return true; return false }
+  for (let node = this; place && !near && isIts(node); node = node.parentElement) {
+    near = beside(node, 'previousSibling', (at) => at.nodeType === 8) && beside(node, 'nextElementSibling', (at) => !at.__svelte_meta && !(at.localName === 'script' && at.text.includes('__sveltekit')))
+  }
   if (place) {
     addFile(place.file)
     for (let node = this, up = 0; !near && node && up < 30; node = node.parentElement, up++) {
@@ -141,8 +149,7 @@ export async function locateWritten(
   // <svelte:element> is the one tag that isn't named after the element.
   const asWritten = (at: WrittenPlace) =>
     lines[at.line - 1]?.startsWith(DYNAMIC, at.column) ? { ...at, tag: DYNAMIC } : at
-  const found = { file, agentEdits: true } as const
   if (!near && stillThere(lines, asWritten(place), others.map(asWritten), text))
-    return { ...found, line, column, approximate: false }
-  return { ...found, line: Math.min(line, lines.length), approximate: true }
+    return { file, line, column, approximate: false }
+  return { file, line: Math.min(line, lines.length), approximate: true }
 }

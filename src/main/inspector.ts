@@ -208,9 +208,10 @@ const NOTES_TIMEOUT_MS = 1000
  * The only part of extraction that runs as page JavaScript: React's fiber data is
  * reachable nowhere else. Everything it returns is untrusted and validated in main.
  * Plain JS string so bundling can't inject helpers that don't exist in the page.
- * `wait`: give React time to reach the element when the page is still hydrating.
+ * `wait`: give React time to reach the element when the page is still hydrating. `said`: what the
+ * element said before its text was edited in the page.
  */
-export const REACT_INFO = `async function (wait) {
+export const REACT_INFO = `async function (wait, said) {
   const el = this
   const keyOf = (node) => Object.keys(node).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'))
   const fiberKey = () => keyOf(el)
@@ -375,7 +376,7 @@ export const REACT_INFO = `async function (wait) {
       if (node === el) return vueLook(vnode)
       const props = Object.fromEntries(Array.from(el.attributes, ({ name, value }) => [name, value]))
       const [text, more] = el.childNodes
-      return lookOf({ type: el.localName, memoizedProps: { ...props, children: text && !more && text.data } })
+      return lookOf({ type: el.localName, memoizedProps: { ...props, children: text && !more && (said || text.data) } })
     }
     const packaged = ({ __file: file }) => typeof file !== 'string' || /[\\\\/]node_modules[\\\\/]/.test(file)
     let owner = (vnode && vnode.ctx) || node.__vueParentComponent
@@ -1040,7 +1041,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   ): Promise<ElementContext> {
     await this.ready()
     // Page JavaScript that may wait for hydration; it holds no node ids, so it runs unlocked.
-    const pendingReact = this.reactInfo(backendNodeId, options.waitForReact !== false)
+    const pendingReact = this.reactInfo(backendNodeId, options.waitForReact !== false, options.said)
     const { described, outer, rect, viewport, styles, lineage, shot } = await this.exclusive(
       async () => {
         const [described, outer, rect, viewport, { styles, lineage }] = await Promise.all([
@@ -1090,7 +1091,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         : await this.writtenSource(backendNodeId)
     const writtenSource =
       written && projectRoot !== null
-        ? await locateWritten(written, projectRoot, textFromHtml(rawHtml))
+        ? await locateWritten(written, projectRoot, options.said ?? textFromHtml(rawHtml))
         : null
     // Pages React didn't render (Astro) can still name their source in dev-mode attributes.
     const source =
@@ -1643,7 +1644,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   }
 
   /** Untrusted page data: bounded in time and validated field by field. */
-  private async reactInfo(backendNodeId: number, wait: boolean): Promise<ReactInfo | null> {
+  private async reactInfo(
+    backendNodeId: number,
+    wait: boolean,
+    said?: string,
+  ): Promise<ReactInfo | null> {
     let objectId: string | undefined
     try {
       const { object } = await this.cmd<{ object: { objectId: string } }>('DOM.resolveNode', {
@@ -1655,7 +1660,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         {
           objectId,
           functionDeclaration: REACT_INFO,
-          arguments: [{ value: wait }],
+          arguments: [{ value: wait }, { value: said }],
           returnByValue: true,
           awaitPromise: true,
         },

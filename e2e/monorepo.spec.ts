@@ -159,13 +159,19 @@ function appSaved(userData: string, root: string, dir: string) {
   )
 }
 
-/**
- * The text edit the chat has for the agent: waiting while it needs setting up, or sent already,
- * as it is when the agent's check hasn't finished yet.
- */
-async function passedOn(session: GuiSession) {
-  const { meta, turns } = await session.chatSnapshot()
-  return turns[0] ?? meta.queue[0] ?? null
+/** Gui itself changed `before` to “Changed” in `file`, nothing else; Undo puts it all back. */
+async function writtenThenUndone(session: GuiSession, file: string, was: string, before: string) {
+  await waitFor(async () => readFileSync(file, 'utf8') !== was, 'the source to be rewritten')
+  expect(readFileSync(file, 'utf8')).toBe(was.replace(`>${before}<`, '>Changed<'))
+  const turn = await waitFor(
+    async () => (await session.chatSnapshot()).turns[0] ?? null,
+    'the edit to show in the chat',
+  )
+  expect(turn.editedFile).toBeTruthy()
+  await session.expandChat()
+  const line = session.chat.locator(`[data-direct-edit="${turn.id}"]`)
+  await line.getByRole('button', { name: 'Undo' }).click()
+  await waitFor(async () => readFileSync(file, 'utf8') === was, 'the edit to be undone')
 }
 
 test('only a workspace app folder leads to its monorepo', async () => {
@@ -314,7 +320,7 @@ test('what Svelte and Preact drew names its file and line, as long as the file h
   await waitForPreview(session)
 
   const first = await session.pickElement('h1 + p')
-  const place = { file: 'src/App.svelte', agentEdits: true, line: 8, column: 3, approximate: false }
+  const place = { file: 'src/App.svelte', line: 8, column: 3, approximate: false }
   expect(first.source).toEqual(place)
   expect(first.componentStack).toEqual(['App'])
   const panel = await session.pickElement('#panel')
@@ -326,21 +332,28 @@ test('what Svelte and Preact drew names its file and line, as long as the file h
   const stale = await session.pickElement('p.twin:last-of-type')
   expect(stale.source).toEqual({
     file: 'src/App.svelte',
-    agentEdits: true,
     line: 9,
     approximate: true,
   })
 
-  // Gui writes no text there itself: it goes to the agent.
+  // Text there is written to the element's own source, and put back by Undo.
   const jsx = readFileSync(join(root, 'src/Panel.jsx'), 'utf8')
   await session.editText('#panel')
   const preview = await session.previewPage()
   await preview.keyboard.type('Changed')
   await preview.keyboard.press('Enter')
-  const edit = await waitFor(() => passedOn(session), 'the edit to go to the agent')
-  expect(edit.prompt).toBe('Change this text.')
-  expect(edit.textEdit).toEqual({ before: 'Drawn by Preact', after: 'Changed' })
-  expect(readFileSync(join(root, 'src/Panel.jsx'), 'utf8')).toBe(jsx)
+  await writtenThenUndone(session, join(root, 'src/Panel.jsx'), jsx, 'Drawn by Preact')
+
+  // Of two that say the same, the page names the first one's place for the second now: Gui
+  // can't be sure, so it's the agent's.
+  const twins = readFileSync(app, 'utf8')
+  await session.editText('p.twin:last-of-type')
+  await preview.keyboard.type('Changed')
+  await preview.keyboard.press('Enter')
+  const waiting = async () => (await session.chatSnapshot()).meta.queue[0] ?? null
+  const edit = await waitFor(waiting, 'the edit to go to the agent')
+  expect(edit.textEdit).toEqual({ before: 'Same words', after: 'Changed' })
+  expect(readFileSync(app, 'utf8')).toBe(twins)
 })
 
 test('Astro-style source attributes map a picked element to its file', async ({ open }) => {
@@ -386,7 +399,7 @@ test('an Astro page still says where its elements are written once the toolbar t
   await expect(preview.locator('[data-astro-source-file]')).toHaveCount(0)
 
   const hero = join(root, 'src/components/Hero.astro')
-  const place = { file: 'src/components/Hero.astro', agentEdits: true, line: 10, column: 3 }
+  const place = { file: 'src/components/Hero.astro', line: 10, column: 3 }
   const first = await session.pickElement('h1')
   expect(first.source).toEqual({ ...place, approximate: false })
   expect(first.componentStack).toEqual(['Hero', 'Layout'])
@@ -402,15 +415,12 @@ test('an Astro page still says where its elements are written once the toolbar t
   const again = await session.pickElement('h1')
   expect(again.source).toEqual({ ...place, line: 11, approximate: false })
 
-  // Gui writes no text there itself: it goes to the agent.
+  // Text there is written to the element's own source, and put back by Undo.
   const moved = readFileSync(hero, 'utf8')
   await session.editText('h1')
   await preview.keyboard.type('Changed')
   await preview.keyboard.press('Enter')
-  const edit = await waitFor(() => passedOn(session), 'the edit to go to the agent')
-  expect(edit.prompt).toBe('Change this text.')
-  expect(edit.textEdit).toEqual({ before: 'Gui Astro-like fixture', after: 'Changed' })
-  expect(readFileSync(hero, 'utf8')).toBe(moved)
+  await writtenThenUndone(session, hero, moved, 'Gui Astro-like fixture')
 })
 
 test('at an address of the app’s own, such as myapp.test, they’re the same', async ({ open }) => {
@@ -432,7 +442,7 @@ test('at an address of the app’s own, such as myapp.test, they’re the same',
         return found
       }
       const usual = await picked()
-      expect(usual[0]).toMatchObject({ source: { agentEdits: true, approximate: false } })
+      expect(usual[0]).toMatchObject({ source: { approximate: false } })
 
       const url = proxy.url('myapp.test')
       await session.chrome.getByLabel('App address').fill(url)

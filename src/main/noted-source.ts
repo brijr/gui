@@ -154,8 +154,7 @@ export function tagsAt(lines: string[], loc: string | null, tag: string): Writte
 
 /**
  * The place of a source tag whose `file` is really there, checked against it. It's exact only
- * for the picked element itself, as long as the file still has it there, all told. Text whose
- * place was noted is the agent's to edit: Gui can't tell yet that the words are written there.
+ * for the picked element itself, as long as the file still has it there, all told.
  */
 export async function locateNoted(
   { loc, seen }: SourceTag,
@@ -164,17 +163,16 @@ export async function locateNoted(
 ): Promise<SourceLocation | null> {
   const lines = await sourceLines(projectRoot, file)
   if (!lines || !seen) return null
-  const { tag, taken, near } = seen
-  const found = { file, ...(taken ? { agentEdits: true as const } : {}) }
+  const { tag, near } = seen
   const [place, another] = tagsAt(lines, loc, tag)
   if (!place) {
     const line = Number(/^\d{1,7}/.exec(loc ?? '')?.[0] ?? 1)
-    return { ...found, line: Math.max(1, Math.min(line, lines.length)), approximate: true }
+    return { file, line: Math.max(1, Math.min(line, lines.length)), approximate: true }
   }
   const exact =
     near !== null &&
     !another &&
     near.others.every(([loc, tag]) => tagsAt(lines, loc, tag).length > 0) &&
     stillThere(lines, place, [], near.text)
-  return { ...found, line: place.line, column: place.column, approximate: !exact }
+  return { file, line: place.line, column: place.column, approximate: !exact }
 }
