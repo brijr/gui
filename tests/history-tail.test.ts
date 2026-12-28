@@ -227,6 +227,8 @@ test('what isn’t saved doesn’t cost a whole save, and a query string counts 
   expect(streamingTurn(state, base)).toBeNull()
 })
 
+// This one and the next save and load hundreds of times: 1 to 3 seconds on GitHub's computers,
+// and once, on a slow one, over the usual 5.
 test('any mix of changes and saves opens again as it was at the last save', async () => {
   const { file } = await project()
   // The same mix every run.
@@ -253,7 +255,7 @@ test('any mix of changes and saves opens again as it was at the last save', asyn
     expect(await load(file)).toEqual(opened(state))
   }
   expect(tails).toBeGreaterThan(20)
-})
+}, 30_000)
 
 test('whatever a crash leaves of the two files, neither is matched with another’s', async () => {
   const { file } = await project()
@@ -302,7 +304,7 @@ test('whatever a crash leaves of the two files, neither is matched with another�
   }
   // None of it was taken for a damaged chat.
   expect((await readdir(dirname(file))).filter((name) => name.includes('corrupt'))).toEqual([])
-})
+}, 30_000)
 
 test('a tail goes with its file by content, whatever the file system says of the file', async () => {
   const { file } = await project()
