@@ -1885,9 +1885,11 @@ function registerIpc() {
       : undefined
   const isPreviewText = (value: unknown): value is string =>
     isString(value) && value.length <= MAX_PREVIEW_TEXT
-  ipcMain.handle(PreviewText.start, (event, at: unknown, text: unknown) => {
+  ipcMain.handle(PreviewText.start, (event, at: unknown, text: unknown, beside: unknown) => {
     const tab = previewTab(event)
-    return tab && isPoint(at) && isPreviewText(text) ? tab.startTextEdit(at, text) : null
+    return tab && isPoint(at) && isPreviewText(text)
+      ? tab.startTextEdit(at, text, beside === true)
+      : null
   })
   ipcMain.on(PreviewText.end, (event, id: unknown, text: unknown) => {
     if (isString(id) && (text === null || isPreviewText(text)))

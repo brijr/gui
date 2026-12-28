@@ -331,3 +331,67 @@ test('an edit Gui cannot write itself reaches the agent as page data, apart from
   // The first prompt carries Gui's instructions, which name the block as untrusted.
   expect(prompts[0][0]).toContain('<text_edit_…>')
 })
+
+// Beside an icon or a link only the clicked text is typed over. Which of its words are written
+// where is the agent's to find: here the same words are also there plainly, just below.
+test('text beside an icon or a link is typed over in place, and the agent changes it', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await session.waitForPreview()
+  await useEditAgent(session)
+  const preview = await session.previewPage()
+  const app = join(session.fixture.root, 'src/App.tsx')
+  const source = `import { useState } from 'react'
+const Icon = () => <svg width="12" height="12"><title>A disk</title><circle cx="6" cy="6" r="6" /></svg>
+export default function App() {
+  const [count, setCount] = useState(0)
+  return (
+    <main>
+      <h1>Beside</h1>
+      <button className="save" onClick={() => setCount(count + 1)}>
+        <Icon /> Save the file
+      </button>
+      <p className="trap">Save the file</p>
+      <p className="more" style={{ width: 'max-content' }}>Read all of the long guide to it <a href="#guide">here</a>, or not</p>
+      <output>{count > 0 && <b>Pressed </b>}{count}</output>
+    </main>
+  )
+}
+`
+  writeFileSync(app, source)
+  const button = preview.locator('.save')
+  await expect(button).toHaveText('A disk Save the file')
+
+  // The space bar types a space there, and presses nothing.
+  await session.editText('.save')
+  expect((await session.state()).preview.selecting).toBe(false)
+  await preview.keyboard.type('Keep this one')
+  await preview.keyboard.press('Enter')
+  await expect(button).not.toHaveAttribute('contenteditable')
+  await expect(button).toHaveText('A disk Keep this one')
+  const { turn } = await session.waitForTurn(0)
+  expect(turn.textEdit).toEqual({ before: 'Save the file', after: 'Keep this one' })
+  expect(turn.context.map((picked) => (picked.kind === 'element' ? picked.tag : null))).toEqual([
+    'button',
+  ])
+  expect(turn.editedFile).toBeUndefined()
+
+  // Esc puts all of it back, whatever was typed over; the link stays the page's.
+  const words = preview.locator('.more')
+  await session.editText('.more')
+  await preview.keyboard.press('ControlOrMeta+a')
+  await preview.keyboard.type('Gone')
+  await expect(words).toHaveText('Gone')
+  await preview.keyboard.press('Escape')
+  await expect(words).toHaveText('Read all of the long guide to it here, or not')
+  await expect(words.locator('a')).toHaveAttribute('href', '#guide')
+
+  // The page's React still owns all of it, and no file was touched.
+  await expect(preview.locator('output')).toHaveText('0')
+  await button.click()
+  await expect(preview.locator('output')).toHaveText('Pressed 1')
+  expect(readFileSync(app, 'utf8')).toBe(source)
+  expect((await session.chatSnapshot()).turns).toHaveLength(1)
+})

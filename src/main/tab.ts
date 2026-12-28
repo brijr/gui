@@ -858,7 +858,13 @@ export class ProjectTab implements ChatPanelOwner {
   /** The pick whose chip the pointer is over in the composer */
   private hoveredPick: string | null = null
   /** Text double-clicked in the page and being edited there (`startTextEdit`) */
-  private textEdit: { id: string; before: string; node: Promise<number | null> } | null = null
+  private textEdit: {
+    id: string
+    before: string
+    /** The element holds more than text (an icon, a link): the agent makes the change */
+    beside: boolean
+    node: Promise<number | null>
+  } | null = null
   /**
    * Where Design mode was just double-clicked, in the viewport's CSS pixels, for the page to
    * edit the text there (`editTextAt`): the only edit `startTextEdit` lets begin, once.
@@ -5725,7 +5731,7 @@ export class ProjectTab implements ChatPanelOwner {
    * An id for the edit, or null. With nothing to edit there (`before` is empty) picking goes
    * on, and what the first click picked stays, ready to be written about.
    */
-  startTextEdit(at: Point, before: string): string | null {
+  startTextEdit(at: Point, before: string, beside: boolean): string | null {
     const asked = this.textEditAsked
     this.textEditAsked = null
     if (this.state.remote) return null
@@ -5748,7 +5754,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     this.preview.webContents.focus()
     const id = randomUUID()
-    this.textEdit = { id, before, node }
+    this.textEdit = { id, before, beside, node }
     return id
   }
 
@@ -5796,13 +5802,14 @@ export class ProjectTab implements ChatPanelOwner {
       if (chat !== this.resources.chat) return
       const board = this.resources.board
       const place = board?.openId ? null : writtenAt(drawn)
-      const file = losesSpace(edit.before, drawn?.styles['white-space'])
-        ? null
-        : board?.openId
-          ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
-          : place && drawn?.source
-            ? await resolveEditableSource(project.root, drawn.source.file)
-            : null
+      const file =
+        edit.beside || losesSpace(edit.before, drawn?.styles['white-space'])
+          ? null
+          : board?.openId
+            ? await resolveBoardFrameFile(board.root, board.framePath(board.openId))
+            : place && drawn?.source
+              ? await resolveEditableSource(project.root, drawn.source.file)
+              : null
       if (chat !== this.resources.chat) return
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.

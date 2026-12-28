@@ -15,15 +15,23 @@ import { ACCENT } from '../shared/theme'
 
 /** Elements whose text isn't copy to rewrite: form controls, code, drawings. */
 const NOT_COPY = 'input,textarea,select,option,script,style,svg,canvas,video,audio,iframe'
+/** What can't be typed around, inside an element with text of its own beside other things. */
+const NOT_BESIDE = `${NOT_COPY.replace('svg,', '')},object,embed,[contenteditable]`
+
+/** An element to edit, and what it says. */
+interface Copy {
+  el: HTMLElement
+  before: string
+  /** Its text that was clicked, where it holds more than text (an icon, a link) */
+  part: Text[] | null
+}
 
 /** An element being edited, and how to put it back as it was. */
-interface Editing {
-  el: HTMLElement
+interface Editing extends Copy {
   id: string
-  before: string
-  /** Its children as the page made them; React holds these text nodes, so they go back. */
-  children: ChildNode[]
-  /** What its text nodes said; typing changes the nodes themselves, so that goes back too. */
+  /** Children as the page made them, its own and theirs; React holds these, so they go back. */
+  children: [Element, ChildNode[]][]
+  /** What the text nodes said; typing changes the nodes themselves, so that goes back too. */
   texts: [Text, string][]
   editable: string | null
   outline: string
@@ -35,31 +43,60 @@ interface Editing {
 let editing: Editing | null = null
 let starting = false
 
-/** The element to edit where Design mode was double-clicked: one that holds only text. */
-function copyAt(target: EventTarget | null): HTMLElement | null {
-  if (!(target instanceof HTMLElement) || target.isContentEditable) return null
-  if (target.closest(NOT_COPY)) return null
-  const nodes = [...target.childNodes].filter((node) => node.nodeType !== Node.COMMENT_NODE)
-  if (!nodes.length || nodes.some((node) => node.nodeType !== Node.TEXT_NODE)) return null
-  const text = target.textContent ?? ''
-  return text.trim() && text.length <= MAX_PREVIEW_TEXT ? target : null
+/** The element to edit where Design mode was double-clicked: one with text of its own there. */
+function copyAt({ x, y }: { x: number; y: number }): Copy | null {
+  const el = document.elementFromPoint(x, y)
+  if (!(el instanceof HTMLElement) || el.isContentEditable || el.closest(NOT_COPY)) return null
+  const before = saidIn(el)
+  if (!before.trim() || before.length > MAX_PREVIEW_TEXT) return null
+  const nodes = [...el.childNodes].filter((node) => node.nodeType !== Node.COMMENT_NODE)
+  if (nodes.every(isText)) return { el, before, part: null }
+  // Beside an icon, a link or bold words: the text under the pointer.
+  const range = document.createRange()
+  const hit = nodes.findIndex((node) => {
+    range.selectNodeContents(node)
+    const under = ({ left, right, top, bottom }: DOMRect) =>
+      x >= left && x <= right && y >= top && y <= bottom
+    return isText(node) && node.data.trim() && [...range.getClientRects()].some(under)
+  })
+  if (hit === -1 || el.querySelector(NOT_BESIDE)) return null
+  let [from, to] = [hit, hit]
+  while (isText(nodes[from - 1])) from--
+  while (isText(nodes[to + 1])) to++
+  return { el, before, part: nodes.slice(from, to + 1).filter(isText) }
 }
+
+const isText = (node: Node | undefined): node is Text => node?.nodeType === Node.TEXT_NODE
+
+/** What an element says, up to `end` or from after `start`: not a drawing's own title. */
+function saidIn(el: Element, { start, end }: { start?: Node; end?: Node } = {}) {
+  const nodes = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+  let said = ''
+  for (let node = nodes.nextNode(); node && node !== end; node = nodes.nextNode()) {
+    if (node === start) said = ''
+    else if (node.nodeName === 'BR') said += ' '
+    else if (isText(node) && !node.parentElement?.closest('svg')) said += node.data
+  }
+  return said
+}
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 ipcRenderer.on(PreviewText.begin, (_event, at: unknown) => {
   if (editing || starting || !isPoint(at)) return
-  const el = copyAt(document.elementFromPoint(at.x, at.y))
+  const copy = copyAt(at)
   // Main hears of it too when there's nothing to edit: picking goes on then.
-  const before = el?.textContent ?? ''
+  const before = copy?.before ?? ''
   starting = true
   ipcRenderer
-    .invoke(PreviewText.start, { x: at.x, y: at.y }, before)
+    .invoke(PreviewText.start, { x: at.x, y: at.y }, before, !!copy?.part)
     .then((id: unknown) => {
-      if (!el || typeof id !== 'string') return
-      if (!el.isConnected || el.textContent !== before) {
+      if (!copy || typeof id !== 'string') return
+      if (!copy.el.isConnected || saidIn(copy.el) !== before) {
         ipcRenderer.send(PreviewText.end, id, null)
         return
       }
-      begin(el, id, before)
+      begin(copy, id)
     })
     .catch(() => undefined)
     .finally(() => {
@@ -129,15 +166,19 @@ function placeHint() {
   current.hint.style.left = `${Math.round(Math.max(HINT_GAP, rect.left))}px`
 }
 
-function begin(el: HTMLElement, id: string, before: string) {
+function begin({ el, before, part }: Copy, id: string) {
+  const parents = [el, ...el.querySelectorAll('*')]
+  const children = parents.map((one): [Element, ChildNode[]] => [one, [...one.childNodes]])
   editing = {
     el,
     id,
     before,
-    children: [...el.childNodes],
-    texts: [...el.childNodes]
-      .filter((node): node is Text => node.nodeType === Node.TEXT_NODE)
+    children,
+    texts: children
+      .flatMap(([, nodes]) => nodes)
+      .filter(isText)
       .map((node) => [node, node.data]),
+    part,
     editable: el.getAttribute('contenteditable'),
     outline: el.style.outline,
     outlineOffset: el.style.outlineOffset,
@@ -151,6 +192,11 @@ function begin(el: HTMLElement, id: string, before: string) {
   el.focus({ preventScroll: true })
   const range = document.createRange()
   range.selectNodeContents(el)
+  const [first, last] = [part?.at(0), part?.at(-1)]
+  if (first && last) {
+    range.setStart(first, first.data.length - first.data.trimStart().length)
+    range.setEnd(last, last.data.trimEnd().length)
+  }
   const selection = window.getSelection()
   selection?.removeAllRanges()
   selection?.addRange(range)
@@ -176,16 +222,29 @@ function finish(keep: boolean) {
   window.removeEventListener('resize', placeHint)
   current.hint.remove()
 
-  const after = (el.textContent ?? '').replace(/\s+/g, ' ').trim()
-  const changed = keep && after !== current.before.replace(/\s+/g, ' ').trim()
+  const after = collapse(saidIn(el))
+  const changed = keep && after !== collapse(current.before)
   if (current.editable === null) el.removeAttribute('contenteditable')
   else el.setAttribute('contenteditable', current.editable)
   el.style.outline = current.outline
   el.style.outlineOffset = current.outlineOffset
-  el.replaceChildren(...current.children)
-  for (const [node, data] of current.texts) node.data = data
+  for (const [parent, nodes] of current.children) {
+    const same = nodes.length === parent.childNodes.length
+    if (!same || nodes.some((node, i) => node !== parent.childNodes[i]))
+      parent.replaceChildren(...nodes)
+  }
+  for (const [node, data] of current.texts) if (node.data !== data) node.data = data
   // Shown at once; the source change (or the agent's) follows with the next reload.
-  if (changed && current.texts.length === 1) current.texts[0][0].data = after
+  const texts = current.part ?? current.texts.map(([node]) => node)
+  if (changed && texts.length === 1) {
+    // Beside other things only its own words are new, when all around them still says the same.
+    const [text] = texts
+    const head = collapse(saidIn(el, { end: text }))
+    const tail = collapse(saidIn(el, { start: text }))
+    const own = after.slice(head.length, after.length - tail.length)
+    if (after === head + own + tail)
+      text.data = text.data.replace(text.data.trim(), () => own.trim())
+  }
   window.getSelection()?.removeAllRanges()
   ipcRenderer.send(PreviewText.end, current.id, changed ? after.slice(0, MAX_PREVIEW_TEXT) : null)
 }

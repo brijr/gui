@@ -28,7 +28,7 @@ The preview uses a small preload of its own (`src/preload/preview.ts`) for editi
 
 It sends only four messages to the main process:
 
-1. The text of an element double-clicked in design mode, when it holds only text; otherwise that there's nothing to edit. Main sends the coordinates first; a page's own double-clicks never start an edit.
+1. The text of an element double-clicked in design mode, and whether it holds more than text (an icon, a link), when an edit is never written directly; or that there's nothing to edit. Main sends the coordinates first; a page's own double-clicks never start an edit.
 2. How that edit ended (the new text, or nothing).
 3. How far the page is scrolled, so ruler guides stay aligned with content.
 4. `⇧R` pressed outside any text input, to show or hide rulers (only on real `isTrusted` key presses, not script-dispatched events).
