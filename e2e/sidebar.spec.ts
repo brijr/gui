@@ -225,9 +225,12 @@ test('the chat pops out into a window of its own and comes back when that closes
     session,
     'the sidebar back',
     ({ chat, windows, preview }) =>
-      chat?.window === 0 && chat.visible && windows === 1 && preview?.x === SIDEBAR_WIDTH,
+      chat?.window === 0 &&
+      chat.visible &&
+      chat.bounds.x === 0 &&
+      windows === 1 &&
+      preview?.x === SIDEBAR_WIDTH,
   )
-  expect(back.chat?.bounds.x).toBe(0)
   expect(back.preview?.x).toBe(SIDEBAR_WIDTH)
   expect((await session.chatSnapshot()).meta.popped).toBe(false)
 
