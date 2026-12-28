@@ -9,6 +9,7 @@ import {
   type GestureBoard,
   ignoredPress,
   landed,
+  marqueeSelecting,
   type Press,
   pressGesture,
 } from '../src/renderer/src/board/gestures'
@@ -271,6 +272,27 @@ describe('the release', () => {
 
   test('a pan leaves the camera where it is', () => {
     expect(end({ kind: 'pan', start: at, from: camera })).toEqual({ rest: true, intents: [] })
+  })
+
+  test('through a marquee, what it would select follows it, and is what letting go selects', () => {
+    const start: Gesture = { kind: 'marquee', start: boardViewPoint(-10, -10), now: at, add: [] }
+    const steps = (add: string[], selection: string[]) =>
+      [90, 250, 450, 250, -9].map((x) => {
+        const { gesture } = dragGesture({ ...start, add }, boardViewPoint(x, 10), camera, frames)
+        if (gesture?.kind !== 'marquee') throw new Error('The marquee ended')
+        const now = marqueeSelecting(gesture, board(selection), camera)
+        expect(endGesture(gesture, board(selection), {}, camera, view, null, 0).select).toEqual(now)
+        return now?.ids
+      })
+    // The old selection isn't in it; with ⇧ it stays, once each.
+    expect(steps([], ['c'])).toEqual([['a'], ['a', 'b'], ['a', 'b', 'c'], ['a', 'b'], []])
+    expect(steps(['c'], ['c'])).toEqual([
+      ['c', 'a'],
+      ['c', 'a', 'b'],
+      ['c', 'a', 'b'],
+      ['c', 'a', 'b'],
+      ['c'],
+    ])
   })
 
   test('a marquee selects what it touches as drawn; a click on empty board deselects', () => {

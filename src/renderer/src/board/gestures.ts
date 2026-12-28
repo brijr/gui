@@ -366,18 +366,20 @@ export function endGesture(
     const { id, width, height } = frame
     return { intents: [{ type: 'arrange', frames: [{ id, width, height }] }] }
   }
-  const box = marqueeRect(done.start, done.now)
-  if (box.width < DRAG_SLOP && box.height < DRAG_SLOP) {
-    return {
-      select: board.selection.length && !done.add.length ? { ids: [], section: null } : undefined,
-      intents: [],
-    }
-  }
+  return { select: marqueeSelecting(done, board, camera), intents: [] }
+}
+
+/** What a marquee selects if it's let go now, which the board lights up while it's dragged. */
+export function marqueeSelecting(
+  marquee: Extract<Gesture, { kind: 'marquee' }>,
+  board: GestureBoard,
+  camera: BoardCamera,
+): Selecting | undefined {
+  const box = marqueeRect(marquee.start, marquee.now)
+  if (box.width < DRAG_SLOP && box.height < DRAG_SLOP)
+    return board.selection.length && !marquee.add.length ? { ids: [], section: null } : undefined
   const hit = board.drawn
     .filter((frame) => inMarquee(boardRectFrom(frame), box, camera))
     .map((frame) => frame.id)
-  return {
-    select: { ids: [...done.add, ...hit.filter((id) => !done.add.includes(id))], section: null },
-    intents: [],
-  }
+  return { ids: [...new Set([...marquee.add, ...hit])], section: null }
 }

@@ -21,6 +21,7 @@ import {
   type Gesture,
   type GestureBoard,
   ignoredPress,
+  marqueeSelecting,
   type Override,
   pressGesture,
 } from './gestures'
@@ -111,6 +112,8 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   /** Arrow keys held: the frames move as drawn, and land as one change when the key comes up */
   const nudge = useRef<Nudge | null>(null)
   const [pickedSections, setPickedSections] = useState<string[]>([])
+  /** What a marquee just selected, drawn so until main has it: the old selection would flash back */
+  const [selecting, setSelecting] = useState<string[] | null>(null)
   /**
    * Selects frames. Picking a section by its name selects its frames with it; selecting them
    * any other way (a marquee, ⌘A, a click) selects frames, not the section.
@@ -159,6 +162,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   // A section stays picked only while all its frames remain selected.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new selection is the trigger.
   useEffect(() => {
+    setSelecting(null)
     if (named.length !== pickedSections.length) setPickedSections(namedIds)
     setAnnouncement(
       named.length > 1
@@ -321,6 +325,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
     if (end.clear) setOverrides({})
     if (end.click !== undefined) lastClick.current = end.click
     if (end.select) select(end.select.ids, end.select.section)
+    if (done.kind === 'marquee' && end.select) setSelecting(end.select.ids)
     for (const intent of end.intents) sendIntent(intent)
     if (end.renameSection) setRenamingSection(end.renameSection)
   }
@@ -369,7 +374,13 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       : null
   /** The magnifier, also through a drag that Z was let go during */
   const zooming = tool === 'zoom' || gesture?.kind === 'zoom'
-  const single = board.selection.length === 1 ? board.selection[0] : null
+  const boxed =
+    gesture?.kind === 'marquee' ? marqueeSelecting(gesture, gestureBoard, drawnCamera()) : undefined
+  /** The frames drawn as selected: what a marquee would select, else what is */
+  const lit = boxed?.ids ?? selecting ?? board.selection
+  const litSet = new Set(lit)
+  const litSections = boxed ? [] : namedIds
+  const single = lit.length === 1 ? lit[0] : null
   const count = board.frames.length
   /** The frame a screen reader is on: the one last selected */
   const active = activeFrame(board.selection, board.frames, named.length > 0)
@@ -458,8 +469,8 @@ export function Board({ board, working = false }: { board: BoardState; working?:
         onUnavailable={() => setUnavailable(true)}
         input={{
           frames,
-          sections: sectionAreas(sections, frames, namedIds),
-          selected,
+          sections: sectionAreas(sections, frames, litSections),
+          selected: litSet,
           handle: viewing ? null : single,
           hand: viewing,
           marquee,
@@ -472,9 +483,9 @@ export function Board({ board, working = false }: { board: BoardState; working?:
         hand={viewing}
         frames={frames}
         sections={sections}
-        selected={selected}
+        selected={litSet}
         single={single}
-        picked={namedIds}
+        picked={litSections}
         renaming={renaming}
         renamingSection={renamingSection}
         active={active}
