@@ -2312,6 +2312,7 @@ describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', (
 
   test('a turn that changes the rules', async () => {
     const { repo, root } = inRepo('changed', { '.gitignore': 'uploads/\n' }, { ...data })
+    git(repo, 'rm', '--quiet', '--cached', 'web/local.sqlite')
     const points = new Checkpoints(root, store, env)
     // The database was recorded before the rule came: it stays the project's, as with a rule in
     // its own ignore file. What the rule brought to light was there before: that stays.
@@ -2416,12 +2417,22 @@ describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', (
       const points = new Checkpoints(root, store, env)
       await points.snapshot('before redo')
       const left = await points.restore(now, ran.paths, { since: ran.before, redo: [ran] })
-      expect(names(left)).toEqual(['local.sqlite', 'uploads/2.jpg'])
+      expect(names(left)).toEqual(['local.sqlite', 'uploads'])
       expect(state(root, ['local.sqlite', 'src/a.ts', 'src/new.ts'])).toEqual({
         'local.sqlite': 'one\n',
         'src/a.ts': 'agent\n',
         'src/new.ts': 'agent\n',
       })
+    })
+
+    test('all of its turns is undone in a home folder kept in git', async () => {
+      const { repo, root } = inRepo('older-home', {}, { 'src/a.ts': 'old\n' })
+      git(repo, 'rm', '-r', '--quiet', '--cached', '.')
+      put(repo, '.gitignore', '*\n!.zshrc\n')
+      const change = { 'src/a.ts': 'agent\n', 'src/new.ts': 'agent\n' }
+      const ran = await older(root, (points) => turn(points, root, change))
+      expect((await undo(new Checkpoints(root, store, env), [ran])).alone).toEqual([])
+      expect(state(root, Object.keys(change))).toEqual({ 'src/a.ts': 'old\n', 'src/new.ts': null })
     })
 
     test('everything else of its turns is undone, tracked files and all', async () => {
