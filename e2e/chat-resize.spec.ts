@@ -113,9 +113,10 @@ interface Samples {
 
 /**
  * Drags an edge of the chat one step per frame, as a pointer drag does, and checks every frame
- * the user could see. A frame's check runs in requestAnimationFrame, or, when the chat's width
- * changed since the last one, in a ResizeObserver made after the transcript's own: rAF runs
- * before that frame's resize observers, so its reading would not be what gets painted.
+ * the user could see. A frame's check runs in requestAnimationFrame, or, when the transcript's
+ * size changed since the last one, in a ResizeObserver made after the transcript's own: rAF runs
+ * before that frame's resize observers, so its reading would not be what gets painted. Its height
+ * changes too, as the composer's sign-in card comes in below it.
  */
 function dragAndSample(page: Page, drag: Drag) {
   return page.evaluate(
@@ -156,16 +157,17 @@ function dragAndSample(page: Page, drag: Drag) {
           samples.reading.push(read ? Math.round(read.rect.top - view.top) : null)
           if (!samples.widths.includes(el.clientWidth)) samples.widths.push(el.clientWidth)
         }
-        let checkedWidth = el.clientWidth
+        const size = () => `${el.clientWidth}x${el.clientHeight}`
+        let checked = size()
         const observer = new ResizeObserver(() => {
-          checkedWidth = el.clientWidth
+          checked = size()
           check('resize')
         })
         observer.observe(el)
         let frame = 0
         const settle = 30
         const tick = () => {
-          if (el.clientWidth === checkedWidth) check('frame')
+          if (size() === checked) check('frame')
           if (frame < frames * 2) {
             window.gui.resizeChat(edge, frame < frames ? -step : step, 0)
             if (frame === frames * 2 - 1) window.gui.endResizeChat()
@@ -252,6 +254,65 @@ test('the docked chat keeps its transcript in order and at the end while its edg
     await dragAndSample(session.chat, { edge: 'right', step: 6, frames: 40, reading }),
     'reading',
   )
+})
+
+test('a turn being read near the end doesn’t creep away as the edge is dragged', async ({
+  launch,
+}) => {
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    // Where a scroll position is a whole pixel, the rounding is at its worst.
+    args: ['--force-device-scale-factor=1'],
+    prefs: { chatSidebar: true, chatSidebarSide: 'left', chatSidebarWidth: 560 },
+    reducedMotion: 'reduce',
+  })
+  await open(session)
+  await scrollBack(session.chat)
+  const reading = await session.chat.locator('[data-transcript]').evaluate(async (el) => {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+    // The turns there are measured as they come in, which moves the end.
+    for (let i = 0; i < 12; i++) {
+      el.scrollTop = el.scrollHeight - el.clientHeight - 60
+      await frame()
+    }
+    const { top } = el.getBoundingClientRect()
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-turn-row]')]
+    const row = rows.find((row) => row.getBoundingClientRect().bottom > top + 5)
+    return row?.dataset.turnRow ?? ''
+  })
+  // The browser rounds each frame's scroll position, and what's lost may not add up.
+  expectClean(
+    await dragAndSample(session.chat, { edge: 'right', step: 6, frames: 40, reading }),
+    'reading',
+  )
+})
+
+test('a scroll back that a busy moment holds up is still the user’s', async ({ launch }) => {
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    prefs: { chatSidebar: true, chatSidebarSide: 'left', chatSidebarWidth: 560 },
+    reducedMotion: 'reduce',
+  })
+  await open(session)
+  const transcript = session.chat.locator('[data-transcript]')
+  await transcript.hover()
+  // After the transcript's own listener: the scroll comes this much later than the wheel.
+  await transcript.evaluate((el) =>
+    el.addEventListener(
+      'wheel',
+      () => {
+        const until = performance.now() + 600
+        while (performance.now() < until);
+      },
+      { once: true, passive: true },
+    ),
+  )
+  await session.chat.mouse.wheel(0, -1_000_000)
+  await expect.poll(() => transcript.evaluate((el) => el.scrollTop)).toBe(0)
+  await dragAndSample(session.chat, { edge: 'right', step: 6, frames: 5 })
+  expect(await transcript.evaluate((el) => el.scrollTop)).toBe(0)
 })
 
 test('the floating chat keeps its transcript in order and at the end while its corner is dragged', async ({

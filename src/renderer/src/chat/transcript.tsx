@@ -168,6 +168,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const toggledAt = useRef(Number.NEGATIVE_INFINITY)
   /** When the user last wheeled, touched or pressed a key over the transcript. */
   const intentAt = useRef(Number.NEGATIVE_INFINITY)
+  /** The user wheeled up, and that scroll is still to come: a busy moment can hold it up. */
+  const wheeledUp = useRef(false)
   /** The pointer is down on the transcript: it may be dragging the scrollbar. */
   const held = useRef(false)
   const newest = turnIds.at(-1)
@@ -191,6 +193,11 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const currentLayout = useRef(layout)
   const currentWidth = useRef(viewport.width)
   const anchor = useRef<ReturnType<TurnLayout['anchor']>>(null)
+  /**
+   * Where the anchor was last put back, and the scroll position that became: the browser rounds
+   * it, and over a drag's many frames what's lost would add up.
+   */
+  const restoredTo = useRef({ exact: 0, shown: Number.NaN })
   const scrollFrame = useRef<number | null>(null)
   const content = useRef<HTMLDivElement>(null)
   const [glide] = useState(() => new EndGlide(scroller, content, stick))
@@ -220,7 +227,9 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
       return old === undefined || Math.abs(old - height) >= 0.5
     })
     if (!stick.current && (changed.length > 0 || widthChanged)) {
-      anchor.current = currentLayout.current.anchor(el.scrollTop - TRANSCRIPT_INSET)
+      const { exact, shown } = restoredTo.current
+      const top = el.scrollTop === shown ? exact : el.scrollTop
+      anchor.current = currentLayout.current.anchor(top - TRANSCRIPT_INSET)
     }
     if (changed.length === 0) return
     for (const [id, height] of changed) known.current.set(id, height)
@@ -301,7 +310,13 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     if (stick.current && performance.now() - toggledAt.current >= TOGGLE_WINDOW) glide.toEnd()
     else if (anchor.current) {
       const restored = layout.restore(anchor.current)
-      if (restored !== null) el.scrollTop = restored + TRANSCRIPT_INSET
+      if (restored !== null) {
+        const exact = restored + TRANSCRIPT_INSET
+        el.scrollTop = exact
+        // Further off, it's at an end, and that's where it is.
+        const shown = el.scrollTop
+        restoredTo.current = { exact: Math.abs(exact - shown) < 1 ? exact : shown, shown }
+      }
     }
     anchor.current = null
     readViewport()
@@ -332,6 +347,8 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
         if (inner.scrollTop > 0) return
         inner = inner.parentElement
       }
+      // At the top before it, no scroll comes of it. The element's own position may be new already.
+      wheeledUp.current = !event.ctrlKey && glide.shown > 0
       glide.letGo()
     }
     const hold = () => {
@@ -376,10 +393,14 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
           // unmounted row would apply a second compensation.
           style={{ overflowAnchor: 'none' }}
           onScroll={(event) => {
-            const own = held.current || performance.now() - intentAt.current < INTENT_WINDOW
+            const own =
+              held.current ||
+              wheeledUp.current ||
+              performance.now() - intentAt.current < INTENT_WINDOW
             // The glide's own scrolling: it knows where it is, and at the end the layout says which
             // rows are mounted. Measured and rendered again each frame, it cost more than moving.
             if (stick.current && glide.gliding && !own) return
+            wheeledUp.current = false
             const el = event.currentTarget
             anchor.current = null
             // By touch, a key or the scrollbar.
