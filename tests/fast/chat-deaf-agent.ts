@@ -103,7 +103,7 @@ try {
   pipe.closed.catch(() => undefined)
   gone.kill('SIGKILL')
   // Nothing here hears of its end meanwhile.
-  Bun.sleepSync(300)
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)
   await pipe.write(new TextEncoder().encode(BIG)).catch(() => undefined)
   await closed
   await sleep(50)
