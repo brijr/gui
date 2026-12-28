@@ -206,6 +206,7 @@ import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-
 import { type NumberedOutline, type Outlined, Picker } from './picker'
 import { pngOf } from './png'
 import { menuLabel, popupMenu } from './popup-menu'
+import { portOwners } from './port-owners'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
@@ -948,6 +949,8 @@ export class ProjectTab implements ChatPanelOwner {
       this.preview.webContents.stop()
     },
   })
+  /** What the app's page waits for before it's asked for (`openApp`) */
+  private clearing: Promise<void> | null = null
   /** The address Gui opened by itself at this start and its HTTP status, until `touched` */
   private opened: { url: string; status: number } | null = null
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
@@ -1717,6 +1720,7 @@ export class ProjectTab implements ChatPanelOwner {
 
       // The agent, checkpoints and history stay at the root; only the dev server moves into the app.
       const devServer = new DevServer(appRoot(project))
+      void portOwners.ready()
       devServer.on('data', (chunk) => this.send(Events.logs, chunk))
       devServer.on('line', (line) => this.problems.addServerLine(line))
       devServer.on('change', (state) => this.onDevServer(state))
@@ -1726,7 +1730,9 @@ export class ProjectTab implements ChatPanelOwner {
         // After a restart, another page of the app may reload itself, and take this one's place.
         const last = this.preview.webContents.getURL()
         const elsewhere = last !== url && originOf(last) === originOf(url)
-        if (!this.inExpoGo && !elsewhere) this.early.ask(url)
+        if (this.inExpoGo || elsewhere) return
+        // With another project's service workers there it isn't asked for ahead (`openApp`).
+        if (!portOwners.take(url, devServer.cwd)) this.early.ask(url)
       })
       devServer.repair = (otherSystem) => this.packagesToRepair(devServer, otherSystem)
       devServer.names = {
@@ -3327,6 +3333,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.stopWatchingForApp()
     this.appWait.stop()
     this.early.drop()
+    this.clearing = null
     this.stuckPage?.over()
     // Its process is going already: nothing of this project's loads after it.
     if (this.stopping?.again) this.stopping.again = () => undefined
@@ -3928,7 +3935,7 @@ export class ProjectTab implements ChatPanelOwner {
           ? currentUrl
           : state.url)
       if (!this.inExpoGo) {
-        void this.loadPreview(targetUrl)
+        this.openApp(targetUrl, state)
         this.opened = { url: targetUrl, status: 0 }
       }
       // Its web page is a build of its own, which nobody sees yet; an earlier one is stale.
@@ -3937,11 +3944,28 @@ export class ProjectTab implements ChatPanelOwner {
         this.patchPreview({ url: null, error: null, visible: false })
       }
     } else if (state.status === 'running' && state.url && moved) {
-      void this.loadPreview(state.url)
+      this.openApp(state.url, state)
     } else if (state.status === 'exited') {
       // It never came up, or it wasn't the app's own page on screen: no picture to take.
       this.patchPreview({ selecting: false, loading: false })
     }
+  }
+
+  /**
+   * Shows the app its server has at `url`: at once, or when another project's service workers
+   * there are gone, which would answer with that one's page (port-owners.ts). Not for an app that
+   * runs outside Gui (`attached`): two projects can have the same one.
+   */
+  private openApp(url: string, { attached }: DevServerState) {
+    const { devServer } = this.resources
+    const clearing = attached || !devServer ? null : portOwners.take(url, devServer.cwd)
+    if (!clearing) return void this.loadPreview(url)
+    this.patchPreview({ loading: true })
+    this.clearing = clearing
+    void clearing.then(() => {
+      // Something else was asked for meanwhile, or the server stopped.
+      if (this.clearing === clearing) void this.loadPreview(url)
+    })
   }
 
   // Preview
@@ -4499,6 +4523,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   private async loadPreview(url: string) {
+    this.clearing = null
     // A load of its own, from the user, the agent or Gui: whatever the preview waited for is
     // behind it.
     this.appWait.stop()
@@ -4557,6 +4582,8 @@ export class ProjectTab implements ChatPanelOwner {
    * doing, rather than that the app couldn't load.
    */
   private dropAppLoad() {
+    if (this.clearing) this.patchPreview({ loading: false })
+    this.clearing = null
     this.endAppWait()
     const { url, visible, error } = this.state.preview
     if (this.state.devServer.status !== 'running' || visible) return

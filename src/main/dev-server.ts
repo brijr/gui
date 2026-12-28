@@ -262,7 +262,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
   private pathFirst: string | null = null
 
   /** `cwd` is where the dev script runs: the project root, or a monorepo app's folder. */
-  constructor(private cwd: string) {
+  constructor(public cwd: string) {
     super()
   }
 
