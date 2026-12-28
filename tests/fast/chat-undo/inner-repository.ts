@@ -39,7 +39,7 @@ await check('What the message says of a repository', async () => {
   await tab.chat.restoreTurn(second)
   tab.has({ ...start, ...changed, 'web/page.tsx': 'second\n' })
   assert.deepEqual(tab.notes(second), [
-    'Undo left web alone. Gui has no saved version of a git repository there to go back to.',
+    'Undo left web alone. Gui couldn’t safely change files there.',
   ])
   assert.deepEqual(tab.notes(first), [])
   await tab.chat.redo()
@@ -57,11 +57,45 @@ await check('What it says of one the turn deleted', async () => {
   const id = await tab.turn({ ...changed, 'web/.git/HEAD': null, 'web/.git': null })
   await tab.chat.restoreTurn(id)
   tab.has(start)
-  const said =
-    'Undo put back files in web, but not its git repository. Gui doesn’t record repositories themselves.'
+  const said = 'Undo didn’t bring back the git history of web. Gui doesn’t record it.'
   assert.deepEqual(tab.notes(id), [said])
+  init(join(tab.root, 'web'))
   await tab.chat.redo()
   tab.has(changed)
   assert.deepEqual(tab.notes(id), [said])
+  await tab.close()
+})
+
+await check('A Redo that a repository is in the way of can be done later', async () => {
+  const tab = await open('inner-later', start)
+  const id = await tab.turn(changed)
+  await tab.chat.restoreTurn(id)
+  init(join(tab.root, 'web'))
+  // Twice: it has to still be there after the first.
+  for (const _ of [1, 2]) {
+    await tab.chat.redo()
+    tab.has({ ...start, 'app.ts': 'turn\n' })
+    assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [id])
+    assert.equal(tab.chat.snapshot().turns[0].reverted, true)
+  }
+  const said = 'Redo left web alone. Gui couldn’t safely change files there.'
+  assert.deepEqual(tab.notes(id), [said])
+  rmSync(join(tab.root, 'web/.git'), { recursive: true })
+  await tab.chat.redo()
+  tab.has({ ...start, ...changed })
+  assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+  await tab.close()
+})
+
+await check('What Undo left alone for a repository is not in the way of Redo', async () => {
+  const tab = await open('inner-made', start)
+  // One the message makes: Undo leaves the folder as it is, and Redo has nothing to do there.
+  const id = await tab.turn({ ...changed, 'web/.git/HEAD': 'ref: refs/heads/main\n' })
+  await tab.chat.restoreTurn(id)
+  tab.has({ ...start, 'web/page.tsx': 'turn\n' })
+  await tab.chat.redo()
+  tab.has({ ...start, ...changed })
+  assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+  assert.deepEqual(tab.notes(id), ['Undo left web alone. Gui couldn’t safely change files there.'])
   await tab.close()
 })

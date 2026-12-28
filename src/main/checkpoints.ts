@@ -166,8 +166,11 @@ interface LeftOut {
   paths: string[]
   /** Those git ignored, by name or by kind (`shorten`). An older Gui's snapshots don't say. */
   ignored?: string[]
-  /** Not left out themselves, but their `.git` is: folders with a repository of their own (`openUp`) */
-  opened?: string[]
+  /**
+   * Not left out themselves, but their `.git` is: folders with a repository of their own
+   * (`openUp`), each with the commit it had checked out, '' for none.
+   */
+  opened?: [folder: string, commit: string][]
 }
 
 /** A turn an undo takes back: the checkpoints from before and after it, and what differs. */
@@ -198,7 +201,7 @@ export interface LeftAlone {
    * `repository`: a folder with a git repository of its own (`nested`). `unrecorded`: no
    * checkpoint holds what is, or was, there. `added`: files put there since are in the way.
    * `ignored`: the repository the project is a folder in ignores it (`theirs`).
-   * `lost`: not left alone, but its files are back without the repository the turn deleted.
+   * `lost`: not left alone, but the turn deleted its repository, and that isn't back.
    */
   why: 'repository' | 'unrecorded' | 'added' | 'ignored' | 'lost'
   /** Which of the files asked for that goes for */
@@ -342,13 +345,28 @@ export class Checkpoints {
 
   private async take(message: string): Promise<{ sha: string; began: number }> {
     const repo = await this.ready()
-    const began = Date.now()
     // The same for all of a turn: a folder recorded another way at its end would be all changes.
     if (this.turnBegins) this.app = this.options.app?.() ?? null
     this.turnBegins = false
     // First, because `leftOut` can't list a project with a link behind a symlink.
     const index = await this.index(repo)
     const opened = await this.openUp(repo, index)
+    return this.record(repo, message, index, opened).catch(async (error: unknown) => {
+      if (opened.length === 0) throw error
+      // Something in there can stop git (an ignore file it can't read), but never as a link.
+      console.error('[gui] failed to record the files of', opened, error)
+      await this.unrecord(repo, opened)
+      return this.record(repo, message, await this.index(repo), [])
+    })
+  }
+
+  private async record(
+    repo: Repo,
+    message: string,
+    index: { files: string[]; links: Map<string, string> },
+    opened: string[],
+  ): Promise<{ sha: string; began: number }> {
+    const began = Date.now()
     const leftOut = await this.leftOut(repo, index, stored.get(this.key))
     const { secrets, large, small, noCommit, linkedDirs, closed, ignored } = leftOut
     const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
@@ -361,23 +379,16 @@ export class Checkpoints {
     ]
     // Kept by an older Gui, before the project stopped ignoring them, or behind a Windows
     // directory junction: drop them from the shadow index without touching the working tree.
-    for (const batch of chunk([...secrets, ...linkedDirs])) {
-      await this.git(repo, [
-        'rm',
-        '-f',
-        '--cached',
-        '-r',
-        '--quiet',
-        '--ignore-unmatch',
-        '--',
-        ...batch,
-      ])
-    }
+    await this.unrecord(repo, [...secrets, ...linkedDirs])
     const tree = (await this.addObjects(repo, ['write-tree'])).trim()
+    const commitOf = async (folder: string): Promise<[string, string]> => [
+      folder,
+      (await this.linkedCommit(repo, folder)) ?? '',
+    ]
     const left: LeftOut = {
       paths: [...new Set([...large, ...noCommit, ...unreadable])],
       ignored: shorten(ignored),
-      ...(opened.length > 0 ? { opened } : {}),
+      ...(opened.length > 0 ? { opened: await Promise.all(opened.map(commitOf)) } : {}),
     }
     const note = `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
     const commit: ['commit-tree', ...string[]] = ['commit-tree', tree, '-F', '-']
@@ -386,6 +397,12 @@ export class Checkpoints {
     await this.git(repo, ['update-ref', `${KEEP_REF}${sha}`, sha], { workTree: false })
     this.last = { sha, began }
     return this.last
+  }
+
+  /** Drops what the shadow index has at and under `paths`; the files themselves stay. */
+  private async unrecord(repo: Repo, paths: string[]) {
+    const args = ['rm', '-f', '--cached', '-r', '--quiet', '--ignore-unmatch', '--']
+    for (const batch of chunk(paths)) await this.git(repo, [...args, ...batch])
   }
 
   /** A pull that is changing this folder's files (`holdCheckout`), until it's done. */
@@ -706,13 +723,23 @@ export class Checkpoints {
     const recorded = await this.recorded(repo, asked)
     plan.recorded = recorded
     const at = (from: string, file: string) => recorded.get(from)?.entries.get(file)
-    const opened = new Map([...recorded].map(([from, { left }]) => [from, new Set(left.opened)]))
+    const opened = new Map([...recorded].map(([from, { left }]) => [from, new Map(left.opened)]))
+    // Moved by the user, with a link in its place: nothing goes through that, or instead of it.
+    const linked = new Set<string>()
+    for (const folder of new Set([...opened.values()].flatMap((folders) => [...folders.keys()]))) {
+      const infos = upTo(folder).map((path) => lstatOrNull(join(repo.root, path)))
+      if ((await Promise.all(infos)).some((info) => info?.isSymbolicLink())) linked.add(folder)
+    }
     const nested = await this.nested(
       repo,
       files,
       (file, path) =>
+        linked.has(path) ||
         [sha, last.sha, ...(sources.get(file) ?? [])].some((from) => at(from, path)?.mode === LINK),
-      (file, path) => sources.get(file)?.every((from) => opened.get(from)?.has(path)) === true,
+      // A redo also goes by the last snapshot: `git init` in there since the undo is no obstacle.
+      (file, path) =>
+        (redo.length > 0 && opened.get(last.sha)?.has(path)) ||
+        sources.get(file)?.every((from) => opened.get(from)?.has(path)) === true,
     )
     for (const [file, folder] of nested) leave(file, folder, 'repository')
     const missed = new Set(recorded.get(last.sha)?.left.paths)
@@ -859,13 +886,16 @@ export class Checkpoints {
       if (write.has(file) && !remove.has(inTheWay)) leave(file, inTheWay, 'added')
     }
     await this.requireHeld(repo, [...write.values()])
-    // Files go back to a folder whose repository one of the turns deleted. The repository doesn't.
-    const lost = undo.flatMap(({ before, after }) =>
-      [...(opened.get(before) ?? [])].filter((folder) => !opened.get(after)?.has(folder)),
-    )
-    for (const file of lost.length > 0 ? write.keys() : []) {
-      const name = within(file, new Set(lost))
-      if (name && !(await hasRepository(repo.root, name))) left.set(file, { name, why: 'lost' })
+    // A repository one of the turns deleted, or started over, is gone with its commits: the one
+    // there now, if any, doesn't have them. Not when the user did that after the turn.
+    for (const { before, after } of undo) {
+      for (const [folder, commit] of opened.get(before) ?? []) {
+        const then = opened.get(after)?.get(folder)
+        if (then === commit) continue
+        const isThere = await this.linkedCommit(repo, folder, commit || 'HEAD')
+        const byTurn = !then || (await this.linkedCommit(repo, folder, then))
+        if (!isThere && byTurn && !left.has(folder)) left.set(folder, { name: folder, why: 'lost' })
+      }
     }
     return plan
   }
@@ -1576,6 +1606,8 @@ export class Checkpoints {
       // It takes the place of the folder's link, if there is one.
       await this.git(repo, ['update-index', '--add', '--replace', ...entries])
       for (const folder of seeds) links.delete(folder)
+      // What `storeEarly` stored is without these.
+      stored.delete(this.key)
     }
     if (opened.join('\0') !== known.join('\0')) await writeFileAtomic(list, JSON.stringify(opened))
     return opened
@@ -1620,12 +1652,15 @@ export class Checkpoints {
     return gone.length ? this.add(repo, ['-A', '-f'], gone, excluded) : []
   }
 
-  /** The commit `link`'s repository has checked out: '' before its first, null with none there. */
-  private async linkedCommit(repo: Repo, link: string): Promise<string | null> {
+  /**
+   * The commit `link`'s repository has checked out (or `rev`, if it has that): '' before its
+   * first, null with no repository there.
+   */
+  private async linkedCommit(repo: Repo, link: string, rev = 'HEAD'): Promise<string | null> {
     const gitDir = join(repo.root, link, '.git')
     // One in a folder Gui may not open is as good as there: its link stays.
     if ((await accessTo(gitDir)) === 'gone') return null
-    return this.git(repo, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], {
+    return this.git(repo, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], {
       workTree: false,
       gitDir,
     }).then(

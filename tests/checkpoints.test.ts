@@ -3279,14 +3279,150 @@ describe.skipIf(!gitRuns)('the app that’s open, in a folder with a repository 
     }
   })
 
+  test('a turn that starts its repository over: the files go back, and Undo says what doesn’t', async () => {
+    const again: [string, (dir: string) => void][] = [
+      ['empty', (dir) => git(dir, 'init', '--quiet')],
+      ['committed', ownRepo],
+    ]
+    for (const [name, repo] of again) {
+      const root = shop(`over-${name}`)
+      const points = opened(root)
+      const ran = await run(points, root, () => {
+        for (const [file, text] of Object.entries(work)) put(root, file, text)
+        rmSync(join(root, APP, '.git'), { recursive: true })
+        repo(join(root, APP))
+      })
+      const own = fingerprint(join(root, APP, '.git'))
+      const undone = await undo(points, [ran])
+      expect([undone.alone, undone.why]).toEqual([[APP], ['lost']])
+      expect(state(root, files)).toEqual(before)
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, files)).toEqual(work)
+      expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+    }
+  })
+
   test('a .git the user deleted after the turn is not news', async () => {
-    const root = shop('user-deleted')
+    for (const committed of [false, true]) {
+      const root = shop(`user-deleted-${committed}`)
+      const points = opened(root)
+      const ran = await run(points, root, () => {
+        for (const [file, text] of Object.entries(work)) put(root, file, text)
+        if (committed) commit(join(root, APP))
+      })
+      rmSync(join(root, APP, '.git'), { recursive: true })
+      const undone = await undo(points, [ran])
+      expect(undone.alone).toEqual([])
+      expect(state(root, files)).toEqual(before)
+    }
+  })
+
+  test('a repository the user makes there between Undo and Redo does not stop Redo', async () => {
+    const root = shop('redo')
     const points = opened(root)
-    const ran = await run(points, root, work)
-    rmSync(join(root, APP, '.git'), { recursive: true })
+    const ran = await run(points, root, () => {
+      for (const [file, text] of Object.entries(work)) put(root, file, text)
+      rmSync(join(root, APP, '.git'), { recursive: true })
+    })
     const undone = await undo(points, [ran])
-    expect(undone.alone).toEqual([])
-    expect(state(root, files)).toEqual(before)
+    ownRepo(join(root, APP))
+    const own = fingerprint(join(root, APP, '.git'))
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, files)).toEqual(work)
+    expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+  })
+
+  test.skipIf(!CAN_SYMLINK_FILES)(
+    'one the user moved, with a link left in its place, stays as it is',
+    async () => {
+      for (const above of [false, true]) {
+        const at = above ? `apps/${APP}` : APP
+        const root = project(`open-moved-${above}`, {
+          'main.py': 'old\n',
+          [`${at}/page.tsx`]: 'old\n',
+        })
+        ownRepo(join(root, at))
+        const points = opened(root, () => at)
+        const ran = await run(points, root, {
+          'main.py': 'agent\n',
+          [`${at}/page.tsx`]: 'agent\n',
+          [`${at}/new.tsx`]: 'agent\n',
+        })
+        const [from, to] = above ? ['apps', 'packages'] : [APP, 'moved']
+        renameSync(join(root, from), join(root, to))
+        symlinkSync(to, join(root, from))
+        const undone = await undo(points, [ran])
+        expect([undone.alone, undone.why]).toEqual([[at], ['repository']])
+        expect(lstatSync(join(root, from)).isSymbolicLink()).toBe(true)
+        expect(state(root, ['main.py', `${at}/page.tsx`, `${at}/new.tsx`])).toEqual({
+          'main.py': 'old\n',
+          [`${at}/page.tsx`]: 'agent\n',
+          [`${at}/new.tsx`]: 'agent\n',
+        })
+      }
+    },
+  )
+
+  // As a link git looks at nothing in there, so these never cost the project its undo point.
+  const stops: [string, boolean, (dir: string) => () => void][] = [
+    [
+      'an ignore file Gui can’t read',
+      CAN_CHMOD,
+      (dir) => {
+        put(dir, '.gitignore', 'made/\n')
+        chmodSync(join(dir, '.gitignore'), 0)
+        return () => chmodSync(join(dir, '.gitignore'), 0o644)
+      },
+    ],
+    [
+      'a file that isn’t in the encoding it should be',
+      true,
+      (dir) => {
+        put(dir, '.gitattributes', '*.txt working-tree-encoding=UTF-16LE-BOM\n')
+        put(dir, 'wide.txt', 'a')
+        return () => put(dir, '.gitattributes', '')
+      },
+    ],
+  ]
+  test.each(stops)('%s in it: recorded as a link, until it can be', async (what, can, stop) => {
+    if (!can) return
+    const logged = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const root = shop(`stops-${stops.findIndex(([name]) => name === what)}`)
+      const points = opened(root)
+      // One recorded as files before, and one not.
+      if (what.startsWith('a file')) await run(points, root, { 'backend/main.py': 'old\n' })
+      const go = stop(join(root, APP))
+      const ran = await run(points, root, work)
+      expect(ran.paths).toEqual(['backend/main.py'])
+      expect(recorded(root, ran.after)).toEqual(['backend/main.py', APP])
+      expect((await undo(points, [ran])).alone).toEqual([])
+      expect(get(root, 'backend/main.py')).toBe('old\n')
+      expect(get(root, page)).toBe('agent\n')
+      expect(logged).toHaveBeenCalled()
+      go()
+      const next = await run(points, root, { [page]: 'next\n' })
+      expect(next.paths).toEqual([page])
+      expect((await undo(points, [next])).alone).toEqual([])
+      expect(get(root, page)).toBe('agent\n')
+    } finally {
+      logged.mockRestore()
+    }
+  })
+
+  // A new file in the store for each takes Windows 5 to 10 ms.
+  test('the first save after `storeEarly` stores its files in one pack', async () => {
+    const many = Array.from({ length: 300 }, (_, i) => [`${APP}/src/${i}.ts`, `${i}\n`])
+    const root = shop('early', Object.fromEntries(many))
+    const points = opened(root)
+    // Only what changed since `storeEarly` began counts as new.
+    while (Date.now() - lstatSync(join(root, page)).ctimeMs < 50) await sleep(5)
+    await points.storeEarly()
+    const ran = await run(points, root, {})
+    expect(recorded(root, ran.before)).toHaveLength(303)
+    const dir = join(store, shadowRepoName(root))
+    const loose = git(root, `--git-dir=${dir}`, 'count-objects').split(' ')[0]
+    expect(Number(loose)).toBeLessThan(20)
   })
 
   test('a turn that makes the repository: the folder is left whole, and later turns are undone', async () => {

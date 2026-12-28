@@ -1706,8 +1706,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.noteLeftAlone(record, 'Undo', alone)
       // What this undo left as it was isn't Redo's to change either.
       const point = this.redoPoint
-      const others = alone.filter((each) => each.why !== 'repository')
-      const kept = new Set(others.flatMap((each) => each.files))
+      const kept = new Set(alone.flatMap((each) => each.files))
       if (keeps) for (const path of waiting?.paths ?? []) kept.delete(path)
       if (point && kept.size > 0 && this.live(epoch)) {
         this.redoPoint = { ...point, paths: point.paths.filter((path) => !kept.has(path)) }
@@ -1801,6 +1800,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // A chat opened meanwhile has its own turns to redo.
       if (!this.live(epoch)) return
       if (first) this.noteLeftAlone(first, 'Redo', alone)
+      // What Undo took from there is nowhere else: the turns stay undone, for another Redo later.
+      if (alone.some((each) => each.why === 'repository')) return
       for (const r of this.records) {
         if (!point.turnIds.includes(r.turn.id)) continue
         r.turn.reverted = false
@@ -3524,8 +3525,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
    */
   private noteLeftAlone(record: TurnRecord, action: 'Undo' | 'Redo', alone: LeftAlone[]) {
     const reasons: Record<LeftAlone['why'], string> = {
-      repository: 'Gui has no saved version of a git repository there to go back to.',
-      lost: 'Gui doesn’t record repositories themselves.',
+      repository: 'Gui couldn’t safely change files there.',
+      lost: 'Gui doesn’t record it.',
       added: 'Files were added or changed there since, and they would be lost.',
       // Many reasons come to this, from an ignored file to one saved a moment ago.
       unrecorded:
@@ -3540,7 +3541,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const what = `${listed}${more > 0 ? ` and ${more} more` : ''}`
       const did =
         why === 'lost'
-          ? `${action} put back files in ${what}, but not its git repository.`
+          ? `${action} didn’t bring back the git history of ${what}.`
           : `${action} left ${what} alone.`
       const text = `${did} ${reasons[why]}`
       if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) continue
