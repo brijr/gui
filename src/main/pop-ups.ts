@@ -83,6 +83,12 @@ export function popUpBounds(
 }
 
 const popUps = new WeakSet<WebContents>()
+const popUpWindows = new WeakSet<BrowserWindow>()
+
+/** Gui's own windows, for what's said to all of them: a page there may be anyone's. */
+export function ownWindows() {
+  return BrowserWindow.getAllWindows().filter((win) => !popUpWindows.has(win))
+}
 
 /** A page in such a window. It never fills the screen, which would hide its address. */
 export function isPopUp(wc: WebContents) {
@@ -185,6 +191,7 @@ export class PopUps {
   private add(win: BrowserWindow) {
     const page = win.webContents
     this.windows.add(win)
+    popUpWindows.add(win)
     guard(page)
     let came = false
     const name = () => {

@@ -167,7 +167,7 @@ import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
 import { isEditingText } from './page-script'
 import { folders } from './path-folders'
-import { isPopUp } from './pop-ups'
+import { isPopUp, ownWindows } from './pop-ups'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
@@ -487,7 +487,7 @@ const waitingForAccount: { target: ProjectWindow | undefined; root: string }[] =
 /** Tells Gui's own pages, and opens what waited once Gui has an account or goes without. */
 function onAccountChange() {
   const state = accountState()
-  for (const win of BrowserWindow.getAllWindows())
+  for (const win of ownWindows())
     if (!win.isDestroyed()) win.webContents.send(Events.account, state)
   if (mustSignIn()) return
   // Back from the browser: Gui comes to the front, where the user left it.

@@ -29,6 +29,7 @@ class Win extends EventEmitter {
   static made: Win[] = []
   static focused: unknown = null
   static getFocusedWindow = () => Win.focused
+  static getAllWindows = () => Win.made
   webContents: Page
   title = ''
   loaded: string[] = []
@@ -67,7 +68,7 @@ mock.module('electron', () => ({
   BrowserWindow: Win,
   screen: { getDisplayMatching: () => ({ workArea: AREA }) },
 }))
-const { isPopUp, MAX_POP_UPS, MAX_TITLE, PopUps, popUpBounds, popUpTitle, wantsPopUp } =
+const { isPopUp, MAX_POP_UPS, MAX_TITLE, ownWindows, PopUps, popUpBounds, popUpTitle, wantsPopUp } =
   await import('../src/main/pop-ups')
 afterAll(() => {
   mock.module('electron', () => ELECTRON_EXPORTS)
@@ -283,6 +284,17 @@ describe('the windows of a project', () => {
     popUps.close()
     expect(wins.every((win) => win.destroyed)).toBe(true)
     expect([popUps.has(id), popUps.full]).toEqual([false, true])
+  })
+
+  test('aren’t Gui’s own, and hear nothing of what it tells those', () => {
+    const { win } = open()
+    const settings = new Win() as never
+    expect(ownWindows()).toContain(gui)
+    expect(ownWindows()).toContain(settings)
+    expect(ownWindows()).not.toContain(win as never)
+    // Its page can go a moment before it does.
+    Object.assign(win, { webContents: undefined })
+    expect(ownWindows()).not.toContain(win as never)
   })
 
   test('name every frame in them, for a name that’s someone else’s now', () => {
