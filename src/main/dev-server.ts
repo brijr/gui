@@ -1122,6 +1122,17 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     >()
     /** The ports asked at the path they printed too, once each: there's no page at `/`. */
     const paths = new Map<number, { asks: string }>()
+    /** Ports no address was printed of and that don't speak http: whether there's a page over https */
+    const secure = new Map<number, boolean>()
+    const askSecure = (port: number, host: string) => {
+      if (secure.has(port)) return
+      secure.set(port, false)
+      void probePage(`https://localhost:${port}/`, host).then((kind) => {
+        if (kind !== 'page' || !secure.has(port)) return
+        secure.set(port, true)
+        this.wakeFind()
+      })
+    }
     /** The page of a Next.js app that has only an error at `/`, where its config says it is */
     const base = new NextBasePath(this.cwd, live, (port, page) => {
       const current = candidates.get(port)
@@ -1243,7 +1254,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
       }
       for (const listener of listeners ?? []) {
         if (seen.has(listener.port)) continue
-        const url = `http://localhost:${listener.port}/`
+        const url = `${secure.get(listener.port) ? 'https' : 'http'}://localhost:${listener.port}/`
         seen.set(listener.port, { url, printed: null, host: hostOf(listener) })
       }
       if (!live()) return
@@ -1255,6 +1266,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         candidates.delete(port)
         probes.delete(port)
         paths.delete(port)
+        secure.delete(port)
         base.forget(port)
       }
       for (const [port, found] of seen) {
@@ -1292,6 +1304,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
           if (current) current.kind = kind
           if (kind === 'page') this.wakeFind()
           if (kind === 'error-page' || kind === 'not-found') askPath(port, found.host)
+          if (kind === 'other' && found.printed === null) askSecure(port, found.host)
           if (foretold === probe && kind !== 'page' && kind !== 'slow') this.emit('likely', null)
         })
       }

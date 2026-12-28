@@ -59,6 +59,21 @@ function site(url: string) {
   }
 }
 
+/** What `session`'s pages would get at `url`, as text; null when it can't be had. */
+export async function readThrough(session: Pick<GuardedSession, 'fetch'>, url: string) {
+  try {
+    const answer = await session.fetch(url, {
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(READ_WAIT_MS),
+    })
+    return answer.ok && answer.body ? await readCapped(answer.body, READ_MAX_BYTES) : null
+  } catch {
+    return null
+  }
+}
+
 /** What the guard needs of an answer's headers event (`ip` isn't in Electron's types) */
 export interface Answered {
   url: string
@@ -272,18 +287,7 @@ export class NameGuard {
    * certificates. Null for any other address, a redirect, and what can't be had.
    */
   async read(url: string): Promise<string | null> {
-    if (!this.session || !this.guards(url)) return null
-    try {
-      const answer = await this.session.fetch(url, {
-        cache: 'no-store',
-        credentials: 'omit',
-        redirect: 'error',
-        signal: AbortSignal.timeout(READ_WAIT_MS),
-      })
-      return answer.ok && answer.body ? await readCapped(answer.body, READ_MAX_BYTES) : null
-    } catch {
-      return null
-    }
+    return this.session && this.guards(url) ? readThrough(this.session, url) : null
   }
 
   /** `url` is at a guarded name, or can't be read and has one in it. */

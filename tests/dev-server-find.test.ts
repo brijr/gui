@@ -1922,3 +1922,44 @@ describe('a Next.js app with a path of its own, and a name', () => {
     expect(server.gotPage()).toBe(false)
   })
 })
+
+test('a port that says no address and only speaks https is found over https', async () => {
+  const server = await starting()
+  listening = [listener(3443)]
+  await server.look()
+  await asked[0]?.answer('other')
+  expect(asked.map((a) => a.url)).toEqual(['http://localhost:3443/', 'https://localhost:3443/'])
+  await asked[1]?.answer('page')
+  expect(asked.at(-1)?.url).toBe('https://localhost:3443/')
+  await asked.at(-1)?.answer('page')
+  expect(server.found()).toBe('https://localhost:3443/')
+  expect(asked).toHaveLength(3)
+})
+
+test('one that has no page over https either stays at http, and is asked about https once', async () => {
+  const server = await starting()
+  listening = [listener(9000)]
+  await server.look()
+  await asked[0]?.answer('other')
+  await asked[1]?.answer('other')
+  wait(2000)
+  await server.look()
+  await asked[2]?.answer('other')
+  expect(asked.map((a) => a.url)).toEqual([
+    'http://localhost:9000/',
+    'https://localhost:9000/',
+    'http://localhost:9000/',
+  ])
+  wait(1000)
+  await server.look()
+  expect(server.found()).toBe('http://localhost:9000/')
+})
+
+test('nor is one asked about https that answers http, or whose address was printed', async () => {
+  const server = await starting()
+  listening = [listener(3000), listener(4000)]
+  await server.print('API at http://localhost:4000/')
+  for (const each of [...asked])
+    await each.answer(each.url.includes('4000') ? 'other' : 'error-page')
+  expect(asked.filter(({ url }) => url.startsWith('https'))).toEqual([])
+})

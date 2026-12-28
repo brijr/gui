@@ -180,10 +180,12 @@ async function lookIn(folder: string) {
       const at = listeners.filter((listener) => listener.port === port)
       // Another program is there too: the page could be that one's.
       if (TOOL_PORTS.has(port) || !at.every(isOwn)) return
-      const url = `http://localhost:${port}/`
       const hosts = [...new Set(at.map(({ host }) => loopbackFor(host)))]
-      const kinds = await Promise.all(hosts.map((host) => probePage(url, host)))
-      if (kinds.includes('page')) pages.push(url)
+      for (const scheme of ['http', 'https']) {
+        const url = `${scheme}://localhost:${port}/`
+        const kinds = await Promise.all(hosts.map((host) => probePage(url, host)))
+        if (kinds.includes('page')) return void pages.push(url)
+      }
     }),
   )
   return pages.length === 1 ? (pages[0] ?? null) : null

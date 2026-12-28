@@ -31,8 +31,8 @@ let started = false
 let known: {
   listeners: () => Promise<ports.PortListener[] | null>
   folders: Map<number, string>
-  /** Every port has a page, without one being there. */
-  pages?: boolean
+  /** Every port has a page, without one being there; only for those who ask this way, if named. */
+  pages?: boolean | 'http:' | 'https:'
 } | null = null
 mock.module('../src/main/shell-env', () => ({
   ...realShellEnv,
@@ -69,7 +69,9 @@ mock.module('../src/main/ports', () => ({
 mock.module('../src/main/app-address', () => ({
   ...realAddress,
   probePage: (...args: Parameters<typeof address.probePage>) =>
-    known?.pages ? Promise.resolve('page') : realAddress.probePage(...args),
+    known?.pages
+      ? Promise.resolve([true, new URL(args[0]).protocol].includes(known.pages) ? 'page' : 'other')
+      : realAddress.probePage(...args),
 }))
 afterAll(() => {
   mock.module('../src/main/app-address', () => realAddress)
@@ -365,6 +367,16 @@ describe('an app that runs already, in a project with nothing to start', () => {
     await serve(shop)
     for (let i = 0; i < 5; i++) await serve(shop, { answer: says(200, 'application/json') })
     expect(await appRunningIn(shop)).toBeNull()
+  })
+
+  here('over https too, where nothing answers http', async () => {
+    const shop = scratch('shop')
+    const listeners = [{ pid: 900_000, port: 7001, host: '127.0.0.1' }]
+    const folders = new Map([[900_000, shop]])
+    for (const pages of ['http:', 'https:'] as const) {
+      known = { listeners: () => Promise.resolve(listeners), folders, pages }
+      expect(await appRunningIn(shop)).toBe(`${pages}//localhost:7001/`)
+    }
   })
 
   here('not another project’s, wherever that is', async () => {

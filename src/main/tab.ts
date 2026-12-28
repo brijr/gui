@@ -187,11 +187,12 @@ import {
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
 import { crashFailure, loadFailure } from './load-failure'
+import { isSecureHere } from './local-certificate'
 import { sameLoopbackOrigin } from './loopback'
 import { describeTurns } from './mcp-app-tools'
 import { startMcpServer } from './mcp-server'
 import { keepAnswer } from './name-answers'
-import { type Leaving, nameGuard } from './name-guard'
+import { type Leaving, nameGuard, readThrough } from './name-guard'
 import { NODE } from './node-paths'
 import { nodeRuntime } from './node-runtime'
 import { olderNode, oldestAllowed } from './node-version'
@@ -247,7 +248,7 @@ import {
 } from './setup'
 import type { StillView } from './sheet-stills'
 import { getShellEnv, refreshShellEnv } from './shell-env'
-import { readySources } from './source-resolver'
+import { type ReadFromApp, readySources } from './source-resolver'
 import {
   MAX_START_COMMAND,
   REMOTE_PREVIEW_HINT,
@@ -6328,14 +6329,15 @@ export class ProjectTab implements ChatPanelOwner {
         ...options,
         remote: true,
         allowedOrigin: this.state.remote.origin,
+        read: this.readerFor(this.state.remote.origin),
       })
     }
     const { root, appDir } = project
     // At a name of its own the page's address is what counts: http may have led on to https.
     const { url } = this.state.preview
     const named = url && this.isOwnName(url) ? originOf(url) : null
-    const read = named ? (from: string) => this.readFromName(from) : undefined
     const origin = named ?? this.devOrigin()
+    const read = this.readerFor(origin)
     if (!appDir) return this.inspector.inspect(nodeId, root, origin, { ...options, read })
     const element = await this.inspector.inspect(nodeId, appRoot(project), origin, {
       ...options,
@@ -6357,9 +6359,18 @@ export class ProjectTab implements ChatPanelOwner {
     return { ...element, source }
   }
 
-  /** A script or source map of the app's, at a name the user said is it. */
-  private async readFromName(url: string) {
-    return this.isOwnName(url) ? nameGuard.read(url) : null
+  /**
+   * Reads the app's scripts and source maps as its page does, where Node.js can't: at a name the
+   * user said is it, or over https on this computer, with a certificate that only the preview's
+   * session takes (local-certificate.ts). Undefined where the source map worker reads them itself.
+   */
+  private readerFor(origin: string | null): ReadFromApp | undefined {
+    if (!origin) return undefined
+    if (this.isOwnName(origin))
+      return async (url) => (this.isOwnName(url) ? nameGuard.read(url) : null)
+    const { session } = this.preview.webContents
+    if (isSecureHere(origin))
+      return async (url) => (originOf(url) === origin ? readThrough(session, url) : null)
   }
 
   /**

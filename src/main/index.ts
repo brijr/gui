@@ -142,6 +142,7 @@ import {
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
 import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
+import { trustThisComputer } from './local-certificate'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -2116,6 +2117,7 @@ function lockDownSessions() {
       event.preventDefault()
       callback()
     })
+    trustThisComputer(sess)
     if (blockDownloads) {
       sess.on('will-download', (event) => event.preventDefault())
     }

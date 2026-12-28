@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 /** A certificate made here and kept nowhere: Chromium is told of it by its key's hash. */
-function certificate(names: string[]) {
+export function certificate(names: string[]) {
   const dir = mkdtempSync(join(tmpdir(), 'gui-e2e-certificate-'))
   try {
     const [key, cert] = [join(dir, 'key.pem'), join(dir, 'cert.pem')]
