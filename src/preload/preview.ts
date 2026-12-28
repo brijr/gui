@@ -204,6 +204,10 @@ function onKey(event: KeyboardEvent) {
   } else if (event.key === 'Escape') {
     event.preventDefault()
     finish(false)
+  } else if (event.key === ' ' && editing.el.matches('button,summary')) {
+    // There the space bar presses the button, and types nothing.
+    event.preventDefault()
+    document.execCommand('insertText', false, ' ')
   }
 }
 
