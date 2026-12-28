@@ -73,6 +73,12 @@ async function edit(
   const wrote = await rewriteText(join(root, file), before, after, place, since)
   return wrote ? readFile(join(root, file), 'latin1') : null
 }
+/** Saved a moment later, as a person would: until the clock Windows stamps files with ticks on. */
+async function saveAgain(file: string, html: string) {
+  const { ctimeMs } = await stat(file)
+  do await writeFile(file, html)
+  while ((await stat(file)).ctimeMs === ctimeMs)
+}
 const latin = (text: string) => Buffer.from(text, 'utf8').toString('latin1')
 
 describe('the file is the one Gui served', () => {
@@ -98,7 +104,7 @@ describe('the file is the one Gui served', () => {
     const { ask } = await page('/saved.html', 'p')
     expect(await findServed(ask, root, 'Buy')).not.toBeNull()
     const meanwhile = async (fn: string, args?: unknown[]) => {
-      if (fn === FIND_WRITTEN) await writeFile(file, html)
+      if (fn === FIND_WRITTEN) await saveAgain(file, html)
       return ask(fn, args)
     }
     expect(await findServed(meanwhile, root, 'Buy')).toBeNull()
