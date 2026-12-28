@@ -11,28 +11,6 @@ The preview runs your app along with any third-party scripts it loads, so Gui tr
 - The preview session denies browser permission requests (camera, clipboard reads, devices, external protocols) by default.
 - Element picking works only on local origins: `localhost`, loopback addresses, `*.localhost`, and a name you said is your own app ([below](#apps-at-a-name-of-their-own)).
 
-## Windows your app opens
-
-Your app can open a window of its own beside the preview (`src/main/pop-ups.ts`), because two everyday things don't work without one: a sign-in in a pop-up, which has to answer the page that opened it, and a file the app made itself (a PDF, a report), which would otherwise take the app's place.
-
-**When one opens.** All of these must be true. Anything else goes on as a link does: to the preview at your app's own address, to your browser elsewhere right after your click or key, or nowhere.
-
-- The page in the preview is your own app: not a website you browsed to, a remote preview, a canvas or one of its frames, or a website an agent opened. A frame of another site inside your app (a provider's own sign-in button) may ask for one too, as it may open your browser.
-- It's a web address your app asks for as a pop-up (`window.open` with a size, and not `noopener`), an empty page your app fills itself (`window.open('')`), or a `blob:` file of your app's own address. An ordinary link to a web address, `target="_blank"` or not, and `window.open` with only an address, never get one.
-- You clicked or pressed a key in the preview in the last five seconds. Each click counts once, for a window or a browser tab, and at most three in ten seconds. A click or key of an agent's doesn't count, nor does yours from before it.
-- Fewer than three of the project's windows are open.
-
-**What a page in one can do.** What it could do in the preview, or less:
-
-- It has none of Gui's code: no preload at all, no Node.js, sandboxed, in its own isolated context. Gui's messages aren't accepted from it.
-- It shares the preview's session, so it has the app's cookies and the same rules: the same permissions refused, downloads as in the preview, and names such as `myapp.test` looked up before each request ([below](#apps-at-a-name-of-their-own)). When you say a name is your app, or take that back, the windows that showed it close.
-- It opens no further windows or browser tabs, and goes only to web addresses, an empty page, and `blob:` files; never to a file on your disk or another app (`mailto:`, `zoommtg:`).
-- Your app and the page can reach each other as in any browser (`window.opener`, `postMessage`), within the browser's own rules for different sites.
-
-**What you see.** The title bar shows the address of the page that's really there, set by Gui: `accounts.google.com`, or with `http://` in front when it isn't encrypted. The page's own title is never shown, as it could name any site. A name too long for the bar loses its front, not its end, which says who it belongs to. A page can't choose the window's title bar, its place, or a size too small for the address, can't resize or move it later, and can't fill the screen. Look at the address before you type a password: what's below the title bar is drawn by the page, a second address bar included. Some Linux window managers draw no title bar, and there the address isn't shown.
-
-**When it closes.** With its project, tab, or Gui window, and when Gui quits, whatever the page wants. Reloading your app leaves it open, as browsers do. It's hidden while another tab is in front.
-
 ## In-place text edits and rulers
 
 The preview uses a small preload of its own (`src/preload/preview.ts`) for editing text in place and keeping rulers synced with page scroll. It runs in an isolated world and exposes nothing to the page: no `contextBridge` API and no globals, so page scripts cannot call it or read what it sends.
@@ -58,6 +36,28 @@ Main locates the element itself through the Chrome DevTools Protocol. Everything
 - A line in the file counts only when Gui could check it (`approximate: false`); what only the name of a Next.js hot update says is never written to.
 - For what a Next.js server component drew, the page names a built file. Gui asks the app's own server, and no other, which source that was, waits a second at most, and reads the answer off the main process. It never opens a map or file the answer or the page points to, except to compare: a JSX or TypeScript file really inside the project (after links are followed), not in `node_modules`, at most 2 MB. The place counts only if that file is still word for word what was built and has the element's tag there, with the id, classes and text React drew. Of an edited text, only what stands between the tags of that very element may be rewritten. Websites and remote tabs get none of this.
 - Any edit that does not meet those rules goes to the agent with Gui's fixed message (`"Change this text."`). The old and new text travel in a fenced `<text_edit_…>` block, one line each, marked as untrusted like selected-element context, and stay separate from any queued message text even if you edit it.
+
+## Windows your app opens
+
+Your app can open a window of its own beside the preview (`src/main/pop-ups.ts`), because two everyday things don't work without one: a sign-in in a pop-up, which has to answer the page that opened it, and a file the app made itself (a PDF, a report), which would otherwise take the app's place.
+
+**When one opens.** All of these must be true. Anything else goes on as a link does: to the preview at your app's own address, to your browser elsewhere right after your click or key, or nowhere.
+
+- The page in the preview is your own app: not a website you browsed to, a remote preview, a canvas or one of its frames, or a website an agent opened. A frame of another site inside your app (a provider's own sign-in button) may ask for one too, as it may open your browser.
+- It's a web address your app asks for as a pop-up (`window.open` with a size, and not `noopener`), an empty page your app fills itself (`window.open('')`), or a `blob:` file of your app's own address. An ordinary link to a web address, `target="_blank"` or not, and `window.open` with only an address, never get one.
+- You clicked or pressed a key in the preview in the last five seconds. Each click counts once, for a window or a browser tab, and at most three in ten seconds. A click or key of an agent's doesn't count, nor does yours from before it.
+- Fewer than three of the project's windows are open.
+
+**What a page in one can do.** What it could do in the preview, or less:
+
+- It has none of Gui's code: no preload at all, no Node.js, sandboxed, in its own isolated context. Gui's messages aren't accepted from it.
+- It shares the preview's session, so it has the app's cookies and the same rules: the same permissions refused, downloads as in the preview, and names such as `myapp.test` looked up before each request ([below](#apps-at-a-name-of-their-own)). When you say a name is your app, or take that back, the windows that showed it close.
+- It opens no further windows or browser tabs, and goes only to web addresses, an empty page, and `blob:` files; never to a file on your disk or another app (`mailto:`, `zoommtg:`).
+- Your app and the page can reach each other as in any browser (`window.opener`, `postMessage`), within the browser's own rules for different sites.
+
+**What you see.** The title bar shows the address of the page that's really there, set by Gui: `accounts.google.com`, or with `http://` in front when it isn't encrypted. The page's own title is never shown, as it could name any site. A name too long for the bar loses its front, not its end, which says who it belongs to. A page can't choose the window's title bar, its place, or a size too small for the address, can't resize or move it later, and can't fill the screen. Look at the address before you type a password: what's below the title bar is drawn by the page, a second address bar included. Some Linux window managers draw no title bar, and there the address isn't shown.
+
+**When it closes.** With its project, tab, or Gui window, and when Gui quits, whatever the page wants. Reloading your app leaves it open, as browsers do. It's hidden while another tab is in front.
 
 ## Starting a project
 
