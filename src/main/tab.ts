@@ -2599,7 +2599,8 @@ export class ProjectTab implements ChatPanelOwner {
       inspector: this.inspector,
       problems: this.problems,
       live: current,
-      origins: () => this.appOrigins(),
+      // With no frame open there's no page: the one just closed may not have unloaded yet.
+      origins: () => (board && !board.openId ? [] : this.appOrigins()),
       loopbackAliases: () => this.loopbackAliases(),
       ownNames: () => resources.names?.names,
       remoteOrigin: () => remoteOrigin,

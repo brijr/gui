@@ -24,7 +24,7 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
       res.end(
         '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="lime"/></svg>',
       )
-    }, 500)
+    }, 200)
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   try {
@@ -40,7 +40,8 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
       await session.app.evaluate(({ session }) => {
         session.fromPartition('gui-canvas-capture').webRequest.onBeforeRequest((request, done) => {
           if (request.url.endsWith('/assets/after.html')) {
-            setTimeout(() => done({}), 400)
+            // Late, but well within the 1.5 s a thumbnail waits (READY_TIMEOUT_MS) on a slow machine.
+            setTimeout(() => done({}), 200)
           } else {
             done({})
           }

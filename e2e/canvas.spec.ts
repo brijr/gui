@@ -328,7 +328,13 @@ test('the agent builds on the canvas with its canvas tools', async ({ launch }) 
         name: 'Landing — bold',
         width: 1440,
         height: 900,
-        html: page('Bold'),
+        // Slow to go: closed, its page is there a while longer.
+        html: `${page('Bold')}<script>
+          addEventListener('beforeunload', () => {
+            const until = performance.now() + 400
+            while (performance.now() < until);
+          })
+        </script>`,
         after: ['landing-calm'],
       },
     },
