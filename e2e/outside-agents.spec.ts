@@ -801,7 +801,11 @@ test('gui_open_url asks consent, isolates remote preview, supports picking, and 
     return {
       origin: `http://127.0.0.1:${port}`,
       url: `http://127.0.0.1:${port}/`,
-      close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+      close: () => {
+        // The browser may hold a spare connection it never used, which `close` would wait for.
+        server.closeAllConnections()
+        return new Promise<void>((resolve) => server.close(() => resolve()))
+      },
     }
   }
 
