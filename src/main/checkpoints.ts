@@ -1615,6 +1615,11 @@ export class Checkpoints {
       'user.email=gui@localhost',
       '-c',
       'core.autocrlf=false',
+      // Set by the user, these two keep git from recording a file, or from seeing it change.
+      '-c',
+      'core.safecrlf=false',
+      '-c',
+      'core.ignoreStat=false',
       '-c',
       'commit.gpgsign=false',
       // Set here as well as in the shadow repo's config, because settings given here also

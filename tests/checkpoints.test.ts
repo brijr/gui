@@ -497,6 +497,40 @@ describe.skipIf(!gitRuns)('undoing a turn and the ones after it', () => {
   })
 })
 
+// The user's own git settings hold in the store too (their global ignore rules, their filters). These
+// would stop git from recording files, or from seeing that they changed.
+describe.skipIf(!gitRuns)("the user's git settings", () => {
+  const SETTINGS = [
+    // Git refuses a file whose line endings don't come back as they are.
+    { name: 'safecrlf', value: 'true', attributes: '* text=auto\n' },
+    { name: 'safecrlf', value: 'true', attributes: '* text=auto eol=crlf\n' },
+    // Git takes a file it has recorded to be unchanged from then on.
+    { name: 'ignoreStat', value: 'true', attributes: '' },
+  ]
+  for (const [i, { name, value, attributes }] of SETTINGS.entries()) {
+    test(`with core.${name}=${value} and "${attributes.trim()}", a turn is seen and undone`, async () => {
+      const settings = join(base, `settings-${i}`)
+      writeFileSync(settings, `[core]\n\t${name} = ${value}\n`)
+      const files = {
+        'windows.txt': 'a\r\nb\r\n',
+        'unix.txt': 'a\nb\n',
+        'src/app.ts': 'old\n',
+        ...(attributes && { '.gitattributes': attributes }),
+      }
+      const root = project(`settings-project-${i}`, files)
+      const points = new Checkpoints(root, store, { ...env, GIT_CONFIG_GLOBAL: settings })
+      const text = (file: string) => get(root, file)?.replaceAll('\r\n', '\n')
+      for (const agent of ['new\n', 'newer\n']) {
+        const ran = await turn(points, root, { 'src/app.ts': agent, 'windows.txt': 'c\r\n' })
+        expect(ran.paths).toEqual(['src/app.ts', 'windows.txt'])
+        expect(await undo(points, [ran])).toMatchObject({ warned: [], alone: [] })
+        expect([text('src/app.ts'), text('windows.txt')]).toEqual(['old\n', 'a\nb\n'])
+        expect(get(root, 'unix.txt')).toBe(files['unix.txt'])
+      }
+    })
+  }
+})
+
 describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
   test('snapshots and undo leave a repository exactly as it was, and run no hooks', async () => {
     const root = project('repo', { 'src/app.ts': 'committed\n' })
