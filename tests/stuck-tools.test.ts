@@ -118,14 +118,19 @@ unix(
     const dir = folder()
     const note = join(dir, 'asked')
     const options = {
-      commands: [fake(dir, 'tailscale', `echo asked >> "${note}"; exit 0`)],
+      commands: [fake(dir, 'tailscale', `echo $$ >> "${note}"; exit 0`)],
       timeoutMs: 300,
     }
     await startTailscaleServe(29_417, 'a'.repeat(32), options)
     await stopTailscaleServe(29_417, options)
     stopTailscaleServeSync(29_417, options)
     for (let i = 0; i < 100 && alive(dir); i++) await sleep(20)
-    expect(readFileSync(note, 'utf8')).toBe('asked\nasked\nasked\n')
+    // Each notes its pid. Bun now and then sends the first one its signal twice (Node.js, which
+    // the app runs on, doesn't), so what counts is that every one was asked, not how often.
+    const asked = new Set(readFileSync(note, 'utf8').trim().split('\n'))
+    const started = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n')
+    expect(started).toHaveLength(3)
+    expect([...asked]).toEqual(started)
   },
   20_000,
 )
