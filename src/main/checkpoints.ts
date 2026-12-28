@@ -853,8 +853,17 @@ export class Checkpoints {
       // What SQLite keeps beside a database goes with it: an old one would damage a newer database.
       const database = file.replace(/-(wal|shm|journal)$/, '')
       const info = await lstat(join(root, database)).catch(() => null)
-      if (database !== file && info?.isFile()) there.set(file, database)
-      else if (await lstat(join(root, file)).catch(() => null)) there.set(file, file)
+      if (database !== file && info?.isFile()) {
+        there.set(file, database)
+        return
+      }
+      // A link where one of its folders was stands for it: putting the file back would remove that.
+      for (const path of upTo(file)) {
+        const now = await lstat(join(root, path)).catch(() => null)
+        if (now?.isDirectory() && path !== file) continue
+        if (now) there.set(file, path)
+        return
+      }
     })
     if (there.size === 0) return new Map()
     const asked = [...new Set([...there.values()].flatMap(upTo))]
@@ -865,7 +874,7 @@ export class Checkpoints {
     const found = new Map<string, string>()
     for (const [file, path] of there) {
       const name = within(path, this.ignoredAround)
-      if (name) found.set(file, name === path ? file : name)
+      if (name) found.set(file, file.startsWith(`${name}/`) ? name : file)
     }
     return found
   }
@@ -880,32 +889,18 @@ export class Checkpoints {
     top: string,
     paths: string[],
   ): Promise<Set<string> | null> {
-    const until = Date.now() + ASK_MS
     // Not the project's own, nor `.git/info/exclude`; the user's for all repositories is absolute.
     const isAbove = (rules: string) =>
       !isAbsolute(rules) && isInside(resolve(top, dirname(rules)), root)
-    const ask = async (some: string[]): Promise<Set<string> | null> => {
-      const out = await this.checkIgnore(root, some).catch(() => null)
-      if (out === null) return null
-      const fields = out.split('\0')
-      const found = new Set<string>()
-      for (let i = 0; i + 3 < fields.length; i += 4) {
-        const [rules, , rule, path] = fields.slice(i, i + 4)
-        if (!rule.startsWith('!') && isAbove(rules)) found.add(path.slice('./'.length))
-      }
-      return found
+    const out = await this.checkIgnore(root, [...NEW_FILES, ...paths]).catch(() => null)
+    if (out === null) return null
+    const fields = out.split('\0')
+    const found = new Set<string>()
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const [rules, , rule, path] = fields.slice(i, i + 4)
+      if (!rule.startsWith('!') && isAbove(rules)) found.add(path.slice('./'.length))
     }
-    const news = await ask(NEW_FILES)
-    if (!news || news.size === NEW_FILES.length) return news && new Set()
-    // Git refuses all of them for one it can't say anything about, such as a file behind a link.
-    const askApart = async (some: string[]): Promise<string[]> => {
-      const found = await ask(some)
-      if (found) return [...found]
-      if (some.length < 2 || Date.now() > until) return []
-      const half = some.length >> 1
-      return [...(await askApart(some.slice(0, half))), ...(await askApart(some.slice(half)))]
-    }
-    return new Set(await askApart(paths))
+    return NEW_FILES.every((file) => found.has(file)) ? new Set() : found
   }
 
   /**

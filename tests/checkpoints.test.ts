@@ -2283,7 +2283,7 @@ describe.skipIf(!gitRuns)('a project that is a folder in a repository', () => {
     }
   })
 
-  test('a file git refuses to speak of doesn’t keep it from the others', async () => {
+  test('a file behind a link, which git won’t speak of, doesn’t keep it from the others', async () => {
     const { root } = inRepo('link', '*.db\n', { ...data, 'dir/f.ts': 'old\n', 'dir/g.ts': 'old\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, () => {
@@ -2296,6 +2296,39 @@ describe.skipIf(!gitRuns)('a project that is a folder in a repository', () => {
     expect((await undo(points, [ran])).alone).toContain('local.db')
     expect(get(root, 'local.db')).toBe('two\n')
     expect(get(root, 'dir/g.ts')).toBe('old\n')
+  })
+
+  test('a folder of theirs that is a link now stays one, and the rest is undone', async () => {
+    const files = { ...data, 'uploads/x/2.jpg': 'old\n', 'uploads/y/3.jpg': 'old\n' }
+    const { root } = inRepo('their-link', '*.db\nuploads/\n', files)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'src/a.ts', 'agent\n')
+      put(root, 'real/2.jpg', 'new\n')
+      for (const dir of ['x', 'y']) {
+        rmSync(join(root, 'uploads', dir), { recursive: true })
+        linkDirSync(join(root, 'real'), join(root, 'uploads', dir))
+      }
+    })
+    const undone = await undo(points, [ran])
+    expect(undone.alone).toEqual(['uploads'])
+    expect(get(root, 'src/a.ts')).toBe('old\n')
+    for (const dir of ['x', 'y']) {
+      expect(lstatSync(join(root, 'uploads', dir)).isSymbolicLink()).toBe(true)
+    }
+    await undone.redo()
+    expect(get(root, 'src/a.ts')).toBe('agent\n')
+    // And one that was a link before the turn, with files in its place now.
+    const back = await turn(points, root, () => {
+      put(root, 'src/a.ts', 'again\n')
+      rmSync(join(root, 'uploads/x'))
+      put(root, 'uploads/x/2.jpg', 'newer\n')
+    })
+    await undo(points, [back])
+    expect(state(root, ['src/a.ts', 'uploads/x/2.jpg'])).toEqual({
+      'src/a.ts': 'agent\n',
+      'uploads/x/2.jpg': 'newer\n',
+    })
   })
 
   describe('without an answer', () => {
@@ -2323,6 +2356,17 @@ describe.skipIf(!gitRuns)('a project that is a folder in a repository', () => {
       Object.assign(points, { checkIgnore: () => Promise.reject(new Error('no')) })
       await points.restore(ran.before, ran.paths, how)
       expect(get(root, 'local.db')).toBe('mine\n')
+    })
+
+    test('but it doesn’t once the repository ignores none of them', async () => {
+      const { repo, root } = inRepo('none-now', '*.db\nuploads/\n', data)
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, both)
+      const how = { since: ran.after, undo: [ran] }
+      expect((await points.changes(ran.before, ran.paths, how)).all).not.toContain('local.db')
+      put(repo, '.gitignore', '')
+      expect(await points.restore(ran.before, ran.paths, how)).toEqual([])
+      expect(get(root, 'local.db')).toBe('one\n')
     })
 
     test.skipIf(process.platform === 'win32')(
