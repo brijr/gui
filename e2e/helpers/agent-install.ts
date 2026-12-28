@@ -262,9 +262,12 @@ export const test = base.extend<Fixtures>({
       app.process().stdout?.on('data', collect)
       app.process().stderr?.on('data', collect)
       cleanups.push(async () => {
-        await closeApp(app)
-        // The health check runs an agent process in the profile folder; none may outlive the test.
-        killAll(pidsInDirectory(userData))
+        try {
+          await closeApp(app)
+        } finally {
+          // The health check runs an agent process in the profile folder; none may outlive the test.
+          killAll(pidsInDirectory(userData))
+        }
       })
 
       const chrome = await findChromePage(app)

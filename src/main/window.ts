@@ -201,7 +201,11 @@ export class ProjectWindow implements TabHost {
     })
     // Minimized or hidden (⌘H), nobody sees the chat in it: its page rests until it's back.
     // (On macOS show and hide follow what's really on screen; focus, in case one is missed.)
-    const shownChanged = () => this.active.windowShownChanged()
+    const shownChanged = () => {
+      // Quitting takes the tabs away before the window. Then Settings going, or on Linux the
+      // chat's own window, hands this one the keyboard, with no chat left to be told.
+      if (!this.disposed) this.active.windowShownChanged()
+    }
     this.win.on('show', shownChanged)
     this.win.on('hide', shownChanged)
     this.win.on('minimize', shownChanged)

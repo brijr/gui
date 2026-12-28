@@ -16,7 +16,7 @@ type Launch = (options: LaunchOptions) => Promise<GuiSession>
 interface Fixtures {
   /**
    * Copies a fixture into a temp dir (own git repo, own Electron profile), launches Gui on
-   * it, and after the test quits the app and checks that no dev server outlived it.
+   * it, and after the test quits the app and checks that it ended and no dev server outlived it.
    */
   launch: Launch
   /**
@@ -28,9 +28,11 @@ interface Fixtures {
   keepTemp: boolean
 }
 
-/** Checks each copy's shutdown, then removes it (or keeps it, with GUI_E2E_KEEP=1). */
-async function cleanUp(copies: FixtureCopy[], keepTemp: boolean) {
-  const problems: string[] = []
+/**
+ * Checks each copy's shutdown, then removes it (or keeps it, with GUI_E2E_KEEP=1). Fails with
+ * what was wrong, `problems` already found included.
+ */
+async function cleanUp(copies: FixtureCopy[], keepTemp: boolean, problems: string[] = []) {
   for (const copy of copies) {
     problems.push(...(await checkShutdown(copy)))
     if (keepTemp) console.log(`[e2e] kept ${copy.base}`)
@@ -84,11 +86,12 @@ export const test = base.extend<Fixtures>({
     })
 
     const failed = testInfo.status !== testInfo.expectedStatus
+    const problems: string[] = []
     for (const session of sessions) {
       if (failed) await session.captureDiagnostics()
-      await session.close()
+      await session.close().catch((error: Error) => problems.push(error.message))
     }
 
-    await cleanUp(copies, keepTemp)
+    await cleanUp(copies, keepTemp, problems)
   },
 })

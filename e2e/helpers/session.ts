@@ -616,7 +616,10 @@ export class GuiSession {
   }
 }
 
-/** Quits the way a user would; kills the process if it hangs (for example on an open sheet). */
+/**
+ * Quits the way a user would. One that hangs (on a box that says something went wrong, say) is
+ * ended, and fails the test: a user's would hang too.
+ */
 export async function closeApp(app: ElectronApplication): Promise<void> {
   let child: ReturnType<typeof app.process>
   try {
@@ -627,7 +630,6 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
   }
   await Promise.race([app.close().catch(() => undefined), sleep(20_000)])
   if (child.exitCode === null && child.signalCode === null) {
-    console.log('[e2e] Gui had not quit after 20 s, and was ended')
     // With all it started in its group: one left with its output open holds up the whole run's end.
     try {
       if (process.platform === 'win32' || !child.pid) child.kill('SIGKILL')
@@ -636,6 +638,7 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
       child.kill('SIGKILL')
     }
     await sleep(500)
+    throw new Error('Gui had not quit after 20 s, and was ended')
   }
 }
 
@@ -739,7 +742,7 @@ export async function launchGui(
     await chat.emulateMedia({ reducedMotion })
     return new GuiSession(app, chrome, chat, copy, testInfo, output)
   } catch (error) {
-    await closeApp(app)
+    await closeApp(app).catch(() => undefined)
     throw error
   }
 }
