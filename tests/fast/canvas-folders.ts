@@ -16,6 +16,7 @@ mock.module('electron', () => ({
   nativeImage: { createFromDataURL: () => ({ isEmpty: () => true }) },
   dialog: {},
   net: {},
+  session: {},
 }))
 const { boardIdOf, boardRoot, canvasAt, canvasId, canvasRoot, listBoards } = await import(
   '../../src/main/board'

@@ -102,19 +102,27 @@ function buildFakePackage(dir: string): { tarball: Buffer; integrity: string } {
   return { tarball, integrity: integrityOf(tarball) }
 }
 
+/** Where Gui is told the registry is: a name only the proxy below knows, as on a company network */
+const REGISTRY = 'http://registry.gui.invalid'
+
 interface Registry {
-  url: string
+  /** The address of the proxy, `host:port`, which is the registry itself */
+  proxy: string
   /** Every request path received, in order. */
   requests: string[]
   close(): Promise<void>
 }
 
-/** A stand-in for registry.npmjs.org on 127.0.0.1: the tarball, or a 404 for everything. */
+/**
+ * A stand-in for registry.npmjs.org, and for the proxy that leads to it, on 127.0.0.1: the
+ * tarball, or a 404 for everything.
+ */
 async function startRegistry(tarball: Buffer | null): Promise<Registry> {
   const requests: string[] = []
   const routes = new Set(PLATFORMS.map(({ key }) => routeFor(key)))
   const server = createServer((request, response) => {
-    const path = request.url ?? ''
+    // Asked as a proxy, it's given the whole address.
+    const path = (request.url ?? '').replace(REGISTRY, '')
     requests.push(path)
     if (tarball && routes.has(path)) {
       response.writeHead(200, {
@@ -134,7 +142,7 @@ async function startRegistry(tarball: Buffer | null): Promise<Registry> {
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('The test registry has no port')
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    proxy: `127.0.0.1:${address.port}`,
     requests,
     close: () =>
       new Promise<void>((resolve) => {
@@ -145,7 +153,7 @@ async function startRegistry(tarball: Buffer | null): Promise<Registry> {
   }
 }
 
-function launchEnv(scratch: string, manifest: string, registry: string): Record<string, string> {
+function launchEnv(scratch: string, manifest: string): Record<string, string> {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined) env[key] = value
@@ -157,7 +165,7 @@ function launchEnv(scratch: string, manifest: string, registry: string): Record<
     // Always explicit, so a value in the caller's shell can't open a project.
     GUI_OPEN: '',
     GUI_AGENT_MANIFEST: manifest,
-    GUI_AGENT_REGISTRY: registry,
+    GUI_AGENT_REGISTRY: REGISTRY,
     // Windows show without taking the keyboard from the app the user is in.
     GUI_E2E_BACKGROUND: '1',
     // As in session.ts: no other agent's CLI started, and Codex's settings folder is empty.
@@ -242,8 +250,9 @@ export const test = base.extend<Fixtures>({
 
       const app = await electron.launch({
         executablePath: electronExecutable(),
-        args: [REPO_ROOT, `--user-data-dir=${userData}`],
-        env: launchEnv(scratch, manifestPath, registry.url),
+        // In place of the proxy set in the system's settings, which this machine's owner has.
+        args: [REPO_ROOT, `--user-data-dir=${userData}`, `--proxy-server=${registry.proxy}`],
+        env: launchEnv(scratch, manifestPath),
         timeout: 60_000,
       })
       const output: string[] = []

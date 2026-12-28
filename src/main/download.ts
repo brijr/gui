@@ -5,10 +5,16 @@ import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { ReadableStream } from 'node:stream/web'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { net } from 'electron'
+import { net, session } from 'electron'
 import { isLocalName, isPrivateIp } from './public-address'
 
-const DOWNLOAD_STALL_MS = 60_000
+/** The tests give shorter ones. */
+export const WAITS = {
+  /** With no byte for this long, a download gives up. */
+  stalledMs: 60_000,
+  /** A way that's asked and hasn't answered for this long isn't the only one asked any more. */
+  aloneMs: 5_000,
+}
 const STALLED = 'The download stopped responding. Check your connection and try again.'
 
 export interface DownloadProgress {
@@ -49,7 +55,8 @@ const askDirectly: Ask = (url, options) => fetch(url, { ...options, redirect: 'm
 
 /**
  * Asks through the system's proxy, with the certificates the system trusts, which Node's `fetch`
- * doesn't. Electron's own `net.fetch` can't say where it's redirected to.
+ * doesn't. Electron's own `net.fetch` can't say where it's redirected to. The session is one that
+ * keeps nothing: no cookies, and no second copy of the file in a cache.
  */
 export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
   new Promise((resolve, reject) => {
@@ -59,6 +66,7 @@ export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
       redirect: 'manual',
       credentials: 'omit',
       cache: 'no-store',
+      session: session.fromPartition('downloads', { cache: false }),
     })
     for (const [name, value] of Object.entries(headers)) request.setHeader(name, value)
     const stop = () => {
@@ -87,16 +95,57 @@ export const askLikeTheSystem: Ask = (url, { signal, headers = {} }) =>
   })
 
 /**
- * Asks as `askDirectly` does. When the connection then breaks partway, or brings nothing for a
- * while, the answer goes on with the rest of the file from a new one, so whoever reads it sees
- * one whole file. It keeps asking until `download` gives up, a minute after the last byte. Given
- * anything but exactly the rest, it fails as the lost connection did. Only for files whose hash
- * the caller checks: that, not the server's word, is what tells the parts make up the file.
+ * The first answer `get` finds good, by any of `ways`: the next one is asked when those before it
+ * fail or are slow, as with a proxy that's still set but gone. The others are stopped.
  */
-export const askForTheRest =
-  ({ quietMs = 30_000, pauseMs = 1_000 } = {}): Ask =>
-  async (url, options) => {
-    const answer = await askDirectly(url, options)
+async function firstOf(
+  ways: Ask[],
+  signal: AbortSignal,
+  get: (ask: Ask, signal: AbortSignal) => Promise<Response>,
+): Promise<Response> {
+  if (ways.length === 1) return get(ways[0], signal)
+  const others = new Set<AbortController>()
+  const answers: Promise<{ response: Response; stop: AbortController }>[] = []
+  for (const ask of ways) {
+    const stop = new AbortController()
+    const silent = setTimeout(() => stop.abort(new NoConnection(STALLED)), WAITS.stalledMs)
+    others.add(stop)
+    answers.push(
+      get(ask, AbortSignal.any([signal, stop.signal]))
+        .then((response) => ({ response, stop }))
+        .finally(() => clearTimeout(silent)),
+    )
+    const good = Promise.any(answers).catch(() => null)
+    if (await Promise.race([good, sleep(WAITS.aloneMs, null, { ref: false })])) break
+  }
+  try {
+    const { response, stop } = await Promise.any(answers)
+    others.delete(stop)
+    return response
+  } catch (error) {
+    // What a server said tells more than that another way brought no answer.
+    const { errors } = error as AggregateError
+    throw errors.findLast((each) => !(each instanceof NoConnection)) ?? errors.at(-1)
+  } finally {
+    for (const other of others) other.abort()
+  }
+}
+
+/**
+ * Asks like the system, or directly where that doesn't get the file. When the connection then
+ * breaks partway, or brings nothing for a while, the answer goes on with the rest of the file from
+ * a new one, so whoever reads it sees one whole file. It keeps asking until `download` gives up, a
+ * minute after the last byte. Given anything but exactly the rest, it fails as the lost connection
+ * did. Only for files whose hash the caller checks: that, not the word of a server or of a proxy
+ * on the way, is what tells the parts make up the file.
+ */
+export const askForTheRest = ({
+  quietMs = 30_000,
+  pauseMs = 1_000,
+  ways = [askLikeTheSystem, askDirectly],
+} = {}): Ask[] =>
+  ways.map((ask) => async (url, options) => {
+    const answer = await ask(url, options)
     const { status, headers, body } = answer
     const total = Number(headers.get('content-length'))
     const inParts = headers.get('accept-ranges') === 'bytes' && !headers.has('content-encoding')
@@ -114,25 +163,33 @@ export const askForTheRest =
       if (!value && at < total) throw new Error(STALLED)
       return value
     }
-    const rest = async (lost: unknown) => {
+    // The way that brought the file goes first.
+    const again = [ask, ...ways.filter((way) => way !== ask)]
+    const rest = async (broken: unknown) => {
       const range = `bytes ${at}-${total - 1}/${total}`
+      const isRest = (given: Response) =>
+        given.status === 206 &&
+        given.body !== null &&
+        given.headers.get('content-range') === range &&
+        given.headers.get('etag') === headers.get('etag') &&
+        !given.headers.has('content-encoding')
       for (;;) {
         await sleep(pauseMs, undefined, { signal }).catch(() => {
-          throw lost
+          throw broken
         })
-        const more = await askDirectly(url, {
-          signal,
-          headers: { ...options.headers, Range: `bytes=${at}-` },
-        }).catch(() => null)
-        if (!more) continue
-        const isRest =
-          more.status === 206 &&
-          more.headers.get('content-range') === range &&
-          more.headers.get('etag') === headers.get('etag') &&
-          !more.headers.has('content-encoding')
-        if (isRest && more.body) return more.body.getReader()
-        await more.body?.cancel()
-        throw lost
+        const more = await firstOf(again, signal, async (ask, signal) => {
+          const headers = { ...options.headers, Range: `bytes=${at}-` }
+          const given = await ask(url, { signal, headers }).catch((error: unknown) => {
+            throw lost(error)
+          })
+          if (isRest(given)) return given
+          await given.body?.cancel()
+          throw new Error('Not the rest')
+        }).catch((error: unknown) => {
+          if (error instanceof NoConnection) return null
+          throw broken
+        })
+        if (more?.body) return more.body.getReader()
       }
     }
     const whole = new ReadableStream<Uint8Array>({
@@ -155,7 +212,7 @@ export const askForTheRest =
       },
     })
     return new Response(whole as unknown as BodyInit, { status, headers })
-  }
+  })
 
 /** Downloads under way */
 let downloads = 0
@@ -202,7 +259,8 @@ async function downloadFile(
     /** A longer file is refused. */
     maxBytes?: number
     mayFetch?: MayFetch
-    ask?: Ask
+    /** Several: the first that brings the file. Only when the caller checks the hash. */
+    ask?: Ask | Ask[]
     resume?: boolean
   },
 ): Promise<string> {
@@ -213,21 +271,29 @@ async function downloadFile(
       )
     : 0
   const headers = had ? { Range: `bytes=${had}-` } : undefined
-  const response = await follow(new URL(url), what, mayFetch, signal, ask, headers)
-  if (!response.ok || !response.body) {
-    throw new Error(`Couldn’t download ${what} (${response.status}).`)
-  }
+  const response = await firstOf([ask].flat(), signal, async (ask, signal) => {
+    const answer = await follow(new URL(url), what, mayFetch, signal, ask, headers)
+    if (!answer.ok || !answer.body) {
+      throw new Error(`Couldn’t download ${what} (${answer.status}).`)
+    }
+    // A network that wants a sign-in, or blocks the address, answers with a page of its own.
+    if (answer.headers.get('content-type')?.startsWith('text/html')) {
+      await answer.body.cancel()
+      throw new Error(`Couldn’t download ${what}: a web page came instead of it.`)
+    }
+    return answer
+  })
   // A server may send all of it again.
   const rest = response.status === 206
   if (rest && !response.headers.get('content-range')?.startsWith(`bytes ${had}-`)) {
-    await response.body.cancel()
+    await response.body?.cancel()
     throw new Error(`Couldn’t download ${what}: that isn’t the rest of it.`)
   }
   const length = Number(response.headers.get('content-length'))
   const total = Number.isFinite(length) && length > 0 ? length + (rest ? had : 0) : null
   const tooLarge = () => new Error(`Couldn’t download ${what}: it’s larger than expected.`)
   if (total !== null && total > maxBytes) {
-    await response.body.cancel()
+    await response.body?.cancel()
     throw tooLarge()
   }
   const hash = createHash(algorithm)
@@ -237,7 +303,7 @@ async function downloadFile(
   const stalled = new AbortController()
   const resetStall = () => {
     clearTimeout(stall)
-    stall = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS)
+    stall = setTimeout(() => stalled.abort(), WAITS.stalledMs)
   }
   const meter = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
