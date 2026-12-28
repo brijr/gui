@@ -243,6 +243,11 @@ test('large revisioned Markdown updates stay responsive, retain permission/redo 
         .getAllWebContents()
         .find((contents) => contents.getURL().endsWith('/chat.html'))
       if (!chat) throw new Error('Missing chat renderer')
+      // Any word from main about its own, empty chat would bring that one back.
+      const send = chat.send.bind(chat)
+      chat.send = (channel, ...args) => {
+        if (channel !== 'chat:meta') send(channel, ...args)
+      }
       chat.send('chat:reset', value)
     },
     {
