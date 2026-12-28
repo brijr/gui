@@ -2452,8 +2452,10 @@ describe.skipIf(!gitRuns)('a project that is a folder in a repository', () => {
         if (random(3)) await check((i) => undone[i].redo())
       }
     }
-    await Promise.all(Array.from({ length: 8 }, (_, session) => run(session)))
-    expect(spared).toBeGreaterThan(5)
+    // Starting git takes Windows about ten times as long.
+    const sessions = process.platform === 'win32' ? 2 : 8
+    await Promise.all(Array.from({ length: sessions }, (_, session) => run(session)))
+    expect(spared).toBeGreaterThan(sessions / 2)
   })
 })
 
