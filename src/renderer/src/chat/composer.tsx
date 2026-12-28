@@ -312,8 +312,12 @@ export function Composer({
   })
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // Held down, Return already did what it was pressed for: chose a command, or pressed the
+    // button that gave the box the keyboard. Only a press of its own sends.
+    const enter = event.key === 'Enter' && !event.shiftKey && !event.isComposing
+    if (enter && event.repeat) return true
     if (commands.onKeyDown(event)) return true
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (enter) {
       event.preventDefault()
       // ⌘↩ while a permission card waits is Allow: the menu, or the chat panel, takes it first.
       void submit(undefined, steers(matchesShortcut(event, 'sendOther')))

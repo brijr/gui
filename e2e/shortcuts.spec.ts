@@ -782,6 +782,59 @@ test('⌘↩ and ⌘⌫ answer the waiting card once, never with Always, and not
   expect(outcomes()).toHaveLength(4)
 })
 
+// Held, a key comes again and again: Playwright marks each `down` after the first as a repeat.
+test('a held key answers nothing by itself, nor does emptying the message box with ⌘ down', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  const outcomes = await useStandIn(session)
+  await session.app.evaluate(setContentSize, WINDOW)
+  const { chat } = session
+  await chat.evaluate(() => window.gui.setAutoApprove(false))
+  await waitFor(async () => !(await session.chatSnapshot()).meta.autoApprove, 'Ask mode')
+  const composer = chat.getByRole('textbox', { name: /^Message / })
+  const hold = async (key: string, times: number) => {
+    for (let n = 0; n < times; n++) {
+      await chat.keyboard.down(key)
+      await sleep(40)
+    }
+    await chat.keyboard.up(key)
+  }
+  expect(await chat.evaluate(() => window.gui.send('ASK 3'))).toBe(true)
+  await waitingCard(session, 'npm run step-1')
+
+  // Held until the box is empty, and on.
+  await composer.click()
+  await chat.keyboard.type('then fix the header')
+  await chat.keyboard.down('ControlOrMeta')
+  await hold('Backspace', 12)
+  await expect(composer).toHaveText('')
+  // Pressed once too often, ⌘ still down.
+  await chat.keyboard.press('Backspace')
+  await sleep(300)
+  await chat.keyboard.up('ControlOrMeta')
+  expect(outcomes()).toEqual([])
+
+  // Pressed anew, it answers the card, and held on, only that one.
+  await chat.keyboard.down('ControlOrMeta')
+  await hold('Backspace', 15)
+  await waitingCard(session, 'npm run step-2')
+  await hold('Enter', 15)
+  await waitingCard(session, 'npm run step-3')
+  await chat.keyboard.up('ControlOrMeta')
+  expect(outcomes().map(({ outcome }) => outcome.optionId)).toEqual(['reject', 'allow'])
+
+  // A draft isn't sent by the key that answered: ⌘↩, or Return on the card's own button.
+  await composer.fill('next, the footer')
+  await chat.getByRole('button', { name: /^Allow/ }).focus()
+  await hold('Enter', 10)
+  expect((await answered(outcomes, 3))[2]?.outcome.optionId).toBe('allow')
+  await session.waitForTurn(0)
+  await expect(composer).toHaveText('next, the footer')
+  expect((await session.chatSnapshot()).turns).toHaveLength(1)
+})
+
 test('in a terminal, ⌘D and ⌘↩ go on to the app, and ⌘⌫ deletes the line, never answering', async ({
   launch,
 }) => {

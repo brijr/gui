@@ -19,8 +19,7 @@ import {
   TRAFFIC_LIGHTS_INSET,
 } from '../../../shared/layout'
 import { SPRINGS, Spring } from '../../../shared/motion'
-import { IS_MAC } from '../../../shared/platform'
-import { commandKeyPressed, withShortcut } from '../../../shared/shortcuts'
+import { withShortcut } from '../../../shared/shortcuts'
 import {
   CHAT_FORMS,
   type ChatFloat,
@@ -52,6 +51,7 @@ import { WindowControls } from '../lib/window-controls'
 import { ArchivePopover } from './archive'
 import { Composer, ImageDropOverlay, useImageDrop } from './composer'
 import { Morph } from './morph'
+import { listenForAnswers } from './permission-keys'
 import { connectShape, currentShape, subscribeShape, useShaping } from './shape'
 import {
   connectChat,
@@ -67,45 +67,19 @@ import { Transcript } from './transcript'
 
 const NOTICE_MS = 5000
 
-/** Fields ⌘⌫ deletes typing in. */
-const TEXT_INPUT = /^(text|search|url|email|password|tel|number)$/
-
-/** A field with text in it, which ⌘⌫ deletes back to the start of the line. */
-function typing(target: EventTarget | null) {
-  if (target instanceof HTMLTextAreaElement) return target.value !== ''
-  if (target instanceof HTMLInputElement) return TEXT_INPUT.test(target.type) && target.value !== ''
-  return target instanceof HTMLElement && target.isContentEditable && !!target.textContent
-}
-
-/**
- * ⌘↩ and ⌘⌫ answer the oldest waiting permission card from anywhere in the panel, with its
- * Allow or Don't Allow, as Agent → Allow and Don't Allow do from elsewhere; otherwise the
- * composer would send on ⌘↩ and a text field take ⌘⌫. Not ⌘⌫ in a field with text in it,
- * which it deletes. Ahead
- * of the panel's own handlers: a key answered here goes no further, the menu included.
- */
-function answerPermissionKeys() {
-  const onKeyDown = (event: KeyboardEvent) => {
-    const modifiers = (IS_MAC ? event.ctrlKey : event.metaKey) || event.altKey || event.shiftKey
-    if (!commandKeyPressed(event) || modifiers || event.isComposing) return
-    const allow = event.key === 'Enter'
-    if (!allow && event.key !== 'Backspace') return
-    if (!allow && typing(event.target)) return
-    const answer = keyedAnswer(useChat.getState().turns, allow)
-    if (!answer) return
-    event.preventDefault()
-    event.stopPropagation()
-    gui.respondPermission(answer.turnId, answer.itemId, answer.optionId)
-  }
-  window.addEventListener('keydown', onKeyDown, true)
-  return () => window.removeEventListener('keydown', onKeyDown, true)
+/** Answers the card that waits longest, if one does. */
+function answerPermission(allow: boolean) {
+  const answer = keyedAnswer(useChat.getState().turns, allow)
+  if (!answer) return false
+  gui.respondPermission(answer.turnId, answer.itemId, answer.optionId)
+  return true
 }
 
 export function ChatPanel() {
   useWindowTooltips()
   useEffect(() => connectChat(), [])
   useEffect(() => connectShape(), [])
-  useEffect(() => answerPermissionKeys(), [])
+  useEffect(() => listenForAnswers(answerPermission), [])
   // Sending the last pick can fold the composer into the bubble while the notice is visible.
   const notice = useChat((s) => s.notice)
   useEffect(() => {

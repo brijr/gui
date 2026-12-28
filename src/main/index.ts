@@ -132,6 +132,7 @@ import { askAgain } from './early-page'
 import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
 import { endHalfCopies, FolderStays, orStopped } from './half-copy'
+import { fromHeldKey, hearKeys } from './held-key'
 import { flushHistorySync } from './history'
 import {
   createLegacyRegistrar,
@@ -2254,6 +2255,7 @@ function lockDownSessions() {
   // Gui never uses <webview> tags; block attachment globally across all renderers.
   app.on('web-contents-created', (_event, wc) => {
     wc.on('will-attach-webview', (event) => event.preventDefault())
+    hearKeys(wc)
   })
 }
 
@@ -2274,9 +2276,10 @@ function menuTab() {
 /**
  * ⌘Z / ⇧⌘Z undo typing while a text field has focus (in Gui or the previewed app);
  * otherwise, including from an empty chat box, they undo or redo the agent's last change
- * while the chat is showing (beeping when it's hidden).
+ * while the chat is showing (beeping when it's hidden). `held` down, they stop at the last of
+ * the typing, or of the user's own changes to a canvas: the agent's go one press at a time.
  */
-async function editHistory(direction: 'undo' | 'redo') {
+async function editHistory(direction: 'undo' | 'redo', held: boolean) {
   const wc = webContents.getFocusedWebContents()
   // The tab it's pressed in: another can be in front by the time the page has answered.
   const tab = menuTab()
@@ -2288,6 +2291,7 @@ async function editHistory(direction: 'undo' | 'redo') {
   // On a canvas, the user's own board changes come back (and go again) before the agent's turns
   // do; with a frame open live, only they do (undoBoard).
   if (await tab.undoBoard(direction)) return
+  if (held) return
   await (direction === 'undo' ? tab.undoLastChange() : tab.redoLastChange())
 }
 
@@ -2526,6 +2530,13 @@ function buildMenu() {
       // From the item's shortcut rather than the menu bar (no event when clicked from code)
       if (tab) fn(tab, event?.triggeredByAccelerator === true)
     }
+  /** As `withWindow`, once for each press of its keys. */
+  const perPress =
+    (fn: (tab: ProjectTab) => void): MenuItemConstructorOptions['click'] =>
+    (_item, _win, event) => {
+      const tab = menuTab()
+      if (tab && !fromHeldKey(event)) fn(tab)
+    }
   /** For the tabs of the window menus act on (`menuWindow`). */
   const withTabs =
     (fn: (win: ProjectWindow) => void): MenuItemConstructorOptions['click'] =>
@@ -2643,8 +2654,12 @@ function buildMenu() {
     {
       label: 'Edit',
       submenu: [
-        ...item('undo', { click: () => void editHistory('undo') }),
-        ...item('redo', { click: () => void editHistory('redo') }),
+        ...item('undo', {
+          click: (_item, _win, event) => void editHistory('undo', fromHeldKey(event)),
+        }),
+        ...item('redo', {
+          click: (_item, _win, event) => void editHistory('redo', fromHeldKey(event)),
+        }),
         { type: 'separator' },
         { role: 'cut' },
         { role: 'copy' },
@@ -2777,12 +2792,12 @@ function buildMenu() {
         ...item('allow', {
           id: ALLOW_ITEM,
           ...synced[ALLOW_ITEM],
-          click: withWindow((w) => w.answerPermission(true)),
+          click: perPress((w) => w.answerPermission(true)),
         }),
         ...item('dontAllow', {
           id: DONT_ALLOW_ITEM,
           ...synced[DONT_ALLOW_ITEM],
-          click: withWindow((w) => w.answerPermission(false)),
+          click: perPress((w) => w.answerPermission(false)),
         }),
         { type: 'separator' },
         ...item('autoMode', {
