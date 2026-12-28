@@ -6,6 +6,7 @@ import {
   type WebContents,
 } from 'electron'
 import type { BoardFrameLayout, SharpRequest } from '../shared/board'
+import { IS_LINUX } from '../shared/platform'
 import { type BoardCaptureRenderer, UnresponsiveFrameError } from './board-capture'
 import { isLoopback } from './loopback'
 
@@ -188,7 +189,11 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
   /** By scale, the one used longest ago first */
   private workers = new Map<number, BrowserWindow>()
   private workerOrigin = new WeakMap<WebContents, string>()
+  /** Workers whose page is zoomed to draw at their scale, and how far (`zoomFor`) */
+  private zooms = new WeakMap<WebContents, number>()
   private disposed = false
+
+  constructor(private readonly linux = IS_LINUX) {}
 
   render(
     frame: BoardFrameLayout,
@@ -198,8 +203,9 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     maxHeight: number,
   ): Promise<NativeImage | null> {
     return this.withPage(frame, url, scale, signal, maxHeight, async (wc, width, height) => {
+      const page = this.zooms.get(wc) ?? 1
       const image = await settleWithin(
-        wc.capturePage({ x: 0, y: 0, width, height }),
+        wc.capturePage({ x: 0, y: 0, width: width * page, height: height * page }),
         (CAPTURE_TIMEOUT_MS * Math.max(2, scale)) / 2,
         signal,
       )
@@ -257,6 +263,9 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         signal,
       )
       const [left, top] = sanitizeScrollOffset(scroll)
+      const page = this.zooms.get(wc) ?? 1
+      const at = { x: (clip.x + left) * page, y: (clip.y + top) * page }
+      const size = { width: clip.width * page, height: clip.height * page }
       const tools = wc.debugger
       try {
         tools.attach('1.3')
@@ -267,7 +276,7 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         const shot = await settleWithin(
           tools.sendCommand('Page.captureScreenshot', {
             format: 'png',
-            clip: { ...clip, x: clip.x + left, y: clip.y + top, scale: zoom },
+            clip: { ...at, ...size, scale: zoom },
             fromSurface: true,
           }) as Promise<{ data?: unknown }>,
           CAPTURE_TIMEOUT_MS,
@@ -278,6 +287,28 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         if (tools.isAttached()) tools.detach()
       }
     })
+  }
+
+  /**
+   * On Wayland Chromium draws a hidden page at 1×, whatever scale its window was made for. There
+   * a worker's pages are zoomed by the scale instead, in a window that much larger: they lay out,
+   * choose their images and draw the same dots. 1 where the scale was kept, as it is on X11.
+   */
+  private async zoomFor(wc: WebContents, scale: number, signal: AbortSignal) {
+    const known = this.zooms.get(wc)
+    if (known) return known
+    const drawn = await settleWithin(
+      wc
+        .loadURL('about:blank')
+        .then(() => wc.executeJavaScript('devicePixelRatio') as Promise<unknown>),
+      PROBE_TIMEOUT_MS,
+      signal,
+    )
+    if (typeof drawn !== 'number' || wc.isDestroyed()) return 1
+    const zoom = scale / drawn
+    if (zoom !== 1) wc.setZoomFactor(zoom)
+    this.zooms.set(wc, zoom)
+    return zoom
   }
 
   /**
@@ -302,6 +333,11 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     let hung = false
     try {
       wc.startPainting()
+      if (this.linux && scale !== 1) {
+        const zoom = await this.zoomFor(wc, scale, signal)
+        if (!alive()) return null
+        if (zoom !== 1) win.setContentSize(width * zoom, height * zoom)
+      }
       const loaded = await load(wc, url, signal)
       hung = loaded === 'hung'
       if (hung) throw new UnresponsiveFrameError(frame.id)
@@ -383,6 +419,8 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         contextIsolation: true,
         nodeIntegration: false,
         session: canvasSession(),
+        // `zoomFor`: a zoom of its own, not one shared by all pages from the same address.
+        ...(this.linux && { zoomMode: 'isolated' }),
       },
     })
     this.workers.set(scale, window)

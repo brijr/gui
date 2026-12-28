@@ -20,6 +20,8 @@ const FRAMELESS = '/frameless.html'
 /** Longer than a page gets to answer, counted from the first time it's asked. */
 const SLOW_MS = 4000
 const events: string[] = []
+/** The scale Chromium draws a hidden page at: on Wayland 1, whatever its window was made for */
+let drawnAt = 1
 const never = new Promise<never>(() => undefined)
 class Contents extends EventEmitter {
   url = ''
@@ -74,14 +76,31 @@ class Contents extends EventEmitter {
   async executeJavaScript(script: string) {
     await this.loading
     if (this.stuck) return never
+    if (script === 'devicePixelRatio') return drawnAt
     assert.ok(script.includes('doc.fonts.ready'))
     assert.ok(script.includes('doc.images'))
     assert.ok(script.includes('requestAnimationFrame'))
     assert.ok(script.includes('frame.contentDocument'))
     return readiness ?? Promise.resolve()
   }
-  async capturePage() {
+  setZoomFactor(factor: number) {
+    events.push(`zoom:${factor}`)
+  }
+  async executeJavaScriptInIsolatedWorld() {
+    return [0, 100]
+  }
+  debugger = {
+    attach() {},
+    detach() {},
+    isAttached: () => true,
+    sendCommand: async (_method: string, { clip }: { clip: unknown }) => {
+      events.push(`shot:${JSON.stringify(clip)}`)
+      return { data: 'cG5n' }
+    },
+  }
+  async capturePage(area: { width: number; height: number }) {
     events.push('capture')
+    events.push(`captured:${area.width}x${area.height}`)
     return { isEmpty: () => false }
   }
   getURL() {
@@ -110,7 +129,9 @@ class Window {
     this.options = options
     Window.all.push(this)
   }
-  setContentSize() {}
+  setContentSize(width: number, height: number) {
+    events.push(`size:${width}x${height}`)
+  }
   isDestroyed() {
     return this.destroyed
   }
@@ -147,7 +168,7 @@ mock.module('electron', () => ({
 }))
 const { OffscreenBoardRenderer } = await import('../../src/main/board-capture-renderer')
 const { UnresponsiveFrameError } = await import('../../src/main/board-capture')
-const renderer = new OffscreenBoardRenderer()
+const renderer = new OffscreenBoardRenderer(false)
 const frame = { id: 'frame', name: 'Frame', x: 0, y: 0, width: 400, height: 300 }
 const url = 'http://127.0.0.1:1234/token/frames/frame.html'
 const control = new AbortController()
@@ -172,8 +193,12 @@ assert.ok(events.indexOf(`load:${url}`) < events.indexOf('capture'))
 assert.ok(events.indexOf('capture') < events.indexOf('load:about:blank'))
 await renderer.render(frame, url, 1, control.signal, 3000)
 assert.equal(Window.all.length, 1, 'Same-scale captures reuse an unloaded worker')
+events.length = 0
 await renderer.render(frame, url, 2, control.signal, 3000)
 assert.equal(Window.all.length, 2)
+// A Mac and Windows load the page once, unzoomed, and capture it once.
+assert.ok(!events.some((event) => event.startsWith('zoom')))
+assert.equal(events.filter((event) => event.startsWith('load:')).length, 2, 'It and the blank page')
 // Thumbnails alternate 1× (desktop frames) and 2× (narrower ones): a worker is kept for each.
 assert.equal(Window.all[0].destroyed, false, 'A worker is kept for each of two scales')
 await renderer.render(frame, url, 1, control.signal, 3000)
@@ -198,11 +223,46 @@ assert.equal(Window.all[1].webContents.url, 'about:blank')
 assert.equal(Window.all[1].webContents.painting, false)
 readiness = null
 
+// On Wayland a hidden page draws at 1× whatever its window was made for: there it's zoomed, in a
+// window that much larger, before its page loads, and captured once.
+{
+  const own = new OffscreenBoardRenderer(true)
+  const told = (run: () => Promise<unknown>) => {
+    events.length = 0
+    return run().then((result) => {
+      assert.ok(result)
+      return events.filter((event) => /^(zoom|size|capture|shot|load:http)/.test(event))
+    })
+  }
+  const render = (scale: number) => told(() => own.render(frame, url, scale, control.signal, 3000))
+  const sharp = ['size:400x300', 'size:800x600', `load:${url}`, 'capture', 'captured:800x600']
+  assert.deepEqual(await render(2), [sharp[0], 'zoom:2', ...sharp.slice(1)])
+  assert.equal(Window.all.at(-1)?.options.webPreferences.zoomMode, 'isolated')
+  assert.deepEqual(await render(2), sharp, 'The zoom lasts as long as the worker')
+  const part = { x: 10, y: 20, width: 30, height: 40 }
+  const region = () =>
+    told(() => own.region(frame, url, 2, part, 1.5, control.signal, 3000)).then((all) => all.at(-1))
+  assert.equal(await region(), 'shot:{"x":20,"y":240,"width":60,"height":80,"scale":1.5}')
+  // 1× is what it draws at anyway.
+  const plain = ['size:400x300', `load:${url}`, 'capture', 'captured:400x300']
+  assert.deepEqual(await render(1), plain)
+  own.dispose()
+  // Where it draws as asked (X11), nothing is zoomed.
+  drawnAt = 2
+  const x11 = new OffscreenBoardRenderer(true)
+  assert.ok(await x11.render(frame, url, 2, control.signal, 3000))
+  events.length = 0
+  await x11.render(frame, url, 2, control.signal, 3000)
+  assert.ok(events.includes('captured:400x300') && !events.some((e) => /^zoom/.test(e)))
+  x11.dispose()
+  drawnAt = 1
+}
+
 // How long a page gets is on the real clock, so these run side by side, each with its own renderer.
 const page = (path: string) => `http://127.0.0.1:1234/token/frames${path}`
 /** Starts a render on a new renderer; its worker is made at once. */
 function startFresh(path: string) {
-  const own = new OffscreenBoardRenderer()
+  const own = new OffscreenBoardRenderer(false)
   const before = Window.all.length
   const done = own.render(frame, page(path), 2, control.signal, 3000)
   assert.equal(Window.all.length, before + 1)
