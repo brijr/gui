@@ -3529,8 +3529,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // Many reasons come to this, from an ignored file to one saved a moment ago.
       unrecorded:
         'Gui may not have a saved copy of what was there, or another program has it open.',
+      ignored: 'Your repository ignores it, so you or your app may have changed it.',
     }
-    for (const why of ['repository', 'added', 'unrecorded'] as const) {
+    for (const why of ['repository', 'added', 'ignored', 'unrecorded'] as const) {
       const names = alone.filter((each) => each.why === why).map((each) => each.name)
       if (names.length === 0) continue
       const more = names.length - LEFT_ALONE_LIST_MAX

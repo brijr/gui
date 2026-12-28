@@ -136,7 +136,7 @@ function commit(dir: string) {
   git(
     dir,
     ...['-c', 'user.name=me', '-c', 'user.email=me@example.com', '-c', 'maintenance.auto=false'],
-    ...['commit', '-qm', 'mine'],
+    ...['commit', '--allow-empty', '-qm', 'mine'],
   )
 }
 
@@ -1959,9 +1959,7 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
     // A folder of that name is as likely Python's: nothing says its files are secret.
     const root = project('ignored-names', { ...files, ...more, '.env/lib/a.py': 'mine\n' })
     const said = message(root, await new Checkpoints(root, store, env).snapshot('now'))
-    expect(said).toBe(
-      'now\n\ngui-left-out: {"paths":[],"ignored":[".env","data","x.tmp"],"outer":true}',
-    )
+    expect(said).toBe('now\n\ngui-left-out: {"paths":[],"ignored":[".env","data","x.tmp"]}')
   })
 
   test('in a project with very many ignored files, it goes by their kinds', async () => {
@@ -1979,7 +1977,7 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
     })
     const kinds = Array.from({ length: 10 }, (_, i) => `src/m${i}/*.js`)
     expect(message(root, one.before)).toEndWith(
-      `gui-left-out: ${JSON.stringify({ paths: [], ignored: [...kinds, 'store'], outer: true })}`,
+      `gui-left-out: ${JSON.stringify({ paths: [], ignored: [...kinds, 'store'] })}`,
     )
     // Files of other kinds are the turn's as ever.
     const first = await undo(points, [one])
@@ -2118,7 +2116,7 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
 
   // Gui's versions don't go by the project's own `.git/info/exclude`: what it names is
   // recorded before the turn as after it, so Undo knows those files.
-  test('a rule in .git/info/exclude: the files stay, as with any other', async () => {
+  test('a rule in .git/info/exclude: the files go back to how they were', async () => {
     const root = project('unignore-exclude', { 'app.ts': 'old\n' })
     ownRepo(root)
     mkdirSync(join(root, '.git/info'), { recursive: true })
@@ -2130,471 +2128,288 @@ describe.skipIf(!gitRuns)('a turn that makes git stop ignoring files', () => {
       put(root, 'data/mine.txt', 'agent\n')
       put(root, 'app.ts', 'agent\n')
     })
-    expect((await undo(points, [ran])).alone).toEqual(['data'])
-    expect(state(root, ['app.ts', ...Object.keys(mine)])).toEqual({
-      'app.ts': 'old\n',
-      ...mine,
-      'data/mine.txt': 'agent\n',
-    })
+    expect((await undo(points, [ran])).alone).toEqual([])
+    expect(state(root, ['app.ts', ...Object.keys(mine)])).toEqual({ 'app.ts': 'old\n', ...mine })
   })
 })
 
-describe.skipIf(!gitRuns)('what only the user’s repository says is ignored', () => {
-  // A project that is a folder in a repository (`repo/web`), or the repository's own
-  // `info/exclude`. Git reads neither the ignore files above the project nor that file for the
-  // shadow repo, so Gui asks the repository: what it ignores is no turn's work. Undo that put a
-  // local database back, or deleted an upload, would lose what the user did in the running app.
+describe.skipIf(!gitRuns)('a project that is a folder in a repository', () => {
+  // Git doesn't read the ignore files above the project for the shadow repo, so versions have
+  // what those ignore: a local database, uploads. Undo and Redo ask the repository, and leave
+  // what is there of such files. Taking files off is all this may do to them.
 
-  /** A repository with the project `web` in it: `rules` by file, then what's in the project. */
-  function inRepo(name: string, rules: Record<string, string>, files: Record<string, string>) {
-    const repo = project(`outer-${name}`, { 'README.md': 'x\n' })
-    git(repo, 'init', '--quiet')
-    for (const [file, text] of Object.entries(rules)) put(repo, file, text)
+  /** A repository with the project `web` in it, all committed but for what `rules` ignore. */
+  function inRepo(name: string, rules: string, files: Record<string, string>) {
+    const repo = project(`above-${name}`, { '.gitignore': rules })
     const root = join(repo, 'web')
     for (const [file, text] of Object.entries({ 'package.json': '{}\n', ...files })) {
       put(root, file, text)
     }
-    commit(repo)
+    ownRepo(repo)
     return { repo, root }
   }
-  const data = { 'local.sqlite': 'one\n', 'uploads/1.jpg': '1\n' }
+  const data = { 'src/a.ts': 'old\n', 'local.db': 'one\n', 'uploads/1.jpg': '1\n' }
   /** What the agent does, and meanwhile the user in the running app. */
   const both = {
     'src/a.ts': 'agent\n',
     'src/new.ts': 'agent\n',
-    'local.sqlite': 'two\n',
+    'local.db': 'two\n',
     'uploads/2.jpg': '2\n',
   }
-  const theirs = { 'local.sqlite': 'two\n', 'uploads/1.jpg': '1\n', 'uploads/2.jpg': '2\n' }
+  const ALL = [...Object.keys(both), 'uploads/1.jpg']
+  /** Gui without this: what the released version does. */
+  const released = (points: Checkpoints) =>
+    Object.assign(points, { theirs: async () => new Map<string, string>() })
 
-  /** Runs a turn that does `both`, undoes and redoes it: only the agent's files come and go. */
-  async function sparesTheirs(points: Checkpoints, root: string) {
-    const ran = await turn(points, root, both)
-    expect(ran.paths).toEqual(['src/a.ts', 'src/new.ts'])
-    const undone = await undo(points, [ran])
-    expect(undone).toMatchObject({ warned: [], alone: [] })
-    const files = Object.keys(theirs)
-    expect(state(root, files)).toEqual(theirs)
-    expect(state(root, ['src/a.ts', 'src/new.ts'])).toEqual({
-      'src/a.ts': 'old\n',
-      'src/new.ts': null,
-    })
-    put(root, 'local.sqlite', 'three\n')
-    expect(await undone.redo()).toEqual([])
-    expect(state(root, files)).toEqual({ ...theirs, 'local.sqlite': 'three\n' })
-    expect(get(root, 'src/new.ts')).toBe('agent\n')
-  }
-
-  const places: [name: string, rules: Record<string, string>][] = [
-    ['above', { '.gitignore': '*.sqlite\nuploads/\n' }],
-    ['anchored', { '.gitignore': '/web/local.sqlite\r\n/w*/uploads\r\n' }],
-    ['info', { '.git/info/exclude': '*.sqlite\nuploads/\n' }],
+  const places: [name: string, rules: string][] = [
+    ['by name', '*.html\n*.db\nuploads/\n'],
+    ['by place', '/web/local.db\r\n/w*/uploads\r\n'],
   ]
-  test.each(places)('Undo and Redo leave it, wherever the rules are: %s', async (name, rules) => {
-    const { repo, root } = inRepo(name, rules, { 'src/a.ts': 'old\n', ...data })
+  test.each(places)('Undo and Redo leave what its rules ignore: %s', async (name, rules) => {
+    const { repo, root } = inRepo(name, rules, data)
     const before = fingerprint(join(repo, '.git'))
-    await sparesTheirs(new Checkpoints(root, store, env), root)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, both)
+    const undone = await undo(points, [ran])
+    expect(undone).toMatchObject({ warned: [], alone: ['local.db', 'uploads'], why: ['ignored'] })
+    const left = { 'local.db': 'two\n', 'uploads/1.jpg': '1\n', 'uploads/2.jpg': '2\n' }
+    expect(state(root, ALL)).toEqual({ ...left, 'src/a.ts': 'old\n', 'src/new.ts': null })
+    put(root, 'local.db', 'three\n')
+    expect(await undone.redo()).toEqual([])
+    expect(state(root, ALL)).toEqual({ ...both, ...left, 'local.db': 'three\n' })
     expect(fingerprint(join(repo, '.git'))).toBe(before)
   })
 
-  test('in the project’s own repository: info/exclude, a file its settings name, a worktree', async () => {
-    const files = { 'src/a.ts': 'old\n', ...data }
-    const root = project('outer-own', files)
-    git(root, 'init', '--quiet')
-    put(root, '.git/info/exclude', '*.sqlite\nuploads/\n')
-    commit(root)
-    await sparesTheirs(new Checkpoints(root, store, env), root)
-
-    const tree = join(base, 'outer-own-tree')
-    git(root, 'worktree', 'add', '--quiet', tree)
-    for (const [file, text] of Object.entries(files)) put(tree, file, text)
-    await sparesTheirs(new Checkpoints(tree, store, env), tree)
-
-    const named = project('outer-named', files)
-    git(named, 'init', '--quiet')
-    put(base, 'my-rules', '*.sqlite\nuploads/\n')
-    git(named, 'config', 'core.excludesFile', join(base, 'my-rules'))
-    await sparesTheirs(new Checkpoints(named, store, env), named)
+  test('Redo leaves them too when it was the released version that undid them', async () => {
+    const { root } = inRepo('redo', '*.db\nuploads/\n', data)
+    const old = released(new Checkpoints(root, store, env))
+    const ran = await turn(old, root, both)
+    await undo(old, [ran])
+    const there = { 'local.db': 'mine\n', 'uploads/1.jpg': 'mine\n' }
+    for (const [file, text] of Object.entries(there)) put(root, file, text)
+    const points = new Checkpoints(root, store, env)
+    await points.snapshot('before redo')
+    const how = { since: ran.before, redo: [ran] }
+    expect(names(await points.restore(ran.after, ran.paths, how))).toEqual(['local.db'])
+    // One that is gone comes back: nothing is lost by it.
+    expect(state(root, ALL)).toEqual({ ...both, ...there })
   })
 
-  test('says of every file what git itself says', async () => {
-    const odd = ['a b.db', '#x.db', '!y.db', 's[1].db', 'é ü.db', '日本.db', 'ab/deep.db', '{x}.db']
-    // Windows takes none of these in a name.
-    if (process.platform !== 'win32') {
-      odd.push('star*.db', 'q?.db', 'back\\slash.db', 'end \\ ', 'new\nline.db', 'Icon\r', 'tail ')
+  test('one the turn deleted comes back, but not what goes with a database that stays', async () => {
+    const files = { ...data, 'local.db-wal': 'one\n', 'gone.db': 'one\n', 'gone.db-wal': 'one\n' }
+    // As most have it: the rule isn't for what SQLite keeps beside the database.
+    const { repo, root } = inRepo('deleted', '*.db\nuploads/\n', files)
+    git(repo, 'rm', '-q', '--cached', 'web/local.db-wal')
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, {
+      'local.db': 'two\n',
+      'local.db-wal': null,
+      'gone.db': null,
+      'gone.db-wal': null,
+      'uploads/1.jpg': null,
+    })
+    expect((await undo(points, [ran])).alone).toEqual(['local.db', 'local.db-wal'])
+    expect(state(root, Object.keys(files))).toEqual({
+      ...files,
+      'local.db': 'two\n',
+      'local.db-wal': null,
+    })
+  })
+
+  test('only its ignore files count, not a file it tracks, nor other rules', async () => {
+    const files = {
+      'seed/a.db': 'old\n',
+      'keep.db': 'old\n',
+      'CLAUDE.md': 'old\n',
+      'mine.txt': 'old\n',
+      'own.txt': 'old\n',
     }
-    const { repo, root } = inRepo(
-      'same',
-      {
-        '.gitignore':
-          '*.db\n!keep.db\n/web/only\n/data\nweb/**/deep\n*.log\ntail\\ \nend*\nIcon?\nlisted/*\n!listed/yes\n',
-        'web/.gitignore': '!mine.db\n',
-        'web/sub/.gitignore': '*.txt\n',
-        '.git/info/exclude': 'by-info\n!web/x.db\n',
-      },
-      {
-        ...Object.fromEntries(odd.map((name) => [name, 'x\n'])),
-        ...Object.fromEntries(
-          ['keep.db', 'mine.db', 'x.db', 'only/f', 'data/f', 'a/b/deep/f', 'by-info/f'].map(
-            (name) => [name, 'x\n'],
-          ),
-        ),
-        // Like those with an odd name, but for the character: not ignored.
-        's1.dbx': 'x\n',
-        starry: 'x\n',
-        'new line.dbx': 'x\n',
-        'all/one.db': 'x\n',
-        'all/two.db': 'x\n',
-        'sub/n.txt': 'x\n',
-        'n.txt': 'x\n',
-        'listed/no': 'x\n',
-        'listed/yes': 'x\n',
-      },
-    )
-    // Tracked although a rule goes for them, one in an ignored folder.
-    put(root, 'only/seed.json', 'x\n')
-    put(root, 'tracked.db', 'x\n')
-    git(repo, 'add', '-f', 'web/only/seed.json', 'web/tracked.db')
-    const seen = (cwd: string) =>
-      execFileSync('git', ['ls-files', '-z', '-c', '-o', '--exclude-standard'], {
-        cwd,
-        env,
-        encoding: 'utf8',
-      })
-        .split('\0')
-        .filter(Boolean)
-        .sort()
-    const points = new Checkpoints(root, store, env)
-    const held = async () => {
-      const sha = await points.snapshot('now')
-      const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
-      const out = git(root, shadow, 'ls-tree', '-r', '-z', '--name-only', sha)
-      return out.split('\0').filter(Boolean).sort()
+    const { repo, root } = inRepo('scope', '*.db\n!keep.db\n', files)
+    git(repo, 'add', '-f', 'web/seed/a.db')
+    // Git has no answer for what it tracks, whatever the rules.
+    const untracked = ['keep.db', 'CLAUDE.md', 'mine.txt', 'own.txt'].map((file) => `web/${file}`)
+    git(repo, 'rm', '-q', '--cached', ...untracked)
+    put(repo, '.git/info/exclude', 'CLAUDE.md\nnotes/\n')
+    // The user's own rules for all repositories, in a file that is above the project too.
+    put(base, '.gitignore', 'mine.txt\n')
+    git(repo, 'config', 'core.excludesFile', join(base, '.gitignore'))
+    // Names that mean something to git; Windows has none with a colon.
+    const odd = ['[id]/a.db', ...(process.platform === 'win32' ? [] : [':a.db'])]
+    const change = {
+      ...Object.fromEntries([...Object.keys(files), ...odd].map((file) => [file, 'new\n'])),
+      'notes/a.md': 'new\n',
+      '.gitignore': 'own.txt\n',
     }
-    const all = seen(root)
-    expect(all).toContain('only/seed.json')
-    expect(all).toContain('mine.db')
-    expect(all).not.toContain('all/one.db')
-    expect(await held()).toEqual(all)
-
-    // A folder that held only ignored files is none that is ignored.
-    put(root, 'all/new.ts', 'x\n')
-    put(root, 'late.db', 'x\n')
-    expect(await held()).toEqual(seen(root))
-    expect(seen(root)).toContain('all/new.ts')
-  })
-
-  test('a file the repository tracks although a rule goes for it is undone', async () => {
-    const { repo, root } = inRepo('tracked', { '.gitignore': 'seed/\n*.sqlite\n' }, {})
-    put(root, 'seed/a.json', 'old\n')
-    git(repo, 'add', '-f', 'web/seed/a.json')
     const points = new Checkpoints(root, store, env)
-    const ran = await turn(points, root, { 'seed/a.json': 'agent\n', 'seed/b.json': 'app\n' })
-    expect(ran.paths).toEqual(['seed/a.json'])
-    expect((await undo(points, [ran])).alone).toEqual([])
-    expect(state(root, ['seed/a.json', 'seed/b.json'])).toEqual({
-      'seed/a.json': 'old\n',
-      'seed/b.json': 'app\n',
-    })
+    const ran = await turn(points, root, change)
+    expect((await undo(points, [ran])).alone.sort()).toEqual(odd.sort())
+    rmSync(join(base, '.gitignore'))
+    const left = Object.fromEntries(odd.map((file) => [file, 'new\n']))
+    const after = { ...files, ...left, 'notes/a.md': null, '.gitignore': null }
+    expect(state(root, Object.keys(change))).toEqual(after)
   })
 
-  test('an ignore file in an ignored folder brings nothing back', async () => {
-    // Git looks into the folder for the file it tracks there, and still ignores the others.
-    const { repo, root } = inRepo('inner', { '.gitignore': 'data/\n' }, {})
-    put(root, 'data/.gitignore', '!*.db\n')
-    put(root, 'data/a.db', 'one\n')
-    git(repo, 'add', '-f', 'web/data/.gitignore')
-    const points = new Checkpoints(root, store, env)
-    const ran = await turn(points, root, { 'data/a.db': 'two\n', 'data/b.db': 'two\n', 'x.ts': '' })
-    expect(ran.paths).toEqual(['x.ts'])
-    expect((await undo(points, [ran])).alone).toEqual([])
-    expect(state(root, ['data/a.db', 'data/b.db', 'x.ts'])).toEqual({
-      'data/a.db': 'two\n',
-      'data/b.db': 'two\n',
-      'x.ts': null,
-    })
-    expect(recorded(root, await points.snapshot('now'))).toContain('data/.gitignore')
-    // And once a turn takes the rule away, they were there before it.
-    const bared = await turn(points, root, () => put(repo, '.gitignore', ''))
-    expect(bared.paths).toEqual(['data/a.db', 'data/b.db'])
-    expect((await undo(points, [bared])).alone).toEqual(bared.paths)
-    expect(state(root, bared.paths)).toEqual({ 'data/a.db': 'two\n', 'data/b.db': 'two\n' })
-  })
-
-  test('new files beside ignored ones are the turn’s, and go', async () => {
-    const { root } = inRepo('beside', { '.gitignore': '*.sqlite\n' }, { 'db/a.sqlite': 'one\n' })
-    const points = new Checkpoints(root, store, env)
-    const ran = await turn(points, root, { 'db/schema.ts': 'agent\n', 'db/a.sqlite': 'two\n' })
-    expect(ran.paths).toEqual(['db/schema.ts'])
-    expect((await undo(points, [ran])).alone).toEqual([])
-    expect(state(root, ['db/schema.ts', 'db/a.sqlite'])).toEqual({
-      'db/schema.ts': null,
-      'db/a.sqlite': 'two\n',
-    })
-  })
-
-  test('a turn that changes the rules', async () => {
-    const { repo, root } = inRepo('changed', { '.gitignore': 'uploads/\n' }, { ...data })
-    git(repo, 'rm', '--quiet', '--cached', 'web/local.sqlite')
-    const points = new Checkpoints(root, store, env)
-    // The database was recorded before the rule came: it stays the project's, as with a rule in
-    // its own ignore file. What the rule brought to light was there before: that stays.
-    const ran = await turn(points, root, () => {
-      put(repo, '.gitignore', '*.sqlite\ngen/\n')
-      put(root, 'local.sqlite', 'agent\n')
-      put(root, 'gen/x.ts', 'agent\n')
-      put(root, 'src/x.ts', 'agent\n')
-    })
-    expect(ran.paths).toEqual(['local.sqlite', 'src/x.ts', 'uploads/1.jpg'])
-    expect((await undo(points, [ran])).alone).toEqual(['uploads'])
-    expect(state(root, ['local.sqlite', 'src/x.ts', 'uploads/1.jpg', 'gen/x.ts'])).toEqual({
-      'local.sqlite': 'one\n',
-      'src/x.ts': null,
-      'uploads/1.jpg': '1\n',
-      'gen/x.ts': 'agent\n',
-    })
-    expect(get(repo, '.gitignore')).toBe('*.sqlite\ngen/\n')
-  })
-
-  describe('and the repository isn’t the project’s: Undo works as without one', () => {
-    const foreign: [name: string, rules: string, tracked: string[]][] = [
-      ['all', '*\n!.zshrc\n', []],
-      ['folder', 'web/\n', []],
-      ['above', '/web\n', []],
-      ['some', '*\n!*/\n!*.md\n', []],
-      ['forced', '*\n', ['web/package.json']],
-    ]
-    test.each(foreign)('%s', async (name, rules, tracked) => {
-      const { repo, root } = inRepo(`foreign-${name}`, {}, { 'src/a.ts': 'old\n', 'n.md': 'x\n' })
-      git(repo, 'rm', '-r', '--quiet', '--cached', '.')
-      put(repo, '.gitignore', rules)
+  const foreign: [name: string, rules: string, tracked: string[]][] = [
+    ['all', '*\n!.zshrc\n', []],
+    ['folder', '/web\n', []],
+    ['some', '*\n!*/\n!*.md\n', []],
+    ['forced', '*\n', ['web/package.json']],
+  ]
+  test.each(foreign)(
+    'one that ignores the project itself isn’t asked further: %s',
+    async (name, rules, tracked) => {
+      const { repo, root } = inRepo(`foreign-${name}`, rules, { 'src/a.ts': 'old\n' })
       if (tracked.length > 0) git(repo, 'add', '-f', ...tracked)
-      for (const folder of [root, join(root, 'src')]) {
-        const points = new Checkpoints(folder, store, env)
-        const ran = await turn(points, folder, { 'a.ts': 'agent\n', 'b/new.ts': 'agent\n' })
-        expect(ran.paths).toEqual(['a.ts', 'b/new.ts'])
-        expect((await undo(points, [ran])).alone).toEqual([])
-        expect(state(folder, ['b/new.ts'])).toEqual({ 'b/new.ts': null })
-      }
-      expect(get(root, 'src/a.ts')).toBe('old\n')
-    })
-  })
-
-  describe('and an older Gui recorded it', () => {
-    /** Runs `use` with Gui as it was: it never asks the repository, and its versions don't say so. */
-    async function older<T>(root: string, use: (points: Checkpoints) => Promise<T>): Promise<T> {
       const points = new Checkpoints(root, store, env)
-      Object.assign(points, {
-        heedRepository: async () => ({ outer: false, first: false }),
-        ignoredOf: async () => new Set(),
-      })
-      return use(points)
-    }
-
-    test('Undo and Redo of its turns leave the database and the uploads', async () => {
-      const files = { 'src/a.ts': 'old\n', 'cache/x.sqlite-wal': 'wal\n', ...data }
-      const { root } = inRepo('older', { '.gitignore': '*.sqlite*\nuploads/\n' }, files)
-      const ran = await older(root, (points) =>
-        turn(points, root, { ...both, 'cache/x.sqlite-wal': null }),
-      )
-      expect(ran.paths).toHaveLength(5)
-      const points = new Checkpoints(root, store, env)
-      // As the turn left them, so that nothing else would keep Undo from them.
-      const undone = await undo(points, [ran])
-      expect(undone.warned).toEqual([])
-      expect(undone.alone).toEqual(['cache/x.sqlite-wal', 'local.sqlite', 'uploads'])
-      expect(state(root, Object.keys(theirs))).toEqual(theirs)
-      expect(state(root, ['src/a.ts', 'src/new.ts', 'cache/x.sqlite-wal'])).toEqual({
-        'src/a.ts': 'old\n',
-        'src/new.ts': null,
-        'cache/x.sqlite-wal': null,
-      })
-      put(root, 'uploads/2.jpg', null)
-      await undone.redo()
-      expect(state(root, ['src/a.ts', 'src/new.ts', ...Object.keys(theirs)])).toEqual({
-        ...theirs,
-        'src/a.ts': 'agent\n',
-        'src/new.ts': 'agent\n',
-        'uploads/2.jpg': null,
-      })
-      expect(recorded(root, await points.snapshot('now'))).toEqual([
-        'package.json',
-        'src/a.ts',
-        'src/new.ts',
-      ])
-    })
-
-    test('Redo of what the older one undid leaves them too', async () => {
-      const files = { 'src/a.ts': 'old\n', ...data }
-      const { root } = inRepo('older-redo', { '.gitignore': '*.sqlite\nuploads/\n' }, files)
-      const { ran, now } = await older(root, async (points) => {
-        const ran = await turn(points, root, both)
-        const now = await points.snapshot('before restoring')
-        await points.restore(ran.before, ran.paths, { since: ran.after, undo: [ran] })
-        return { ran, now }
-      })
-      expect(state(root, ['local.sqlite', 'uploads/2.jpg'])).toEqual({
-        'local.sqlite': 'one\n',
-        'uploads/2.jpg': null,
-      })
-      const points = new Checkpoints(root, store, env)
-      await points.snapshot('before redo')
-      const left = await points.restore(now, ran.paths, { since: ran.before, redo: [ran] })
-      expect(names(left)).toEqual(['local.sqlite', 'uploads'])
-      expect(state(root, ['local.sqlite', 'src/a.ts', 'src/new.ts'])).toEqual({
-        'local.sqlite': 'one\n',
-        'src/a.ts': 'agent\n',
-        'src/new.ts': 'agent\n',
-      })
-    })
-
-    test('all of its turns is undone in a home folder kept in git', async () => {
-      const { repo, root } = inRepo('older-home', {}, { 'src/a.ts': 'old\n' })
-      git(repo, 'rm', '-r', '--quiet', '--cached', '.')
-      put(repo, '.gitignore', '*\n!.zshrc\n')
-      const change = { 'src/a.ts': 'agent\n', 'src/new.ts': 'agent\n' }
-      const ran = await older(root, (points) => turn(points, root, change))
-      expect((await undo(new Checkpoints(root, store, env), [ran])).alone).toEqual([])
-      expect(state(root, Object.keys(change))).toEqual({ 'src/a.ts': 'old\n', 'src/new.ts': null })
-    })
-
-    test('everything else of its turns is undone, tracked files and all', async () => {
-      const { repo, root } = inRepo('older-rest', { '.gitignore': 'seed/\n' }, { 'a.ts': 'old\n' })
-      put(root, 'seed/a.json', 'old\n')
-      git(repo, 'add', '-f', 'web/seed/a.json')
-      const change = { 'a.ts': 'agent\n', 'b.ts': 'agent\n', 'seed/a.json': 'agent\n' }
-      const ran = await older(root, (points) => turn(points, root, change))
-      const undone = await undo(new Checkpoints(root, store, env), [ran])
-      expect(undone.alone).toEqual([])
-      expect(state(root, Object.keys(change))).toEqual({
-        'a.ts': 'old\n',
-        'b.ts': null,
-        'seed/a.json': 'old\n',
-      })
-    })
-  })
-
-  describe('and it can’t say', () => {
-    /** Git's environment, with a git that runs `script` when Gui asks the repository. */
-    function answering(name: string, script: string): NodeJS.ProcessEnv {
-      const bin = join(base, `git-outer-${name}`)
-      mkdirSync(bin)
-      const real = execFileSync('/bin/sh', ['-c', 'command -v git'], { env, encoding: 'utf8' })
-      const body = `case " $* " in *" --git-dir"*) ;; *) echo x >> "${bin}/asked"; ${script};; esac`
-      const text = `#!/bin/sh\n${body}\nexec "${real.trim()}" "$@"\n`
-      writeFileSync(join(bin, 'git'), text, { mode: 0o755 })
-      return { ...env, PATH: `${bin}:${env.PATH}` }
-    }
-    const works = async (points: Checkpoints, root: string) => {
       const ran = await turn(points, root, { 'src/a.ts': 'agent\n', 'src/new.ts': 'agent\n' })
       expect((await undo(points, [ran])).alone).toEqual([])
-      expect(state(root, ['src/a.ts', 'src/new.ts'])).toEqual({
-        'src/a.ts': 'old\n',
-        'src/new.ts': null,
-      })
+      expect(state(root, ran.paths)).toEqual({ 'src/a.ts': 'old\n', 'src/new.ts': null })
+    },
+  )
+
+  test('nothing is asked for a project that is its repository’s top, or in none', async () => {
+    for (const name of ['top', 'none']) {
+      const root = project(`above-${name}`, { 'CLAUDE.md': 'old\n', 'x.db': 'old\n' })
+      if (name === 'top') {
+        git(root, 'init', '--quiet')
+        put(root, '.git/info/exclude', '*.db\nCLAUDE.md\n')
+      }
+      const points = new Checkpoints(root, store, env)
+      const asked = spyOn(points as unknown as { checkIgnore(): Promise<string> }, 'checkIgnore')
+      const ran = await turn(points, root, { 'CLAUDE.md': 'agent\n', 'x.db': 'agent\n' })
+      expect((await undo(points, [ran])).alone).toEqual([])
+      expect(state(root, ran.paths)).toEqual({ 'CLAUDE.md': 'old\n', 'x.db': 'old\n' })
+      expect(asked).not.toHaveBeenCalled()
     }
+  })
 
-    const broken: [name: string, how: (repo: string) => void][] = [
-      ['corrupt index', (repo) => put(repo, '.git/index', 'not an index')],
-      ['bad config', (repo) => put(repo, '.git/config', '[core\n')],
-      ['no HEAD', (repo) => rmSync(join(repo, '.git/HEAD'))],
-      ['bare', (repo) => git(repo, 'config', 'core.bare', 'true')],
-      [
-        'elsewhere',
-        (repo) => {
-          rmSync(join(repo, '.git'), { recursive: true, force: true })
-          put(repo, '.git', 'gitdir: /nowhere/at/all\n')
-        },
-      ],
-    ]
-    test.each(broken)('%s: turns are saved and undone all the same', async (name, how) => {
-      const files = { 'src/a.ts': 'old\n', ...data }
-      const { repo, root } = inRepo(`broken-${name}`, { '.gitignore': '*.sqlite\n' }, files)
-      how(repo)
-      await works(new Checkpoints(root, store, env), root)
+  test('a file git refuses to speak of doesn’t keep it from the others', async () => {
+    const { root } = inRepo('link', '*.db\n', { ...data, 'dir/f.ts': 'old\n', 'dir/g.ts': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      put(root, 'local.db', 'two\n')
+      rmSync(join(root, 'dir'), { recursive: true })
+      mkdirSync(join(root, 'real'))
+      put(root, 'real/f.ts', 'x\n')
+      linkDirSync(join(root, 'real'), join(root, 'dir'))
+    })
+    expect((await undo(points, [ran])).alone).toContain('local.db')
+    expect(get(root, 'local.db')).toBe('two\n')
+    expect(get(root, 'dir/g.ts')).toBe('old\n')
+  })
+
+  describe('without an answer', () => {
+    type Asks = { checkIgnore(root: string, paths: string[]): Promise<string> }
+
+    test('Undo works as in the released version, also when git hangs', async () => {
+      const { root } = inRepo('silent', '*.db\nuploads/\n', data)
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, both)
+      Object.assign(points, { checkIgnore: () => new Promise(() => {}) } satisfies Partial<Asks>)
+      expect(await points.restore(ran.before, ran.paths, { undo: [ran] })).toEqual([])
+      expect(state(root, ALL)).toEqual({ ...data, 'src/new.ts': null, 'uploads/2.jpg': null })
+    })
+
+    test('the one before the question to the user holds', async () => {
+      const { root } = inRepo('once', '*.db\nuploads/\n', data)
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, both)
+      put(root, 'local.db', 'mine\n')
+      const now = await points.snapshot('before restoring')
+      expect(now).not.toBe(ran.after)
+      const how = { since: ran.after, undo: [ran] }
+      const { all } = await points.changes(ran.before, ran.paths, how)
+      expect(all).toEqual(['src/a.ts', 'src/new.ts'])
+      Object.assign(points, { checkIgnore: () => Promise.reject(new Error('no')) })
+      await points.restore(ran.before, ran.paths, how)
+      expect(get(root, 'local.db')).toBe('mine\n')
     })
 
     test.skipIf(process.platform === 'win32')(
-      'a repository of somebody else’s: git refuses it',
+      'from a repository of somebody else’s, and no program its settings name runs',
       async () => {
-        const files = { 'src/a.ts': 'old\n', ...data }
-        const { root } = inRepo('others', { '.gitignore': '*.sqlite\n' }, files)
+        const { repo, root } = inRepo('others', '*.db\nuploads/\n', data)
+        const trap = join(base, 'above-trap')
+        const run = `sh -c 'echo ran >> "${trap}"; cat'`
+        for (const key of ['core.fsmonitor', 'core.pager', 'pager.check-ignore']) {
+          git(repo, 'config', key, run)
+        }
         const own = { ...env, GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }
-        const points = new Checkpoints(root, store, own)
-        expect(recorded(root, await points.snapshot('now'))).toContain('local.sqlite')
-        await works(points, root)
+        for (const [who, alone] of [
+          [own, []],
+          [env, ['local.db', 'uploads']],
+        ] as const) {
+          for (const [file, text] of Object.entries(data)) put(root, file, text)
+          const points = new Checkpoints(root, store, who)
+          const ran = await turn(points, root, { ...both, 'uploads/2.jpg': `${alone.length}\n` })
+          expect((await undo(points, [ran])).alone).toEqual([...alone])
+        }
+        expect(existsSync(trap)).toBe(false)
       },
     )
-
-    test.skipIf(process.platform === 'win32')('no program its settings name runs', async () => {
-      const files = { 'src/a.ts': 'old\n', '.gitattributes': '* filter=x\n', ...data }
-      const { repo, root } = inRepo('programs', { '.gitignore': '*.sqlite\nuploads/\n' }, files)
-      const trap = join(base, 'trap')
-      const run = `sh -c 'echo ran >> "${trap}"; cat'`
-      for (const key of ['core.fsmonitor', 'core.pager', 'pager.ls-files', 'core.sshCommand']) {
-        git(repo, 'config', key, run)
-      }
-      for (const key of ['filter.x.clean', 'filter.x.process', 'alias.ls-files', 'diff.external']) {
-        git(repo, 'config', key, run)
-      }
-      const hook = `#!/bin/sh\necho ran >> "${trap}"\n`
-      for (const name of ['post-index-change', 'fsmonitor-watchman', 'reference-transaction']) {
-        put(repo, `.git/hooks/${name}`, hook)
-        chmodSync(join(repo, '.git/hooks', name), 0o755)
-      }
-      rmSync(trap, { force: true })
-      await sparesTheirs(new Checkpoints(root, store, env), root)
-      expect(existsSync(trap)).toBe(false)
-    })
-
-    test.skipIf(process.platform === 'win32')(
-      'one that hangs holds up a single version, for a moment',
-      async () => {
-        const files = { 'src/a.ts': 'old\n', ...data }
-        const { root } = inRepo('hangs', { '.gitignore': '*.sqlite\nuploads/\n' }, files)
-        const slow = answering('hangs', 'exec sleep 60')
-        const began = performance.now()
-        await works(new Checkpoints(root, store, slow), root)
-        expect(performance.now() - began).toBeLessThan(20_000)
-        // Its two questions, and never again.
-        expect(readFileSync(join(base, 'git-outer-hangs', 'asked'), 'utf8')).toBe('x\nx\n')
-      },
-    )
-
-    test.skipIf(process.platform === 'win32')('the last answer holds', async () => {
-      const files = { 'src/a.ts': 'old\n', ...data }
-      const { root } = inRepo('holds', { '.gitignore': '*.sqlite\nuploads/\n' }, files)
-      const flaky = answering('holds', `[ -e "${join(base, 'fail')}" ] && exit 128`)
-      const points = new Checkpoints(root, store, flaky)
-      await points.snapshot('it answers')
-      put(base, 'fail', '')
-      await sparesTheirs(points, root)
-      // Also once the project is opened again.
-      expect(recorded(root, await new Checkpoints(root, store, flaky).snapshot('now'))).toEqual([
-        'package.json',
-        'src/a.ts',
-        'src/new.ts',
-      ])
-      rmSync(join(base, 'fail'))
-    })
   })
 
-  test('is not stored early either', async () => {
-    const { root } = inRepo('early', { '.gitignore': '*.sqlite\n' }, { 'local.sqlite': 'theirs\n' })
-    await new Checkpoints(root, store, env).storeEarly()
-    const shadow = `--git-dir=${join(store, shadowRepoName(root))}`
-    const objects = git(root, shadow, 'cat-file', '--batch-all-objects', '--batch')
-    expect(objects).toContain('package.json')
-    expect(objects).not.toContain('theirs')
-    expect(objects).not.toContain('local.sqlite')
-  })
-
-  test('a repository that ignores nothing here changes nothing', async () => {
-    const { root } = inRepo('none', {}, { 'src/a.ts': 'old\n', 'x.sqlite': 'one\n' })
-    const points = new Checkpoints(root, store, { ...env, GIT_DIR: '/nowhere', GIT_PREFIX: 'x/' })
-    const ran = await turn(points, root, { 'src/a.ts': 'agent\n', 'x.sqlite': 'agent\n' })
-    expect((await undo(points, [ran])).alone).toEqual([])
-    expect(state(root, ran.paths)).toEqual({ 'src/a.ts': 'old\n', 'x.sqlite': 'one\n' })
+  test('in any session, nothing is lost that the released version keeps', async () => {
+    // The same turns, quits, undos and redos in two copies of a project, one of them opened by
+    // either version at random. A longer run of this found that Redo deleted a user's database.
+    const own = ['src/a.ts', 'src/b.ts', 'c.css']
+    const theirs = ['local.db', 'uploads/1.jpg', 'uploads/x/2.jpg']
+    const files = [...own, ...theirs]
+    let spared = 0
+    const run = async (session: number) => {
+      let seed = 7919 * (session + 1)
+      const random = (n: number) => {
+        seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff
+        return (seed >> 8) % n
+      }
+      const start = Object.fromEntries(files.filter(() => random(3)).map((file) => [file, 'v0']))
+      const roots = ['released', 'mixed'].map(
+        (name) => inRepo(`${name}-${session}`, '*.db\nuploads/\n', start).root,
+      )
+      const edit = (who: string) => {
+        const [file, text] = [files[random(files.length)], random(4) ? `${who}${random(9)}` : null]
+        for (const root of roots) put(root, file, text)
+      }
+      const open = (mixed: boolean) =>
+        roots.map((root, i) => {
+          const points = new Checkpoints(root, store, env)
+          return i === 1 && mixed ? points : released(points)
+        })
+      for (let round = 0; round < 2; round++) {
+        let gui = open(random(3) > 0)
+        const turns: Turn[][] = [[], []]
+        for (let count = 1 + random(2); count > 0; count--) {
+          const befores = await Promise.all(gui.map((points) => points.snapshot('before turn')))
+          for (let edits = 1 + random(4); edits > 0; edits--) edit('agent')
+          // Quit in the middle of the turn: what it changed is told by what is there now.
+          if (random(3) === 0) gui = open(random(3) > 0)
+          for (const [i, points] of gui.entries()) {
+            const [before, after] = [befores[i], await points.snapshot('after turn')]
+            const paths = (await points.diff(before, after)).map(({ path }) => path)
+            turns[i].push({ before, after, paths })
+          }
+        }
+        if (random(2)) edit('user')
+        gui = open(random(4) > 0)
+        const check = async <T>(act: (i: number) => Promise<T>) => {
+          const was = state(roots[1], files)
+          const did = [await act(0), await act(1)]
+          const [kept, now] = roots.map((root) => state(root, files))
+          for (const file of own) expect(now[file]).toBe(kept[file])
+          for (const file of theirs) {
+            expect([kept[file], was[file]]).toContain(now[file])
+            if (kept[file] === was[file] || was[file] === null) expect(now[file]).toBe(kept[file])
+            if (now[file] !== kept[file]) spared++
+            put(roots[0], file, now[file])
+          }
+          return did
+        }
+        const undone = await check((i) => undo(gui[i], turns[i]))
+        if (random(3)) await check((i) => undone[i].redo())
+      }
+    }
+    await Promise.all(Array.from({ length: 8 }, (_, session) => run(session)))
+    expect(spared).toBeGreaterThan(5)
   })
 })
 

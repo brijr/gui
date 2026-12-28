@@ -73,16 +73,6 @@ const EXCLUDES = [
   '.aws/',
   '.npmrc',
 ]
-/** Gui's own rules, as the shadow repo's `info/exclude` starts. */
-const OWN_RULES = `${EXCLUDES.join('\n')}\n`
-/** Then this, once the user's repository was asked, and what only its rules ignore (`heedRepository`). */
-const REPOSITORY_RULES = '# What the repository the project is in ignores\n'
-/** How long that repository gets to answer: a disk that hangs mustn't cost the turn its undo point. */
-const ASK_MS = 2000
-/** After it took longer, how long it isn't asked again. */
-const ASK_AGAIN_MS = 5 * 60_000
-/** Files a web project is made of. A repository that would ignore these isn't the project's. */
-const PROJECT_FILES = ['package.json', 'index.html']
 
 // Inherited vars that would point git at a repo other than the shadow one.
 const STRIPPED_ENV = [
@@ -134,6 +124,11 @@ const PRUNE_GRACE_S = 24 * 60 * 60
 /** How long a git that slept with the computer gets to finish with its lock (`clearLocks`). */
 const LOCK_WAIT_MS = 1000
 
+/** How long the repository around a project gets to say what it ignores (`Checkpoints.theirs`). */
+const ASK_MS = 5000
+/** Names as a turn could give new files. A repository that ignores these isn't the project's. */
+const NEW_FILES = ['new-file.ts', 'new-file.html']
+
 /** Name of a project's shadow repo inside the checkpoint store, from its real path. */
 export function shadowRepoName(realRoot: string) {
   return `${createHash('sha1').update(realRoot).digest('hex').slice(0, 16)}.git`
@@ -163,11 +158,6 @@ interface LeftOut {
   paths: string[]
   /** Those git ignored, by name or by kind (`shorten`). An older Gui's snapshots don't say. */
   ignored?: string[]
-  /**
-   * Whether what only the user's repository says is ignored was left out as well. An older Gui
-   * recorded that like any file, so its snapshots can hold an old database.
-   */
-  outer?: boolean
 }
 
 /** A turn an undo takes back: the checkpoints from before and after it, and what differs. */
@@ -197,8 +187,9 @@ export interface LeftAlone {
   /**
    * `repository`: a folder with a git repository of its own (`nested`). `unrecorded`: no
    * checkpoint holds what is, or was, there. `added`: files put there since are in the way.
+   * `ignored`: the repository the project is a folder in ignores it (`theirs`).
    */
-  why: 'repository' | 'unrecorded' | 'added'
+  why: 'repository' | 'unrecorded' | 'added' | 'ignored'
   /** Which of the files asked for that goes for */
   files: string[]
 }
@@ -288,10 +279,8 @@ export class Checkpoints {
   /** What the last plan was to write, which git has: `restore` doesn't ask again after `changes` */
   private held = new Set<string>()
   private gitBin: string | null = null
-  /** What only the user's repository ignores, by its last answer (`heedRepository`) */
-  private theirs = new Set<string>()
-  /** The user's repository was too slow to answer: not to be asked before this (`ASK_AGAIN_MS`) */
-  private askFrom = 0
+  /** What the repository around the project last said it ignores (`theirs`) */
+  private ignoredAround = new Set<string>()
 
   constructor(
     projectRoot: string,
@@ -326,7 +315,6 @@ export class Checkpoints {
       if (await stat(index).catch(() => null)) return
       const repo = await this.setup(true)
       const began = Date.now()
-      await this.heedRepository(repo)
       const { small } = await this.leftOut(repo, { files: [], links: new Map() }, null)
       if (await this.pack(repo, small, true)) stored.set(this.key, began)
     }).catch(() => {})
@@ -340,21 +328,10 @@ export class Checkpoints {
     const repo = await this.ready()
     const began = Date.now()
     // First, because `leftOut` can't list a project with a link behind a symlink.
-    const [index, { outer, first }] = await Promise.all([
-      this.index(repo),
-      this.heedRepository(repo),
-    ])
-    // An older Gui recorded these; from here on they are the user's alone.
-    const dropped = first ? index.files.filter((path) => isUnderAny(path, this.theirs)) : []
-    if (dropped.length > 0) {
-      const input = dropped.join('\0')
-      await this.git(repo, ['update-index', '--force-remove', '-z', '--stdin'], { input })
-      index.files = index.files.filter((path) => !isUnderAny(path, this.theirs))
-      for (const path of dropped) index.links.delete(path)
-    }
+    const index = await this.index(repo)
     const leftOut = await this.leftOut(repo, index, stored.get(this.key))
-    const { secrets, large, small, noCommit, linkedDirs, closed, ignored, unruled } = leftOut
-    const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed, ...unruled]
+    const { secrets, large, small, noCommit, linkedDirs, closed, ignored } = leftOut
+    const out = [...secrets, ...large, ...noCommit, ...linkedDirs, ...closed]
     stored.delete(this.key)
     await this.pack(repo, small)
     const unreadable = [
@@ -380,7 +357,6 @@ export class Checkpoints {
     const left: LeftOut = {
       paths: [...new Set([...large, ...noCommit, ...unreadable])],
       ignored: shorten(ignored),
-      ...(outer && { outer }),
     }
     const note = `\n\n${LEFT_OUT}${JSON.stringify(left)}\n`
     const commit: ['commit-tree', ...string[]] = ['commit-tree', tree, '-F', '-']
@@ -389,109 +365,6 @@ export class Checkpoints {
     await this.git(repo, ['update-ref', `${KEEP_REF}${sha}`, sha], { workTree: false })
     this.last = { sha, began }
     return this.last
-  }
-
-  /**
-   * Has the shadow repo ignore what the user's own repository does. Git reads the project's
-   * ignore files by itself, but not the rules from outside it: when the project is a folder in
-   * the repository, the ignore files above it, and always the repository's `info/exclude` and
-   * settings. Without them an undo would put an old local database back and delete uploads.
-   *
-   * That repository's git says which files those are, because the rules alone don't: they name
-   * places from the repository's root, and don't go for a file it tracks. They are asked for
-   * before every snapshot. A file recorded before a rule came stays recorded, as with a rule in
-   * the project's own ignore file.
-   *
-   * It only reads, and nothing depends on it: without an answer, the last one holds.
-   * Returns whether there has been one (`outer`), and whether this is the `first` in this store:
-   * an older Gui may have recorded some of what it names.
-   */
-  private async heedRepository(repo: Repo): Promise<{ outer: boolean; first: boolean }> {
-    const file = join(repo.gitDir, 'info', 'exclude')
-    const rules = await readFile(file, 'latin1').catch(() => '')
-    const outer = rules.startsWith(OWN_RULES + REPOSITORY_RULES)
-    const paths = await this.askInTime(() => this.ignoredThere(repo.root))
-    if (!paths) return { outer, first: false }
-    const wanted = `${OWN_RULES}${REPOSITORY_RULES}${paths.map(ruleFor).join('')}`
-    try {
-      if (rules !== wanted) await writeFile(file, wanted, 'latin1')
-    } catch {
-      return { outer: false, first: false }
-    }
-    this.theirs = new Set(paths.map((path) => utf8(path).replace(/\/$/, '')))
-    return { outer: true, first: !outer }
-  }
-
-  /** What `ask` finds out from the user's repository, or null when it can't, or not in time. */
-  private async askInTime<T>(ask: () => Promise<T>): Promise<T | null> {
-    if (Date.now() < this.askFrom) return null
-    const late = Symbol('late')
-    // Its own time limit ends git, but not one that waits for a disk.
-    const answer = await Promise.race([
-      ask().catch(() => null),
-      sleep(ASK_MS, late, { ref: false }),
-    ])
-    if (answer !== late) return answer as T | null
-    this.askFrom = Date.now() + ASK_AGAIN_MS
-    return null
-  }
-
-  /**
-   * The files and folders in the project that the user's repository ignores, a character for
-   * each byte, folders with a "/" at the end. None when no rule from outside the project can
-   * matter, or when they aren't about it: a home folder kept in git ignores all it isn't told of.
-   */
-  private async ignoredThere(root: string): Promise<string[]> {
-    if (!(await hasOuterRules(root))) return []
-    // Git needn't look through a folder that Gui leaves out anyway.
-    const list = ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']
-    const [foreign, listed] = await Promise.all([
-      this.isForeign(root),
-      this.ask(root, [...list, '-x', 'node_modules/']).catch((error: Error) => error),
-    ])
-    // First: git can't list a folder in one that is ignored.
-    if (foreign) return []
-    if (listed instanceof Error) throw listed
-    const paths = splitNul(listed)
-    // A folder is listed as well when no rule ignores it, only everything in it, which follows.
-    return paths.filter((path, i) => {
-      const holdsNext = path.endsWith('/') && paths[i + 1]?.startsWith(path)
-      return path !== './' && !holdsNext
-    })
-  }
-
-  /** Whether the repository the project is in ignores the project as such. */
-  private async isForeign(root: string): Promise<boolean> {
-    // By the rules alone: it may track some of the project all the same.
-    const args = ['check-ignore', '-z', '--stdin', '--no-index']
-    const found = await this.ask(root, args, PROJECT_FILES.join('\0'))
-    return splitNul(found).length === PROJECT_FILES.length
-  }
-
-  /**
-   * Runs git in the user's own repository, to read. Git finds it by itself, so that it refuses
-   * one that belongs to somebody else. Neither command runs a program that a repository's
-   * settings can name, once `core.fsmonitor` is off.
-   */
-  private async ask(root: string, args: string[], input?: string): Promise<string> {
-    const env = await this.env
-    this.gitBin ??= await findGit(env)
-    const git = this.gitBin
-    if (!git) throw new Error('git was not found on PATH')
-    const options = { cwd: root, env, maxBuffer: MAX_READ, ...readLimit(ASK_MS) }
-    return new Promise((ok, fail) => {
-      const child = execFile(
-        git,
-        ['-c', 'core.fsmonitor=false', ...args],
-        { ...options, encoding: 'latin1' },
-        (error, stdout) => {
-          // How `check-ignore` says none.
-          if (error && !(args[0] === 'check-ignore' && error.code === 1)) return fail(error)
-          ok(stdout)
-        },
-      )
-      endInput(child, input)
-    })
   }
 
   /** A pull that is changing this folder's files (`holdCheckout`), until it's done. */
@@ -761,7 +634,7 @@ export class Checkpoints {
    *   ignored, or changed a moment ago;
    * - a file the checkpoint can't speak for (`unknownAt`): it was there and wasn't recorded, so
    *   its absence from the checkpoint doesn't mean that the turn made it;
-   * - a file the user's repository ignores, when an older Gui took the checkpoint (`LeftOut.outer`);
+   * - a file that a repository around the project ignores (`theirs`);
    * - a folder that stands where a file goes (or a file where a folder goes), when something in
    *   it isn't the turn's own work, left as the turn left it.
    *
@@ -890,12 +763,6 @@ export class Checkpoints {
       if (source) wanted.set(file, { source, entry: at(source, file) })
     }
 
-    const byOlder = [...wanted.keys()].filter((file) =>
-      sources.get(file)?.some((from) => !recorded.get(from)?.left.outer),
-    )
-    const theirs = await this.ignoredOf(repo.root, byOlder)
-    const ignoredNow = new Set(recorded.get(last.sha)?.left.ignored)
-
     // Files that may not be as the last snapshot has them: ask what's in them.
     const doubtful = new Set<string>()
     const small: string[] = []
@@ -929,13 +796,15 @@ export class Checkpoints {
         const free = held && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
         if (!free) return leave(file, file, 'unrecorded')
       }
-      if (theirs.has(file)) return leave(file, ignoredBy(file, ignoredNow) ?? file, 'unrecorded')
       if (entry) {
         write.set(file, { source, ...entry })
         if (now?.kind === 'folder') folders.push(file)
         if (now?.kind === 'taken') needs.set(file, now.file)
       } else if (now && ['file', 'link', 'behind-link'].includes(now.kind)) remove.set(file, source)
     })
+
+    const theirs = await this.theirs(repo.root, [...write.keys(), ...remove.keys()])
+    for (const [file, name] of theirs) leave(file, name, 'ignored')
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
     // reverse. Only one of them can be there, and the later one is the user's.
@@ -966,14 +835,100 @@ export class Checkpoints {
     return plan
   }
 
-  /** Those of `files` that the user's repository ignores, there or not. */
-  private async ignoredOf(root: string, files: string[]): Promise<Set<string>> {
-    if (files.length === 0) return new Set()
-    const found = await this.askInTime(async () => {
-      if (!(await hasOuterRules(root)) || (await this.isForeign(root))) return ''
-      return this.ask(root, ['check-ignore', '-z', '--stdin'], files.join('\0'))
+  /**
+   * Those of `files` that are the user's or their app's to change, such as a local database or
+   * uploads, each with what to call it: the file, or the ignored folder it's in. When the
+   * project is a folder in a repository, the ignore files above it say so, and git doesn't read
+   * those for the shadow repo: a checkpoint has such files like any other. So whatever is there
+   * now stays. One that is gone comes back.
+   *
+   * This only ever takes files off the plan, so what goes wrong here leaves an undo as it would be
+   * without it. `restore` asks again what `changes` did, and goes by that answer if it gets none.
+   */
+  private async theirs(root: string, files: string[]): Promise<Map<string, string>> {
+    const top = await repositoryAbove(root)
+    if (!top) return new Map()
+    const there = new Map<string, string>()
+    await inBatches(files, async (file) => {
+      // What SQLite keeps beside a database goes with it: an old one would damage a newer database.
+      const database = file.replace(/-(wal|shm|journal)$/, '')
+      const info = await lstat(join(root, database)).catch(() => null)
+      if (database !== file && info?.isFile()) there.set(file, database)
+      else if (await lstat(join(root, file)).catch(() => null)) there.set(file, file)
     })
-    return new Set(splitNul(utf8(found ?? '')))
+    if (there.size === 0) return new Map()
+    const asked = [...new Set([...there.values()].flatMap(upTo))]
+    // Its own limit ends git, but not one that waits for a disk.
+    const late = sleep(ASK_MS, null, { ref: false })
+    const answer = await Promise.race([this.ignoredFromAbove(root, top, asked), late])
+    this.ignoredAround = answer ?? this.ignoredAround
+    const found = new Map<string, string>()
+    for (const [file, path] of there) {
+      const name = within(path, this.ignoredAround)
+      if (name) found.set(file, name === path ? file : name)
+    }
+    return found
+  }
+
+  /**
+   * Those of `paths` that the repository at `top` ignores by an ignore file above the project; not
+   * what it tracks. None when it would ignore new files as well: a home folder kept in git
+   * ignores all it isn't told of. Null when it can't say.
+   */
+  private async ignoredFromAbove(
+    root: string,
+    top: string,
+    paths: string[],
+  ): Promise<Set<string> | null> {
+    const until = Date.now() + ASK_MS
+    // Not the project's own, nor `.git/info/exclude`; the user's for all repositories is absolute.
+    const isAbove = (rules: string) =>
+      !isAbsolute(rules) && isInside(resolve(top, dirname(rules)), root)
+    const ask = async (some: string[]): Promise<Set<string> | null> => {
+      const out = await this.checkIgnore(root, some).catch(() => null)
+      if (out === null) return null
+      const fields = out.split('\0')
+      const found = new Set<string>()
+      for (let i = 0; i + 3 < fields.length; i += 4) {
+        const [rules, , rule, path] = fields.slice(i, i + 4)
+        if (!rule.startsWith('!') && isAbove(rules)) found.add(path.slice('./'.length))
+      }
+      return found
+    }
+    const news = await ask(NEW_FILES)
+    if (!news || news.size === NEW_FILES.length) return news && new Set()
+    // Git refuses all of them for one it can't say anything about, such as a file behind a link.
+    const askApart = async (some: string[]): Promise<string[]> => {
+      const found = await ask(some)
+      if (found) return [...found]
+      if (some.length < 2 || Date.now() > until) return []
+      const half = some.length >> 1
+      return [...(await askApart(some.slice(0, half))), ...(await askApart(some.slice(half)))]
+    }
+    return new Set(await askApart(paths))
+  }
+
+  /**
+   * What `git check-ignore -v` prints in the user's own repository: for each path the ignore file,
+   * line and rule that decide. It only reads, and runs no program that settings there can name
+   * once `core.fsmonitor` is off. Git finds the repository itself, to refuse somebody else's.
+   */
+  private async checkIgnore(root: string, paths: string[]): Promise<string> {
+    const env = await this.env
+    this.gitBin ??= await findGit(env)
+    const git = this.gitBin
+    if (!git) throw new Error('git was not found on PATH')
+    const args = ['-c', 'core.fsmonitor=false', 'check-ignore', '-z', '-v', '--stdin']
+    const options = { cwd: root, env, maxBuffer: MAX_READ, ...readLimit(ASK_MS) }
+    return new Promise((ok, fail) => {
+      const child = execFile(git, args, options, (error, stdout) => {
+        // It ends with 1 when no rule goes for any.
+        if (error && error.code !== 1) fail(error)
+        else ok(stdout)
+      })
+      // A ":" at the start would mean something to git.
+      endInput(child, paths.map((path) => `./${path}\0`).join(''))
+    })
   }
 
   /** Fails when the store has lost any of `entries`, which `checkout` would find out halfway. */
@@ -1408,9 +1363,7 @@ export class Checkpoints {
    * can't look into (`closed`), which git skips by itself, with a warning. It only warns of an
    * ignore file it can't read, too, and goes on without its rules: this fails instead. Of the
    * new and changed files that are left, `small` has the ones to `pack`: those that changed since
-   * `storeEarly` began (`since`), or all. For `storeEarly` itself it's null. `unruled` are new
-   * files the user's repository ignores though the shadow one doesn't: a `!` in an ignore file in
-   * the project goes before all Gui tells it, but not before a rule for the folder it's in.
+   * `storeEarly` began (`since`), or all. For `storeEarly` itself it's null.
    */
   private async leftOut(
     repo: Repo,
@@ -1424,7 +1377,6 @@ export class Checkpoints {
     linkedDirs: string[]
     closed: string[]
     ignored: string[]
-    unruled: string[]
   }> {
     const warnings: string[] = []
     // `matching`: a folder stands for all in it only when a rule ignores the folder itself.
@@ -1435,7 +1387,6 @@ export class Checkpoints {
     // `status` says nothing of these, even when a file has taken a repository's place.
     const changed = [...links.keys()]
     const ignored: string[] = []
-    const unruled: string[] = []
     // Two letters for each: how the index differs from git's last commit (nothing here), and
     // the disk from the index.
     for (const line of splitNul(await this.git(repo, status, { warnings }))) {
@@ -1445,13 +1396,7 @@ export class Checkpoints {
         if (!mayHoldSecrets(path)) ignored.push(path.replace(/\/$/, ''))
         continue
       }
-      if (line.startsWith('??')) {
-        if (isUnderAny(path, this.theirs)) {
-          unruled.push(path.replace(/\/$/, ''))
-          continue
-        }
-        all.push(path)
-      }
+      if (line.startsWith('??')) all.push(path)
       if (line[1] !== ' ') changed.push(path)
     }
     // On POSIX, git records directory symlinks as 120000 link entries and never walks into
@@ -1502,8 +1447,7 @@ export class Checkpoints {
       if (rules) throw new Error(`git add failed: ${rules} can’t be read`)
       closed.push(...found.folders)
     }
-    ignored.push(...unruled.filter((path) => !mayHoldSecrets(path)))
-    return { secrets, large, small, noCommit, linkedDirs, closed, ignored, unruled }
+    return { secrets, large, small, noCommit, linkedDirs, closed, ignored }
   }
 
   /**
@@ -1708,6 +1652,7 @@ export class Checkpoints {
     // block every later snapshot.
     const unlock = (name: string) => rm(join(repo.gitDir, `${name}.lock`), { force: true })
     await Promise.all([unlock('index'), unlock('config')])
+    const expectedExclude = `${EXCLUDES.join('\n')}\n`
     const [headOk, objectsOk, configText, excludeText] = await Promise.all([
       stat(join(repo.gitDir, 'HEAD')).then(
         (info) => info.isFile(),
@@ -1741,9 +1686,9 @@ export class Checkpoints {
       if (parsedConfig?.get(key.toLowerCase()) === value) continue
       await this.git(repo, ['config', key, value], { workTree: false })
     }
-    if (!excludeText?.startsWith(OWN_RULES)) {
+    if (excludeText !== expectedExclude) {
       await mkdir(join(repo.gitDir, 'info'), { recursive: true })
-      await writeFile(join(repo.gitDir, 'info', 'exclude'), OWN_RULES)
+      await writeFile(join(repo.gitDir, 'info', 'exclude'), expectedExclude)
     }
 
     if (early) return repo
@@ -1904,37 +1849,6 @@ function parseGitConfig(text: string): Map<string, string> {
   return entries
 }
 
-/**
- * Whether the git repository `root` is in can ignore files there by rules that aren't in `root`:
- * any in a folder of the repository, at its top only its own (`info/exclude`, and an ignore file
- * its settings name). Git is only asked when it can, which spares most projects the wait.
- */
-async function hasOuterRules(root: string): Promise<boolean> {
-  for (let top = root; ; top = dirname(top)) {
-    const dotGit = join(top, '.git')
-    const info = await stat(dotGit).catch(() => null)
-    if (!info) {
-      if (dirname(top) === top) return false
-      continue
-    }
-    if (top !== root) return true
-    const read = (path: string) => readFile(path, 'utf8').catch(() => '')
-    // A worktree's or a submodule's is a file that says where the repository is.
-    const pointer = info.isFile() ? /^gitdir: (.+)$/m.exec(await read(dotGit))?.[1] : '.git'
-    const gitDir = resolve(root, pointer ?? '.git')
-    const common = resolve(gitDir, (await read(join(gitDir, 'commondir'))).trim())
-    const exclude = await read(join(common, 'info', 'exclude'))
-    return /^[^#\r\n]/m.test(exclude) || /excludesfile/i.test(await read(join(common, 'config')))
-  }
-}
-
-/** The line of an ignore file that goes for `path` alone, each a character for a byte. */
-function ruleFor(path: string): string {
-  // A line can't hold a line end, but a range around it.
-  const name = path.replace(/[*?[\\]/g, '\\$&').replace(/[\r\n]/g, '[\x01-\x1f]')
-  return `/${name.replace(/ $/, '\\ ')}\n`
-}
-
 function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // No optional locks: to see whether a nested repository changed, git runs `git status` in
   // it, which would otherwise rewrite that repository's own index. No protocols: nothing here
@@ -1976,6 +1890,14 @@ function toRepoPath(root: string, path: string): string {
 function isInside(root: string, path: string): boolean {
   const rel = relative(root, path)
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+/** The top of the repository that the project at `root` is a folder in; null when it's not in one. */
+async function repositoryAbove(root: string): Promise<string | null> {
+  for (let dir = root; ; dir = dirname(dir)) {
+    if (await lstat(join(dir, '.git')).catch(() => null)) return dir === root ? null : dir
+    if (dirname(dir) === dir) return null
+  }
 }
 
 function samePath(a: string, b: string): boolean {
