@@ -400,8 +400,9 @@ test('the wheel scrolls the page while picking, and outlines follow it', async (
 
   await session.pickElement('button.counter')
   const outline = overlay.locator('[data-outline="picked"]')
+  // It's drawn anew as the pick gets its own id, and has no box in that moment.
   const top = async () => (await outline.boundingBox())?.y ?? Number.NaN
-  const before = await top()
+  const before = await waitFor(async () => (await top()) || null, 'the outline')
   expect(before).toBeCloseTo(button.y, 0)
 
   // The wheel over the overlay scrolls the page under it; the outline moves with the button.
