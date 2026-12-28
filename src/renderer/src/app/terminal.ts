@@ -2,7 +2,7 @@ import { FitAddon, Ghostty, type ITheme, Terminal } from 'ghostty-web'
 import wasmUrl from 'ghostty-web/ghostty-vt.wasm?url'
 import { TERMINAL_SCROLLBACK_BYTES } from '../../../shared/bounded'
 import type { TextMatch } from '../../../shared/find'
-import { IS_MAC } from '../../../shared/platform'
+import { IS_MAC, IS_WINDOWS } from '../../../shared/platform'
 import { isAppKeyInTerminal } from '../../../shared/shortcuts'
 import { guardGhosttyWrites } from './ghostty-write'
 
@@ -218,12 +218,29 @@ export function mountTerminal(
     .inputHandler
   const ghosttyKeys = input?.keydownListener
   if (!input || !ghosttyKeys) throw new Error('ghostty-web: no key listener to wrap')
+  /** Ctrl+C copied, and is still held down. */
+  let copying = false
+  /**
+   * Windows: Ctrl+C copies the text selected, and lets go of it, as in Windows' own terminals;
+   * pressed again it stops the program. Only for text in sight: with a selection long scrolled
+   * away, or of nothing but blanks, it's meant for the program.
+   */
+  const copiesSelection = (event: KeyboardEvent) => {
+    if (event.code !== 'KeyC' || !event.ctrlKey || event.shiftKey || event.altKey) return false
+    if (event.repeat) return copying
+    copying = !!term.getSelectionPosition() && term.hasSelection() && !!term.getSelection().trim()
+    if (!copying) return false
+    document.execCommand('copy')
+    term.clearSelection()
+    return true
+  }
   const keys: Keys = (event) => {
     // A tab's key goes on to the menu too, though it isn't a ⌘ key on Linux; so does a
     // viewport's on a Mac. Any key Ghostty types, it preventDefaults, and the menu only hears
     // keys the page left unhandled, so on Linux Alt+1 to Alt+4 stay the shell's.
     if (isAppKeyInTerminal(event)) return
     if (!IS_MAC) {
+      if (IS_WINDOWS && copiesSelection(event)) return event.preventDefault()
       if (!event.ctrlKey || !event.shiftKey) return ghosttyKeys(event)
       if (event.code === 'KeyC') {
         event.preventDefault()

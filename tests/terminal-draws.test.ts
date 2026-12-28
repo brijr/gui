@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import * as platform from '../src/shared/platform'
 
 // When a drawer terminal draws, counted in frames: the real mountTerminal and Ghostty, on a page
 // and a clock made up here.
@@ -135,7 +136,7 @@ const stubs = {
     fonts: { ready: Promise.resolve() },
     documentElement: new FakeElement(),
     createElement: () => new FakeElement(),
-    execCommand: () => true,
+    execCommand: (): boolean => true,
   }),
   getComputedStyle,
   ResizeObserver: class {
@@ -394,6 +395,109 @@ test('a selection dragged past the edge keeps drawing as it scrolls', async () =
   // Held still out there: only Ghostty's own timer moves it now.
   expect(await drawsIn(960)).toBeGreaterThanOrEqual(60)
   outside('mouseup', 90, 900)
+})
+
+/** Ctrl+C as `system` has it: what the program gets, and what's copied. */
+function onSystem(system: 'windows' | 'linux' | 'mac') {
+  const own = { ...platform }
+  const pretend = (is: Partial<typeof platform>) =>
+    mock.module('../src/shared/platform', () => ({ ...own, ...is }))
+  pretend({
+    IS_WINDOWS: system === 'windows',
+    IS_LINUX: system === 'linux',
+    IS_MAC: system === 'mac',
+  })
+  const typed: string[] = []
+  const copied: string[] = []
+  const heard = terminal.term.onData((data) => typed.push(data))
+  const { execCommand } = stubs.document
+  stubs.document.execCommand = () => {
+    const event = new Event('copy', { cancelable: true })
+    const clipboardData = { setData: (_: string, text: string) => copied.push(text) }
+    return !page.dispatchEvent(Object.assign(event, { clipboardData }))
+  }
+  return {
+    press(more: object = {}) {
+      const event = new Event('keydown', { cancelable: true })
+      const key = { key: 'c', code: 'KeyC', ctrlKey: true, shiftKey: false, altKey: false }
+      page.dispatchEvent(Object.assign(event, key, { metaKey: false, repeat: false }, more))
+      const now = { typed: typed.splice(0).join(''), copied: copied.splice(0) }
+      return { ...now, handled: event.defaultPrevented }
+    },
+    done() {
+      heard.dispose()
+      stubs.document.execCommand = execCommand
+      pretend({})
+    },
+  }
+}
+const selectRow = (row: number, from = 0, to = 6) => {
+  parts.selectionManager.selectionStart = { col: from, absoluteRow: row }
+  parts.selectionManager.selectionEnd = { col: to, absoluteRow: row }
+}
+const STOPS = { typed: '\x03', copied: [], handled: true }
+
+test('on Windows, Ctrl+C copies selected text and lets go of it, then stops the program', () => {
+  const keyboard = onSystem('windows')
+  try {
+    expect(keyboard.press()).toEqual(STOPS)
+    selectRow(95)
+    expect(keyboard.press()).toEqual({ typed: '', copied: ['line 95'], handled: true })
+    expect(terminal.term.hasSelection()).toBe(false)
+    // Held on, it's still that press.
+    for (let i = 0; i < 5; i++) {
+      expect(keyboard.press({ repeat: true })).toEqual({ typed: '', copied: [], handled: true })
+    }
+    expect(keyboard.press()).toEqual(STOPS)
+    expect(keyboard.press({ repeat: true })).toEqual(STOPS)
+  } finally {
+    keyboard.done()
+  }
+})
+
+test('on Windows, Ctrl+C is the program’s with a selection of blanks, or one out of sight', () => {
+  const keyboard = onSystem('windows')
+  try {
+    selectRow(95, 40, 60)
+    expect(keyboard.press()).toEqual(STOPS)
+    // A click leaves one of nothing.
+    selectRow(95, 2, 2)
+    expect(keyboard.press()).toEqual(STOPS)
+    selectRow(3)
+    expect(terminal.term.hasSelection()).toBe(true)
+    expect(keyboard.press()).toEqual(STOPS)
+    // Scrolled to, it's in sight; output scrolls it away again.
+    terminal.term.scrollToTop()
+    expect(keyboard.press().copied).toEqual(['line 3'])
+    selectRow(95)
+    for (let i = 0; i < 40; i++) terminal.write(`more ${i}\r\n`)
+    expect(keyboard.press()).toEqual(STOPS)
+    // One a program cleared away is of nothing, however many lines.
+    const top = terminal.term.getScrollbackLength()
+    selectRow(top + 1)
+    parts.selectionManager.selectionEnd = { col: 6, absoluteRow: top + 3 }
+    terminal.write('\x1b[2J\x1b[H')
+    expect(keyboard.press()).toEqual(STOPS)
+  } finally {
+    keyboard.done()
+  }
+})
+
+test('elsewhere Ctrl+C is always the program’s, and Ctrl+Shift+C copies as it did', () => {
+  for (const system of ['linux', 'mac', 'windows'] as const) {
+    const keyboard = onSystem(system)
+    try {
+      selectRow(95)
+      if (system !== 'windows') expect(keyboard.press()).toEqual(STOPS)
+      expect(terminal.term.hasSelection()).toBe(true)
+      if (system === 'mac') continue
+      expect(keyboard.press({ shiftKey: true, key: 'C' }).copied).toEqual(['line 95'])
+      expect(terminal.term.hasSelection()).toBe(true)
+      expect(keyboard.press({ altKey: true }).copied).toEqual([])
+    } finally {
+      keyboard.done()
+    }
+  }
 })
 
 test('a change nothing told it of shows within a second', async () => {
