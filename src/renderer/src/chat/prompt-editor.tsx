@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 import { fileName, isFolder } from '../../../shared/file-links'
+import { matchesShortcut } from '../../../shared/shortcuts'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { FileText, Folder } from '../lib/icons'
@@ -297,6 +298,17 @@ interface PromptEditorProps {
 }
 
 /**
+ * ⌘B hides the chat, as in Gui's menu, which never hears it from here: the editor takes it as bold,
+ * though a message has none, and on Windows and Linux so would the page after it.
+ */
+function hideChat(_: EditorView, event: KeyboardEvent) {
+  if (!matchesShortcut(event, 'toggleChat')) return false
+  event.preventDefault()
+  if (!event.repeat) gui.toggleChat()
+  return true
+}
+
+/**
  * The message box: a ProseMirror view of the store's draft (draft.ts). Every change, typed
  * or from outside, is a transaction on that state, so undo and the caret carry through.
  */
@@ -366,6 +378,7 @@ export function PromptEditor({
         return text
       },
       handleDOMEvents: {
+        keydown: hideChat,
         cut: (editorView) => remember(editorView),
         copy: (editorView) => remember(editorView),
       },

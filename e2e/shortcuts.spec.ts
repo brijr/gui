@@ -681,6 +681,34 @@ test('⇧⌘L focuses the address, ⇧⌘R reloads around the cache, ⇧⌘S ope
   expect(popups).toEqual([{ x: Math.round(box.x), y: Math.round(box.y + box.height + 4) }])
 })
 
+test('⌘B hides the chat from the message box, once however long it is held', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', prefs: { chatSidebar: true } })
+  await session.waitForPreview()
+  const { chat } = session
+  const box = chat.getByRole('textbox', { name: /^Message / })
+  const shown = async () => (await session.state()).chatVisible
+  // Left alone, the page on Windows and Linux makes the text bold.
+  await box.evaluate(() => {
+    const store = window as unknown as { missed: number }
+    store.missed = 0
+    window.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'b' && !event.defaultPrevented)
+        store.missed++
+    })
+  })
+  await box.pressSequentially('Make it blue')
+  await chat.keyboard.down('ControlOrMeta')
+  for (let i = 0; i < 4; i++) await chat.keyboard.down('b')
+  await chat.keyboard.up('b')
+  await chat.keyboard.up('ControlOrMeta')
+  await expect.poll(shown).toBe(false)
+  await session.chrome.evaluate(() => window.gui.toggleChat())
+  await expect.poll(shown).toBe(true)
+  await expect(box).toHaveText('Make it blue')
+  await expect(box.locator('b, strong')).toHaveCount(0)
+  expect(await box.evaluate(() => (window as unknown as { missed: number }).missed)).toBe(0)
+})
+
 test('⇧⌘M shows the chat and opens the model picker, searching', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await useStandIn(session)
