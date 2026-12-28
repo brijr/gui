@@ -268,14 +268,16 @@ test('a turn being read near the end doesn’t creep away as the edge is dragged
     reducedMotion: 'reduce',
   })
   await open(session)
-  await scrollBack(session.chat)
-  const reading = await session.chat.locator('[data-transcript]').evaluate(async (el) => {
-    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
-    // The turns there are measured as they come in, which moves the end.
-    for (let i = 0; i < 12; i++) {
-      el.scrollTop = el.scrollHeight - el.clientHeight - 60
-      await frame()
-    }
+  const transcript = session.chat.locator('[data-transcript]')
+  await transcript.hover()
+  // By the wheel, as the user does: near the end, a script's scroll would follow the end again.
+  const left = () =>
+    transcript.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop))
+  await expect.poll(left).toBe(0)
+  await session.chat.mouse.wheel(0, -60)
+  // More when the sign-in card has just come in below.
+  await expect.poll(left).toBeGreaterThanOrEqual(60)
+  const reading = await transcript.evaluate((el) => {
     const { top } = el.getBoundingClientRect()
     const rows = [...el.querySelectorAll<HTMLElement>('[data-turn-row]')]
     const row = rows.find((row) => row.getBoundingClientRect().bottom > top + 5)
