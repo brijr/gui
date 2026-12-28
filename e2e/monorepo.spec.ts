@@ -240,7 +240,7 @@ test('what the agent changes in an app with a git repository of its own is liste
   await installToolAgent(session)
   const file = 'apps/web/server.js'
   const was = readFileSync(join(root, file), 'utf8')
-  await ask(session, [{ write: { path: file, text: `${was}// the agent's\n` } }])
+  await ask(session, [{ write: { path: file, text: `// Changed\n${was}` } }])
 
   await session.expandChat()
   const result = session.chat.getByRole('region', { name: 'Result' })
@@ -248,8 +248,9 @@ test('what the agent changes in an app with a git repository of its own is liste
   await session.shot('inner-repository-changed')
   await result.getByRole('button', { name: 'Undo', exact: true }).click()
   await expect(result.getByText('Undone', { exact: true })).toBeVisible()
-  expect(readFileSync(join(root, file), 'utf8')).toBe(was)
-  expect(git(join(root, 'apps', 'web'), 'status', '--porcelain')).toBe('')
+  // It says so just before it writes them.
+  await waitFor(() => readFileSync(join(root, file), 'utf8') === was, 'the edit to be undone')
+  expect(git(join(root, 'apps', 'web'), 'diff', 'HEAD')).toBe('')
   await session.shot('inner-repository-undone')
 })
 
