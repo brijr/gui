@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type QueuedMessage } from '../src/shared/types'
 import { electronExecutable, holdsIdleSleep, sleep, waitFor } from './helpers/env'
@@ -7,7 +7,8 @@ import { expect, test } from './helpers/test'
 
 // Messages sent while the agent works wait in a queue and run in order afterwards; Stop
 // pauses the queue. A tiny ACP agent stands in for a real one, so no login or usage is
-// needed: each prompt takes PROMPT_MS, honors session/cancel, and is recorded to a file.
+// needed: each prompt takes PROMPT_MS, or as long as the test holds it (`holdReplies`), honors
+// session/cancel, and is recorded to a file.
 
 const QUEUE_AGENT: AgentId = `${CUSTOM_AGENT_PREFIX}Queue`
 const PROMPT_MS = 1500
@@ -33,6 +34,8 @@ const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0',
 const textOf = (prompt) => prompt.filter((block) => block.type === 'text').map((block) => block.text).join('\\n')
 const running = new Map()
 const finishLater = (sessionId, id) => setTimeout(() => {
+  const turn = running.get(sessionId)
+  if (fs.existsSync(log + '.hold')) return void (turn.timer = finishLater(sessionId, id))
   running.delete(sessionId)
   write({ id, result: { stopReason: 'end_turn' } })
 }, ${PROMPT_MS})
@@ -118,6 +121,13 @@ async function useQueueAgent(session: GuiSession, steering = false): Promise<() 
     const lines = readFileSync(log, 'utf8').split('\n').filter(Boolean)
     return lines.map((line) => JSON.parse(line) as string)
   }
+}
+
+/** Until the returned function is called no reply ends by itself, however slow the machine is. */
+function holdReplies(session: GuiSession) {
+  const hold = join(session.fixture.base, 'queue-prompts.ndjson.hold')
+  writeFileSync(hold, '')
+  return () => rmSync(hold)
 }
 
 const send = (session: GuiSession, text: string) =>
@@ -454,6 +464,7 @@ test('Enter queues by default and ⌘↩ steers; Send now steers from the queue;
   const recorded = await useQueueAgent(session, true)
   expect((await session.chatSnapshot()).meta.whileWorking).toBe('queue')
 
+  const release = holdReplies(session)
   await startSteerable(session, recorded, 'STEER-A first')
   const box = session.chat.locator('[data-composer]')
   await expect(box).toHaveAttribute('aria-placeholder', 'Queue a message…')
@@ -493,6 +504,7 @@ test('Enter queues by default and ⌘↩ steers; Send now steers from the queue;
   ])
 
   // One turn did it all: no new turn, nothing left waiting.
+  release()
   const done = await waitForIdle(session, 1)
   expect(done.turns[0]?.status).toBe('done')
   expect(done.meta.queue).toEqual([])
@@ -561,6 +573,7 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
   )
   await page.close()
 
+  const release = holdReplies(session)
   await startSteerable(session, recorded, 'SWAP-A first')
   const box = session.chat.locator('[data-composer]')
   await expect(box).toHaveAttribute('aria-placeholder', 'Steer the agent…')
@@ -580,6 +593,7 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
     async () => prompts(await queued(session)).join('|') === 'SWAP-C with cmd',
     'C to be queued',
   )
+  release()
   const done = await waitForIdle(session, 2)
   expect(done.turns.map((turn) => turn.prompt)).toEqual(['SWAP-A first', 'SWAP-C with cmd'])
   expect(steeredInto(done)).toEqual(['SWAP-B from Enter'])
@@ -593,6 +607,7 @@ test('an agent that takes no message mid-reply always queues, and keeps Send nex
   await waitFor(async () => (await session.state()).project !== null, 'the project to open')
   const recorded = await useQueueAgent(session)
 
+  const release = holdReplies(session)
   expect(await send(session, 'PLAIN-A first')).toBe(true)
   await waitFor(async () => recorded().length === 1, 'the agent to receive A')
   expect((await session.chatSnapshot()).meta.canSteer).toBe(false)
@@ -622,6 +637,7 @@ test('an agent that takes no message mid-reply always queues, and keeps Send nex
     'C to move first',
   )
 
+  release()
   const after = await waitForIdle(session, 3)
   expect(after.turns.map((turn) => [turn.prompt, turn.status])).toEqual([
     ['PLAIN-A first', 'done'],
