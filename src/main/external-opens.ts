@@ -32,12 +32,24 @@ export function mayOpenExternal(sinceInput: number | null, opensInWindow: number
 export class ExternalOpens {
   private input: number | null = null
   private opened: number[] = []
+  private agentLast = false
 
   constructor(private readonly now: () => number = Date.now) {}
 
   /** The user clicked or pressed a key in the preview. */
   userInput() {
     this.input = this.now()
+    this.agentLast = false
+  }
+
+  /** An agent did. What the page opens next is its doing, however soon after the user's click. */
+  agentInput() {
+    this.agentLast = true
+  }
+
+  /** The last click or key was the user's: only then may the app open a window (pop-ups.ts). */
+  get byUser() {
+    return !this.agentLast
   }
 
   /** Whether the page may open a tab now; when it may, that uses up the input. */

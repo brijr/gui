@@ -5,6 +5,7 @@ import type { ExpoViews } from './device/expo-views'
 import type { DeviceSession } from './device/session'
 import type { FixWatch } from './fix-watch'
 import type { RunningMcpServer } from './mcp-server'
+import { PopUps } from './pop-ups'
 import type { PreviewTools } from './preview-tools'
 import type { ProjectNames } from './project-names'
 import type { Recordings } from './recordings'
@@ -48,6 +49,8 @@ export class ProjectResources {
    * opened it, outside-open.ts): the user showing the chat runs it, once.
    */
   heldChat: (() => void) | null = null
+  /** The windows its app opened (pop-ups.ts) */
+  readonly popUps = new PopUps()
   /** Why the app didn't start, each reason counted once for usage data (tab.ts) */
   readonly startFailures = new Set<string>()
   /** The installs done again after a failed start, by folder and stamp: once is enough (tab.ts) */
@@ -167,6 +170,7 @@ export class ProjectResources {
         console.error('[gui] project resource teardown failed', error)
       }
     }
+    safely(() => this.popUps.close())
     safely(() => names?.close())
     safely(() => this.closeDevice())
     // They stop in the background; the opening isn't over until they have exited, so the

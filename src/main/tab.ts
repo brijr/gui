@@ -10,6 +10,7 @@ import {
   clipboard,
   dialog,
   type Event,
+  type HandlerDetails,
   type Input,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -205,6 +206,7 @@ import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
 import { type NumberedOutline, type Outlined, Picker } from './picker'
 import { pngOf } from './png'
+import { wantsPopUp } from './pop-ups'
 import { menuLabel, popupMenu } from './popup-menu'
 import { getPrefs, recordRecentModel, saveAgentSetting, savePreviewTarget, setPrefs } from './prefs'
 import { switchPreviewDevice } from './preview-device'
@@ -1329,11 +1331,13 @@ export class ProjectTab implements ChatPanelOwner {
     return wc === this.preview.webContents
   }
 
-  /** The local dev server's origin for this tab's preview WebContents, if `webContentsId` is it. */
+  /** The local dev server's origin for this tab's preview or a window its app opened, by id. */
   devServerOriginFor(webContentsId: number): string | undefined {
     if (this.disposed || this.state.remote !== null || this.preview.webContents.isDestroyed())
       return undefined
-    if (this.preview.webContents.id !== webContentsId) return undefined
+    const { popUps } = this.resources
+    if (this.preview.webContents.id !== webContentsId && !popUps.has(webContentsId))
+      return undefined
     const url = this.state.devServer.url
     if (!url) return undefined
     try {
@@ -1426,6 +1430,7 @@ export class ProjectTab implements ChatPanelOwner {
     // Popped out, the chat is in its own window, which shows again with its tab.
     if (this.panel.popoutWindow) this.panel.popoutWindow.showInactive()
     else contentView.addChildView(this.chatView)
+    this.resources.popUps.show(this.host.win)
     this.layout()
     // A permission card that came up in the background is what the user switched here for
     // (in a focused window: focusing the chat would raise it).
@@ -1517,6 +1522,7 @@ export class ProjectTab implements ChatPanelOwner {
     // A background tab's popped-out chat hides, so the one in sight is the tab in sight's.
     if (this.panel.popoutWindow) this.panel.popoutWindow.hide()
     else contentView.removeChildView(this.chatView)
+    this.resources.popUps.hide()
     this.syncDrawerOutput()
     this.stopListeningToChrome()
   }
@@ -3499,13 +3505,14 @@ export class ProjectTab implements ChatPanelOwner {
     const url = wc.getURL()
     const coming = wc.isLoading() && nameIn(this.state.preview.url) === name
     const blank = !wc.isLoading() && (!url || url === 'about:blank')
-    const at = [wc.mainFrame, ...wc.mainFrame.framesInSubtree].filter(
-      (frame) => nameIn(frame.url) === name || nameIn(frame.origin) === name,
-    )
+    const { popUps } = this.resources
+    const frames = [wc.mainFrame, ...wc.mainFrame.framesInSubtree, ...popUps.frames()]
+    const at = frames.filter((frame) => nameIn(frame.url) === name || nameIn(frame.origin) === name)
     if (name === undefined ? !asks : !asks && at.length === 0 && !coming && !blank) return null
     // A frame of another site has a process of its own, which a page there could be given next.
     for (const pid of new Set(at.map((frame) => frame.osProcessId)))
       if (pid !== page) endOwnProcess(pid)
+    popUps.closeAll()
     await this.endPage()
     const again = coming ? this.state.preview.url : url
     if (asks || blank || !again) return null
@@ -3568,6 +3575,8 @@ export class ProjectTab implements ChatPanelOwner {
     const wc = this.preview.webContents
     const shown = !wc.isDestroyed() && this.isOwnName(wc.getURL()) && at(wc.getURL())
     names.forget(name)
+    const { popUps } = this.resources
+    if (popUps.frames().some((frame) => at(frame.url) || at(frame.origin))) popUps.closeAll()
     const app = devServer?.state
     if (at(this.state.project?.custom?.url) || at(app?.url)) void this.retryStartup()
     else if (shown && app?.status === 'running' && app.url) return void this.loadPreview(app.url)
@@ -4635,8 +4644,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc()) return
       this.touched(input.type)
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
+      const gesture = USER_GESTURES.has(input.type)
+      if (gesture && this.agentInput) this.externalOpens.agentInput()
       if (this.agentInput) return
-      if (USER_GESTURES.has(input.type)) this.externalOpens.userInput()
+      if (gesture) this.externalOpens.userInput()
       // The middle button drags the preview's camera (src/preload/preview.ts): the preview's
       // own gesture, not using the app, so it leaves the floating chat where it is (and the
       // keyboard where it was). Electron's InputEvent type leaves `button` out, but mouse
@@ -4783,7 +4794,10 @@ export class ProjectTab implements ChatPanelOwner {
         void this.openFrame(null)
       }
     })
-    wc.setWindowOpenHandler(({ url }) => {
+    wc.setWindowOpenHandler((asked) => {
+      const { url } = asked
+      if (activeWc() && this.mayOpenPopUp(asked))
+        return this.resources.popUps.open(url, this.host.win, this.host.isActive(this))
       const origin = this.devOrigin()
       if (
         origin &&
@@ -4831,6 +4845,22 @@ export class ProjectTab implements ChatPanelOwner {
       event.preventDefault()
       callback('')
     })
+  }
+
+  /**
+   * The user's click or key in their own app opened a window (pop-ups.ts): not the agent's, nor a
+   * website's, a remote preview's or a canvas's. Anything else goes on as a link does.
+   */
+  private mayOpenPopUp(asked: HandlerDetails) {
+    const { popUps } = this.resources
+    return (
+      this.isAppPage(this.preview.webContents.mainFrame.origin) &&
+      wantsPopUp(asked, (origin) => this.isAppPage(origin)) &&
+      !popUps.full &&
+      !this.agentInput &&
+      this.externalOpens.byUser &&
+      this.externalOpens.take()
+    )
   }
 
   /** Problems come from the app's own document, not third-party iframes inside it. */

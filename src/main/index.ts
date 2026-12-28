@@ -166,6 +166,7 @@ import type { OutsideOpener } from './outside-mcp'
 import { openForOutside, type RemoteOpenSpec } from './outside-open'
 import { isEditingText } from './page-script'
 import { folders } from './path-folders'
+import { isPopUp } from './pop-ups'
 import { popupBuiltMenu, popupMenu } from './popup-menu'
 import {
   flushPrefsSync,
@@ -2075,6 +2076,12 @@ function registerIpc() {
 /** Permissions the previewed app may use, and only from a local origin. */
 const PREVIEW_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write', 'pointerLock'])
 
+/** A window the app opened never fills the screen: its title bar says whose page it is. */
+function mayUse(permission: string, wc: WebContents | null) {
+  if (permission === 'fullscreen' && wc && isPopUp(wc)) return false
+  return PREVIEW_PERMISSIONS.has(permission)
+}
+
 /** Whether a URL in the isolated remote preview partition belongs to an approved remote origin. */
 function isApprovedRemoteOriginUrl(url: string | undefined): boolean {
   if (!url) return false
@@ -2098,10 +2105,10 @@ function lockDownSessions() {
   ) => {
     const sess = session.fromPartition(partition)
     sess.setPermissionRequestHandler((wc, permission, callback, details) => {
-      callback(PREVIEW_PERMISSIONS.has(permission) && allowOrigin(details.requestingUrl, wc))
+      callback(mayUse(permission, wc) && allowOrigin(details.requestingUrl, wc))
     })
     sess.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
-      return PREVIEW_PERMISSIONS.has(permission) && allowOrigin(requestingOrigin, wc)
+      return mayUse(permission, wc) && allowOrigin(requestingOrigin, wc)
     })
     sess.setDevicePermissionHandler(() => false)
     sess.on('select-hid-device', (event, _details, callback) => {

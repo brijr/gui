@@ -68,4 +68,18 @@ describe('ExternalOpens', () => {
     opens.userInput()
     expect(opens.take()).toBe(true)
   })
+
+  test('an agent’s click isn’t the user’s, until the user’s next', () => {
+    const time = clock()
+    const opens = new ExternalOpens(time.now)
+    opens.userInput()
+    expect(opens.byUser).toBe(true)
+    time.advance(50)
+    opens.agentInput()
+    expect(opens.byUser).toBe(false)
+    // Whether a link opens in the browser goes by the user's last click, as before.
+    expect(opens.take()).toBe(true)
+    opens.userInput()
+    expect(opens.byUser).toBe(true)
+  })
 })
