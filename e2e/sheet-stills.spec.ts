@@ -26,10 +26,11 @@ interface ViewPlace {
   rect: Rect
 }
 
+/** How long main waits on the pictures (STILLS_WAIT_MS) before it opens a sheet without them. */
+const WAITS_MS = 400
 /**
- * The longest from the shortcut to the sheet starting to open. Main waits on the pictures for
- * 400 ms at most, then opens it over an empty window; the rest is room for a slow machine (here
- * it opens in 50–100 ms).
+ * The longest from the shortcut to the sheet starting to open: main's wait, and room for a slow
+ * machine (here it opens in 50–100 ms).
  */
 const OPENS_WITHIN_MS = 700
 
@@ -287,10 +288,16 @@ async function sheetOverPictures(session: GuiSession, label: string) {
   await waitFor(() => viewsShow(session, true), 'the views back')
   await waitFor(async () => (await stillCount(session)) === 0, 'the pictures gone')
 
+  let without = 0
   for (let i = 0; i < 5; i++) {
-    waits.push(await openTimed(session))
+    const wait = await openTimed(session)
+    waits.push(wait)
     await expect(sheet).toBeVisible()
-    expect(await stillCount(session)).toBe(pictures.length)
+    // The first time an app runs on a GitHub Mac, one picture there takes 430–590 ms. Then, once,
+    // the sheet may open without, but not before main has waited.
+    const count = await stillCount(session)
+    if (count === 0 && wait >= WAITS_MS && without === 0) without++
+    else expect(count, `pictures after ${Math.round(wait)} ms`).toBe(pictures.length)
     await session.chrome.keyboard.press('Escape')
     await expect(sheet).toHaveCount(0)
     await waitFor(async () => (await stillCount(session)) === 0, 'the pictures gone')
