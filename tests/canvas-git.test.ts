@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from 'bun:test'
+import { afterAll, expect, spyOn, test } from 'bun:test'
 
 // Committing a canvas on Windows is a later step that needs a person's review (it writes the
 // user's repo): git prints its top folder as C:/…, which canvas-git.ts doesn't match yet.
@@ -16,6 +16,7 @@ import {
   commitMessage,
   statusArgs,
 } from '../src/main/canvas-git'
+import * as processes from '../src/main/process'
 
 // Committing a canvas kept in a git repo (main/canvas-git.ts): its folder's files, and never
 // anything else in the repo, with the repo's own hooks and identity.
@@ -186,6 +187,59 @@ committing(
     expect(!unknown.ok && `${unknown.message}\n${unknown.detail}`).toMatch(/user\.email|identity/)
     expect(git(top, 'rev-list', '--count', 'HEAD')).toBe('1')
   },
+)
+
+/** A repo with a frame to commit and a `pre-commit` hook. */
+async function hooked(name: string, script: string) {
+  const { top, canvas, tool } = repo(name)
+  const hook = join(top, '.git', 'hooks', 'pre-commit')
+  writeFileSync(hook, `#!/bin/sh\n${script}\n`)
+  chmodSync(hook, 0o755)
+  writeFileSync(join(canvas, 'frames', 'hero.html'), 'hero')
+  const found = await tool.repo()
+  if (!found) throw new Error('no repo')
+  return { tool, found, commits: () => git(top, 'rev-list', '--count', 'HEAD') }
+}
+
+committing('checks that take too long are said to be what stopped it', async () => {
+  const { tool, found, commits } = await hooked('slow', 'echo "running tests"; exec sleep 5')
+  expect(await tool.commit(found, 'x', 1000)).toEqual({
+    ok: false,
+    message: 'Not committed: the repo’s own checks took more than 0 minutes.',
+    detail: 'running tests',
+  })
+  expect(commits()).toBe('1')
+})
+
+committing('a commit gets an hour, as the repo’s checks can take minutes', async () => {
+  const { tool, found } = await hooked('patient', 'exit 0')
+  const limits: unknown[] = []
+  const real = processes.execFile
+  const spy = spyOn(processes, 'execFile').mockImplementation(((
+    file: string,
+    args: string[],
+    options: { timeout: number },
+    then: never,
+  ) => {
+    if (args.includes('commit')) limits.push(options.timeout)
+    return real(file, args, options, then)
+  }) as never)
+  const outcome = await tool.commit(found, 'x')
+  spy.mockRestore()
+  expect(outcome).toMatchObject({ ok: true })
+  expect(limits).toEqual([60 * 60_000])
+})
+
+committing(
+  'a check that leaves something running, or reads the keyboard, holds nothing up',
+  async () => {
+    const { tool, found, commits } = await hooked('daemon', 'sleep 20 &\ncat')
+    const from = performance.now()
+    expect(await tool.commit(found, 'x')).toMatchObject({ ok: true })
+    expect(performance.now() - from).toBeLessThan(15_000)
+    expect(commits()).toBe('2')
+  },
+  30_000,
 )
 
 test('a canvas outside any repo has none, and Gui makes none', async () => {

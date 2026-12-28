@@ -3,7 +3,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { withFileNames } from '../shared/file-links'
 import { IS_WINDOWS } from '../shared/platform'
 import { findGit } from './executables'
-import { execFile } from './process'
+import { endInput, execFile } from './process'
 
 /**
  * Committing a canvas kept in a git repo (a folder of the user's, canvas-folders.ts): only its
@@ -81,7 +81,15 @@ export type CommitOutcome =
 interface GitResult {
   code: number
   out: string
+  /** It took longer than it may, and was ended. */
+  late?: boolean
 }
+
+const LIMIT_MS = 120_000
+/** How long what git printed last gets to arrive once it has ended. */
+const LAST_WORDS_MS = 500
+/** A commit runs the repo's hooks, which can be a project's whole test suite. */
+const COMMIT_LIMIT_MS = 60 * 60_000
 
 export class CanvasGit {
   constructor(
@@ -89,7 +97,7 @@ export class CanvasGit {
     private readonly env: () => Promise<NodeJS.ProcessEnv>,
   ) {}
 
-  private async git(cwd: string, args: string[]): Promise<GitResult> {
+  private async git(cwd: string, args: string[], limit = LIMIT_MS): Promise<GitResult> {
     const env: NodeJS.ProcessEnv = { ...(await this.env()), GIT_TERMINAL_PROMPT: '0' }
     for (const key of Object.keys(env)) {
       const name = IS_WINDOWS ? key.toUpperCase() : key
@@ -99,16 +107,25 @@ export class CanvasGit {
     const git = await findGit(env)
     if (!git) return { code: 1, out: 'git was not found on PATH' }
     return new Promise((done) => {
-      execFile(
+      const child = execFile(
         git,
         args,
-        { cwd, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 },
+        { cwd, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: limit },
         (error, stdout, stderr) => {
           const out = [stdout, stderr].map((text) => String(text).trim()).filter(Boolean)
           const code = error ? (typeof error.code === 'number' ? error.code : 1) : 0
-          done({ code, out: out.join('\n') })
+          done({ code, out: out.join('\n'), late: error?.killed && error.signal === 'SIGTERM' })
         },
       )
+      // A hook that reads what's typed gets nothing, rather than waiting for it.
+      endInput(child)
+      // Something a hook left running (a lint server) can keep the output open after git is done.
+      child.once('exit', () => {
+        setTimeout(() => {
+          child.stdout?.destroy()
+          child.stderr?.destroy()
+        }, LAST_WORDS_MS)
+      })
     })
   }
 
@@ -141,7 +158,7 @@ export class CanvasGit {
   }
 
   /** The canvas's folder, committed as it is now, with `message`. */
-  async commit(repo: CanvasRepo, message: string): Promise<CommitOutcome> {
+  async commit(repo: CanvasRepo, message: string, limit = COMMIT_LIMIT_MS): Promise<CommitOutcome> {
     const busy = await this.busy(repo)
     if (busy)
       return {
@@ -151,7 +168,13 @@ export class CanvasGit {
       }
     const added = await this.git(repo.top, addArgs(repo.path))
     if (added.code !== 0) return failed(added)
-    const committed = await this.git(repo.top, commitArgs(repo.path, message))
+    const committed = await this.git(repo.top, commitArgs(repo.path, message), limit)
+    if (committed.late)
+      return {
+        ok: false,
+        message: `Not committed: the repo’s own checks took more than ${Math.round(limit / 60_000)} minutes.`,
+        detail: committed.out || null,
+      }
     if (committed.code !== 0) return failed(committed)
     const [sha, branch] = await Promise.all([
       this.git(repo.top, [...BASE, 'rev-parse', '--short', 'HEAD']),
