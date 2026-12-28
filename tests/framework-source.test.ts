@@ -89,7 +89,6 @@ const locate = async (element: Fake, text = '') => {
 }
 const exact = (line: number, column = 3) => ({
   file: 'src/App.svelte',
-  agentEdits: true,
   line,
   column,
   approximate: false,
@@ -105,6 +104,35 @@ describe('what Svelte drew', () => {
     expect(await locate(button, '3')).toEqual(exact(9) as never)
     expect(await locate(dynamic, 'Dynamic')).toEqual(exact(12) as never)
     expect(await locate(img)).toEqual(exact(13) as never)
+  })
+
+  test('is only near there where Svelte gave its places to the wrong elements', async () => {
+    // Drawn by a server, {@html} before the twins: it has the first's place, that the second's.
+    const at = (line: number) => svelte('src/App.svelte', line, 2)
+    const drawn = (last: object, comment = 8) => {
+      const [html, one, two] = [el('p', at(7)), el('p', at(8)), el('p', last)]
+      const h1 = el('h1', at(6))
+      el('main', svelte('src/App.svelte', 5, 0), [h1, html, one, two])
+      html.previousSibling = { nodeType: comment, previousSibling: h1 }
+      one.previousSibling = html
+      return { h1, html, one }
+    }
+    const { h1, html, one } = drawn({})
+    expect((await locate(html, 'Same words'))?.approximate).toBe(true)
+    expect((await locate(one, 'Same words'))?.approximate).toBe(true)
+    // What comes before that is in its place, and so is all with nothing in between.
+    expect(await locate(h1, 'Garden shop')).toEqual(exact(6) as never)
+    expect(await locate(drawn({}, 3).one, 'Same words')).toEqual(exact(8) as never)
+    expect(await locate(drawn(at(8)).one, 'Same words')).toEqual(exact(8) as never)
+    // SvelteKit's own script after it says nothing.
+    const kit = { localName: 'script', text: '{ __sveltekit_1x = {} }' }
+    expect(await locate(drawn(kit).one, 'Same words')).toEqual(exact(8) as never)
+    // What's inside an element that has another's place is off as well.
+    const inner = el('p', at(8))
+    const around = el('main', svelte('src/App.svelte', 5, 0), [inner])
+    around.previousSibling = { nodeType: 8 }
+    el('body', {}, [around, el('main')])
+    expect((await locate(inner, 'Same words'))?.approximate).toBe(true)
   })
 
   test('Svelte 4 counts lines from 0', async () => {
@@ -133,7 +161,6 @@ describe('what Svelte drew', () => {
   test('an element no template wrote is near the one around it', async () => {
     expect(await locate(page().html, 'Raw')).toEqual({
       file: 'src/App.svelte',
-      agentEdits: true,
       line: 5,
       approximate: true,
     })

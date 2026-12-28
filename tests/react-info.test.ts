@@ -368,3 +368,20 @@ describe('where an element was written', () => {
     }
   })
 })
+
+test('Vue’s unchanging HTML: the look has the words from before an edit in the page', async () => {
+  // Drawn as one piece of HTML, so only the element itself says what it holds.
+  const el = nested({ localName: 'main' }, { localName: 'p' }) as Any
+  Object.assign(el, { attributes: [{ name: 'class', value: 'a' }], childNodes: [{ data: 'New' }] })
+  el.contains = (node: unknown) => node === el
+  const type = { __file: '/app/src/App.vue' }
+  const component: Any = { type, render: () => null, vnode: { ctx: null }, parent: null }
+  const html = { type: Symbol('Static'), children: '<p>Old</p>', el, anchor: el, ctx: component }
+  component.subTree = { el: el.parentElement, type: 'main', children: [html] }
+  el.parentElement.__vueParentComponent = component
+  const page = { timeOrigin: 0, getEntriesByType: () => [] }
+  const info = new Function('performance', `return ${REACT_INFO}`)(page)
+  const look = async (said?: string) => (await info.call(el, false, said)).facts.look
+  expect(await look('Old')).toMatchObject({ tag: 'p', props: { class: 'a' }, text: 'Old' })
+  expect(await look()).toMatchObject({ text: 'New' })
+})

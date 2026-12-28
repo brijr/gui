@@ -14,6 +14,7 @@ import {
   LOCKFILES,
   type PackageJson,
   type PackageManagerFallback,
+  packageFields,
   readPackageJson,
   realRelative,
   workspacePatterns,
@@ -110,6 +111,8 @@ export interface InstallTarget {
   packageManager: PackageManager
   /** Its package.json dependencies and lockfile as they are now (`dependencyStamp`) */
   stamp: string
+  /** What its package.json, and its workspaces', ask for: what an install itself doesn't change */
+  asks: string
 }
 
 /** What else decides what an install puts in node_modules (pnpm's catalogs, Yarn's settings). */
@@ -157,11 +160,12 @@ export async function installTargets(
   const targets: InstallTarget[] = []
   const workspaces = await expandPatterns(root, await workspacePatterns(root, rootPkg))
   if (rootPkg && declaresDependencies(rootPkg)) {
-    const [packageManager, stamp] = await Promise.all([
+    const [packageManager, stamp, asks] = await Promise.all([
       detectPackageManager(root, rootPkg, fallback),
       dependencyStamp(root, rootPkg, workspaces),
+      dependenciesAsked(root, rootPkg, workspaces),
     ])
-    targets.push({ dir: '', packageManager, stamp })
+    targets.push({ dir: '', packageManager, stamp, asks })
   }
   const started = (await startPrograms(project)).map((program) => program.dir)
   for (const inside of new Set([appDir, ...started])) {
@@ -170,11 +174,12 @@ export async function installTargets(
     if (!(await realRelative(root, dir))) continue
     const pkg = await readPackageJson(dir)
     if (!pkg || !declaresDependencies(pkg)) continue
-    const [packageManager, stamp] = await Promise.all([
+    const [packageManager, stamp, asks] = await Promise.all([
       detectPackageManager(dir, pkg, fallback),
       dependencyStamp(dir, pkg, []),
+      dependenciesAsked(dir, pkg, []),
     ])
-    targets.push({ dir: inside, packageManager, stamp })
+    targets.push({ dir: inside, packageManager, stamp, asks })
   }
   return targets
 }
@@ -273,18 +278,29 @@ export async function installsToRepair(
   return broken
 }
 
-/** After an install succeeds: what it installed from (lockfiles change as it runs). */
+/**
+ * After an install succeeds: what it installed from (lockfiles change as it runs). Nothing when
+ * package.json asks for something else than `asks`, from before the install: that may not be
+ * there, so the next start installs again.
+ */
 export async function recordInstalled(
   project: ProjectInfo,
-  dir: string,
+  { dir, asks }: Pick<InstallTarget, 'dir' | 'asks'>,
   fallback: PackageManager = 'npm',
 ) {
   const targets = await installTargets(project, fallback)
   const target = targets.find((t) => t.dir === dir)
-  if (!target) return
+  if (!target || target.asks !== asks) return
   const without = (await withoutProgram(project, targets)).has(target)
   const usable = !without || (await isPlugAndPlay(project, target))
   await recordInstall(project.root, dir, usable ? target.stamp : target.stamp + NO_PROGRAM)
+}
+
+/** The dependency fields of package.json in `dir` and its workspaces, but for what Corepack adds. */
+async function dependenciesAsked(dir: string, pkg: PackageJson, workspaces: string[]) {
+  const pkgs = await Promise.all(workspaces.map((name) => readPackageJson(join(dir, name))))
+  const fields = DEPENDENCY_FIELDS.filter((field) => field !== 'packageManager')
+  return packageFields([pkg, ...pkgs], fields)
 }
 
 /**

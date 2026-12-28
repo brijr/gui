@@ -49,9 +49,9 @@ export class DockMorph {
       width: new Spring(0, { config: SPRINGS.default }),
       height: new Spring(0, { config: SPRINGS.default }),
     }
-    this.stopFrames = onDisplayFrames(options.frames, () => {
+    this.stopFrames = onDisplayFrames(options.frames, (now) => {
       try {
-        this.tick()
+        this.tick(now)
       } catch (error) {
         // A window gone mid-morph: stop here rather than fail at the display's rate.
         this.stop()
@@ -121,9 +121,8 @@ export class DockMorph {
     this.stopFrames = null
   }
 
-  private tick() {
+  private tick(now: number) {
     if (!this.stopFrames) return
-    const now = performance.now()
     const dt = motionStep((now - this.last) / 1000)
     this.last = now
     if (this.held) return

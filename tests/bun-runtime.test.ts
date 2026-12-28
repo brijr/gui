@@ -148,7 +148,9 @@ describe('Bun fallback for empty and lockfile-less projects', () => {
       expo: null,
     }
     expect(needsNode(bunProject, [])).toBe(false)
-    expect(needsNode(bunProject, [{ dir: 'web', packageManager: 'npm', stamp: 'x' }])).toBe(true)
+    expect(
+      needsNode(bunProject, [{ dir: 'web', packageManager: 'npm', stamp: 'x', asks: '' }]),
+    ).toBe(true)
     expect(
       needsNode(
         {

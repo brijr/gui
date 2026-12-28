@@ -185,9 +185,9 @@ export class PreviewMorph {
     }
     this.retarget(to)
     this.last = performance.now()
-    this.stopFrames = onDisplayFrames(this.host.window().webContents, () => {
+    this.stopFrames = onDisplayFrames(this.host.window().webContents, (now) => {
       try {
-        this.tick()
+        this.tick(now)
       } catch (error) {
         // A window gone mid-morph: land rather than fail at the display's rate.
         this.finish(false)
@@ -210,10 +210,9 @@ export class PreviewMorph {
     springs.frame.retarget(to.frame ? 1 : 0)
   }
 
-  private tick() {
+  private tick(now: number) {
     const { springs } = this
     if (this.phase !== 'moving' || !springs) return
-    const now = performance.now()
     const dt = motionStep((now - this.last) / 1000)
     this.last = now
     for (const key of KEYS) springs[key].step(dt)

@@ -99,10 +99,11 @@ describe('whether the packages are really there', () => {
   test('an install that doesn’t bring the program is done once, not at every start', async () => {
     const root = folder({ 'package.json': VITE_APP, 'node_modules/react/package.json': {} })
     const project = app(root)
-    expect(await folders(installsNeeded(project))).toEqual([''])
+    const [target] = await installsNeeded(project)
+    expect(target.dir).toBe('')
     // It ran with NODE_ENV=production, say: no vite.
     await recordInstall(root, '', '')
-    await recordInstalled(project, '')
+    await recordInstalled(project, target)
     expect(await folders(installsNeeded(project))).toEqual([])
     expect(await folders(installsNeeded(project))).toEqual([])
     // Other dependencies are another matter.

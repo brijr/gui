@@ -236,7 +236,6 @@ test('only a source that is known to be right says where text may change', () =>
   expect(writtenAt({ tag: 'p', source: { ...source, column: undefined } })).toEqual(at(3, 'p'))
   expect(writtenAt({ tag: 'p', source: { ...source, approximate: true } })).toBeNull()
   expect(writtenAt({ tag: 'p', source: { ...source, swapped: true } })).toBeNull()
-  expect(writtenAt({ tag: 'p', source: { ...source, agentEdits: true } })).toBeNull()
   expect(writtenAt({ tag: 'p', source: null })).toBeNull()
   expect(writtenAt(null)).toBeNull()
 })
@@ -691,6 +690,69 @@ describe('an Astro file keeps its frontmatter and expressions', () => {
   })
 })
 
+describe('Vue, Svelte and Astro templates', () => {
+  // Each: a source with its element at «, and whether its words are changed there.
+  const edit = (marked: string, tag: string, before = 'Same words', after = 'New words') => {
+    const at = marked.indexOf('«')
+    const source = marked.replace('«', '')
+    const above = source.slice(0, at).split('\n')
+    const place = { line: above.length, column: (above.at(-1) ?? '').length + 1, tag }
+    const next = replaceText(source, before, after, place)
+    if (next !== null)
+      expect(next).toBe(source.slice(0, at) + source.slice(at).replace(before, after))
+    return next !== null
+  }
+
+  test('the words of the element itself are changed, never the same ones elsewhere', () => {
+    for (const marked of [
+      `<script setup>\nconst name = 'Same words'\n</script>\n<template>\n  <h2>Same words</h2>«<h2 class="a" @click="a > b">Same words</h2>\n</template>`,
+      `<script>\nlet n = "Same words"\n</script>\n<h2>Same words</h2>\n{#if n}«<h2 onclick={() => (1 > 0 ? 1 : 2)}>\n  Same words\n</h2>{/if}`,
+      `---\nconst n = '<h2>Same words</h2>'\n---\n{[1].map(() => «<h2 class:list={[n]}>Same words</h2>)}`,
+    ])
+      expect(edit(marked, 'h2'), marked).toBe(true)
+  })
+
+  test('what a template computes, or hands on, is the agent’s', () => {
+    for (const [marked, tag] of [
+      ['<h2>Same words</h2>«<h2>{{ name }}</h2>', 'h2'],
+      ['<h2>Same words</h2>«<h2>{name}</h2>', 'h2'],
+      ['«<button><slot>Same words</slot></button>', 'button'],
+      ['«<button>{@render children?.()}</button><b>Same words</b>', 'button'],
+      ['«<p><!-- a note -->Same words</p>', 'p'],
+      ['«<p>{/* a note */}Same words</p>', 'p'],
+      ['«<p>Same words {{ more }}</p>', 'p'],
+      ['«<p>{#if a}Same words{/if}</p>', 'p'],
+      ['«<svelte:element this={tag}>Same words</svelte:element>', 'h2'],
+    ] as const)
+      expect(edit(marked, tag), marked).toBe(false)
+  })
+
+  test('a tag that says itself what it holds is the agent’s', () => {
+    for (const says of [
+      'v-text="name"',
+      "v-html='name'",
+      'v-pre',
+      ':innerHTML="name"',
+      '.textContent="name"',
+      'set:text={name}',
+      'set:html={name}',
+      'is:raw',
+      'bind:innerHTML={name}',
+      'bind:textContent={name}',
+      'bind:innerText={name}',
+    ])
+      expect(edit(`«<p class="a" ${says}>Same words</p>`, 'p'), says).toBe(false)
+    expect(edit('«<p class="v-prefix" data-set="a">Same words</p>', 'p')).toBe(true)
+  })
+
+  test('new words that would mean something in a template are not written', () => {
+    const page = '«<p>Same words</p>'
+    for (const after of ['{{ x }}', '{x}', '{@html x}', '{#if x}', '<b>x</b>', '&copy;', 'a } b'])
+      expect(edit(page, 'p', 'Same words', after), after).toBe(false)
+    expect(edit(page, 'p', 'Same words', 'Fish & chips, $5 @ noon #1')).toBe(true)
+  })
+})
+
 describe('which files are rewritten', () => {
   const directories: string[] = []
   afterAll(async () => {
@@ -704,8 +766,10 @@ describe('which files are rewritten', () => {
     return file
   }
 
-  test('JSX, Astro and HTML files are', async () => {
-    for (const name of ['App.tsx', 'App.jsx', 'page.js', 'index.astro', 'frame.html', 'old.HTM']) {
+  test('JSX, Vue, Svelte, Astro and HTML files are', async () => {
+    for (const name of 'App.tsx App.jsx page.js App.vue +page.svelte index.astro frame.html old.HTM'.split(
+      ' ',
+    )) {
       const file = await write(name, '<h1>Hello there</h1>\n')
       expect(await rewriteText(file, 'Hello there', 'Hi', null), name).toBe(true)
       expect(await readFile(file, 'utf8')).toBe('<h1>Hi</h1>\n')
@@ -713,10 +777,8 @@ describe('which files are rewritten', () => {
   })
 
   // The page says which file wrote an element, so it could name any file in the project.
-  test('nothing else is: Vue, Svelte, config, data, scripts and templates Gui cannot read', async () => {
+  test('nothing else is: config, data, scripts and templates Gui cannot read', async () => {
     const names = [
-      'App.vue',
-      'App.svelte',
       'vite.config.ts',
       'package.json',
       'notes.md',

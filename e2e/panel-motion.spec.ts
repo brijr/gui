@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { SPRINGS } from '../src/shared/motion'
 import type { Rect } from '../src/shared/types'
 import { DROPS_FRAMES, dropsFrames, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
@@ -501,6 +502,10 @@ async function dockTargetShown({ BrowserWindow, WebContentsView }: ElectronModul
 }
 
 interface MorphSample {
+  /** When it was read (ms) */
+  t: number
+  /** The preview's morph has been asked for, and hasn't landed */
+  morphing: boolean
   chat: Rect
   preview: Rect
 }
@@ -531,11 +536,14 @@ function startMorphSampling({ BrowserWindow, WebContentsView }: ElectronModule) 
       view instanceof WebContentsView && view.webContents.getURL().endsWith('/chat.html'),
   )
   if (!chat || !(preview instanceof WebContentsView)) throw new Error('No chat or preview view')
-  const outer = clip?.getBounds() ?? { x: 0, y: 0 }
   const samples: MorphSample[] = []
   const sample = () => {
     const local = preview.getBounds()
+    // Docking on the left moves the clip too.
+    const outer = clip?.getBounds() ?? { x: 0, y: 0 }
     samples.push({
+      t: performance.now(),
+      morphing: ((globalThis as { guiMorphing?: Set<number> }).guiMorphing?.size ?? 0) > 0,
       chat: chat.getBounds(),
       preview: { ...local, x: local.x + outer.x, y: local.y + outer.y },
     })
@@ -558,39 +566,69 @@ function sameRect(a: Rect, b: Rect) {
   return RECT_KEYS.every((key) => a[key] === b[key])
 }
 
-/** The rects a view passed through, each once, in order. */
-function rects(samples: Rect[]) {
-  return samples.filter((rect, i) => i === 0 || !sameRect(rect, samples[i - 1] as Rect))
-}
-
 /** A rect's edges, in the window. */
 function edgesOf({ x, y, width, height }: Rect) {
   return { left: x, top: y, right: x + width, bottom: y + height }
 }
 
 /**
- * The view moved from `from` to `to` smoothly: over several frames, each edge one way only
- * (never back, so no edge jitters), and no frame a jump (more than 40% of the way, or 2 px).
+ * The places a view passed through, each once, in order: when it was first `seen` there, and
+ * when it was last seen `before` that (for the first, before the morph was asked for).
  */
-function expectSmooth(label: string, samples: Rect[], from: Rect, to: Rect) {
-  const path = rects(samples)
-  expect(path[0], `${label} starts where it was`).toEqual(from)
-  expect(path.at(-1), `${label} ends where it rests`).toEqual(to)
+function places(samples: MorphSample[], view: 'chat' | 'preview') {
+  const [first] = samples
+  if (!first) throw new Error('No samples')
+  let at = { rect: first[view], seen: first.t, before: first.t }
+  const path = [at]
+  let last = first
+  for (const sample of samples) {
+    if (!sameRect(sample[view], at.rect)) {
+      at = { rect: sample[view], seen: sample.t, before: last.t }
+      path.push(at)
+    } else if (path.length === 1 && !sample.morphing) at.before = sample.t
+    last = sample
+  }
+  return path
+}
+
+/** The most of its way main's spring covers in a millisecond, from rest (src/shared/motion.ts). */
+const TOP_SPEED = (2 * Math.PI) / SPRINGS.default.response / Math.E / 1000
+
+/**
+ * The view moved from `from` to `to` smoothly: over several frames, each edge one way only
+ * (never back, so no edge jitters), and never further than the spring goes in the time that
+ * passed. The time counts, not the frame: a Mac that holds everything up for a moment shows
+ * fewer, longer steps, each to where the view should be by then.
+ */
+function expectSmooth(
+  samples: MorphSample[],
+  view: 'chat' | 'preview',
+  label: string,
+  from: Rect,
+  to: Rect,
+) {
+  const path = places(samples, view)
+  expect(path[0]?.rect, `${label} starts where it was`).toEqual(from)
+  expect(path.at(-1)?.rect, `${label} ends where it rests`).toEqual(to)
   expect(path.length, `${label} moves over several frames`).toBeGreaterThan(5)
   const start = edgesOf(from)
   const end = edgesOf(to)
   for (const edge of ['left', 'top', 'right', 'bottom'] as const) {
     const total = end[edge] - start[edge]
-    for (let i = 1; i < path.length; i++) {
-      const step = edgesOf(path[i] as Rect)[edge] - edgesOf(path[i - 1] as Rect)[edge]
+    path.slice(1).forEach((now, i) => {
+      const last = path[i] ?? now
+      const step = edgesOf(now.rect)[edge] - edgesOf(last.rect)[edge]
       expect(
         step * Math.sign(total),
-        `${label}: ${edge} edge turns back at frame ${i}`,
+        `${label}: ${edge} edge turns back at frame ${i + 1}`,
       ).toBeGreaterThanOrEqual(0)
-      expect(Math.abs(step), `${label}: ${edge} edge jumps at frame ${i}`).toBeLessThanOrEqual(
-        Math.max(2, Math.abs(total) * 0.4),
-      )
-    }
+      // Since it was last seen before the step before: the most that can have passed.
+      const ms = now.seen - last.before
+      expect(
+        Math.abs(step),
+        `${label}: ${edge} edge jumps at frame ${i + 1}, within ${ms.toFixed(1)} ms`,
+      ).toBeLessThanOrEqual(2 + Math.abs(total) * TOP_SPEED * ms)
+    })
   }
 }
 
@@ -686,6 +724,28 @@ function dockedOn(session: GuiSession, side: 'left' | 'right') {
   }, `the chat docked on the ${side}`)
 }
 
+/** The chat floating, the preview at rest under it. */
+function floating(session: GuiSession) {
+  return waitFor(
+    async () =>
+      (await session.state()).sidebarWidth === 0 && !(await session.app.evaluate(morphing)),
+    'the chat floating',
+  )
+}
+
+/** Runs in the window's page: each of its frames takes 40 ms, as on a slow Mac, or no longer. */
+function drawSlowly(slowly: boolean) {
+  const page = window as { guiDrawsSlowly?: boolean }
+  page.guiDrawsSlowly = slowly
+  const draw = () => {
+    if (!page.guiDrawsSlowly) return
+    const until = performance.now() + 40
+    while (performance.now() < until);
+    requestAnimationFrame(draw)
+  }
+  requestAnimationFrame(draw)
+}
+
 test('dragged to an edge the chat docks there, and pulled off the sidebar it floats', async ({
   launch,
 }) => {
@@ -727,18 +787,8 @@ test('dragged to an edge the chat docks there, and pulled off the sidebar it flo
   await release(session)
   const docked = await dockedOn(session, 'right')
   const docking = await session.app.evaluate(stopMorphSampling)
-  expectSmooth(
-    'the chat docking',
-    docking.map(({ chat }) => chat),
-    dropped.chat,
-    docked.chat,
-  )
-  expectSmooth(
-    'the preview narrowing',
-    docking.map(({ preview }) => preview),
-    dropped.preview,
-    docked.preview,
-  )
+  expectSmooth(docking, 'chat', 'the chat docking', dropped.chat, docked.chat)
+  expectSmooth(docking, 'preview', 'the preview narrowing', dropped.preview, docked.preview)
   expectTogether('docking', docking, ({ chat, preview }) => ({
     chat: chat.height,
     preview: preview.x + preview.width,
@@ -786,18 +836,8 @@ test('dragged to an edge the chat docks there, and pulled off the sidebar it flo
   }, 'the panel under the pointer, the preview widened back')
   const pulling = await session.app.evaluate(stopMorphSampling)
   expect(pulled.chat.width).toBe(start.chat.width)
-  expectSmooth(
-    'the chat pulled off',
-    pulling.map(({ chat }) => chat),
-    docked.chat,
-    pulled.chat,
-  )
-  expectSmooth(
-    'the preview widening',
-    pulling.map(({ preview }) => preview),
-    docked.preview,
-    pulled.preview,
-  )
+  expectSmooth(pulling, 'chat', 'the chat pulled off', docked.chat, pulled.chat)
+  expectSmooth(pulling, 'preview', 'the preview widening', docked.preview, pulled.preview)
   expectTogether('pulling off', pulling, ({ chat, preview }) => ({
     chat: chat.height,
     preview: preview.x + preview.width,
@@ -834,13 +874,21 @@ test('dragged to an edge the chat docks there, and pulled off the sidebar it flo
   await session.chat.mouse.click(spot.x, spot.y)
   expect((await session.state()).sidebarWidth).toBe(DOCK_WIDTH)
   await session.chat.getByRole('button', { name: 'Show as floating panel' }).click()
-  await waitFor(async () => (await session.state()).sidebarWidth === 0, 'the chat floating')
+  await floating(session)
 
-  // ⇧⌘D docks it again on the side it was last, and floats it.
+  // ⇧⌘D docks it again on the side it was last, and floats it. This time the window's page
+  // draws only now and then, as on a slow Mac: the chat and the preview still move as one.
+  await session.chrome.evaluate(drawSlowly, true)
+  const together = ({ chat, preview }: MorphSample) => ({ chat: chat.height, preview: preview.x })
+  await session.app.evaluate(startMorphSampling)
   await toggleDockShortcut(session)
   await dockedOn(session, 'left')
+  expectTogether('docking slowly', await session.app.evaluate(stopMorphSampling), together)
+  await session.app.evaluate(startMorphSampling)
   await toggleDockShortcut(session)
-  await waitFor(async () => (await session.state()).sidebarWidth === 0, 'the chat floating')
+  await floating(session)
+  expectTogether('floating slowly', await session.app.evaluate(stopMorphSampling), together)
+  await session.chrome.evaluate(drawSlowly, false)
 
   if (process.env.GUI_E2E_SHOTS === '1') await shootDockMorphs(session)
 })

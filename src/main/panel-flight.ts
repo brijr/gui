@@ -37,7 +37,19 @@ export function prefersReducedMotion() {
 const FALLBACK_MS = 34
 const FALLBACK_INTERVAL_MS = 1000 / 60
 
-const frameTicks = new Map<WebContents, Set<() => void>>()
+/** Steps what moves on a page's frames, to `now` (`performance.now()`). */
+type FrameTick = (now: number) => void
+
+/** One page's frames: what steps on them, and the timer that covers for them. */
+interface FrameClock {
+  ticks: Set<FrameTick>
+  /** When the page last sent a frame; the timer's own steps don't count, so once it takes
+   *  over it steps on every tick, not every third, until the page's frames come back. */
+  lastFrame: number
+  fallback: NodeJS.Timeout
+}
+
+const frameClocks = new Map<WebContents, FrameClock>()
 let listening = false
 
 /**
@@ -46,38 +58,49 @@ let listening = false
  * milliseconds and drift), so a moving view judders: a frame repeated, then a double step.
  * Instead `contents`' page (the preload) sends a message from each of its animation frames
  * while asked to. A timer covers for it while it has none.
+ *
+ * Everything on one page's frames steps together, to the same `now`: the page's messages and
+ * the timer are shared, so two views that move as one (the chat docking, the preview narrowing
+ * beside it) never come apart, however late the frames are.
  */
-export function onDisplayFrames(contents: WebContents, tick: () => void): () => void {
+export function onDisplayFrames(contents: WebContents, tick: FrameTick): () => void {
   if (!listening) {
     listening = true
     ipcMain.on(Send.displayFrame, (event) => {
-      for (const each of [...(frameTicks.get(event.sender) ?? [])]) each()
+      const clock = frameClocks.get(event.sender)
+      if (!clock) return
+      clock.lastFrame = performance.now()
+      stepAll(clock, clock.lastFrame)
     })
   }
-  let ticks = frameTicks.get(contents)
-  if (!ticks) {
-    ticks = new Set()
-    frameTicks.set(contents, ticks)
-    if (!contents.isDestroyed()) contents.send(Events.displayFrames, true)
-  }
-  /** When the page last sent a frame; the timer's own steps don't count, so once it takes
-   *  over it steps on every tick, not every third, until the page's frames come back. */
-  let lastFrame = performance.now()
-  const step = () => {
-    lastFrame = performance.now()
-    tick()
-  }
-  ticks.add(step)
-  const fallback = setInterval(() => {
-    if (performance.now() - lastFrame > FALLBACK_MS) tick()
-  }, FALLBACK_INTERVAL_MS)
+  const clock = frameClocks.get(contents) ?? startClock(contents)
+  // Its own, so the same function given twice steps twice.
+  const step: FrameTick = (now) => tick(now)
+  clock.ticks.add(step)
   return () => {
-    clearInterval(fallback)
-    const set = frameTicks.get(contents)
-    if (!set?.delete(step) || set.size > 0) return
-    frameTicks.delete(contents)
+    if (!clock.ticks.delete(step) || clock.ticks.size > 0) return
+    clearInterval(clock.fallback)
+    frameClocks.delete(contents)
     if (!contents.isDestroyed()) contents.send(Events.displayFrames, false)
   }
+}
+
+function startClock(contents: WebContents): FrameClock {
+  const clock: FrameClock = {
+    ticks: new Set(),
+    lastFrame: performance.now(),
+    fallback: setInterval(() => {
+      const now = performance.now()
+      if (now - clock.lastFrame > FALLBACK_MS) stepAll(clock, now)
+    }, FALLBACK_INTERVAL_MS),
+  }
+  frameClocks.set(contents, clock)
+  if (!contents.isDestroyed()) contents.send(Events.displayFrames, true)
+  return clock
+}
+
+function stepAll(clock: FrameClock, now: number) {
+  for (const each of [...clock.ticks]) each(now)
 }
 
 /**
@@ -134,9 +157,9 @@ export class Flight {
     const target = options.target()
     this.x = new Spring(from.x, { target: target.x, velocity: velocity.x, config })
     this.y = new Spring(from.y, { target: target.y, velocity: velocity.y, config })
-    this.unsubscribe = onDisplayFrames(options.frames, () => {
+    this.unsubscribe = onDisplayFrames(options.frames, (now) => {
       try {
-        this.tick()
+        this.tick(now)
       } catch (error) {
         // A window gone mid-flight: stop here rather than fail at the display's rate.
         this.stop()
@@ -177,9 +200,8 @@ export class Flight {
     this.options.rest()
   }
 
-  private tick() {
+  private tick(now: number) {
     if (!this.running) return
-    const now = performance.now()
     const dt = motionStep((now - this.last) / 1000)
     this.last = now
     const target = this.options.target()

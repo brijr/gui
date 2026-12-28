@@ -276,6 +276,7 @@ import {
   StartWatch,
   startDirs,
   startFiles,
+  startPackages,
   startSignature,
 } from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport, WSL_START } from './startup'
@@ -6712,6 +6713,8 @@ export class ProjectTab implements ChatPanelOwner {
     void developerTools.gitAvailable()
     if (this.settingUp === devServer || setup?.dependencies === 'installing') return
     this.settingUp = devServer
+    // What it starts from here on: an install may take minutes, and package.json change meanwhile.
+    const read = startPackages(project)
     this.missingTool = null
     // Asked again below, if this start still leads there.
     this.resources.names?.end('start')
@@ -6786,11 +6789,8 @@ export class ProjectTab implements ChatPanelOwner {
           return
         }
         if (devServer !== this.resources.devServer) return
-        this.watchStartFiles(project)
-        const { signature, broken } = await startFiles(project)
-        if (devServer !== this.resources.devServer) return
-        this.startedSignature = signature
-        this.startedBroken = broken
+        const watching = this.watchStartFiles(project)
+        if (!(await this.startsFrom(project, devServer, read, watching))) return
         await devServer.startStatic(appRoot(project))
         return
       }
@@ -6805,16 +6805,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (address && this.resources.names?.said(address) === 'website') address = null
       if (address && !(await this.nameSettled(devServer, address, 'command'))) return
       if (!allowed && !(await pickNode())) return
-      this.watchStartFiles(project)
+      const watching = this.watchStartFiles(project)
       const installed = installs.length === 0 || (await this.install(devServer, project, installs))
       // Only now is the framework here to say what it needs: a later version may ask for more.
       if (installed && installs.length > 0 && !onGuis && !(await pickNode())) return
-      // From now on a change to what it starts from restarts it; an install's own changes
-      // to the lockfile came before this.
-      const { signature, broken } = await startFiles(project)
-      if (!installed || devServer !== this.resources.devServer) return
-      this.startedSignature = signature
-      this.startedBroken = broken
+      if (!installed || !(await this.startsFrom(project, devServer, read, watching))) return
       // The package manager is checked before every start: it may have gone since the install.
       const tool = packageManagerOf(project.devCommand)
       const missing = tool && (await missingPackageManager(tool, await getShellEnv()))
@@ -6833,6 +6828,26 @@ export class ProjectTab implements ChatPanelOwner {
         void this.retryStartup()
       }
     }
+  }
+
+  /**
+   * Keeps what the app starts from, as it's about to: a change to that restarts it. An install's
+   * own changes to the lockfile came before this. So may an edit to package.json have, after Gui
+   * `read` it (the agent added a package meanwhile): that restarts it too, as if it came now.
+   */
+  private async startsFrom(
+    project: ProjectInfo,
+    devServer: DevServer,
+    read: Promise<string>,
+    watching: Promise<void>,
+  ) {
+    const { signature, broken, late } = await startFiles(project, await read)
+    if (late) await watching
+    if (devServer !== this.resources.devServer) return false
+    this.startedSignature = signature
+    this.startedBroken = broken
+    if (late) this.resources.startWatch?.schedule()
+    return true
   }
 
   /** A project with nothing to start by itself, and what Gui can offer to start in it. */
@@ -7036,7 +7051,7 @@ export class ProjectTab implements ChatPanelOwner {
         return false
       }
       try {
-        await recordInstalled(project, target.dir, await nodeRuntime.defaultPackageManager())
+        await recordInstalled(project, target, await nodeRuntime.defaultPackageManager())
       } catch (error) {
         console.error('[gui] failed to record the installed dependencies', error)
         if (current()) {
@@ -7055,10 +7070,10 @@ export class ProjectTab implements ChatPanelOwner {
    * Watches the files the app starts from, in its folder and the root, and restarts it when
    * they change. Follows the app: a switch to another one watches its folder instead.
    */
-  private watchStartFiles(project: ProjectInfo) {
+  private watchStartFiles(project: ProjectInfo): Promise<void> {
     const resources = this.resources
     const generation = resources.generation
-    void reloadsItself(project).then((selfReloading) => {
+    return reloadsItself(project).then((selfReloading) => {
       if (!resources.stillCurrent(generation)) return
       const dirs = startDirs(project)
       const current = resources.startWatch
