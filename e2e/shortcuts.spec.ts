@@ -196,6 +196,16 @@ function zoomIs(session: GuiSession, scale: number, label: string) {
   }, label)
 }
 
+/** The preview's view once it's as wide as its zoom says: it follows a moment after the state. */
+function zoomedViews(session: GuiSession) {
+  return waitFor(async () => {
+    const layout = await session.app.evaluate(views)
+    const { frame, zoom } = (await session.state()).preview
+    const width = frame ? frame.rect.width : (layout?.content.width ?? 0) * zoom
+    return layout && Math.abs(layout.preview.width - width) <= 1 ? layout : null
+  }, 'the view as wide as its zoom')
+}
+
 const frameLabel = (session: GuiSession) => session.chrome.locator('main p').first()
 
 /** The canvas's height as the chrome lays it out: where the preview goes. */
@@ -1212,10 +1222,10 @@ test('at any zoom a pick finds the element, and the agent sees the page at its C
   await clickMenu(session, 'Mobile Viewport')
   await waitFor(async () => (await session.state()).preview.frame, 'the mobile frame')
   const mobileBeforeZoom = await waitFor(async () => {
-    const layout = await session.app.evaluate(views)
+    const layout = await zoomedViews(session)
     const size = await session.app.evaluate(pageSize)
     const { frame } = (await session.state()).preview
-    return layout && frame && size?.width === 390 ? { layout, frame } : null
+    return frame && size?.width === 390 ? { layout, frame } : null
   }, 'the fitted mobile frame')
   await session.startPicking()
   const mobileOverlay = await session.pickPage()
@@ -1228,8 +1238,7 @@ test('at any zoom a pick finds the element, and the agent sees the page at its C
   await mobileOverlay.keyboard.up('Control')
   const mobileZoomed = mobileBeforeZoom.frame.scale * Math.exp(PINCH_DELTA_MAX * 0.01)
   await zoomIs(session, mobileZoomed, 'the mobile frame zoomed around pointer')
-  const mobileAfterZoom = await session.app.evaluate(views)
-  if (!mobileAfterZoom) throw new Error('No mobile preview after zoom')
+  const mobileAfterZoom = await zoomedViews(session)
   // The page pixel under `anchor` stays at the same window x (within rounding).
   expect(
     Math.abs(mobileAfterZoom.preview.x + anchorPageX * mobileZoomed - anchorWindowX),
@@ -1242,6 +1251,7 @@ test('at any zoom a pick finds the element, and the agent sees the page at its C
   await clickMenu(session, 'Zoom Out')
   const mobileZoomedOut = mobileZoomed / ZOOM_STEP ** 3
   await zoomIs(session, mobileZoomedOut, 'the mobile frame zoomed out')
+  await zoomedViews(session)
   const { frame } = (await session.state()).preview
   if (!frame) throw new Error('No frame')
   const phone = await counterBox(session)
@@ -1346,8 +1356,7 @@ test('a page handles its own Ctrl+wheel and middle-drag first, while an ordinary
   const zoomed = Math.exp(PINCH_DELTA_MAX * 0.01)
   await zoomIs(session, zoomed, 'ordinary page zoomed by Ctrl+wheel')
 
-  const beforePan = await session.app.evaluate(views)
-  if (!beforePan) throw new Error('No preview view before pan')
+  const beforePan = await zoomedViews(session)
   await sendPreviewMiddleDrag({ x: 300, y: 260 }, 80, 40)
   const afterPan = await waitFor(
     async () => {
@@ -1609,8 +1618,7 @@ test('a page handles its own Ctrl+wheel and middle-drag first, while an ordinary
     })
     document.body.append(el)
   })
-  const beforeOrbit = await session.app.evaluate(views)
-  if (!beforeOrbit) throw new Error('No preview view before pointer-capture check')
+  const beforeOrbit = await zoomedViews(session)
   await sendPreviewMiddleDrag({ x: 300, y: 260 }, -60, -30)
   await waitFor(
     () =>
@@ -1647,10 +1655,19 @@ test('focus mode shows only the preview, and Esc or ⌘\\ brings back what was s
   await session.chrome.evaluate(() => window.gui.showLogs())
   await waitFor(async () => (await session.state()).drawer.open, 'the logs open')
   const logsTab = session.chrome.getByRole('tab', { name: 'Dev server', selected: true })
+  // The chat says "Checking Claude Code…" until it knows, and is another height after.
+  await waitFor(async () => {
+    const { agents } = await session.state()
+    const launched = agents.filter(({ id, enabled }) => enabled && /^(?:claude|codex)$/.test(id))
+    return launched.every(({ status }) => status !== 'unknown' && status !== 'checking')
+  }, 'the agents to be checked')
+  let last = ''
   const before = await waitFor(async () => {
     const layout = await settledViews(session)
-    return layout?.chat?.visible ? layout : null
-  }, 'the chat showing, and the preview above the logs')
+    const rests = JSON.stringify(layout) === last
+    last = JSON.stringify(layout)
+    return rests && layout?.chat?.visible ? layout : null
+  }, 'the chat showing at rest, and the preview above the logs')
   const toolbar = session.chrome.getByRole('banner')
 
   // View → Focus Mode: the preview fills the window under a slim bar with the traffic lights.
