@@ -357,6 +357,8 @@ const REHIGHLIGHT_DELAY_MS = 900
 const ZOOM_PATCH_MS = 80
 /** How long after a camera pan settles before committing the device frame rect into WindowState. */
 const FRAME_PATCH_MS = 120
+/** A frame, for the page to draw itself at the size its view has just been given */
+const DRAW_MS = 16
 /** The id a pick goes by in the overlay while it's read, before it has its own */
 const PENDING_PICK = 'pending'
 /** What a click in the overlay did, for when a second one makes it a double-click */
@@ -8579,9 +8581,10 @@ export class ProjectTab implements ChatPanelOwner {
           this.placementWanted ??= next
           continue
         }
-        // A newer placement arrived meanwhile: send its emulation before moving the view.
-        if (this.placementWanted) continue
         this.applyPreviewBounds(next.rect)
+        // A newer placement arrived meanwhile (the page is slow to lay out): let the page draw
+        // itself at this size first, or it's seen at the next one's scale in this one's bounds.
+        if (this.placementWanted) await sleep(DRAW_MS)
       }
     } finally {
       this.placing = false
