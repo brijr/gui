@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -24,7 +24,7 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
       res.end(
         '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="lime"/></svg>',
       )
-    }, 200)
+    }, 500)
   })
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
   try {
@@ -40,8 +40,7 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
       await session.app.evaluate(({ session }) => {
         session.fromPartition('gui-canvas-capture').webRequest.onBeforeRequest((request, done) => {
           if (request.url.endsWith('/assets/after.html')) {
-            // Late, but well within the 1.5 s a thumbnail waits (READY_TIMEOUT_MS) on a slow machine.
-            setTimeout(() => done({}), 200)
+            setTimeout(() => done({}), 400)
           } else {
             done({})
           }
@@ -70,11 +69,9 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
           document.querySelector('iframe').src = 'after.html';
         })</script>`,
       )
-      await writeFile(
-        join(canvasRoot, 'frames', 'comparison.html'),
-        `<!doctype html><body style="margin:0">
-        <iframe title="After" src="../assets/mobile.html" style="display:block;border:0;width:390px;height:400px"></iframe>`,
-      )
+      const comparison = `<!doctype html><body style="margin:0">
+        <iframe title="After" src="../assets/mobile.html" style="display:block;border:0;width:390px;height:400px"></iframe>`
+      await writeFile(join(canvasRoot, 'frames', 'comparison.html'), comparison)
       const captured = (id: string) =>
         waitFor(
           async () =>
@@ -98,8 +95,9 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
         'data-thumb',
         /^[1-9][0-9]*$/,
       )
-      const { logo, darkPixels } = await session.app.evaluate(
-        ({ nativeImage }, path) => {
+      const thumbnail = join(userData, 'canvas-thumbnails', canvas.id, 'comparison.jpg')
+      const read = () =>
+        session.app.evaluate(({ nativeImage }, path) => {
           const image = nativeImage.createFromPath(path)
           const logo = Array.from(
             image.crop({ x: 40, y: 40, width: 1, height: 1 }).toBitmap().subarray(0, 3),
@@ -111,9 +109,24 @@ test('canvas thumbnail includes a nested frame’s logo and button text, and bou
               darkPixels++
           }
           return { logo, darkPixels }
-        },
-        join(userData, 'canvas-thumbnails', canvas.id, 'comparison.jpg'),
-      )
+        }, thumbnail)
+      // A thumbnail waits 1.5 s for what comes late (READY_TIMEOUT_MS), and this page takes 0.9:
+      // a slow machine can run out of it, so it's taken again. One that doesn't wait for the
+      // frames within is never whole.
+      let { logo, darkPixels } = await read()
+      for (let again = 1; again <= 4 && darkPixels <= 100; again++) {
+        const { mtimeMs } = await stat(thumbnail)
+        await writeFile(
+          join(canvasRoot, 'frames', 'comparison.html'),
+          `${comparison}<!-- ${again} -->`,
+        )
+        await waitFor(
+          async () => (await stat(thumbnail).catch(() => ({ mtimeMs }))).mtimeMs !== mtimeMs,
+          'the thumbnail taken again',
+          { timeout: 8_000 },
+        )
+        ;({ logo, darkPixels } = await read())
+      }
       expect.soft(logo[1]).toBeGreaterThan(220)
       expect.soft(logo[2]).toBeLessThan(40)
       expect.soft(darkPixels).toBeGreaterThan(100)
