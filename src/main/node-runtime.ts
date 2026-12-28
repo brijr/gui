@@ -9,9 +9,8 @@ import { askForTheRest, download } from './download'
 import { describeError } from './errors'
 import { defaultPackageManagerForPath, findExecutable } from './executables'
 import { NODE, nodeBinDir, nodeExecutable, nodeFolder, nodeRoot } from './node-paths'
-import { tarPath } from './os'
-import { execFile, UNPACK_MS } from './process'
 import { addToPath, getShellEnv } from './shell-env'
+import { unpack } from './unpack'
 
 /** Download progress is pushed to every window; a 30 MB download has thousands of chunks. */
 const PROGRESS_INTERVAL_MS = 150
@@ -124,15 +123,8 @@ class NodeRuntime extends EventEmitter<{ change: [setup: NodeSetup] }> {
       }
       this.set({ ...this.setup, progress: { received: 1, total: 1 } })
       await mkdir(staging)
-      await new Promise<void>((resolve, reject) => {
-        execFile(
-          tarPath(),
-          [IS_WINDOWS ? '-xf' : '-xJf', archive, '-C', staging, '--strip-components', '1'],
-          { timeout: UNPACK_MS },
-          (error) =>
-            error ? reject(new Error(`Couldn’t unpack Node.js: ${error.message}`)) : resolve(),
-        )
-      })
+      const read = IS_WINDOWS ? '-xf' : '-xJf'
+      await unpack(archive, staging, 'Node.js', [read, '--strip-components', '1'])
       const bins = IS_WINDOWS ? ['node.exe', 'npm.cmd', 'npx.cmd'] : ['node', 'npm', 'npx']
       for (const bin of bins) {
         if (!(await isExecutable(join(staging, IS_WINDOWS ? '' : 'bin', bin)))) {

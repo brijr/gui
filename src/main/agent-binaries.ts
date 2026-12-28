@@ -11,10 +11,10 @@ import { replaceFile } from './atomic-file'
 import { askForTheRest, type DownloadProgress, download } from './download'
 import { DetailedError } from './errors'
 import { folderFor } from './node-paths'
-import { tarPath } from './os'
 import { folders, isExecutableFile } from './path-folders'
-import { execFile, readLimit, UNPACK_MS } from './process'
+import { execFile, readLimit } from './process'
 import { getShellEnv } from './shell-env'
+import { unpack } from './unpack'
 
 declare const __GUI_AGENT_BINARIES__: AgentBinaries
 
@@ -395,11 +395,7 @@ export async function installAgentBinary(
     }
 
     await mkdir(staging)
-    await new Promise<void>((resolve, reject) => {
-      execFile(tarPath(), ['-xzf', archive, '-C', staging], { timeout: UNPACK_MS }, (error) =>
-        error ? reject(new Error(`Couldn’t unpack ${agentName(id)}: ${error.message}`)) : resolve(),
-      )
-    })
+    await unpack(archive, staging, agentName(id), ['-xzf'])
     if (!(await isExecutable(join(staging, 'package', spec.bin)))) {
       throw new Error(`The ${agentName(id)} package doesn’t contain ${spec.bin}.`)
     }
