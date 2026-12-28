@@ -30,21 +30,30 @@ test('AI preview actions show steady chrome presence and viewport check attribut
   await installToolAgent(session)
 
   // Clicking on full-bleed Desktop shows the steady pill and toolbar accent hairline, which
-  // stay while the agent thinks before its next step, naming no action.
-  await ask(
-    session,
-    [{ name: 'preview_click', args: { selector: '#go' } }, { wait: 600 }],
-    async () => {
-      const pill = session.chrome.locator('[data-preview-agent]')
-      await expect(pill).toHaveText('Clicking')
-      await expect(session.chrome.locator('header[data-agent-active]')).toBeVisible()
-      await expect(pill).toHaveText('Using preview')
-      await expect(session.chrome.locator('header[data-agent-active]')).toBeVisible()
-    },
-  )
+  // stay while the agent thinks before its next step, naming no action. Noted as they change:
+  // a click can be over between two looks from here.
+  const shown = await session.chrome.evaluateHandle(() => {
+    const seen: string[] = []
+    new MutationObserver(() => {
+      const pill = document.querySelector('[data-preview-agent]')?.textContent ?? 'no pill'
+      const edge = document.querySelector('header[data-agent-active]') ? 'edge' : 'no edge'
+      const now = `${pill}, ${edge}`
+      if (now !== seen.at(-1)) seen.push(now)
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributeFilter: ['data-agent-active'],
+    })
+    return seen
+  })
+  await ask(session, [{ name: 'preview_click', args: { selector: '#go' } }, { wait: 600 }])
 
   // Once the turn ends no next step is coming, so presence clears without its hold.
   await expect(session.chrome.locator('[data-preview-agent]')).toHaveCount(0, { timeout: 2000 })
+  const steps = (await shown.jsonValue()).filter((now) => now !== 'no pill, no edge')
+  // What follows is the pill fading out, its edge gone.
+  expect(steps.slice(0, 2)).toEqual(['Clicking, edge', 'Using preview, edge'])
 
   // A responsive check at 390 (Mobile) shows Checking in the device frame label, accent frame border,
   // and "The agent’s check" tooltip on the Viewport button even for a standard device preset.
