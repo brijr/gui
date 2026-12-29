@@ -421,6 +421,11 @@ export function RecordButton({
 
   const recording = phase === 'recording'
   const label = recording ? 'Stop preview recording' : 'Record preview'
+  // The capture takes what the page draws, so what the clip leaves out goes from view as well.
+  const covers =
+    !recording && state.preview.website !== null
+      ? 'Record this website. Until you stop, its form fields are black and embedded pages hidden, for you too.'
+      : null
   const waiting = { idle: null, recording: null, starting: 'Starting…', saving: 'Saving…' }[phase]
   const blocked = unavailable !== null
   return (
@@ -438,7 +443,7 @@ export function RecordButton({
           aria-disabled={(blocked && !recording) || undefined}
           onClick={() => (recording ? stop.current?.() : !blocked && openMenu())}
           aria-haspopup={recording ? undefined : 'menu'}
-          title={waiting ?? ((!recording && unavailable) || label)}
+          title={waiting ?? ((!recording && unavailable) || (covers ?? label))}
           aria-label={label}
           // Its keys in the tooltip, like the toolbar's other tools.
           shortcut={waiting ? undefined : 'recordPreview'}
