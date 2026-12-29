@@ -1895,6 +1895,22 @@ async function repositoryAbove(root: string): Promise<string | null> {
   }
 }
 
+/**
+ * The outermost folder with a git repository of its own that `file` is in, in the project at
+ * `root`: a restore leaves it alone (`nested`). Null when there is none, or when a link on the
+ * way there means that the file is really somewhere else.
+ */
+export async function repositoryAround(root: string, file: string): Promise<string | null> {
+  let found: string | null = null
+  for (const path of upTo(file)) {
+    const info = await lstat(join(root, path)).catch(() => null)
+    if (info?.isSymbolicLink()) return null
+    if (found || path === file) continue
+    if (await lstat(join(root, path, '.git')).catch(() => null)) found = path
+  }
+  return found
+}
+
 function samePath(a: string, b: string): boolean {
   const left = resolve(a)
   const right = resolve(b)

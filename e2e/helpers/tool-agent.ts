@@ -30,7 +30,9 @@ const prompt = async params => {
       // The real agent would observe hot reload and retry its checks as needed.
       await new Promise(resolve => setTimeout(resolve, 800))
     } else if (step.write) {
-      writeFileSync(join(cwd, step.write.path), step.write.text)
+      const path = join(cwd, step.write.path)
+      writeFileSync(path, step.write.text)
+      if (step.write.told) write({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'write-' + results.length, title: 'Edit ' + path, kind: 'edit', status: 'completed', locations: [{ path }] } } })
       await new Promise(resolve => setTimeout(resolve, 800))
     } else if (step.context) {
       const texts = params.prompt.filter(block => block.type === 'text' && block.text.startsWith(step.context))
@@ -91,8 +93,8 @@ export interface Step {
   name?: string
   args?: Record<string, unknown>
   css?: string
-  /** Writes a project file, as an agent's edit would */
-  write?: { path: string; text: string }
+  /** Writes a project file, as an agent's edit would; `told`: with a step that says so */
+  write?: { path: string; text: string; told?: boolean }
   /** Waits this many ms, as an agent thinking between calls would */
   wait?: number
   /** Echoes the message's text blocks that start with this, as the agent received them */

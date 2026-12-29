@@ -628,6 +628,14 @@ function DirectEdit({
               </span>
             </div>
           )}
+          {turn.items.map(
+            (item) =>
+              item.kind === 'notice' && (
+                <Note key={item.id} tone={item.tone} stateKey={item.id}>
+                  {item.text}
+                </Note>
+              ),
+          )}
           {error && <InlineError>{error}</InlineError>}
         </section>
       </Row>
