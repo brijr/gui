@@ -211,6 +211,9 @@ export function Toolbar({ state }: { state: WindowState }) {
   const uncapturable = state.nameQuestion
     ? 'Answer the question first'
     : captureBlocked(preview, false, appUp(state), state.remote !== null)
+  const unrecordable = state.nameQuestion
+    ? 'Answer the question first'
+    : captureBlocked(preview, false, appUp(state), state.remote !== null, true)
   const capturable = uncapturable === null
   // Voice mode's words go into Gui's chat, which a remote preview doesn't have.
   const voiced = !state.remote
@@ -340,7 +343,7 @@ export function Toolbar({ state }: { state: WindowState }) {
             <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
             <RecordButton
               state={state}
-              unavailable={preview.target === 'web' ? uncapturable : NOT_ON_PHONE}
+              unavailable={preview.target === 'web' ? unrecordable : NOT_ON_PHONE}
               {...motion}
             />
           </div>
@@ -1259,6 +1262,7 @@ function captureBlocked(
   board: boolean,
   up = true,
   remote = false,
+  allowWebsite = false,
 ): string | null {
   if (preview.target !== 'web') {
     if (!up) return 'Start your app first'
@@ -1266,7 +1270,7 @@ function captureBlocked(
       ? null
       : `The ${DEVICE_NOUNS[preview.target]} isn’t running`
   }
-  if (preview.website) return OWN_APP_ONLY
+  if (preview.website) return allowWebsite ? null : OWN_APP_ONLY
   if (!preview.visible)
     return board
       ? 'Open a frame first'

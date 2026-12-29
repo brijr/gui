@@ -341,6 +341,7 @@ import { onVoiceAvailability, sendCapture, sendSpoken, VoiceMode, voiceUnavailab
 import { recordTestSound, WaitingNotice } from './waiting-notice'
 import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
 import { Website, type WebsiteHooks } from './website'
+import { WebsiteFieldMask } from './website-mask'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
@@ -760,20 +761,47 @@ export class ProjectTab implements ChatPanelOwner {
     return this.resources.recordings
   }
 
+  /** The open website shown in place of the app, when it can still be recorded. */
+  get recordingWebsite() {
+    return this.website && !this.website.closed ? this.website : null
+  }
+
+  /** Whether the preview currently shown (the local app or an opened website) can be recorded. */
+  get canRecord() {
+    if (this.showsPhone) return false
+    const website = this.recordingWebsite
+    if (website) return website.painted
+    return this.pageShown && this.state.preview.selectable
+  }
+
   get recordingSource() {
-    return this.preview.webContents.mainFrame
+    return (this.recordingWebsite?.view ?? this.preview).webContents.mainFrame
   }
 
   /**
    * Traces what happens in the preview while it's recorded (recording-trace.ts), and where the
    * pointer goes (recording-cursor.ts), sent to `onCursor` as it moves for the recorder to draw.
+   * When recording a website, also covers its form fields in every frame (website-mask.ts).
    */
-  traceRecording(onCursor: (frame: CursorFrame) => void) {
-    const contents = this.preview.webContents
+  traceRecording(
+    onCursor: (frame: CursorFrame) => void,
+    onMask: (safe: boolean) => void = () => {},
+  ) {
+    const website = this.recordingWebsite
+    const contents = (website?.view ?? this.preview).webContents
     const trace = new RecordingTrace(contents)
+    const mask = website ? new WebsiteFieldMask(contents, onMask) : null
     this.recordingTrace = trace
     const cursor = new CursorTrack(contents, {
       pointer: () => {
+        if (website) {
+          const cursor = pointerOnScreen(this.host.win)
+          if (!cursor) return null
+          const content = this.host.win.getContentBounds()
+          const { x, y, width, height } = this.websitePlacement().bounds
+          const at = { x: cursor.x - content.x - x, y: cursor.y - content.y - y }
+          return at.x >= 0 && at.y >= 0 && at.x < width && at.y < height ? viewPointFrom(at) : null
+        }
         const at = this.cursorOverPreview()
         if (!at) return null
         // The view's own pixels: the pointer is measured from the visible preview's corner,
@@ -783,8 +811,11 @@ export class ProjectTab implements ChatPanelOwner {
           y: at.y + this.placement.y - this.viewPlacement.y,
         })
       },
-      size: () => ({ width: this.viewPlacement.width, height: this.viewPlacement.height }),
-      scale: () => this.emulation.scale,
+      size: () => {
+        const bounds = website ? this.websitePlacement().bounds : this.viewPlacement
+        return { width: bounds.width, height: bounds.height }
+      },
+      scale: () => (website ? website.emulation.scale : this.emulation.scale),
       locate: (x, y) => trace.locate(x, y),
       onFrame: onCursor,
     })
@@ -792,23 +823,38 @@ export class ProjectTab implements ChatPanelOwner {
       if (details.isMainFrame && !details.isSameDocument) void trace.navigating()
     }
     const onLoad = () => trace.navigated(contents.getURL())
+    const onInPage = (_event: unknown, url: string, isMainFrame: boolean) => {
+      if (isMainFrame) trace.navigated(url)
+    }
     contents.on('did-start-navigation', onStart)
     contents.on('dom-ready', onLoad)
+    contents.on('did-navigate-in-page', onInPage)
     const detach = () => {
       if (this.recordingTrace === trace) this.recordingTrace = null
       if (contents.isDestroyed()) return
       contents.off('did-start-navigation', onStart)
       contents.off('dom-ready', onLoad)
+      contents.off('did-navigate-in-page', onInPage)
     }
     return {
+      ready: () => (mask ? mask.ready() : Promise.resolve()),
+      get safe() {
+        return mask ? mask.safe : true
+      },
+      get dropped() {
+        return mask?.dropped ?? 0
+      },
+      recordDrop: () => mask?.recordDrop(),
       finish: async (startedAt: number, durationMs: number) => {
         detach()
         const pointer = await cursor.finish(startedAt, durationMs)
+        mask?.dispose()
         return { timeline: await trace.finish(startedAt, durationMs), cursor: pointer }
       },
       dispose: () => {
         detach()
         cursor.dispose()
+        mask?.dispose()
         trace.dispose()
       },
     }

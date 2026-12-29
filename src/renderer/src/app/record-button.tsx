@@ -6,6 +6,7 @@ import {
   NARRATED_RECORDING_FPS,
   RECORDING_FPS,
 } from '../../../shared/bounded'
+import { SURFACE } from '../../../shared/theme'
 import type { WindowState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -155,6 +156,14 @@ export function RecordButton({
         return
       }
       id = armed.id
+      const recordingId = id
+      const onWebsite = armed.website !== null
+      let maskSafe = !onWebsite || armed.maskSafe
+      offs.push(
+        gui.onRecordingMask((mask) => {
+          if (mask.id === recordingId) maskSafe = mask.safe
+        }),
+      )
       if (armed.notice) setVoiceNotice(armed.notice)
       stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { max: 30 }, width: { max: 1920 }, height: { max: 1920 } },
@@ -182,7 +191,11 @@ export function RecordButton({
         current.activeTab !== state.activeTab ||
         current.project?.root !== state.project?.root ||
         current.preview.target !== 'web' ||
-        !current.preview.selectable
+        (onWebsite
+          ? current.preview.website === null
+          : !current.preview.visible ||
+            !current.preview.selectable ||
+            current.preview.website !== null)
       )
         throw new Error('Preview changed while recording was starting.')
       const mimeType = (
@@ -207,7 +220,6 @@ export function RecordButton({
       // Canvas pixels per CSS pixel of the page: the capture is in device pixels.
       const unit = (canvas.width / Math.max(1, video.videoWidth)) * window.devicePixelRatio
       const pointer = new PointerOverlay()
-      const recordingId = id
       offs.push(
         gui.onRecordingCursor((cursor) => {
           if (cursor.id === recordingId) pointer.set(cursor)
@@ -227,6 +239,7 @@ export function RecordButton({
       let capturing = false
       let last = -Infinity
       let fresh = true
+      let blanked = false
       const started = performance.now()
       let durationMs = 0
       const finish = () => {
@@ -303,9 +316,19 @@ export function RecordButton({
         }
       }
       // A new frame from the page, or the pointer moved: draw it, and keep a still of it
-      // for the agent at most `fps` times a second.
+      // for the agent at most `fps` times a second. On a website, frames where a form field
+      // or embedded page can't be covered are left out.
       const draw = () => {
         if (stopping) return
+        if (!maskSafe) {
+          if (!blanked) {
+            blanked = true
+            context.fillStyle = SURFACE.dark
+            context.fillRect(0, 0, canvas.width, canvas.height)
+          }
+          return
+        }
+        blanked = false
         const moved = pointer.takeChanged()
         if (!fresh && !moved) return
         fresh = false
@@ -357,11 +380,11 @@ export function RecordButton({
           if (
             next.activeTab !== state.activeTab ||
             next.project?.root !== state.project?.root ||
-            !next.preview.selectable ||
-            !next.preview.visible ||
             next.nameQuestion !== null ||
-            // It records the user's app: a website the agent opens over it ends the clip there.
-            next.preview.website !== null
+            // An app clip ends when a website opens over it; a website clip ends when it closes.
+            (onWebsite
+              ? next.preview.website === null
+              : !next.preview.visible || !next.preview.selectable || next.preview.website !== null)
           )
             finish()
         }),

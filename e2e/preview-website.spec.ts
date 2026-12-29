@@ -1,10 +1,12 @@
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { THIS_COMPUTER } from '../src/shared/platform'
-import { waitFor } from './helpers/env'
+import type { RecordingAttachment } from '../src/shared/types'
+import { sleep, waitFor } from './helpers/env'
+import { chooseFromGuideMenu } from './helpers/menus'
 import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
 import { ask, installToolAgent, pageData } from './helpers/tool-agent'
@@ -150,6 +152,20 @@ async function startServer(page: (path: string) => string | { redirect: string }
 const FIELD = `<!doctype html><title>Pay</title>
 <button id="field" style="position:fixed;inset:0" onclick="this.textContent = Number(this.textContent) + 1">0</button>`
 
+/** A page with form fields and an embedded iframe for website recording tests. */
+const RECORD_FRAME = `<!doctype html><title>Embed</title>
+<input id="embed-input" type="text" value="embed-secret-value" style="width:200px;height:36px;font-size:20px;color:#fff;background:#09090b">`
+const RECORD_PAGE = `<!doctype html><title>Record</title>
+<style>@keyframes drift{from{transform:translateX(0)}to{transform:translateX(40px)}}#pulse{width:16px;height:16px;background:#e11d48;animation:drift .5s infinite alternate}</style>
+<body style="background:#fff;color:#111">
+<h1>Reference</h1>
+<div id="pulse"></div>
+<input id="name" type="text" value="input-secret-value" style="width:240px;height:36px;font-size:20px">
+<textarea id="bio" style="width:240px;height:60px;font-size:20px">textarea-secret-value</textarea>
+<div id="editable" contenteditable="true" style="width:240px;height:40px;font-size:20px">editable-secret-value</div>
+<iframe id="child" src="/record-frame" style="width:260px;height:80px;border:0"></iframe>
+<a id="next" href="/signup">Next page</a></body>`
+
 /** Another server on this Mac, which no website may reach. */
 let local: Awaited<ReturnType<typeof startServer>>
 let site: Site
@@ -163,6 +179,8 @@ test.beforeAll(async () => {
     if (path.startsWith('/signup')) return SIGNUP
     if (path === '/autopost') return AUTOPOST
     if (path === '/dialogs') return DIALOGS
+    if (path === '/record') return RECORD_PAGE
+    if (path === '/record-frame') return RECORD_FRAME
     if (path === '/hostile') return hostile(local.port, DOWNLOAD)
     if (path === '/redirect') return { redirect: `http://127.0.0.1:${local.port}/redirected` }
     if (path === '/file.bin') return 'data'
@@ -1042,4 +1060,91 @@ test('with the rulers on, a website’s device frame and the agent’s overlay l
   await waitFor(() => !websiteOpen(session), 'the website to close')
   await expect(session.chrome.locator('[data-ruler]')).toHaveCount(2)
   await expect.poll(framed).toEqual(app)
+})
+
+test('a website can be recorded with fields covered in every frame, and stops when it closes', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch)
+  const [opened] = await ask(session, [
+    { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+  ])
+  expect(opened.isError, text(opened)).not.toBe(true)
+  const page = await websitePage(session)
+
+  // Design mode, Screenshot and Rulers stay off on a website; Record is allowed.
+  await expect(session.chrome.getByRole('button', { name: 'Rulers', exact: true })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  )
+  await expect(
+    session.chrome.getByRole('button', { name: 'Design mode', exact: true }),
+  ).toHaveAttribute('aria-disabled', 'true')
+  await expect(
+    session.chrome.getByRole('button', { name: 'Screenshot', exact: true }),
+  ).toHaveAttribute('aria-disabled', 'true')
+  await expect(
+    session.chrome.getByRole('button', { name: 'Record preview', exact: true }),
+  ).not.toHaveAttribute('aria-disabled')
+
+  const attached = session.chat.evaluate(
+    () =>
+      new Promise<RecordingAttachment>((resolve) => {
+        const off = window.gui.onRecordingAttach((clip) => {
+          off()
+          resolve(clip)
+        })
+      }),
+  )
+  await chooseFromGuideMenu(session.app, 'Record', () =>
+    session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
+  )
+  await expect(
+    session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true }),
+  ).toBeVisible()
+  // Every field (input, textarea, contenteditable, and iframe input) is covered while recording,
+  // even when nothing has focus.
+  const masked = await page.evaluate(() => {
+    const iframe = document.getElementById('child') as HTMLIFrameElement | null
+    const childInput = iframe?.contentDocument?.getElementById('embed-input')
+    return ['#name', '#bio', '#editable']
+      .map((selector) => getComputedStyle(document.querySelector(selector) as Element).color)
+      .concat(childInput ? [getComputedStyle(childInput).color] : ['missing'])
+  })
+  expect(masked).toEqual([
+    'rgba(0, 0, 0, 0)',
+    'rgba(0, 0, 0, 0)',
+    'rgba(0, 0, 0, 0)',
+    'rgba(0, 0, 0, 0)',
+  ])
+  await sleep(600)
+  await page.locator('#next').click()
+  await page.waitForURL(`${site.url}/signup`)
+  await sleep(800)
+  // Closing the website ends the clip automatically.
+  await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
+  await waitFor(() => !websiteOpen(session), 'the website to close')
+  const clip = await attached
+  expect(clip.name).toBe('Website recording')
+  expect(clip.website).toBe(`${site.url}/record`)
+
+  const dir = await session.app.evaluate(async ({ app }, url) => {
+    const parsed = new URL(url)
+    return `${app.getPath('userData')}/recordings/${parsed.hostname}${parsed.pathname.replace('/video.webm', '')}`
+  }, clip.url)
+  expect(existsSync(join(dir, '0.jpg'))).toBe(true)
+  const timeline = readFileSync(join(dir, 'timeline.json'), 'utf8')
+  const cursor = existsSync(join(dir, 'cursor.json'))
+    ? readFileSync(join(dir, 'cursor.json'), 'utf8')
+    : ''
+  expect(timeline).toContain(`${site.url}/signup`)
+  for (const secret of [
+    'input-secret-value',
+    'textarea-secret-value',
+    'editable-secret-value',
+    'embed-secret-value',
+  ]) {
+    expect(timeline).not.toContain(secret)
+    expect(cursor).not.toContain(secret)
+  }
 })

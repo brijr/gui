@@ -141,6 +141,36 @@ describe('Recordings', () => {
     expect(updates).toEqual([])
   })
 
+  test('saves a website recording with its address and fenced prompt metadata', async () => {
+    const { recordingBlocks } = await import('../src/main/recording-prompt')
+    const { describeClip } = await import('../src/main/mcp-preview-tools')
+    const recordings = new Recordings(root)
+    await expect(recordings.start(false, 'file:///etc/passwd')).rejects.toThrow(
+      'Invalid website address.',
+    )
+    const id = await recordings.start(false, 'https://example.com/demo')
+    expect(await recordings.frame(id, 0, FRAME)).toBe(true)
+    expect(await recordings.video(id, FIRST)).toBe(true)
+    const clip = await recordings.finish(id, 1000, { droppedFrames: 3 })
+    expect(clip.name).toBe('Website recording')
+    expect(clip.website).toBe('https://example.com/demo')
+    expect('droppedFrames' in clip).toBe(false)
+    const info = await recordings.info(id)
+    expect(info.droppedFrames).toBe(3)
+    const blocks = await recordingBlocks(recordings, clip, { tools: true, images: false })
+    const prompt = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+    expect(prompt).toContain("recording of a website (not the user's app)")
+    expect(prompt).toMatch(/<website_url_[a-f0-9]{8}>/)
+    expect(prompt).toContain('https://example.com/demo')
+    expect(prompt).toContain('3 frames were left out')
+    const header = describeClip(info)
+    expect(header).toContain('Website recording')
+    expect(header).toMatch(/<website_url_[a-f0-9]{8}>/)
+    expect(header).toContain('3 frames were left out')
+    await recordings.discard(id)
+    recordings.dispose()
+  })
+
   test('refuses video past its size limit, and anything that is not WebM', async () => {
     const recordings = new Recordings(root)
     const id = await recordings.start(false)

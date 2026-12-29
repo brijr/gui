@@ -75,6 +75,8 @@ async function writeAt(handle: FileHandle, bytes: Uint8Array, position: number) 
 
 interface Manifest extends RecordingAttachment {
   timestamps: number[]
+  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
+  droppedFrames?: number
 }
 
 export interface FinishedRecording {
@@ -82,6 +84,8 @@ export interface FinishedRecording {
   cursor?: CursorLog | null
   /** 16 kHz mono WAV of what the user said, for a narrated clip */
   audio?: Uint8Array | null
+  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
+  droppedFrames?: number
 }
 
 /** What turns a narrated clip's sound into text */
@@ -103,6 +107,8 @@ export const systemHearing = (): Hearing =>
 interface Draft {
   id: string
   narrated: boolean
+  /** Website address when recording an opened website rather than the user's app */
+  website: string | null
   /** Waits for a narrated clip's sound with the speech model loaded; ends with the draft */
   early: EarlySpeech | null
   dir: string
@@ -184,12 +190,15 @@ export class Recordings {
     return this.retained.has(id) || this.unsent.has(id) || this.draft?.id === id
   }
 
-  async start(narrated = false) {
+  async start(narrated = false, website: string | null = null) {
     if (this.disposed || this.draft) throw new Error('A recording is already active.')
+    if (website !== null && !/^https?:\/\//i.test(website))
+      throw new Error('Invalid website address.')
     const id = randomUUID()
     const draft: Draft = {
       id,
       narrated,
+      website,
       early: null,
       dir: this.path(id),
       timestamps: [],
@@ -316,7 +325,7 @@ export class Recordings {
   async finish(
     id: string,
     durationMs: number,
-    { timeline = [], cursor = null, audio = null }: FinishedRecording = {},
+    { timeline = [], cursor = null, audio = null, droppedFrames = 0 }: FinishedRecording = {},
   ): Promise<RecordingAttachment> {
     const draft = this.draft
     if (!draft || draft.id !== id || this.disposed || draft.writing || draft.finishing)
@@ -343,9 +352,16 @@ export class Recordings {
     await closeVideo(draft)
     const sound = draft.narrated && audio && isWav(audio) ? audio : null
     if (audio && !sound) throw new Error('Invalid or oversized recording audio.')
+    const name = draft.website
+      ? draft.narrated
+        ? 'Narrated website recording'
+        : 'Website recording'
+      : draft.narrated
+        ? 'Narrated recording'
+        : 'Preview recording'
     const manifest: Manifest = {
       id,
-      name: draft.narrated ? 'Narrated recording' : 'Preview recording',
+      name,
       url: `gui-recording://${recordingProjectKey(this.root)}/${id}/video.webm`,
       thumbnail: draft.thumbnail,
       durationMs,
@@ -353,6 +369,8 @@ export class Recordings {
       height: draft.height,
       frameCount: draft.timestamps.length,
       timestamps: draft.timestamps,
+      ...(draft.website ? { website: draft.website } : {}),
+      ...(droppedFrames > 0 ? { droppedFrames } : {}),
       ...(draft.narrated
         ? {
             narration: sound
@@ -558,7 +576,11 @@ export class Recordings {
     return join(base(), recordingProjectKey(this.root), id)
   }
 
-  private attachment({ timestamps: _timestamps, ...attachment }: Manifest) {
+  private attachment({
+    timestamps: _timestamps,
+    droppedFrames: _droppedFrames,
+    ...attachment
+  }: Manifest) {
     return attachment
   }
 }
