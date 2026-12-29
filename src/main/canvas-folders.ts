@@ -1,8 +1,7 @@
-import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
 import { isAbsolute } from 'node:path'
 import { isBoardId } from '../shared/board'
-import { writeFileAtomic } from './atomic-file'
+import { readKept, writeFileAtomic } from './atomic-file'
 
 /**
  * Canvases kept in a folder of the user's (a repo's `design/landing/`, or a repo of its own),
@@ -89,20 +88,35 @@ function update<T>(
   return task
 }
 
-const read = async (file: string) =>
-  parseCanvasFolders(await readFile(file, 'utf8').catch(() => null))
+/** Throws when the list is there but can't be read, so a change never replaces it. */
+const read = async (file: string) => parseCanvasFolders(await readKept(file))
 
 export async function loadCanvasFolders(file: string): Promise<CanvasFolder[]> {
   await pending
-  return read(file)
+  return read(file).catch((error: unknown) => {
+    console.error('[gui] couldn’t read the canvas folders', error)
+    return []
+  })
 }
 
-/** The id for the canvas at `root` (a real path), remembered as opened now. */
-export function rememberCanvasFolder(file: string, root: string, taken: (id: string) => boolean) {
-  return update(file, (list) => {
-    const { id, list: next, dropped } = openCanvasFolder(list, root, taken)
-    return { list: next, result: { id, dropped } }
-  })
+/**
+ * The id for the canvas at `root` (a real path), remembered as opened now. While the list can't
+ * be read or written, the canvas opens all the same, under an id made from its path.
+ */
+export async function rememberCanvasFolder(
+  file: string,
+  root: string,
+  taken: (id: string) => boolean,
+): Promise<{ id: string; dropped: CanvasFolder[] }> {
+  try {
+    return await update(file, (list) => {
+      const { id, list: next, dropped } = openCanvasFolder(list, root, taken)
+      return { list: next, result: { id, dropped } }
+    })
+  } catch (error) {
+    console.error('[gui] couldn’t remember the canvas’s folder', error)
+    return { id: createHash('sha256').update(root).digest('hex').slice(0, 12), dropped: [] }
+  }
 }
 
 /** Takes it off Recent canvases; the folder itself stays as it is. */

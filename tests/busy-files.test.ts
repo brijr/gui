@@ -1,12 +1,58 @@
 import { afterAll, expect, test } from 'bun:test'
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
+import { readKept, readKeptSync } from '../src/main/atomic-file'
 
 const root = mkdtempSync(join(tmpdir(), 'gui-kept-files-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
+
+// The user's settings, recent projects, trust, start commands, canvases and agents.
+test.each(['moment', 'stays'])(
+  'files another program holds (%s) are never taken for empty, or written over',
+  async (mode) => {
+    const result = await promisify(execFile)(process.execPath, [
+      join(import.meta.dirname, 'fast', 'busy-files.ts'),
+      mode,
+    ])
+    expect(result.stdout).toContain(`Files held by another program passed (${mode}).`)
+    expect(result.stderr).toBe('')
+  },
+  20_000,
+)
+
+test('a file that isn’t there is no error, and holds nothing up', async () => {
+  const none = join(root, 'none.json')
+  expect(await readKept(none)).toBeNull()
+  expect(readKeptSync(none)).toBeNull()
+  writeFileSync(none, '')
+  expect(await readKept(none)).toBe('')
+  expect(readKeptSync(none)).toBe('')
+})
+
+// Root reads whatever it likes.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'one Gui may not read is neither missing nor empty',
+  async () => {
+    const file = join(root, 'locked.json')
+    writeFileSync(file, '{"good":true}')
+    chmodSync(file, 0)
+    await expect(readKept(file)).rejects.toThrow('Gui can’t read locked.json right now.')
+    expect(() => readKeptSync(file)).toThrow('Gui can’t read locked.json right now.')
+    setTimeout(() => chmodSync(file, 0o600), 15)
+    expect(await readKept(file)).toBe('{"good":true}')
+  },
+)
 
 // `ulimit -f` makes any system take part of a write without an error, as Linux does on a nearly
 // full disk. Windows has no such limit.

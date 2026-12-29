@@ -1,7 +1,7 @@
 import type { PermissionOption, RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { autoOption } from '../shared/auto-answer'
 import type { AgentId, PermissionChoice } from '../shared/types'
-import { getPrefs, prefsEvents, setPrefs } from './prefs'
+import { getPrefs, prefsEvents, prefsUnread, setPrefs } from './prefs'
 import { mainWorktreeRoot } from './worktree'
 
 /**
@@ -26,14 +26,16 @@ export const lacksCheck = (root: string, agentId?: AgentId) =>
  * there, which prefs remember by project root. A linked git worktree with no choice of its
  * own inherits its main checkout's setting, while toggling inside a worktree changes only
  * that worktree (recorded in `askRoots` or `autoRoots`) and never loosens or alters main.
+ * While nobody can say where they turned it off (`prefsUnread`), it's off everywhere until they
+ * turn it on.
  */
 export function setAutoApprove(root: string, on: boolean) {
   const { askRoots, autoRoots } = getPrefs()
   const triesAgain = withoutCheck.delete(root)
   if (on) {
     const nextAsk = askRoots.includes(root) ? askRoots.filter((saved) => saved !== root) : askRoots
-    const isWorktree = mainWorktreeRoot(root) !== null
-    const nextAuto = isWorktree
+    const ownChoice = prefsUnread() || mainWorktreeRoot(root) !== null
+    const nextAuto = ownChoice
       ? autoRoots.includes(root)
         ? autoRoots
         : [...autoRoots, root]
@@ -59,8 +61,10 @@ export function isAutoApprove(root: string, agentId?: AgentId) {
   if (lacksCheck(root, agentId)) return false
   const { askRoots, autoRoots } = getPrefs()
   if (askRoots.includes(root)) return false
+  if (autoRoots.includes(root)) return true
+  if (prefsUnread()) return false
   // Every chat update asks this, and looking up the main checkout reads the disk.
-  if (askRoots.length === 0 || autoRoots.includes(root)) return true
+  if (askRoots.length === 0) return true
   const main = mainWorktreeRoot(root)
   return !main || !askRoots.includes(main)
 }

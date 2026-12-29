@@ -12,7 +12,7 @@ import {
   parseManifest,
 } from '../shared/board'
 import type { RecentBoard } from '../shared/types'
-import { writeFileAtomic } from './atomic-file'
+import { readKept, writeFileAtomic } from './atomic-file'
 import { manifestText } from './canvas-conflict'
 import { forgetCanvasFolder, loadCanvasFolders, rememberCanvasFolder } from './canvas-folders'
 import { shadowRepoName } from './checkpoints'
@@ -89,7 +89,7 @@ export function writeManifest(root: string, manifest: BoardManifest) {
  * puts it right (`openManifest`), where taking it for gone would leave no way back to it.
  */
 export async function isCanvasFolder(path: string) {
-  const text = await readFile(join(path, BOARD_MANIFEST), 'utf8').catch(() => null)
+  const text = await readKept(join(path, BOARD_MANIFEST)).catch(() => null)
   if (text === null) return false
   if (manifestText(text) !== null) return true
   try {

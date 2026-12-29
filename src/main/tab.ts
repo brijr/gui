@@ -313,6 +313,7 @@ import {
   askToTrust,
   consentText,
   isTrusted,
+  NOTHING_AGREED,
   promptName,
   promptText,
   recordTrustedScripts,
@@ -451,8 +452,6 @@ const agentSettings = (what: 'project' | 'canvas') =>
   `the ${what}’s own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}`
 /** One agreement covers the agent too: the card says so under what runs. */
 const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
-/** A project trusted to run a start command set in Gui, and nothing of its own yet */
-const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
 /** What the logs say when the files the app starts from changed (`RestartLimit`). */
@@ -1808,9 +1807,14 @@ export class ProjectTab implements ChatPanelOwner {
       if (!hasDevServerConfig(project) && !project.staticSite) this.watchForApp(project.root)
 
       void this.setUpAndStart()
-      const recent = await withChats(await addRecent({ root, name: project.name }))
+      // A list that can't be read or written is no reason to close the project again.
+      const recent = await addRecent({ root, name: project.name }).catch((error: unknown) => {
+        console.error('[gui] couldn’t add to the recent projects', error)
+        return null
+      })
+      const shown = recent && (await withChats(recent))
       if (!current()) return
-      this.host.shareRecent(recent)
+      if (shown) this.host.shareRecent(shown)
     } catch (error) {
       // A failed setup must not leave a hidden chat or server running. A superseded
       // opening disposes only its own lifetime, never the replacement project's UI.
