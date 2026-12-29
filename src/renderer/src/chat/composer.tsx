@@ -327,14 +327,14 @@ export function Composer({
       void submit(undefined, steers(matchesShortcut(event, 'sendOther')))
       return true
     }
-    // Esc while picking ends picking, as it does over the page; then it clears the picks, and
-    // their markers with them.
+    // Esc while picking ends picking, as it does over the page; then, pressed again, it clears
+    // the picks, and their markers with them. Held down, it's still the press that ended picking.
     if (event.key === 'Escape' && !event.isComposing) {
       if (meta.selecting) {
         gui.stopSelecting()
         return true
       }
-      if (meta.selection.length > 0) gui.clearSelection()
+      if (meta.selection.length > 0 && !event.repeat) gui.clearSelection()
     }
     return false
   }

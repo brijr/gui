@@ -979,6 +979,8 @@ export class ProjectTab implements ChatPanelOwner {
   private opened: { url: string; status: number } | null = null
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
   private keyboardBeforeLoad: WebContents | null = null
+  /** Who had the keyboard when picking started, or a pick's marker went to (`returnKeyboard`). */
+  private keyboardBeforePicking: WebContents | null = null
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
   private readonly externalOpens = new ExternalOpens()
   /** The page the preview last committed (`did-navigate`), so a canvas knows which frame shows. */
@@ -3403,6 +3405,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.activeNoteDraft = null
     this.clickPick = null
     this.textEditAsked = null
+    this.keyboardBeforePicking = null
     if (this.state.preview.selecting) {
       this.state = { ...this.state, preview: { ...this.state.preview, selecting: false } }
     }
@@ -3501,8 +3504,8 @@ export class ProjectTab implements ChatPanelOwner {
       show: (nameQuestion) => {
         if (this.disposed) return
         // It covers the page, which mustn't get the keys meant for the card.
-        const pageFocused = nameQuestion && this.preview.webContents.isFocused()
         if (nameQuestion && this.state.preview.selecting) void this.setSelecting(false)
+        const pageFocused = nameQuestion && this.preview.webContents.isFocused()
         this.patch({ nameQuestion })
         this.layout()
         if (pageFocused) this.host.win.webContents.focus()
@@ -4836,6 +4839,9 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.state.preview.selecting) {
         event.preventDefault()
         void this.setSelecting(false)
+      } else if (input.isAutoRepeat) {
+        // Still held from ending Design mode, which gave the page the keyboard back.
+        return
       } else if (this.host.focusMode && this.host.isActive(this)) {
         event.preventDefault()
         this.host.setFocusMode(false)
@@ -5614,6 +5620,7 @@ export class ProjectTab implements ChatPanelOwner {
     void this.inspector.clearHighlight()
     this.syncOutlined()
     if (!isRemote) readySources()
+    this.keyboardBeforePicking = this.keyboardOwnerNow()
     this.picker.start(this.placement, this.cursorOverPreview(), this.previewOffset())
     // Picking has its own bubble, and the panel comes back once it ends.
     if (!isRemote) this.panel.untuck()
@@ -5747,6 +5754,7 @@ export class ProjectTab implements ChatPanelOwner {
       return null
     }
     const node = this.inspector.nodeAt(at)
+    this.keyboardBeforePicking = this.preview.webContents
     void this.setSelecting(false)
     // The double-click's first click picked: that pick goes, and its marker with it.
     if (asked.click) {
@@ -6181,6 +6189,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!isRemote) {
         if (this.state.preview.voice && pending) this.panel.showAfterPick()
         else this.panel.focusAfterPick()
+        this.keyboardBeforePicking = this.chatView.webContents
         if (pending) this.panel.dodge(picked.rect, this.viewPlacement, this.emulation.scale)
         else if (picked.phone) {
           const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
@@ -8326,6 +8335,37 @@ export class ProjectTab implements ChatPanelOwner {
     return true
   }
 
+  /** Who has the keyboard as picking starts: a view of Gui's own, or else the page. */
+  private keyboardOwnerNow() {
+    const { popoutWindow } = this.panel
+    // On a Mac the popped-out chat counts as focused in its window while this one is in front.
+    const elsewhere = popoutWindow && !popoutWindow.isFocused() ? this.chatView.webContents : null
+    const owner = this.keyboardViews().find((wc) => wc !== elsewhere && wc.isFocused())
+    return owner ?? this.keyboardBeforeLoad ?? this.preview.webContents
+  }
+
+  /**
+   * Picking ended with the keyboard in its overlay, which is hidden now: whoever had it before
+   * has it back, so typing goes on. Not in a window or tab the user has left, nor under a sheet,
+   * which has it.
+   */
+  private returnKeyboard() {
+    const owner = this.keyboardBeforePicking
+    this.keyboardBeforePicking = null
+    if (!owner || !this.host.isActive(this) || !this.host.win.isFocused()) return
+    if (this.host.sheetShown) return
+    const { popoutWindow, docked, chatInView } = this.panel
+    const pageInSight = this.previewShown || this.website !== null
+    if (owner === this.preview.webContents && pageInSight) this.focusPage()
+    else if (owner === this.chatView.webContents && chatInView) {
+      // Floating, it was a bubble meanwhile, and its message box is drawn anew.
+      if (popoutWindow || docked) this.returnToChat()
+      else this.panel.focusChat()
+    } else this.host.win.webContents.focus()
+    // A page still loading gives it back to them too, no longer to the overlay.
+    if (this.keyboardBeforeLoad) this.keyboardBeforeLoad = this.keyboardOwner()
+  }
+
   /** Places the tab's views over the canvas; only the active tab's are in the window. */
   layout(fromCamera = false) {
     // A camera move (a pan or a zoom) only moves the preview: the drawer and the chat panel
@@ -9425,7 +9465,10 @@ export class ProjectTab implements ChatPanelOwner {
     // Picking draws the floating chat as a bubble (see `bubbled`).
     if (preview.visible !== visible || preview.selecting !== selecting) this.layout()
     if (this.endLostSelecting() || preview.selecting === selecting) return
+    let overlayHadKeyboard = false
     if (!preview.selecting && this.picker.picking) {
+      // Clicked elsewhere meanwhile, the keyboard is there already, and stays.
+      overlayHadKeyboard = this.picker.contents?.isFocused() === true
       this.picker.stop()
       this.syncHighlight()
     }
@@ -9438,6 +9481,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.phonePicked.clear()
       this.syncPhonePicks()
       this.panel.attentionShown()
+      if (overlayHadKeyboard) this.returnKeyboard()
     }
   }
 
