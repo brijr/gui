@@ -1,4 +1,5 @@
 import type { Element, Nodes } from 'hast'
+import { messageRefParts } from '../../../shared/image-refs'
 
 export type Direction = 'ltr' | 'rtl'
 
@@ -20,6 +21,15 @@ export function textDirection(text: string): Direction | null {
 /** `dir` for a paragraph with `code` in it, which doesn't count; none where it reads as ever. */
 export const proseDir = (text: string) =>
   textDirection(text.replace(/`[^`\n]+`/g, '')) === 'rtl' ? 'rtl' : undefined
+
+/** How a sent message reads, by its first letter: what it names (an image, a file) doesn't count. */
+export function messageDirection(prompt: string): Direction {
+  for (const part of messageRefParts(prompt)) {
+    const direction = typeof part === 'string' ? textDirection(part) : null
+    if (direction) return direction
+  }
+  return 'ltr'
+}
 
 /** The blocks of a reply that read in a direction of their own. Never code. */
 const BLOCKS = new Set('p h1 h2 h3 h4 h5 h6 ul ol li blockquote table th td div'.split(' '))

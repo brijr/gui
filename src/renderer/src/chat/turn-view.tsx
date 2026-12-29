@@ -66,7 +66,7 @@ import { PathText } from '../lib/path-text'
 import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
 import { Card, GroupLabel, Thumbnail } from '../lib/surface'
-import { type Direction, proseDir, textDirection } from '../lib/text-direction'
+import { type Direction, messageDirection, proseDir } from '../lib/text-direction'
 import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
 import { shortName } from './images'
@@ -158,15 +158,6 @@ function RetryButton({ turnId }: { turnId: string }) {
       Retry
     </Button>
   )
-}
-
-/** How a sent message reads, by its first letter: what it names (an image, a file) doesn't count. */
-function messageDirection(prompt: string): Direction {
-  for (const part of messageRefParts(prompt)) {
-    const direction = typeof part === 'string' ? textDirection(part) : null
-    if (direction) return direction
-  }
-  return 'ltr'
 }
 
 function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {

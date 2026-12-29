@@ -7,7 +7,14 @@ import { MarkdownNode, markdownComponents } from '../src/renderer/src/chat/markd
 import type { MarkdownBlock } from '../src/renderer/src/chat/markdown-model'
 import { completeMarkdown, StreamingMarkdown } from '../src/renderer/src/chat/markdown-parser'
 import SmallMarkdown from '../src/renderer/src/chat/small-markdown'
-import { type Direction, proseDir, textDirection } from '../src/renderer/src/lib/text-direction'
+import {
+  type Direction,
+  messageDirection,
+  proseDir,
+  textDirection,
+} from '../src/renderer/src/lib/text-direction'
+import { fileLink } from '../src/shared/file-links'
+import { imageRef } from '../src/shared/image-refs'
 
 const workerHtml = (blocks: MarkdownBlock[]) =>
   renderToStaticMarkup(
@@ -93,6 +100,13 @@ test('code in a question does not say how it reads', () => {
   expect(proseDir('`مرحبا` is the text')).toBeUndefined()
   expect(proseDir('Run it?')).toBeUndefined()
   expect(proseDir('`only.ts`')).toBeUndefined()
+})
+
+test('what a message names does not say how it reads', () => {
+  expect(messageDirection(`${imageRef(1)} مثل ${fileLink('/a/App.tsx')}`)).toBe('rtl')
+  expect(messageDirection(`${fileLink('/a/App.tsx')}\n\nשנה`)).toBe('rtl')
+  expect(messageDirection(`${imageRef(1)} like مرحبا`)).toBe('ltr')
+  expect(messageDirection(imageRef(1))).toBe('ltr')
 })
 
 test('a reply with nothing written from right to left is drawn as before', () => {
