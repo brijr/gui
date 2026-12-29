@@ -113,9 +113,10 @@ test('Arabic reads from the right as it is written, sent and answered; English s
   await chat.keyboard.press('Enter')
   await session.waitForTurn(0)
   await expect(chat.locator('.markdown li')).toHaveCount(5)
-  expect(await chat.evaluate(() => (window as Window & { __sides?: string[] }).__sides)).toEqual([
-    'rtl',
-  ])
+  // On a busy machine the reply is all there a frame before `look` sees it.
+  await expect
+    .poll(() => chat.evaluate(() => (window as Window & { __sides?: string[] }).__sides))
+    .toEqual(['rtl'])
   const sent = await chat.locator('[data-user-message]').evaluate((message) => {
     const at = (text: string) => {
       const walker = document.createTreeWalker(message, NodeFilter.SHOW_TEXT)
