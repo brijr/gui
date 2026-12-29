@@ -1,4 +1,11 @@
-import { type ReactNode, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { offersAuto } from '../../../shared/auto-answer'
 import { fileName, withFileNames } from '../../../shared/file-links'
 import { imageRef, messageRefParts, pickRef } from '../../../shared/image-refs'
@@ -59,6 +66,7 @@ import { PathText } from '../lib/path-text'
 import { PreviewShot } from '../lib/preview-shot'
 import { Badge } from '../lib/status'
 import { Card, GroupLabel, Thumbnail } from '../lib/surface'
+import { type Direction, proseDir, textDirection } from '../lib/text-direction'
 import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
 import { shortName } from './images'
@@ -152,8 +160,18 @@ function RetryButton({ turnId }: { turnId: string }) {
   )
 }
 
+/** How a sent message reads, by its first letter: what it names (an image, a file) doesn't count. */
+function messageDirection(prompt: string): Direction {
+  for (const part of messageRefParts(prompt)) {
+    const direction = typeof part === 'string' ? textDirection(part) : null
+    if (direction) return direction
+  }
+  return 'ltr'
+}
+
 function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
   const running = turn.status === 'running'
+  const asked = useMemo(() => messageDirection(turn.prompt), [turn.prompt])
   const blocks = toBlocks(turn.items, running)
   // The agent can't go on until a question it asked is answered.
   const waiting =
@@ -185,6 +203,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
                 next={blocks[index + 1]}
                 items={turn.items}
                 turnId={turn.id}
+                asked={asked}
                 live={running}
                 turnEnd={turn.endedAt}
               />
@@ -346,7 +365,7 @@ function UserMessage({ turn }: { turn: Turn }) {
     <MessageBody message={turn}>
       <p
         data-user-message={turn.id}
-        className="max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
+        className="own-direction max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
       >
         <PromptText text={turn.prompt} images={turn.attachments} picks={turn.context} />
       </p>
@@ -437,7 +456,7 @@ function SteerMessage({ item }: { item: SteerItem }) {
       <MessageBody message={item}>
         <p
           data-steer-message={item.id}
-          className="max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
+          className="own-direction max-w-7/8 whitespace-pre-wrap break-words rounded-lg bg-fill px-3 py-1.5 text-fg"
         >
           <PromptText text={item.prompt} images={item.attachments} picks={item.context} />
         </p>
@@ -654,6 +673,7 @@ function BlockView({
   next,
   items,
   turnId,
+  asked,
   live,
   turnEnd,
 }: {
@@ -663,12 +683,14 @@ function BlockView({
   /** All of the turn's items, for subagents' groups */
   items: TurnItem[]
   turnId: string
+  /** How the turn's message reads */
+  asked: Direction
   live: boolean
   turnEnd: number | null
 }) {
   switch (block.kind) {
     case 'text':
-      return <Markdown text={block.text} live={live} />
+      return <Markdown text={block.text} live={live} before={asked} />
     case 'steps': {
       // The card below asks about the step the agent is on, so it speaks for that step; a
       // subagent's question is about a step in its own group.
@@ -704,7 +726,7 @@ function BlockView({
       )
     }
     case 'subagent':
-      return <SubagentGroup item={block} items={items} turnId={turnId} live={live} />
+      return <SubagentGroup item={block} items={items} turnId={turnId} asked={asked} live={live} />
     case 'notice':
       return (
         <Note tone={block.tone} detail={block.detail} stateKey={block.id}>
@@ -736,7 +758,12 @@ function Plan({ id, entries }: { id: string; entries: { content: string; status:
           ) : (
             <Circle className="mt-0.75 size-3 shrink-0 text-subtle" aria-hidden="true" />
           )}
-          <span className={cn(entry.status === 'completed' && 'text-muted line-through')}>
+          <span
+            className={cn(
+              'own-direction',
+              entry.status === 'completed' && 'text-muted line-through',
+            )}
+          >
             {entry.content}
           </span>
         </li>
@@ -836,7 +863,12 @@ function Thought({ id, text }: { id: string; text: string }) {
         Thinking
       </Disclosure>
       {open && (
-        <p className={cn(reveal, 'whitespace-pre-wrap break-words pl-4 text-body text-muted')}>
+        <p
+          className={cn(
+            reveal,
+            'own-direction whitespace-pre-wrap break-words pl-4 text-body text-muted',
+          )}
+        >
           {textPieces(text)}
         </p>
       )}
@@ -993,7 +1025,7 @@ function StepGroup({
           <span
             key={latest.id}
             className={cn(
-              'min-w-0 truncate motion-safe:animate-fade-in motion-reduce:animate-row-fade',
+              'own-direction min-w-0 truncate motion-safe:animate-fade-in motion-reduce:animate-row-fade',
               latest.status === 'failed' ? 'text-danger' : 'text-muted',
             )}
             title={stepDetail(latest) ?? undefined}
@@ -1070,7 +1102,7 @@ function StepList({
               />
               {/* A long label (another server's tool name) truncates rather than pushing the row wide. */}
               <span
-                className={cn('max-w-full min-w-0 truncate', failed && 'text-danger')}
+                className={cn('own-direction max-w-full min-w-0 truncate', failed && 'text-danger')}
                 title={stepLabel(step)}
               >
                 {stepLabel(step)}
@@ -1186,12 +1218,12 @@ function PermissionOutcome({ item, subject }: { item: PermissionItem; subject: s
     >
       <Icon className={cn('size-3.5 shrink-0', tone)} aria-hidden="true" />
       {/* An agent's own answer can be a sentence: it truncates, whole in the tooltip. */}
-      <span className="max-w-full min-w-0 truncate" title={outcome}>
+      <span className="own-direction max-w-full min-w-0 truncate" title={outcome}>
         {outcome}
       </span>
       {/* What was asked about gives way first: the answer is what to read. */}
       <span
-        className="min-w-0 flex-1 select-text truncate font-mono text-caption text-subtle"
+        className="own-direction min-w-0 flex-1 select-text truncate text-left font-mono text-caption text-subtle"
         title={subject}
       >
         {firstLine}
@@ -1251,9 +1283,13 @@ function Permission({
       <div className="flex min-w-0 items-start gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           {asker && <GroupLabel className="truncate">{asker}</GroupLabel>}
-          <p className="break-words font-semibold">{asked ? withCode(question) : question}</p>
+          <p dir={asked ? proseDir(question) : undefined} className="break-words font-semibold">
+            {asked ? withCode(question) : question}
+          </p>
           {asked && item.message && (
-            <p className="break-words text-muted">{withCode(item.message)}</p>
+            <p dir={proseDir(item.message)} className="break-words text-muted">
+              {withCode(item.message)}
+            </p>
           )}
         </div>
         {item.sensitive && (
@@ -1366,13 +1402,16 @@ function QuestionChoices({
           <Button
             key={option.optionId}
             onClick={() => respond(option.optionId)}
+            dir={proseDir(option.name)}
             // `!`: Button's own fixed height would win otherwise (cn doesn't merge).
-            className="h-auto! min-h-7 w-full py-1.5 text-left"
+            className="h-auto! min-h-7 w-full py-1.5 text-start"
           >
             <span className="flex flex-col gap-0.5 break-words whitespace-normal">
               <span>{withCode(option.name)}</span>
               {option.description && (
-                <span className="font-normal text-muted">{withCode(option.description)}</span>
+                <span dir={proseDir(option.description)} className="font-normal text-muted">
+                  {withCode(option.description)}
+                </span>
               )}
             </span>
           </Button>
@@ -1459,11 +1498,13 @@ function SubagentGroup({
   item,
   items,
   turnId,
+  asked,
   live,
 }: {
   item: SubagentItem
   items: TurnItem[]
   turnId: string
+  asked: Direction
   live: boolean
 }) {
   const [open, setOpen] = useTurnPresentation(`subagent:${item.id}`, false)
@@ -1499,7 +1540,7 @@ function SubagentGroup({
     <section aria-label={item.title} data-subagent={item.id} className="flex flex-col gap-1.5">
       <div className="flex h-6 min-w-0 items-center gap-2 text-small">
         <Disclosure open={open} onOpenChange={setOpen} title={item.description ?? undefined}>
-          <span className="min-w-0 truncate">
+          <span className="own-direction min-w-0 truncate">
             <span className="text-fg">{item.title}</span>
             {detail && (
               <span
@@ -1543,12 +1584,13 @@ function SubagentGroup({
                 next={blocks[index + 1]}
                 items={items}
                 turnId={turnId}
+                asked={asked}
                 live={live && working}
                 turnEnd={item.endedAt}
               />
             </Row>
           ))}
-          {item.answer && <Markdown text={item.answer} live={false} />}
+          {item.answer && <Markdown text={item.answer} before={asked} />}
           {item.error && (
             <Note tone="error" stateKey={`subagent:${item.id}`}>
               {item.error}
@@ -1573,7 +1615,7 @@ function SubagentTask({ id, text }: { id: string; text: string }) {
         <p
           className={cn(
             reveal,
-            'select-text whitespace-pre-wrap break-words pl-4 text-body text-muted',
+            'own-direction select-text whitespace-pre-wrap break-words pl-4 text-body text-muted',
           )}
         >
           {textPieces(text)}

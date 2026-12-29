@@ -15,6 +15,7 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import type { Components } from 'react-markdown'
 import { ErrorBoundary } from '../lib/error-boundary'
 import { textPieces } from '../lib/long-text'
+import type { Direction } from '../lib/text-direction'
 import { MARKDOWN_NODE_BUDGET, type MarkdownBlock } from './markdown-model'
 import { finishedMarkdown, type MarkdownDisplay, MarkdownRequest } from './markdown-worker-client'
 
@@ -45,7 +46,7 @@ function loadSmallMarkdown() {
   smallMarkdown = loading
   return loading
 }
-function SmallMarkdown(props: { text: string; components: Components }) {
+function SmallMarkdown(props: { text: string; components: Components; before: Direction }) {
   const { default: Render } = use(loadSmallMarkdown())
   return <Render {...props} />
 }
@@ -139,17 +140,25 @@ function Waiting({ text }: { text: string }) {
   )
 }
 
-function StreamedMarkdown({ text, live }: { text: string; live: boolean }) {
+interface MarkdownProps {
+  text: string
+  live: boolean
+  /** How the message it answers reads, for a start with no letter to go by */
+  before: Direction
+}
+
+function StreamedMarkdown({ text, live, before }: MarkdownProps) {
   const request = useRef<MarkdownRequest | null>(null)
   // A finished reply drawn before (now mounting again, scrolled back to) needs no parse.
   const kept = useRef<{ text: string; display: MarkdownDisplay } | undefined>(undefined)
   const [display, setDisplay] = useState<MarkdownDisplay>(() => {
-    const display = live ? null : finishedMarkdown(text)
+    const display = live ? null : finishedMarkdown(text, before)
     if (display) kept.current = { text, display }
     return display ?? { blocks: [], tail: null, raw: '', waiting: text, complete: false }
   })
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a sent message never changes, nor `before`
   useEffect(() => {
-    const owner = new MarkdownRequest(setDisplay, kept.current)
+    const owner = new MarkdownRequest(setDisplay, kept.current, before)
     request.current = owner
     return () => {
       request.current = null
@@ -164,7 +173,7 @@ function StreamedMarkdown({ text, live }: { text: string; live: boolean }) {
     >
       <ErrorBoundary
         resetKey={text}
-        fallback={() => <p className="whitespace-pre-wrap">{textPieces(text)}</p>}
+        fallback={() => <p className="own-direction whitespace-pre-wrap">{textPieces(text)}</p>}
       >
         {/* The unfinished block is keyed by where it starts, as it will be once it settles. */}
         {(display.tail ? [...display.blocks, display.tail] : display.blocks).map((block, index) => (
@@ -173,29 +182,36 @@ function StreamedMarkdown({ text, live }: { text: string; live: boolean }) {
             <MarkdownTree block={block} />
           </Fragment>
         ))}
-        {display.raw && <p className="whitespace-pre-wrap">{textPieces(display.raw)}</p>}
+        {display.raw && (
+          <p className="own-direction whitespace-pre-wrap">{textPieces(display.raw)}</p>
+        )}
         {display.waiting && <Waiting text={display.waiting} />}
       </ErrorBoundary>
     </div>
   )
 }
 
-export function Markdown({ text, live = false }: { text: string; live?: boolean }) {
+export function Markdown({
+  text,
+  live = false,
+  before = 'ltr',
+}: Pick<MarkdownProps, 'text'> & Partial<MarkdownProps>) {
   // Small completed messages load their parser on demand. A large archived answer, or any
   // streaming answer, uses the same GFM parser off the renderer thread. One that streamed
   // stays there when it settles: changing renderers would draw the whole reply again.
   const [streamed, setStreamed] = useState(live)
   if (live && !streamed) setStreamed(true)
-  if (live || streamed || text.length > 16_384) return <StreamedMarkdown text={text} live={live} />
+  if (live || streamed || text.length > 16_384)
+    return <StreamedMarkdown text={text} live={live} before={before} />
   return (
     <div className="markdown break-words" data-markdown-phase="complete">
       {/* Agent output: if it can't be drawn as Markdown, show it as written. */}
       <ErrorBoundary
         resetKey={text}
-        fallback={() => <p className="whitespace-pre-wrap">{textPieces(text)}</p>}
+        fallback={() => <p className="own-direction whitespace-pre-wrap">{textPieces(text)}</p>}
       >
         <Suspense fallback={<Waiting text={text} />}>
-          <SmallMarkdown text={text} components={markdownComponents} />
+          <SmallMarkdown text={text} components={markdownComponents} before={before} />
         </Suspense>
       </ErrorBoundary>
     </div>

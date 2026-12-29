@@ -368,6 +368,7 @@ const FrameLabel = memo(
         <input
           // biome-ignore lint/a11y/noAutofocus: renaming starts by typing the new name.
           autoFocus
+          dir="auto"
           aria-label="Frame name"
           spellCheck={false}
           defaultValue={frame.name}
@@ -412,7 +413,7 @@ const FrameLabel = memo(
         }}
         onDoubleClick={hand ? undefined : () => onRename(frame.id)}
       >
-        <span className="truncate font-medium" title={frame.name}>
+        <span className="own-direction truncate font-medium" title={frame.name}>
           {frame.name}
         </span>
         {/* Narrow on screen, the name matters more than the size. */}
@@ -488,6 +489,7 @@ const SectionLabel = memo(function SectionLabel({
       <input
         // biome-ignore lint/a11y/noAutofocus: renaming starts by typing the new name.
         autoFocus
+        dir="auto"
         aria-label="Section name"
         spellCheck={false}
         defaultValue={name}
@@ -519,7 +521,7 @@ const SectionLabel = memo(function SectionLabel({
       )}
       style={style}
     >
-      <span className="truncate" title={name}>
+      <span className="own-direction truncate" title={name}>
         {name}
       </span>
     </p>
