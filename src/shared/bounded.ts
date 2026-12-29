@@ -66,6 +66,8 @@ export const MAX_VOICE_TEXT_CHARS = 10_000
 export const MAX_VOICE_CHUNK_BYTES = 32_000
 export const MAX_VOICE_PENDING_BYTES = 4 * 1024 * 1024
 
+/** The unsent message kept for when Gui opens again (unsent-file.ts); a longer one isn't. */
+export const MAX_UNSENT_CHARS = 8 * 1024 * 1024
 /** Images attached to one chat message: the composer stops there, and main accepts no more. */
 export const MAX_IMAGES = 6
 /** Other files and folders attached to one chat message, each a link to its path. */

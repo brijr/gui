@@ -254,6 +254,8 @@ Transcripts store display state rather than agent memory: tool steps keep only t
 
 While a reply streams in a chat of 1 MB or more, a save writes only the running turn's items, to `<chat>.tail.json` beside the chat's file. `HistoryWriter` compares the chat with its last whole save: if anything else differs, or anything goes wrong, it writes the whole file, as it does for smaller chats. The tail holds the hash of the one chat file it goes with, so one left by a crash is never merged into another version of the chat. The whole file is still written when a turn starts and ends, every 15 seconds in between, and on close and quit: that's what an older Gui opens.
 
+The message typed and not sent is in `<chat>.draft.json` beside the chat's file (`src/main/unsent-file.ts`), so quitting, updating or a crash doesn't lose it. The chat page sends the box to main after a pause in typing and at least once a second (`keepUnsent`), and main writes it at most once a second. It belongs to the message box, as in an open project: New chat keeps it. Its words and files come back; images, picks and clips don't, and their markers go. Sending removes the file in the same step as main takes the message, and an emptied box removes it too. What's in it is never logged.
+
 ## Settings
 
 `src/main/settings.ts`, `src/renderer/src/settings/`

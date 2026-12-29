@@ -228,6 +228,7 @@ import type { OpeningOptions, ProjectTab } from './tab'
 import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
 import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
+import { flushUnsentSync } from './unsent-file'
 import {
   checkForUpdatesByHand,
   offerMoveToApplications,
@@ -1368,9 +1369,11 @@ function registerIpc() {
         new Set(ids).size !== ids.length
       )
         return false
-      return (
-        tabFor(event)?.sendChatMessage(text, sent, ids, followUp ?? null, steer === true) ?? false
-      )
+      const tab = tabFor(event)
+      if (!tab) return false
+      // The canvas sends messages of its own (its starters), which the message box didn't hold.
+      const written = event.sender === tab.chatView.webContents
+      return tab.sendChatMessage(text, sent, ids, followUp ?? null, steer === true, written)
     },
   )
   handleLegacy(Invoke.showToolbarMenu, async (event, items: unknown, at: unknown) => {
@@ -2900,6 +2903,7 @@ function shutdown() {
   // A copy from GitHub not done yet is stopped, and its folder removed.
   endHalfCopies()
   flushHistorySync()
+  flushUnsentSync()
   // A preference changed a moment ago may still be on its way to disk; after the windows,
   // which are the last thing that could change one.
   flushPrefsSync()

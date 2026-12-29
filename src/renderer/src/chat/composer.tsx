@@ -59,6 +59,7 @@ import {
   dismissProblems,
   draftHasWords,
   FEEDBACK_SENT,
+  flushUnsent,
   noteSend,
   removeAttachments,
   removeRecordings,
@@ -233,6 +234,8 @@ export function Composer({
     // Pieces are numbered in the order the message names them, and the images go in that order
     // (main has the picks in it already: they follow their markers).
     const { text: message, order } = serializeDraft(draft.doc)
+    // Main has the box as it's sent, so it knows what's no longer unsent once it takes it.
+    flushUnsent()
     const sent = inTextOrder(attachments, order.image)
     const clips = recordings.map((clip) => clip.id)
     sending.current = true
