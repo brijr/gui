@@ -915,7 +915,7 @@ export class ChatPanel {
       return
     }
     this.showPanel()
-    if (!this.tab.host.isActive(this.tab)) return
+    if (!this.tab.host.isActive(this.tab) || this.tab.host.sheetHasKeyboard) return
     this.tab.chatView.webContents.focus()
     this.tab.sendChat(Events.chatFocus, null)
   }
@@ -935,7 +935,7 @@ export class ChatPanel {
       focusWindow(this.popout)
     } else {
       this.showPanel()
-      if (!this.tab.host.isActive(this.tab)) return
+      if (!this.tab.host.isActive(this.tab) || this.tab.host.sheetHasKeyboard) return
     }
     this.tab.chatView.webContents.focus()
     this.tab.sendChat(Events.chatFocus, null)

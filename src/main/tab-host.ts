@@ -32,6 +32,8 @@ export interface TabHost {
    * views' pictures (sheet-stills.ts): they stay on screen for those.
    */
   readonly sheetShown: boolean
+  /** A sheet is open and has the keyboard, which nothing under it takes; fading out, it's free. */
+  readonly sheetHasKeyboard: boolean
   setFocusMode(on: boolean): void
   /** Shows Custom Size…'s sheet over the window (WindowState.viewportSheetOpen). */
   setViewportSheetOpen(open: boolean): void

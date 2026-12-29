@@ -4505,6 +4505,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The keyboard to the page (focus mode, where Esc on it ends focus mode). */
   focusPreview() {
+    if (this.host.sheetHasKeyboard) return
     // A phone is drawn by the window's own page.
     if (this.showsPhone) return this.host.win.webContents.focus()
     this.pageKeyboard().focus()
@@ -4543,6 +4544,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   focusPane(step: 1 | -1) {
     if (!this.host.isActive(this) || !this.host.win.isFocused()) return
+    if (this.host.sheetHasKeyboard) return
     const chrome = this.host.win.webContents
     const panes = [{ contents: chrome, focus: () => chrome.focus() }]
     const page = this.website?.view ?? this.preview
@@ -5070,7 +5072,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   async toggleSelect() {
-    const id = this.frameToPick()
+    const id = this.host.sheetShown ? null : this.frameToPick()
     if (id) {
       await this.openFrame(id)
       await this.setSelecting(true)
@@ -5589,14 +5591,15 @@ export class ProjectTab implements ChatPanelOwner {
       this.patchPreview({ selecting: false })
       return
     }
-    if (this.state.nameQuestion) return
+    // Either covers what there is to pick from, and has the keyboard.
+    if (this.state.nameQuestion || this.host.sheetShown) return
     const isRemote = this.state.remote !== null
     // What's picked goes to the chat (or remoteSelection on a remote tab): an opening without
     // chat starts its held chat only for local projects/canvases.
     if (!isRemote) this.startHeldChat()
     const canHoldSelection = isRemote || this.resources.chat !== null
     if (this.showsPhone) {
-      if (!this.phoneShown || !canHoldSelection || this.host.sheetShown) return
+      if (!this.phoneShown || !canHoldSelection) return
       // The chrome draws the phone, and what's dragged out over it (device-screen.tsx).
       if (this.host.win.isFocused()) this.host.win.webContents.focus()
       if (!isRemote) this.panel.untuck()
@@ -7744,6 +7747,8 @@ export class ProjectTab implements ChatPanelOwner {
    */
   chooseModel() {
     if (!this.resources.chat) return shell.beep()
+    // Under a sheet the picker would open unseen; the popped-out chat isn't under it.
+    if (this.host.sheetHasKeyboard && !this.panel.popoutWindow) return
     this.panel.focusChat()
     this.sendChat(Events.command, 'chooseModel')
   }
@@ -8109,6 +8114,8 @@ export class ProjectTab implements ChatPanelOwner {
     const popout = this.panel.popoutWindow
     if (popout) focusWindow(popout)
     else if (!this.host.win.isFocused()) return
+    // Hidden meanwhile (focus mode, turned on under them): the page has it.
+    else if (!this.panel.chatInView) return this.focusPage()
     this.chatView.webContents.focus()
   }
 
