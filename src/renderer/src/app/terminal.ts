@@ -124,7 +124,7 @@ interface TerminalOptions {
   /** The element resized: the size in characters that fits it now */
   onResize: (cols: number, rows: number) => void
   /** Ghostty couldn't fit its lines to a new size, and is of no more use: make another */
-  onBroken: () => void
+  onBroken?: () => void
   /** A ⌘ key the view handles itself (true), before the app's menu would */
   onCommand?: (event: KeyboardEvent) => boolean
 }
@@ -310,7 +310,7 @@ export function mountTerminal(
       broken = true
       pause()
       reportError(error)
-      onBroken()
+      onBroken?.()
     }
   }
   const resize = () => {

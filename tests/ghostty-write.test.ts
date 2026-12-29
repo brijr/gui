@@ -16,9 +16,6 @@ async function freshTerminal() {
   return { terminal: ghostty.createTerminal(120, 24, config), exports, memory }
 }
 
-/** A control sequence without its number, which no program prints: Ghostty 0.4 stops at it. */
-const FAILS = '\x1b[?W'
-
 // Ghostty before the guard. If one of these starts failing, an update fixed it.
 describe('Ghostty 0.4, unguarded', () => {
   test('hands back -1 for zero bytes, which Uint8Array.set rejects as V8’s "offset is out of bounds"', async () => {
@@ -77,22 +74,24 @@ describe('a guarded Ghostty write', () => {
     expect(copied).toEqual([])
   })
 
-  test('a write Ghostty itself fails on says how big it was, and fails in the next terminal too', async () => {
-    const { terminal } = await freshTerminal()
+  test('a write Ghostty itself fails on says how big it was', async () => {
+    const { terminal, exports } = await freshTerminal()
+    // Nothing a program prints is known to do this any more (scripts/build-ghostty.ts).
+    const failing = {
+      ...exports,
+      ghostty_terminal_write() {
+        throw new WebAssembly.RuntimeError('unreachable')
+      },
+    }
     let thrown: Error | null = null
     try {
-      terminal.write(FAILS)
+      terminal.write.call(Object.assign(Object.create(terminal), { exports: failing }), 'abc')
     } catch (error) {
       thrown = error as Error
     }
     expect(thrown).toBeInstanceOf(WebAssembly.RuntimeError)
     expect(thrown?.stack?.split('\n').at(-1)).toMatch(
-      /^ {4}ghostty: wasm memory \d+ bytes, chunk \d+ bytes, pointer [1-9]\d*$/,
+      /^ {4}ghostty: wasm memory \d+ bytes, chunk 3 bytes, pointer [1-9]\d*$/,
     )
-    // Why the next one starts after main's snapshot when it holds what failed.
-    const next = await freshTerminal()
-    expect(() => next.terminal.write(FAILS)).toThrow()
-    const after = await freshTerminal()
-    after.terminal.write('plain\r\n')
   })
 })

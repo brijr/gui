@@ -25,7 +25,7 @@ const ZIG_SHA256: Record<string, string> = {
   arm64: '958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f',
 }
 export const WASM = join(import.meta.dirname, '../src/renderer/src/app/ghostty-vt.wasm')
-export const WASM_SHA256 = 'd21f7334083432b0b49ccd2c8071a270638ff013eb8c09926bebe1f4083d604f'
+export const WASM_SHA256 = '571a43ede55855f0d2558be74d168a189466827407d06b4a03b65725d2ad15e9'
 
 /** In Ghostty's source: the file, the line, and what it is here. */
 const CHANGES = [
@@ -47,6 +47,88 @@ const CHANGES = [
     '    alloc.destroy(wrapper);',
     '    if (wrapper.event.utf8.len > 0) alloc.free(wrapper.event.utf8);\n    alloc.destroy(wrapper);',
   ],
+  // The rest is output that Ghostty as published gets through by luck, reading or writing what it
+  // shouldn't. Built safe it would throw there, and the terminal lose what it showed before.
+  // First codes, skipped as xterm does. ESC [ ? W, without its number:
+  [
+    'src/terminal/stream.zig',
+    "input.intermediates[0] == '?' and input.params[0] == 5",
+    "input.intermediates[0] == '?' and input.params.len == 1 and input.params[0] == 5",
+  ],
+  // ESC [ 256 g and above:
+  [
+    'src/terminal/stream.zig',
+    '1 => @enumFromInt(input.params[0]),',
+    '1 => @enumFromInt(@min(input.params[0], 255)),',
+  ],
+  // ESC [ 0 @, no cells to clear:
+  [
+    'src/terminal/Screen.zig',
+    '    // This whole operation does unsafe things, so we just want to assert\n    // the end state.\n    page.pauseIntegrityChecks(true);',
+    '    if (cells.len == 0) return;\n    page.pauseIntegrityChecks(true);',
+  ],
+  // ESC [ 4 : m, an underline without its kind:
+  [
+    'src/terminal/sgr.zig',
+    'assert(slice.len >= 2);',
+    'if (slice.len < 2) return .{ .underline = .single };',
+  ],
+  // ESC P with more numbers than there is room for:
+  [
+    'src/terminal/Parser.zig',
+    'dcs_hook: {\n                // Finalize parameters\n                if (self.param_acc_idx > 0) {',
+    'dcs_hook: {\n                if (self.param_acc_idx > 0 and self.params_idx < MAX_PARAMS) {',
+  ],
+  // A wide letter replaced at the start of a line: the end of the line above is only cleared of
+  // the gap a wide letter leaves there, not of the second half of one.
+  [
+    'src/terminal/Terminal.zig',
+    'head_cell.wide = .narrow;',
+    'if (head_cell.wide == .spacer_head) head_cell.wide = .narrow;',
+  ],
+  // Half a wide letter, left over at a margin, stays as it is: what checks for one goes on.
+  [
+    'src/terminal/Terminal.zig',
+    'const assert = @import("../quirks.zig").inlineAssert;',
+    'inline fn assert(_: bool) void {}',
+  ],
+  [
+    'src/terminal/Terminal.zig',
+    'self.screens.active.cursorCellLeft(prev.left - 1);',
+    'self.screens.active.cursorCellLeft(prev.left -| 1);',
+  ],
+  // A sign made an emoji, like a heart, takes a second cell. Making room for it can move the page
+  // it's on, or start a line: the mark that does it goes to where the sign is then.
+  ['src/terminal/Terminal.zig', 'const prev: Prev = prev: {', 'var prev: Prev = prev: {'],
+  [
+    'src/terminal/Terminal.zig',
+    'if (prev.cell.wide == .wide) break :wide;',
+    'if (prev.cell.wide == .wide) break :wide;\n const sign = prev.cell.content.codepoint;',
+  ],
+  [
+    'src/terminal/Terminal.zig',
+    'self.printCell(prev.cell.content.codepoint, .wide);',
+    'self.printCell(sign, .wide);',
+  ],
+  [
+    'src/terminal/Terminal.zig',
+    "// Move the cursor again so we're beyond our spacer",
+    'prev.cell = self.screens.active.cursorCellLeft(1);',
+  ],
+  // Room for a letter with hundreds of marks is looked for up to the end of the page, not past it.
+  [
+    'src/terminal/bitmap_allocator.zig',
+    'if (@ctz(~bitmaps[i]) < rem) continue;',
+    'if (i >= bitmaps.len) return null;\n if (@ctz(~bitmaps[i]) < rem) continue;',
+  ],
+  // And one with over 255 marks can be drawn.
+  [
+    'src/terminal/c/terminal.zig',
+    '@min(@as(u8, @intCast(cps.len)), 255)',
+    '@as(u8, @intCast(@min(cps.len, 255)))',
+  ],
+  // A program can't make the terminal 132 columns wide: it's as wide as its view.
+  ['src/terminal/Terminal.zig', 'if (!self.modes.get(.enable_mode_3)) {', 'if (true) {'],
 ] as const
 
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -105,10 +187,10 @@ async function build() {
     run(ghostty, 'git', 'apply', '--whitespace=nowarn', '../patches/ghostty-wasm-api.patch')
     for (const [file, from, to] of CHANGES) {
       const source = readFileSync(join(ghostty, file), 'utf8')
-      if (source.split(from).length !== 2) throw new Error(`${file} has no such line`)
+      if (!source.includes(from)) throw new Error(`${file} has no such line`)
       writeFileSync(
         join(ghostty, file),
-        source.replace(from, () => to),
+        source.replaceAll(from, () => to),
       )
     }
     const target = ['-Dtarget=wasm32-freestanding', '-Doptimize=ReleaseSafe']

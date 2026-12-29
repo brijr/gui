@@ -181,21 +181,15 @@ type Mounted = ReturnType<typeof mountTerminal>
 let terminal: Mounted
 let parts: Parts
 let draws = 0
-let broke = 0
 
 beforeEach(async () => {
-  broke = 0
   Object.assign(globalThis, stubs)
   performance.now = () => now
   Date.now = () => now
   frames.clear()
   timers.clear()
   page = new FakeElement()
-  terminal = mountTerminal(page as unknown as HTMLElement, {
-    interactive: true,
-    onResize() {},
-    onBroken: () => broke++,
-  })
+  terminal = mountTerminal(page as unknown as HTMLElement, { interactive: true, onResize() {} })
   parts = terminal.term as unknown as Parts
   // An observer tells the size it starts with.
   resized()
@@ -551,6 +545,31 @@ for (const state of ['awake', 'at rest']) {
   })
 }
 
+test('a terminal that can’t take a new size asks to be made again, once', async () => {
+  terminal.dispose()
+  const onBroken = mock(() => {})
+  const options = { interactive: true, onResize() {}, onBroken }
+  terminal = mountTerminal(page as unknown as HTMLElement, options)
+  parts = terminal.term as unknown as Parts
+  let asked = 0
+  parts.wasmTerm.resize = () => {
+    asked++
+    throw new WebAssembly.RuntimeError('unreachable')
+  }
+  // Dragged: the element's size changes many times before the view has made another.
+  for (let width = 632; width > 400; width -= 8) {
+    page.clientWidth = width
+    resized()
+    await pass(FRAME)
+    // Main sends more meanwhile: the next terminal draws it.
+    terminal.write('x')
+  }
+  await pass(1000)
+  expect(asked).toBe(1)
+  expect(onBroken).toHaveBeenCalledTimes(1)
+  expect(await drawsIn(5000)).toBe(0)
+})
+
 const ON = '\x1b[?2004h'
 const START = '\x1b[200~'
 const END = '\x1b[201~'
@@ -598,35 +617,11 @@ test('nothing in a paste ends it early', () => {
 
 test('a paste into the dev server’s output, or a closed terminal, goes nowhere', () => {
   const host = new FakeElement()
-  const logs = mountTerminal(host as unknown as HTMLElement, {
-    interactive: false,
-    onResize() {},
-    onBroken() {},
-  })
+  const logs = mountTerminal(host as unknown as HTMLElement, { interactive: false, onResize() {} })
   logs.write(ON)
   expect(pasted('one\ntwo', logs, host)).toEqual([])
   logs.dispose()
   const after = new Event('paste', { cancelable: true })
   host.dispatchEvent(after)
   expect(after.defaultPrevented).toBe(false)
-})
-
-test('a terminal that can’t take a new size asks to be made again, once', async () => {
-  let asked = 0
-  parts.wasmTerm.resize = () => {
-    asked++
-    throw new WebAssembly.RuntimeError('unreachable')
-  }
-  // Dragged: the element's size changes many times before the view has made another.
-  for (let width = 632; width > 400; width -= 8) {
-    page.clientWidth = width
-    resized()
-    await pass(FRAME)
-    // Main sends more meanwhile: the next terminal draws it.
-    terminal.write('x')
-  }
-  await pass(1000)
-  expect(asked).toBe(1)
-  expect(broke).toBe(1)
-  expect(await drawsIn(5000)).toBe(0)
 })

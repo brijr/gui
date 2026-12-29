@@ -15,8 +15,8 @@ test('the engine is the one the script builds, for the ghostty-web that is insta
 })
 
 const config = { scrollbackLimit: 16 * 1024 * 1024, fgColor: 0, bgColor: 0, cursorColor: 0 }
-async function terminalWith(lines: string[]) {
-  const terminal = (await Ghostty.load(WASM)).createTerminal(80, 24, config)
+async function terminalWith(lines: string[], cols = 80) {
+  const terminal = (await Ghostty.load(WASM)).createTerminal(cols, 24, config)
   terminal.write(lines.join(''))
   return terminal
 }
@@ -81,4 +81,38 @@ test('a resize it can’t do throws, in place of dropping lines and carrying on'
     `see \x1b]8;id=${i};http://a.b/${i}\x1b\\page ${i}\x1b]8;;\x1b\\ here\r\n`
   const terminal = await terminalWith(Array.from({ length: 1000 }, (_, i) => link(i)))
   expect(() => terminal.resize(60, 24)).toThrow(WebAssembly.RuntimeError)
+})
+
+/** Each stopped the engine for good when it was only built safe: see CHANGES in the script. */
+const SKIPPED: Record<string, string> = {
+  'a tab code without its number': '\x1b[?W',
+  'a tab code with a number too large': '\x1b[999g',
+  'no blanks to insert': '\x1b[0@',
+  'an underline without its kind': '\x1b[4:m',
+  'a device code with 26 numbers': `\x1bP${'1;'.repeat(25)}1q\x1b\\`,
+  'a switch to 132 columns': '\x1b[?40h\x1b[?3h',
+}
+for (const [what, code] of Object.entries(SKIPPED)) {
+  test(`${what} is skipped, and what comes after it is drawn`, async () => {
+    expect(letters(await terminalWith(['before', code, 'after']))).toBe('beforeafter')
+  })
+}
+
+test('letters inserted between margins after wide ones are drawn', async () => {
+  const text = '\x1b[4h한국\x1b[?69h\x1b[2;3s\x1b[1;2H한국\x1b[1;2Ha'
+  expect(letters(await terminalWith([text], 3))).toBe('a국')
+})
+
+test('an emoji that takes a second cell is whole wherever it lands', async () => {
+  // In a link, making room for it can move the page it's on.
+  for (let before = 50; before < 79; before++) {
+    const text = 'x'.repeat(before)
+    const terminal = await terminalWith([`\x1b]8;;http://a.b/\x1b\\${text}❤️`])
+    expect(letters(terminal)).toBe(`${text}❤️`)
+  }
+})
+
+test('a letter with hundreds of marks is drawn', async () => {
+  const terminal = await terminalWith([`e${'\u0301'.repeat(1000)}x`])
+  expect(letters(terminal)).toMatch(/^e\u0301+x$/)
 })
