@@ -58,5 +58,12 @@ export function rootStore<T, List extends boolean = false>(
     pending = task.catch(() => undefined)
     return task
   }
-  return { load, known, update }
+  /** What's kept for the project at `from` is also for `to`, unless there's something already. */
+  const copy = (from: string, to: string) =>
+    update((saved) => {
+      const entries = saved as Record<string, T>
+      if (!Object.hasOwn(entries, from) || Object.hasOwn(entries, to)) return saved
+      return { ...entries, [to]: entries[from] } as Saved
+    })
+  return { load, known, update, copy }
 }

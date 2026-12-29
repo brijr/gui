@@ -21,6 +21,7 @@ import {
 import type { RecordingAttachment, RecordingNarration } from '../shared/types'
 import { writeFileAtomic } from './atomic-file'
 import { fileResponse } from './byte-range'
+import { filedUnder } from './filed-under'
 import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
@@ -55,7 +56,7 @@ const ID = /^[a-f0-9-]{36}$/
 /** A clip folder this new is left by the sweep: it may be one being made right now. */
 const SWEEP_GRACE_MS = 60 * 60 * 1000
 export const recordingProjectKey = (root: string) =>
-  createHash('sha256').update(root).digest('hex').slice(0, 32)
+  createHash('sha256').update(filedUnder(root)).digest('hex').slice(0, 32)
 const base = () => join(app.getPath('userData'), 'recordings')
 
 /** Every project's open Recordings, whose clips in hand the sweep leaves alone. */

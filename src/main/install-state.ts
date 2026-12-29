@@ -7,7 +7,9 @@ import { canonical, isStrings, rootStore } from './root-store'
  * matches means the project changed since, and installs again before it starts.
  */
 export type InstallRecord = Record<string, string>
-const { load, update } = rootStore('installed-dependencies.json', isStrings)
+const { load, update, copy } = rootStore('installed-dependencies.json', isStrings)
+/** The project was renamed: its packages went along. */
+export const copyInstalls = copy
 
 export async function installedStamps(root: string): Promise<InstallRecord> {
   return (await load())[await canonical(root)] ?? {}

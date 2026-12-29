@@ -108,11 +108,15 @@ export async function removeRecent(root: string) {
   return next
 }
 
-export async function addRecent(project: Omit<RecentProject, 'openedAt'>) {
+/** `renamedFrom`: where the project was before; that row leads nowhere now. */
+export async function addRecent(
+  project: Omit<RecentProject, 'openedAt'>,
+  renamedFrom: string | null = null,
+) {
   const next = await updateRecent((recent) =>
     [
       { root: project.root, name: project.name, openedAt: Date.now() },
-      ...recent.filter((p) => p.root !== project.root),
+      ...recent.filter((p) => p.root !== project.root && p.root !== renamedFrom),
     ].slice(0, MAX_RECENT),
   )
   app.addRecentDocument(project.root)

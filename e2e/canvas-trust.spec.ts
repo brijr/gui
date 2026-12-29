@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { waitFor } from './helpers/env'
@@ -69,8 +77,8 @@ async function newTab(session: GuiSession): Promise<Page> {
   return chat
 }
 
-/** Sends the message as that chat's first, to the stand-in agent; how its turn ended. */
-async function firstTurn(chat: Page) {
+/** Sends the message to the stand-in agent, after `had` turns; how its turn ended. */
+async function takeTurn(chat: Page, had = 0) {
   await chat.evaluate(() => window.gui.setAgent('grok'))
   await waitFor(
     () => chat.evaluate(async () => (await window.gui.getChat()).meta.agentId === 'grok'),
@@ -78,9 +86,9 @@ async function firstTurn(chat: Page) {
   )
   expect(await send(chat)).toBe(true)
   return waitFor(async () => {
-    const [turn] = (await chat.evaluate(() => window.gui.getChat())).turns
+    const turn = (await chat.evaluate(() => window.gui.getChat())).turns[had]
     return turn && turn.status !== 'running' && turn.status
-  }, 'the first turn to end')
+  }, 'its turn to end')
 }
 
 test('a canvas made outside Gui asks before its agent starts, and again once trust is revoked', async ({
@@ -165,7 +173,7 @@ test('trust is by folder: a canvas in a trusted repo and a moved one ask, one Gu
   writeCanvas(inside, 'Landing')
   await openCanvas(session, inside)
   await installToolAgent(session)
-  expect(await firstTurn(session.chat)).toBe('cancelled')
+  expect(await takeTurn(session.chat)).toBe('cancelled')
   expect(await asks(session)).toHaveLength(1)
 
   // Made by Gui: never asks.
@@ -177,10 +185,10 @@ test('trust is by folder: a canvas in a trusted repo and a moved one ask, one Gu
   const madeChat = await newTab(session)
   await session.chrome.getByRole('button', { name: /New canvas/ }).click()
   await waitFor(async () => (await session.state()).project?.root === made, 'the new canvas')
-  expect(await firstTurn(madeChat)).toBe('done')
+  expect(await takeTurn(madeChat)).toBe('done')
   expect(await asks(session)).toHaveLength(1)
 
-  // Moved (its tab closed first), it's a folder Gui doesn't know.
+  // Moved (its tab closed first), it has its chat, and asks: trust is by path.
   const { activeTab } = await session.state()
   const movedChat = await newTab(session)
   await session.chrome.evaluate((id) => window.gui.closeTab(id), activeTab)
@@ -189,7 +197,15 @@ test('trust is by folder: a canvas in a trusted repo and a moved one ask, one Gu
   if (process.platform === 'win32') cpSync(made, moved, { recursive: true })
   else renameSync(made, moved)
   await openCanvas(session, moved)
-  expect(await firstTurn(movedChat)).toBe('cancelled')
+  // A copy starts without one.
+  const had = process.platform === 'win32' ? 0 : 1
+  await waitFor(
+    async () => (await movedChat.evaluate(() => window.gui.getChat())).turns.length === had,
+    'the chat it had',
+  )
+  rmSync(join(moved, RAN), { force: true })
+  expect(await takeTurn(movedChat, had)).toBe('cancelled')
+  expect(existsSync(join(moved, RAN))).toBe(false)
   expect(await asks(session)).toHaveLength(2)
   expect(trusted(session)).not.toContain(moved)
 })

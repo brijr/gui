@@ -77,6 +77,7 @@ Nothing of a project runs until you agree on its card, which lists under **What 
 - When Gui can't look through a whole workspace (a package outside the project's folder, a file it can't read, tens of thousands of folders), the card says that more install scripts may run. It says so too when what you opened, or the folder your app is in, belongs to a workspace from further up: a package manager then installs that one, with its scripts.
 - The card doesn't list what the packages you depend on run as they install, what a package manager's own project settings run (`.pnpmfile.cjs`, Yarn plugins), or the other scripts and tasks a listed script starts.
 - A start command you set in Gui is yours: Gui doesn't ask about it again.
+- A project whose folder you rename or move keeps Ask, but its card is shown again: what you agreed to doesn't go along, nor does an app address you said is yours. A start command you set goes along only where the card is shown before it runs.
 
 ## Canvases
 

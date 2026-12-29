@@ -59,18 +59,21 @@ export class CoalescedFile {
 
   /**
    * At quit: nothing after this would finish a write, so what the file doesn't hold is
-   * written here. A write still on its way is older than this one, and is dropped.
+   * written here. A write still on its way is older than this one, and is dropped. False when
+   * it couldn't be written.
    */
-  flushSync() {
-    if (!this.unsaved && !this.landing) return
+  flushSync(): boolean {
+    if (!this.unsaved && !this.landing) return true
     this.landing = null
     this.dirty = false
     this.unsaved = false
     try {
       this.files.writeSync(this.read())
+      return true
     } catch (error) {
       this.unsaved = true
       this.failed(error)
+      return false
     }
   }
 

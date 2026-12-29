@@ -46,7 +46,9 @@ const isStartCommand = (value: unknown): value is StartCommand => {
 const isStartCommandEntry = (value: unknown): value is StartCommand | null =>
   value === null || isStartCommand(value)
 
-const { load, update } = rootStore('start-commands.json', isStartCommandEntry)
+const { load, update, copy } = rootStore('start-commands.json', isStartCommandEntry)
+/** The project was renamed: its command goes along, and asks again before it runs. */
+export const copyStartCommand = copy
 
 export async function getStartCommand(root: string): Promise<StartCommand | null> {
   return startOf(await load(), await canonical(root))

@@ -21,6 +21,7 @@ import { MAX_CHECKPOINT_FILE_BYTES, MAX_CHECKPOINT_IGNORED_CHARS } from '../shar
 import { IS_WINDOWS } from '../shared/platform'
 import { developerTools } from './developer-tools'
 import { findGit } from './executables'
+import { filedUnder } from './filed-under'
 import { endInput, execFile, NO_LIMIT, NO_PROTOCOL, readLimit } from './process'
 import { mayHoldSecrets } from './secret-files'
 
@@ -131,7 +132,7 @@ const NEW_FILES = ['new-file.ts', 'new-file.html']
 
 /** Name of a project's shadow repo inside the checkpoint store, from its real path. */
 export function shadowRepoName(realRoot: string) {
-  return `${createHash('sha1').update(realRoot).digest('hex').slice(0, 16)}.git`
+  return `${createHash('sha1').update(filedUnder(realRoot)).digest('hex').slice(0, 16)}.git`
 }
 
 /**

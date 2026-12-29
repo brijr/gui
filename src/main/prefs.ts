@@ -430,9 +430,12 @@ export function setPrefs(patch: Partial<Prefs>) {
   prefsEvents.emit('change', cached)
 }
 
-/** At quit: a change the file doesn't hold yet is written before the process goes. */
-export function flushPrefsSync() {
-  writer.flushSync()
+/**
+ * A change the file doesn't hold yet is written before this returns: at quit, and before what
+ * counts on it. False when it couldn't be.
+ */
+export function flushPrefsSync(): boolean {
+  return writer.flushSync()
 }
 
 export function setKeepAwakeMode(keepAwakeMode: KeepAwakeMode) {

@@ -233,6 +233,7 @@ import { RecordingTrace } from './recording-trace'
 import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
+import { followProject } from './renamed-project'
 import { guardAppContents, loadRenderer, PRELOAD, PREVIEW_PRELOAD } from './renderer'
 import { appRunningIn, stopAppAt } from './running-app'
 import { findServed, NOTE_TEXTS } from './served-text'
@@ -1739,6 +1740,8 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       await Promise.all([closed, waitForRetiredProject(root)])
       if (!current()) return
+      const renamedFrom = await followProject(root)
+      if (!current()) return
       file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
       const [{ project, apps, choosing }, saved, branch, names] = await Promise.all([
@@ -1839,10 +1842,12 @@ export class ProjectTab implements ChatPanelOwner {
 
       void this.setUpAndStart()
       // A list that can't be read or written is no reason to close the project again.
-      const recent = await addRecent({ root, name: project.name }).catch((error: unknown) => {
-        console.error('[gui] couldn’t add to the recent projects', error)
-        return null
-      })
+      const recent = await addRecent({ root, name: project.name }, renamedFrom).catch(
+        (error: unknown) => {
+          console.error('[gui] couldn’t add to the recent projects', error)
+          return null
+        },
+      )
       const shown = recent && (await withChats(recent))
       if (!current()) return
       if (shown) this.host.shareRecent(shown)
@@ -1882,6 +1887,8 @@ export class ProjectTab implements ChatPanelOwner {
     const current = () => !this.disposed && resources.stillCurrent(generation)
     try {
       await Promise.all([closed, waitForRetiredProject(root)])
+      if (!current()) return
+      await followProject(root)
       if (!current()) return
       const file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return

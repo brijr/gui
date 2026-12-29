@@ -256,6 +256,8 @@ While a reply streams in a chat of 1 MB or more, a save writes only the running 
 
 The message typed and not sent is in `<chat>.draft.json` beside the chat's file (`src/main/unsent-file.ts`), so quitting, updating or a crash doesn't lose it. The chat page sends the box to main after a pause in typing and at least once a second (`keepUnsent`), and main writes it at most once a second. It belongs to the message box, as in an open project: New chat keeps it. Its words and files come back; images, picks and clips don't, and their markers go. Sending removes the file in the same step as main takes the message, and an emptied box removes it too. What's in it is never logged.
 
+A project's chats, undo points, and recordings are filed under its folder's real path. When the folder is renamed or moved on its disk, they stay where they are: `project-folders.json` in Gui's data says which folder (file number and creation time) was last seen at each path, and that the new path's things are filed under the old one (`src/main/filed-under.ts`). `src/main/renamed-project.ts` decides, before a project opens, whether its folder is one Gui knows. It copies settings, the start command, and what's installed to the new path, and Ask first of all. With any doubt (a copy, two matches, the old path open in a tab or on a disk that isn't there, chats already at the new path, a disk without both numbers) the project is new, but Ask still goes along. Nothing is moved or deleted, so a launch that ends in the middle is made up for by the next.
+
 ## Settings
 
 `src/main/settings.ts`, `src/renderer/src/settings/`

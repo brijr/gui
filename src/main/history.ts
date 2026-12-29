@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { app } from 'electron'
 import type {
   AgentCommand,
@@ -14,6 +14,7 @@ import type {
   Version,
 } from '../shared/types'
 import { asidePath, replaceFile, writeFileAtomic } from './atomic-file'
+import { filedUnder } from './filed-under'
 import { snapshotHistory } from './history-format'
 import { readHistory, readLastMessage } from './history-reader'
 import {
@@ -92,7 +93,8 @@ export async function historyFile(root: string) {
   return join(dir(), `${historyName(real)}.json`)
 }
 
-const historyName = (real: string) => createHash('sha1').update(real).digest('hex').slice(0, 16)
+const historyName = (real: string) =>
+  createHash('sha1').update(filedUnder(real)).digest('hex').slice(0, 16)
 
 /** Chat files a tab has open, so two tabs on one folder never write the same one. */
 const claimed = new Set<string>()
@@ -116,6 +118,19 @@ export function releaseHistoryFile(file: string) {
 
 export function claimedHistoryFiles() {
   return [...claimed]
+}
+
+/** Whether a tab has a chat open of the project whose real path is `real`. */
+export function isHistoryClaimed(real: string) {
+  const name = historyName(real)
+  return claimedHistoryFiles().some((file) => basename(file).startsWith(name))
+}
+
+/** Whether there's anything of a chat, or may be, for the project whose real path is `real`. */
+export async function hasChats(real: string) {
+  const name = historyName(real)
+  const files = await referenceFiles(dir())
+  return !files || files.some((file) => file.startsWith(name))
 }
 
 /**
