@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { open, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { IS_WINDOWS } from '../shared/platform'
 import { replaceFile, writeFileAtomic, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
@@ -42,12 +43,16 @@ const WHOLE_EVERY_MS = 15_000
 const RETRY_MS = 10_000
 
 /** Why `file` can't be written, and what helps. The worker passes on only the error's text. */
-export function unsavedReason(error: unknown, file: string) {
+export function unsavedReason(error: unknown, file: string, windows = IS_WINDOWS) {
   const text = String(error)
   if (/\b(ENOSPC|EDQUOT)\b/.test(text))
     return 'Your disk is full, so this chat isn’t being saved. Free up some space and keep it open: Gui saves it by itself.'
-  if (/\b(EACCES|EPERM|EROFS)\b/.test(text))
+  if (/\b(EACCES|EPERM|EROFS)\b/.test(text)) {
+    // Windows says the same of a file that a scanner or a sync holds, which is likelier there.
+    if (windows)
+      return `Gui can’t save this chat in ${dirname(file)}: another program is holding it, or changes there aren’t allowed. Keep it open: Gui goes on trying.`
     return `Gui isn’t allowed to save this chat in ${dirname(file)}. Allow changes to that folder and keep the chat open: Gui saves it by itself.`
+  }
   return 'Gui can’t save this chat right now. Keep it open: Gui goes on trying.'
 }
 

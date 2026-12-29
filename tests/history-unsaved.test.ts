@@ -86,7 +86,7 @@ test('a chat that can’t be saved says so, and is saved by itself once it can b
   await save()
   await until(() => said.length > 3)
   expect(new Set(said).size).toBe(1)
-  expect(said[0]).toStartWith('Gui can’t save this chat right now.')
+  expect(said[0]).toStartWith('Gui can’t save this chat')
   // Logged once, however long it goes on, and nothing left behind by the tries.
   expect(log).toHaveBeenCalledTimes(1)
   await unblock()
@@ -131,9 +131,12 @@ test('the reason names what helps, from the error or only its text', () => {
     )
   }
   for (const code of ['EACCES', 'EPERM', 'EROFS']) {
-    const reason = unsavedReason(new Error(`${code}: not allowed, open 'x'`), file)
-    expect(reason).toStartWith('Gui isn’t allowed to save')
-    expect(reason).toContain(join('/data', 'chats'))
+    const error = new Error(`${code}: not allowed, open 'x'`)
+    expect(unsavedReason(error, file, false)).toStartWith('Gui isn’t allowed to save')
+    // Windows says so of a file another program holds, too.
+    expect(unsavedReason(error, file, true)).toContain('another program is holding it, or')
+    for (const windows of [true, false])
+      expect(unsavedReason(error, file, windows)).toContain(join('/data', 'chats'))
   }
   expect(unsavedReason(new Error('Background work timed out.'), file)).toStartWith('Gui can’t save')
 })
