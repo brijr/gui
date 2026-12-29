@@ -177,16 +177,18 @@ const CAN_LOCK = CAN_CHMOD || process.platform === 'win32'
 /**
  * Keeps everyone from reading the file at `path` until the function it returns is called: on
  * Windows as a database does, by holding it open for itself alone, elsewhere by its permissions.
+ * On Windows `share` can let others at it: with 'ReadWrite', as SQLite has it, they can do all
+ * but remove the file.
  */
-async function lock(path: string): Promise<() => Promise<void>> {
+async function lock(path: string, share = 'None'): Promise<() => Promise<void>> {
   if (process.platform !== 'win32') {
     chmodSync(path, 0)
     return async () => chmodSync(path, 0o644)
   }
   const script =
-    "$f = [IO.File]::Open($env:LOCKED, 'Open', 'ReadWrite', 'None'); 'held'; [void][Console]::In.ReadLine(); $f.Close()"
+    "$f = [IO.File]::Open($env:LOCKED, 'Open', 'ReadWrite', $env:SHARE); 'held'; [void][Console]::In.ReadLine(); $f.Close()"
   const holder = spawnProcess('powershell.exe', ['-NoProfile', '-Command', script], {
-    env: { ...process.env, LOCKED: path },
+    env: { ...process.env, LOCKED: path, SHARE: share },
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   const closed = once(holder, 'close')
@@ -1194,6 +1196,127 @@ describe.skipIf(!gitRuns)('undoing many turns in a folder of very many files', (
     const undone = versions.map((before) => ({ ...ran, before }))
     expect((await undo(points, undone)).alone).toEqual([])
     expect(state(root, ran.paths)).toEqual({ 'icons/app.svg': 'old\n', 'icons/new.svg': null })
+  })
+})
+
+// Windows doesn't remove or replace a file that a program opened without allowing that, as SQLite,
+// Python and C do, nor a folder that a terminal stands in. Undo stopped there, with the other files
+// still to do, while the chat said the turn was undone.
+describe.skipIf(!gitRuns || process.platform !== 'win32')('what another program uses', () => {
+  const start = { 'a.ts': 'old\n', 'm.ts': 'old\n', 'z.ts': 'old\n' }
+  const did = { 'a.ts': 'agent\n', 'm.ts': 'agent\n', 'new/n.ts': 'agent\n', 'z.ts': 'agent\n' }
+  const back = { ...start, 'new/n.ts': null }
+
+  test.each(['m.ts', 'new/n.ts'])(
+    '%s stays as it is and is named, all else goes back and forth',
+    async (held) => {
+      const root = project(`busy-${held.replace(/\W/g, '-')}`, start)
+      const points = new Checkpoints(root, store, env)
+      const ran = await turn(points, root, did)
+      const unlock = await lock(join(root, held), 'ReadWrite')
+      let undone: Awaited<ReturnType<typeof undo>>
+      try {
+        undone = await undo(points, [ran])
+        expect(undone).toMatchObject({ warned: [], alone: [held], why: ['unrecorded'] })
+        expect(state(root, ran.paths)).toEqual({ ...back, [held]: 'agent\n' })
+        // Undo didn't change it, so Redo has nothing to do with it, open or not.
+        expect(await undone.redo()).toEqual([])
+        expect(state(root, ran.paths)).toEqual(did)
+      } finally {
+        await unlock()
+      }
+      expect((await undo(points, [ran])).alone).toEqual([])
+      expect(state(root, ran.paths)).toEqual(back)
+    },
+  )
+
+  test('one let go within a moment goes back like the others', async () => {
+    const root = project('busy-shortly', start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, did)
+    const unlock = await lock(join(root, 'm.ts'), 'ReadWrite')
+    const undone = undo(points, [ran])
+    await aWhile(300)
+    await unlock()
+    expect((await undone).alone).toEqual([])
+    expect(state(root, ran.paths)).toEqual(back)
+  })
+
+  test('one let go after Gui asked about the others stays: it may have the user’s edits', async () => {
+    const root = project('busy-asked', start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, did)
+    put(root, 'm.ts', 'mine\n')
+    await points.snapshot('before restoring')
+    const how = { since: ran.after, undo: [ran] }
+    const unlock = await lock(join(root, 'm.ts'), 'ReadWrite')
+    const { all, edited } = await points.changes(ran.before, ran.paths, how).finally(unlock)
+    expect({ all, edited }).toEqual({ all: ['a.ts', 'new/n.ts', 'z.ts'], edited: [] })
+    expect(names(await points.restore(ran.before, ran.paths, how))).toEqual(['m.ts'])
+    expect(state(root, ran.paths)).toEqual({ ...back, 'm.ts': 'mine\n' })
+  })
+
+  test('a database keeps what SQLite has beside it', async () => {
+    const root = project('busy-database', start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { ...did, 'dev.db': 'agent\n', 'dev.db-wal': 'agent\n' })
+    const unlock = await lock(join(root, 'dev.db'), 'ReadWrite')
+    try {
+      expect((await undo(points, [ran])).alone).toEqual(['dev.db', 'dev.db-wal'])
+    } finally {
+      await unlock()
+    }
+    const kept = { 'dev.db': 'agent\n', 'dev.db-wal': 'agent\n' }
+    expect(state(root, ran.paths)).toEqual({ ...back, ...kept })
+  })
+
+  /** A program that stands in the folder `dir`, until the function it returns is called. */
+  async function standIn(dir: string) {
+    const terminal = spawnProcess('cmd.exe', ['/d', '/k', 'echo here'], {
+      cwd: dir,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    const closed = once(terminal, 'close')
+    await once(terminal.stdout as Readable, 'data')
+    return async () => {
+      terminal.stdin?.end('exit\r\n')
+      await closed
+    }
+  }
+
+  test('a folder the turn made is left empty when a terminal stands in it', async () => {
+    const root = project('busy-folder', start)
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, { ...did, 'new/deep/o.ts': 'agent\n' })
+    const leave = await standIn(join(root, 'new'))
+    try {
+      const undone = await undo(points, [ran])
+      expect(undone.alone).toEqual([])
+      expect(state(root, ran.paths)).toEqual({ ...back, 'new/deep/o.ts': null })
+      expect(readdirSync(join(root, 'new'))).toEqual([])
+      expect(await undone.redo()).toEqual([])
+      expect(state(root, ran.paths)).toEqual({ ...did, 'new/deep/o.ts': 'agent\n' })
+    } finally {
+      await leave()
+    }
+  })
+
+  test.each(['', '/deep'])('nor does a file go where a terminal stands (m%s)', async (deep) => {
+    const root = project(`busy-place${deep.replace('/', '-')}`, { ...start, m: 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const ran = await turn(points, root, () => {
+      for (const [file, text] of Object.entries(did)) put(root, file, text)
+      put(root, 'm', null)
+      put(root, `m${deep}/o.ts`, 'agent\n')
+    })
+    const leave = await standIn(join(root, `m${deep}`))
+    try {
+      expect((await undo(points, [ran])).alone).toEqual(['m'])
+      expect(state(root, Object.keys(did))).toEqual(back)
+      expect(get(root, `m${deep}/o.ts`)).toBeNull()
+    } finally {
+      await leave()
+    }
   })
 })
 

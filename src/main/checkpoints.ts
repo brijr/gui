@@ -123,6 +123,13 @@ const PRUNE_EVERY_MS = 7 * 24 * 60 * 60 * 1000
 const PRUNE_GRACE_S = 24 * 60 * 60
 /** How long a git that slept with the computer gets to finish with its lock (`clearLocks`). */
 const LOCK_WAIT_MS = 1000
+/**
+ * How long an undo waits for files that other programs have open, all of them together: a virus
+ * scanner is soon done with one, the user's own app isn't.
+ */
+const BUSY_WAIT_MS = 1000
+/** How often it looks. */
+const BUSY_PAUSE_MS = 50
 
 /** How long the repository around a project gets to say what it ignores (`Checkpoints.theirs`). */
 const ASK_MS = 5000
@@ -232,6 +239,8 @@ interface Plan {
   forget: Set<string>
   /** Files that aren't as Gui last left them */
   edited: Set<string>
+  /** Files it leaves because another program has them open (Windows) */
+  busy: Set<string>
   /** What the checkpoints it looked at say */
   recorded: Map<string, Recorded>
 }
@@ -278,6 +287,11 @@ export class Checkpoints {
   private last: { sha: string; began: number } | null = null
   /** What the last plan was to write, which git has: `restore` doesn't ask again after `changes` */
   private held = new Set<string>()
+  /**
+   * The files that `changes` found open in another program. `restore` leaves them too when they
+   * were let go meanwhile, as nobody was asked whether to overwrite the user's edits to them.
+   */
+  private busy = new Set<string>()
   private gitBin: string | null = null
   /** What the repository around the project last said it ignores (`theirs`) */
   private ignoredAround = new Set<string>()
@@ -498,18 +512,36 @@ export class Checkpoints {
       const { write, remove, left, forget } = await this.plan(repo, sha, paths, options)
       this.last = null
       this.held.clear()
+      this.busy.clear()
+      const leaveBusy = (file: string) => {
+        write.delete(file)
+        remove.delete(file)
+        left.set(file, { name: file, why: 'unrecorded' })
+      }
       const keep = new Set((this.options.keepDirs ?? []).map((dir) => resolve(repo.root, dir)))
 
       // Delete first so a path that flipped between file and directory can be checked out.
       // Remove shallowest paths first so a link that is itself being removed goes before its children.
       const removals = [...remove.keys()].sort((a, b) => a.split('/').length - b.split('/').length)
+      // What Windows won't remove, as another program has it open or stands in it.
+      const stayed = { files: new Set<string>(), folders: new Set<string>() }
       for (const file of removals) {
-        await removeFile(repo.root, file, keep)
+        const busy = await removeFile(repo.root, file, keep)
+        if (busy === null) continue
+        if (busy === file) leaveBusy(file)
+        stayed[busy === file ? 'files' : 'folders'].add(busy)
       }
       // Clear any symlink or Windows directory junction along each restored path before
       // `git checkout`, because Git for Windows follows NTFS junctions instead of unlinking them.
-      for (const file of write.keys()) {
+      for (const file of [...write.keys()]) {
         await clearLinksAlongPath(repo.root, file)
+        if (!IS_WINDOWS) continue
+        // One file that git can't write can end `git checkout` with others still to do.
+        const inPlace = [...stayed.files, ...stayed.folders].some((path) =>
+          `${path}/`.startsWith(`${file}/`),
+        )
+        const blocked = inPlace || within(file, stayed.files) !== null
+        if (blocked || (await inUse(join(repo.root, file)))) leaveBusy(file)
       }
       // From one checkpoint, git takes them from it; from several, by way of the index.
       const sources = new Set([...write.values()].map(({ source }) => source))
@@ -546,7 +578,9 @@ export class Checkpoints {
     return this.enqueue(async () => {
       assertSha(sha)
       const repo = await this.ready()
+      this.busy.clear()
       const plan = await this.plan(repo, sha, paths, options)
+      this.busy = plan.busy
       const { write, remove } = plan
       const all = paths.filter((path) => {
         const file = toRepoPath(repo.root, path)
@@ -632,6 +666,7 @@ export class Checkpoints {
    * - what is in a folder with a git repository of its own (`nested`);
    * - a file whose contents now aren't the last snapshot's: too large to record, unreadable,
    *   ignored, or changed a moment ago;
+   * - on Windows, a file another program has open so that it can't be removed or replaced;
    * - a file the checkpoint can't speak for (`unknownAt`): it was there and wasn't recorded, so
    *   its absence from the checkpoint doesn't mean that the turn made it;
    * - a file that a repository around the project ignores (`theirs`);
@@ -652,6 +687,7 @@ export class Checkpoints {
       left: new Map(),
       forget: new Set(),
       edited: new Set(),
+      busy: new Set(),
       recorded: new Map(),
     }
     const files = [...new Set(paths.map((path) => toRepoPath(repo.root, path)))]
@@ -780,6 +816,13 @@ export class Checkpoints {
     const isAt = (from: string, file: string) =>
       contents(file) !== undefined && contents(file) === at(from, file)?.blob
 
+    const busyUntil = performance.now() + BUSY_WAIT_MS
+    const isBusy = async (file: string) => {
+      const path = join(repo.root, file)
+      if (!this.busy.has(file) && !(await staysInUse(path, busyUntil))) return false
+      plan.busy.add(file)
+      return true
+    }
     const needs = new Map<string, string>()
     const folders: string[] = []
     await inBatches([...wanted], async ([file, { source, entry }]) => {
@@ -793,8 +836,7 @@ export class Checkpoints {
           : sameEntry(at(last.sha, file), entry)
         if (right) return
         const held = [...recorded.keys()].some((from) => isAt(from, file))
-        const free = held && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
-        if (!free) return leave(file, file, 'unrecorded')
+        if (!held || (IS_WINDOWS && (await isBusy(file)))) return leave(file, file, 'unrecorded')
       }
       if (entry) {
         write.set(file, { source, ...entry })
@@ -802,6 +844,11 @@ export class Checkpoints {
         if (now?.kind === 'taken') needs.set(file, now.file)
       } else if (now && ['file', 'link', 'behind-link'].includes(now.kind)) remove.set(file, source)
     })
+
+    // What SQLite keeps beside a database that stays has to stay with it.
+    for (const file of [...write.keys(), ...remove.keys()]) {
+      if (plan.busy.has(databaseOf(file))) leave(file, file, 'unrecorded')
+    }
 
     const theirs = await this.theirs(repo.root, [...write.keys(), ...remove.keys()])
     for (const [file, name] of theirs) leave(file, name, 'ignored')
@@ -851,7 +898,7 @@ export class Checkpoints {
     const there = new Map<string, string>()
     await inBatches(files, async (file) => {
       // What SQLite keeps beside a database goes with it: an old one would damage a newer database.
-      const database = file.replace(/-(wal|shm|journal)$/, '')
+      const database = databaseOf(file)
       const info = await lstat(join(root, database)).catch(() => null)
       if (database !== file && info?.isFile()) {
         there.set(file, database)
@@ -2280,8 +2327,22 @@ function isOver(pid: number): boolean {
   }
 }
 
-/** Whether another program holds `path` so that it can't be replaced (Windows). */
+/** The database that a file SQLite keeps beside one belongs to; any other file is its own. */
+const databaseOf = (file: string) => file.replace(/-(wal|shm|journal)$/, '')
+
+/** The codes with which Windows says that something can't go because a program is using it. */
+const REFUSED = ['EBUSY', 'EPERM', 'EACCES']
+
+/**
+ * Whether another program holds `path` so that it can't be replaced (Windows). An empty folder
+ * there goes, if it can: this is for a path that a file is about to be put at.
+ */
 async function inUse(path: string): Promise<boolean> {
+  // Asked to remove a file, `rmdir` opens it with the right to, and then won't, as it isn't a
+  // folder: that changes nothing, and nobody who watches the folder hears of it. Many programs,
+  // SQLite and Python among them, let others write to a file they have open but not remove it.
+  const refusal = await rmdir(path).catch((error: unknown) => error)
+  if (hasCode(refusal, REFUSED)) return true
   try {
     await (await open(path, 'r+')).close()
     return false
@@ -2289,6 +2350,15 @@ async function inUse(path: string): Promise<boolean> {
     // Git replaces a file that is only marked read-only.
     return hasCode(error, ['EBUSY']) || (await accessTo(path)) === 'closed'
   }
+}
+
+/** `inUse`, of a file that may be let go before `until` (as `performance.now` has it). */
+async function staysInUse(path: string, until: number): Promise<boolean> {
+  while (await inUse(path)) {
+    if (performance.now() >= until) return true
+    await sleep(BUSY_PAUSE_MS)
+  }
+  return false
 }
 
 /**
@@ -2336,7 +2406,16 @@ async function removeLink(path: string): Promise<void> {
   }
 }
 
-async function removeFile(root: string, file: string, keep: ReadonlySet<string>): Promise<void> {
+/**
+ * Deletes `file` and the folders that leaves empty. Returns what is still there because another
+ * program uses it (Windows): the file, or one of those folders, as a terminal does that stands
+ * in it. Null when all is gone.
+ */
+async function removeFile(
+  root: string,
+  file: string,
+  keep: ReadonlySet<string>,
+): Promise<string | null> {
   const parts = file.split('/')
   const ancestors = parts.slice(0, -1)
   let current = root
@@ -2344,17 +2423,17 @@ async function removeFile(root: string, file: string, keep: ReadonlySet<string>)
     current = join(current, part)
     if (!isInside(root, current)) throw new Error(`Path escapes project root: ${file}`)
     const info = await lstatOrNull(current)
-    if (!info) return // an ancestor dir is gone, so the file is too
+    if (!info) return null // an ancestor dir is gone, so the file is too
     if (info.isSymbolicLink()) {
       throw new Error(`Refusing to remove file through link: ${file}`)
     }
-    if (!info.isDirectory()) return // ancestor is a file, so child path does not exist
+    if (!info.isDirectory()) return null // ancestor is a file, so child path does not exist
   }
   const abs = join(root, file)
   const parentDir = dirname(abs)
   const realRoot = await realpath(root)
   const realParent = await realpathOrNull(parentDir)
-  if (realParent === null) return // parent dir is gone, so the file is too
+  if (realParent === null) return null // parent dir is gone, so the file is too
   if (IS_WINDOWS) {
     const expectedParent = resolve(realRoot, ...ancestors)
     if (!samePath(realParent, expectedParent)) {
@@ -2364,15 +2443,26 @@ async function removeFile(root: string, file: string, keep: ReadonlySet<string>)
     throw new Error(`Path escapes project root: ${file}`)
   }
   const info = await lstatOrNull(abs)
-  if (!info) return
-  if (info.isSymbolicLink()) await removeLink(abs)
-  else await rm(abs, { force: true })
-  await pruneEmptyDirs(root, parentDir, keep)
+  if (!info) return null
+  try {
+    if (info.isSymbolicLink()) await removeLink(abs)
+    else await rm(abs, { force: true })
+  } catch (error) {
+    if (IS_WINDOWS && hasCode(error, REFUSED)) return file
+    throw error
+  }
+  const busy = await pruneEmptyDirs(root, parentDir, keep)
+  return busy && toRepoPath(root, busy)
 }
 
 // Mirrors git: drop directories left empty by a deletion, stopping at the project root (and
-// at the folders the project keeps, `keepDirs`).
-async function pruneEmptyDirs(root: string, dir: string, keep: ReadonlySet<string>): Promise<void> {
+// at the folders the project keeps, `keepDirs`). Returns the one that Windows won't remove because
+// a program is using it: an empty folder is no reason to stop.
+async function pruneEmptyDirs(
+  root: string,
+  dir: string,
+  keep: ReadonlySet<string>,
+): Promise<string | null> {
   for (
     let current = dir;
     isInside(root, current) && !keep.has(current);
@@ -2381,10 +2471,12 @@ async function pruneEmptyDirs(root: string, dir: string, keep: ReadonlySet<strin
     try {
       await rmdir(current)
     } catch (error) {
-      if (hasCode(error, ['ENOTEMPTY', 'EEXIST', 'ENOENT', 'ENOTDIR'])) return
+      if (hasCode(error, ['ENOTEMPTY', 'EEXIST', 'ENOENT', 'ENOTDIR'])) return null
+      if (IS_WINDOWS && hasCode(error, REFUSED)) return current
       throw error
     }
   }
+  return null
 }
 
 async function lstatOrNull(path: string) {
