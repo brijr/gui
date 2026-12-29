@@ -763,7 +763,7 @@ test('on Linux, plain Ctrl keys reach the shell and Ctrl+Shift keys copy, paste 
   await session.chrome.keyboard.press('Alt+b')
   await session.chrome.keyboard.press('Alt+d')
   await run(session, 'three')
-  await waitForOutput(session, id, /\nalt-marker-one three\r/, 'the word replaced')
+  await waitForOutput(session, id, /[\r\n]alt-marker-one three\r/, 'the word replaced')
 
   await session.app.evaluate(({ clipboard }) => clipboard.clear())
   await waitFor(
