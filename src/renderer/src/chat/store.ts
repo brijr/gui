@@ -401,6 +401,12 @@ function restoreUnsent({ draft, ...rest }: NonNullable<ChatSnapshot['unsent']>) 
   useChat.setState({ draft: createDraft(doc, pieceAttached) })
 }
 
+/** What's in the box was the last project's. Main waits to hear that it's empty. */
+function emptyBox() {
+  useChat.setState({ draft: newDraft(), attachments: [], recordings: [], followUp: null })
+  flushUnsent()
+}
+
 /** Whether the draft has anything to send besides its images and picks. */
 export const draftHasWords = (draft: EditorState) => hasMessage(draft.doc)
 
@@ -999,6 +1005,7 @@ function onReset(snapshot: ChatSnapshot) {
   sent = null
   // The project opened in a page that was here already: what its box had when Gui closed.
   if (snapshot.unsent) restoreUnsent(snapshot.unsent)
+  else if (snapshot.unsent === null) emptyBox()
   applyInOrder(() => {
     if (generation !== recoveryGeneration) return
     forgetSeen()

@@ -8,7 +8,7 @@ import { unsentFile } from './history-summary'
 const WRITE_EVERY_MS = 1000
 
 /** An empty message box, as the chat page sends it (`keepUnsent`). */
-const EMPTY = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] })
+export const EMPTY = JSON.stringify({ type: 'doc', content: [{ type: 'paragraph' }] })
 
 const live = new Set<UnsentFile>()
 
@@ -51,6 +51,8 @@ export class UnsentFile {
   private wroteAt = Number.NEGATIVE_INFINITY
   private failed = false
   private said = false
+  /** Emptying the file was tried again: once is enough on a disk that can't be written */
+  private retried = false
   private readonly writer: CoalescedFile
 
   /** `chatFile`: the chat's file, which this tab has claimed. */
@@ -63,6 +65,10 @@ export class UnsentFile {
         // Once: on a disk that can't be written it would be every second of typing.
         if (!this.said) console.error('[gui] failed to save the unsent message', error)
         this.said = true
+        // Another program had it open for a moment. What was sent mustn't wait there for a crash.
+        if (this.json || this.retried) return
+        this.retried = true
+        this.timer ??= setTimeout(() => this.write(), WRITE_EVERY_MS)
       },
     )
     live.add(this)
@@ -81,8 +87,9 @@ export class UnsentFile {
   /** The message box changed to `json`, a draft as the page has it (draft.ts). */
   keep(json: string) {
     const next = json === EMPTY || json.length > MAX_UNSENT_CHARS ? '' : json
-    if (next === this.json) return
+    if (next === this.json && (this.timer || !this.failed)) return
     this.json = next
+    this.retried = false
     // An emptied box is gone from the disk at once: it may have held a password.
     if (!next) this.write()
     else {
@@ -104,6 +111,8 @@ export class UnsentFile {
   async close() {
     if (this.timer || this.failed) this.write()
     await this.writer.settled()
+    // The file is the next tab's now: nothing of this one's may still come.
+    if (this.timer) clearTimeout(this.timer)
     live.delete(this)
   }
 

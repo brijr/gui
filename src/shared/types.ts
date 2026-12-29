@@ -1879,8 +1879,11 @@ export interface ChatSnapshot {
   float?: ChatFloat
   /** Whether anyone can see the chat page now (`onChatSeen`); when it asks (`getChat`) */
   seen?: boolean
-  /** What was being written when the page went away (`keepUnsent`), when it asks (`getChat`) */
-  unsent?: Partial<Record<UnsentPart, string>>
+  /**
+   * What was being written when the page went away (`keepUnsent`), when it asks (`getChat`).
+   * Null: the project closed and its tab stays, so the box empties.
+   */
+  unsent?: Partial<Record<UnsentPart, string>> | null
 }
 
 /** A preview clip saved locally, attached to a draft or kept with a turn. */

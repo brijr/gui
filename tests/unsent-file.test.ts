@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -16,15 +17,22 @@ import { ELECTRON_EXPORTS } from './electron-stand-in'
 // The message typed and not sent is on disk beside its chat, so it's back when Gui is: these
 // are the promises around that file (src/main/unsent-file.ts) and who writes and clears it.
 
+const realRm = fs.rmSync
 let userData = ''
 mock.module('electron', () => ({
   ...ELECTRON_EXPORTS,
   app: { ...ELECTRON_EXPORTS.app, getPath: () => userData },
 }))
 const { ProjectTab } = await import('../src/main/tab')
-const { chatReferences, claimHistoryFile, listArchived, releaseHistoryFile } = await import(
-  '../src/main/history'
-)
+const {
+  chatReferences,
+  claimHistoryFile,
+  historyFile,
+  listArchived,
+  releaseHistoryFile,
+  retireHistoryFile,
+} = await import('../src/main/history')
+const { retireProject, waitForRetiredProject } = await import('../src/main/project-handoff')
 const { clearStorage } = await import('../src/main/storage')
 
 const cleanups: (() => unknown)[] = []
@@ -322,3 +330,155 @@ test('a box written in while the project opens keeps those words, and an empty o
   await kept.close()
   expect(await read(file)).toBe('typed')
 })
+
+/** A start-screen tab: openings are the real ones, up to `attach`, which stands in for the chat. */
+function startTab(attach: (root: string, file: string) => Promise<unknown>) {
+  const sent: { unsent?: unknown }[] = []
+  const tab: Tab = Object.assign(Object.create(ProjectTab.prototype), {
+    unsent: {},
+    state: {
+      agentId: 'claude',
+      project: null,
+      remote: null,
+      preview: { viewport: 'desktop', url: null },
+    },
+    panel: { syncSeen: () => true, float: () => null },
+    problems: { clear: () => {} },
+    inspector: { clearHighlight: async () => {}, takeNotes: () => {} },
+    declineOpenRequest: () => {},
+    ensurePreviewPartition: () => {},
+    setPreviewVisible: () => {},
+    readBranch: async () => null,
+    openNames: async () => ({ close: () => {} }),
+    patch: () => {},
+    createProjectResources: () =>
+      new ProjectResources({ release: releaseHistoryFile, retire: retireHistoryFile }),
+    disposeProjectResources: () => {
+      const root = tab.projectRoot
+      Reflect.set(tab, 'opening', null)
+      return retireProject(root, Reflect.get(tab, 'resources').dispose())
+    },
+    attachChat: (root: string, file: string) => attach(root, file),
+    sendChat: (_channel: string, snapshot: { unsent?: unknown }) => sent.push(snapshot),
+  })
+  Reflect.set(tab, 'resources', Reflect.get(tab, 'createProjectResources')())
+  return { tab, sent }
+}
+
+test('what was written for one project never lands in the next one its tab opens', async () => {
+  await chatFile()
+  const [a, b] = await Promise.all(
+    ['a', 'b'].map(async (name) => {
+      await mkdir(join(userData, name))
+      return realpath(join(userData, name))
+    }),
+  )
+  if (!a || !b) throw new Error('no folders')
+  let opened: string | undefined
+  const { tab, sent } = startTab(async (_root, file) => {
+    const resources: ProjectResources = Reflect.get(tab, 'resources')
+    resources.attachHistory(_root, file)
+    resources.unsent = new UnsentFile(file)
+    const unsentNow = Reflect.get(tab, 'unsent')
+    opened = resources.unsent.start(unsentNow.draft, await readUnsent(file))
+    if (opened) unsentNow.draft = opened
+    throw new Error('the last step failed')
+  })
+  const open = async (root: string) => {
+    opened = undefined
+    // Not `rejects`, which waits for it before anyone can write.
+    const failed = await tab.openProject(root).catch((error: Error) => error.message)
+    expect(failed).toBe('the last step failed')
+    await waitForRetiredProject(root)
+  }
+  const emptied = () => sent.splice(0).filter(({ unsent }) => unsent === null).length
+  await writeFile(unsentFile(await historyFile(b)), `{"version":1,"draft":${json('words for B')}}`)
+
+  // A opens, someone writes in it at once, and its last step fails.
+  const opening = open(a)
+  tab.keepUnsent('draft', json('words for A'))
+  await opening
+  expect(await read(await historyFile(a))).toBe('words for A')
+  expect(emptied()).toBe(1)
+  // What the page still had to say was A's; then it says its box is empty.
+  tab.keepUnsent('draft', json('words for A, late'))
+  expect(Reflect.get(tab, 'unsent')).toEqual({})
+  tab.keepUnsent('draft', json(''))
+  tab.keepUnsent('attachments', '[]')
+  expect(Reflect.get(tab, 'unsent')).toEqual({ attachments: '[]' })
+  await open(b)
+  expect(words(opened ?? null)).toBe('words for B')
+  expect(await read(await historyFile(b))).toBe('words for B')
+  tab.keepUnsent('draft', json(''))
+  await open(a)
+  expect(words(opened ?? null)).toBe('words for A')
+})
+
+test('words written while an opening fails early wait in the box for that project alone', async () => {
+  await chatFile()
+  const { tab, sent } = startTab(async () => {
+    throw new Error('no chat yet')
+  })
+  const open = async (root: string) =>
+    expect(await tab.openProject(root).catch((error: Error) => error.message)).toBe('no chat yet')
+  const [a, b] = [join(await realpath(userData), 'a'), join(await realpath(userData), 'b')]
+  await Promise.all([mkdir(a), mkdir(b)])
+  const first = open(a)
+  tab.keepUnsent('draft', json('for A'))
+  await first
+  await open(a)
+  expect(sent).toEqual([])
+  expect(words(Reflect.get(tab, 'unsent').draft)).toBe('for A')
+  await open(b)
+  expect(sent.map(({ unsent }) => unsent)).toEqual([null])
+  expect(Reflect.get(tab, 'unsent')).toEqual({})
+  // A chat page that loads again starts empty, and is heard from then on.
+  tab.getChat()
+  tab.keepUnsent('draft', json('for B'))
+  expect(words(Reflect.get(tab, 'unsent').draft)).toBe('for B')
+})
+
+test('a sent message another program holds on to is deleted a moment later, once', async () => {
+  const file = await chatFile()
+  const kept = unsent(file)
+  spyOn(console, 'error').mockImplementation(() => {})
+  const remove = spyOn(fs, 'rmSync')
+  cleanups.push(() => remove.mockRestore())
+  let held = 0
+  remove.mockImplementation((path, options) => {
+    if (String(path).endsWith('.draft.json') && held-- > 0) throw new Error('EBUSY')
+    realRm(path, options)
+  })
+  kept.keep(json('hello'))
+  await until(() => existsSync(unsentFile(file)))
+  held = 1
+  kept.sent()
+  expect(existsSync(unsentFile(file))).toBe(true)
+  // The page saying its box is empty changes nothing, and nothing else will be said.
+  kept.keep(json(''))
+  await until(() => !existsSync(unsentFile(file)))
+
+  // Held for good: one more try, then none until the box says something, or closes.
+  kept.keep(json('again'))
+  await until(() => existsSync(unsentFile(file)))
+  held = 100
+  kept.sent()
+  await until(() => held === 98)
+  await sleep(1500)
+  expect(held).toBe(98)
+  held = 0
+  kept.keep(json(''))
+  await until(() => !existsSync(unsentFile(file)))
+
+  // Closed while it's held: the next tab's words in that file are left alone.
+  const closing = new UnsentFile(file)
+  closing.keep(json('old'))
+  await until(() => existsSync(unsentFile(file)))
+  held = 1
+  closing.keep(json(''))
+  await closing.close()
+  held = 0
+  await writeFile(unsentFile(file), 'the next tab')
+  await sleep(1500)
+  expect(existsSync(unsentFile(file))).toBe(true)
+}, 30_000)
