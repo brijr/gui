@@ -109,6 +109,10 @@ export function Canvas({ state }: { state: WindowState }) {
     let frame = 0
     const send = () => {
       cancelAnimationFrame(frame)
+      // Gone, which the observer sees as 0 × 0. With another tab's canvas in its place that isn't
+      // news: it took the next tab's page off screen until its own canvas reported. With none
+      // (Gui couldn't draw this window), the page has to go, or it would cover the way out.
+      if (!el.isConnected && document.querySelector('main')) return
       const rect = el.getBoundingClientRect()
       gui.setCanvasRect({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
     }
@@ -123,6 +127,8 @@ export function Canvas({ state }: { state: WindowState }) {
     window.addEventListener('resize', report)
     report()
     return () => {
+      // The observer may not live to see it go.
+      if (!el.isConnected) send()
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', report)
