@@ -149,6 +149,44 @@ describe('Copy gives the text a program printed', () => {
   })
 })
 
+describe('a line scrolled off the screen is one line too', () => {
+  const full = 'x'.repeat(40)
+  const accents = 'cafe\u0301 한국어'.normalize('NFD')
+  const lines = [long, full, `${full} and on`, '日本語'.repeat(9), accents, '', 'error']
+  const after = [...Array.from({ length: 30 }, (_, i) => `${i}`), accents]
+  const all = [...lines, ...after]
+
+  test('to Copy, Find, a double click and ⌘-click', async () => {
+    const terminal = await printed(all.join('\r\n'))
+    const { copy, copyRows, found, linkAt, doubleClick, view, wasmTerm } = terminal
+    const above = wasmTerm.getScrollbackLength()
+    expect(copyRows(0, above + 7)).toBe(all.join('\n'))
+    expect(copy([0, 8], [1, 3])).toBe(long.slice(8, 44))
+    expect(await linkAt(3, 0)).toBe(long)
+    expect(await linkAt(3, 2)).toBe(long)
+    expect(found('0123456789'.repeat(5))).toEqual(['0123456789'.repeat(5)])
+    view.viewportY = above
+    expect(doubleClick(0, 3)).toBe(full)
+    expect(doubleClick(39, 4)).toBe(full)
+    expect(doubleClick(1, 5)).toBe('and')
+  })
+
+  test('at another width, and with its first rows let go', async () => {
+    const { wasmTerm, copyRows, linkAt } = await printed(all.join('\r\n'))
+    for (const cols of [23, 90, 40]) {
+      wasmTerm.resize(cols, 8)
+      const { text } = allLines(wasmTerm)[0]
+      expect(text).toBe(long)
+      expect(allLines(wasmTerm).map((line) => line.text)).toEqual(all)
+    }
+    // Clearing what's scrolled off keeps the screen.
+    wasmTerm.write(`\r\n${'y'.repeat(400)}\x1b[3J`)
+    expect(wasmTerm.getScrollbackLength()).toBe(0)
+    expect(copyRows(0, 7)).toBe('y'.repeat(320))
+    expect(await linkAt(0, 0)).toBeUndefined()
+  })
+})
+
 test('Select All takes everything, the lines scrolled away too', async () => {
   const lines = Array.from({ length: 100 }, (_, i) => `${i + 1}`)
   const { selection, view } = await printed(lines.join('\r\n'))

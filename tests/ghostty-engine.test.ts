@@ -76,6 +76,15 @@ describe('a terminal dragged narrower and wider keeps its text', () => {
   }
 })
 
+test('it says of every row whether it goes on from the one above, scrolled off the screen or not', async () => {
+  const terminal = await terminalWith([`${'x'.repeat(25)}\r\n${'y'.repeat(10)}\r\n`], 10)
+  terminal.write('\n'.repeat(22))
+  const above = terminal.getScrollbackLength()
+  expect(above).toBe(3)
+  const goesOn = [-4, -3, -2, -1, 0, 1, 23, 24].map((row) => terminal.isRowWrapped(row))
+  expect(goesOn).toEqual([false, false, true, true, false, false, false, false])
+})
+
 test('a resize it can’t do throws, in place of dropping lines and carrying on', async () => {
   const link = (i: number) =>
     `see \x1b]8;id=${i};http://a.b/${i}\x1b\\page ${i}\x1b]8;;\x1b\\ here\r\n`

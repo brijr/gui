@@ -61,9 +61,9 @@ export function readLines(term: GhosttyTerminal, from: Cell, to: Cell) {
   return lines
 }
 
-/** Whether a row was only wrapped off the one above it. Ghostty says so of those on the screen. */
+/** Whether a row was only wrapped off the one above it. The engine counts from the screen's top. */
 function goesOn(term: GhosttyTerminal, row: number, above = term.getScrollbackLength()) {
-  return row >= above && term.isRowWrapped(row - above)
+  return term.isRowWrapped(row - above)
 }
 
 /** Every line `term` keeps, scrollback first. */

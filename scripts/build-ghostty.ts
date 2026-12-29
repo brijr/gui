@@ -25,7 +25,7 @@ const ZIG_SHA256: Record<string, string> = {
   arm64: '958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f',
 }
 export const WASM = join(import.meta.dirname, '../src/renderer/src/app/ghostty-vt.wasm')
-export const WASM_SHA256 = '571a43ede55855f0d2558be74d168a189466827407d06b4a03b65725d2ad15e9'
+export const WASM_SHA256 = 'a9e5b04873f64d890894cea437faf9d7515c60c8b5a3c76dc1d650a0fa9afd23'
 
 /** In Ghostty's source: the file, the line, and what it is here. */
 const CHANGES = [
@@ -126,6 +126,13 @@ const CHANGES = [
     'src/terminal/c/terminal.zig',
     '@min(@as(u8, @intCast(cps.len)), 255)',
     '@as(u8, @intCast(@min(cps.len, 255)))',
+  ],
+  // Whether a row goes on from the one above it, for rows scrolled off the screen too: they count
+  // back from -1 (terminal-text.ts).
+  [
+    'src/terminal/c/terminal.zig',
+    'const pin = pages.pin(.{ .active = .{ .y = @intCast(y) } }) orelse return false;\n    const rac = pin.rowAndCell();\n    \n    // wrap_continuation',
+    'const top = y + getScrollbackLength(ptr);\n    if (top < 0) return false;\n    const pin = pages.pin(.{ .screen = .{ .y = @intCast(top) } }) orelse return false;\n    const rac = pin.rowAndCell();\n    \n    // wrap_continuation',
   ],
   // A program can't make the terminal 132 columns wide: it's as wide as its view.
   ['src/terminal/Terminal.zig', 'if (!self.modes.get(.enable_mode_3)) {', 'if (true) {'],
