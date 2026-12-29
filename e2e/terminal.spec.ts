@@ -166,6 +166,24 @@ test('⌘J opens a terminal at the project root; it takes keys, copy and paste, 
     timeout: 10_000,
   })
 
+  // A letter made with Option, one held down, and text no key typed, as from the emoji picker:
+  // each once. Playwright's own keys carry no letter Option makes.
+  const devtools = await session.chrome.context().newCDPSession(session.chrome)
+  await session.chrome.keyboard.type(" printf '<%s>\\n' ")
+  for (const [key, code] of [
+    ['ł', 'KeyL'],
+    ['ó', 'KeyO'],
+    ['ó', 'KeyO'],
+    ['€', 'KeyE'],
+  ] as const) {
+    const event = { key, code, modifiers: 1 }
+    await devtools.send('Input.dispatchKeyEvent', { type: 'keyDown', text: key, ...event })
+    await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+  }
+  await session.chrome.keyboard.insertText('😀')
+  await session.chrome.keyboard.press('Enter')
+  await waitForOutput(session, first, /<łóó€😀>/, 'the letters and the emoji')
+
   // The app menu's keys aren't the terminal's: the page leaves them alone, so ⌘W still closes
   // the project tab and ⌘J the drawer. ⌘A selects everything in the terminal on its way.
   await session.chrome.evaluate(recordKeys)
@@ -739,6 +757,13 @@ test('on Linux, plain Ctrl keys reach the shell and Ctrl+Shift keys copy, paste 
   await run(session, 'echo copy-marker-$((40+2))')
   await waitForOutput(session, id, /copy-marker-42/, 'the shell after ^C')
   await expect.poll(() => screenText(panel(session, id))).toContain('copy-marker-42')
+
+  // Alt+B goes back a word and Alt+D deletes it, instead of typing b and d.
+  await session.chrome.keyboard.type(' echo alt-marker-one two')
+  await session.chrome.keyboard.press('Alt+b')
+  await session.chrome.keyboard.press('Alt+d')
+  await run(session, 'three')
+  await waitForOutput(session, id, /\nalt-marker-one three\r/, 'the word replaced')
 
   await session.app.evaluate(({ clipboard }) => clipboard.clear())
   await waitFor(

@@ -234,11 +234,17 @@ export function mountTerminal(
     term.clearSelection()
     return true
   }
+  const type = (text: string) => term.input(text, true)
   const keys: Keys = (event) => {
     // A tab's key goes on to the menu too, though it isn't a ⌘ key on Linux; so does a
     // viewport's on a Mac. Any key Ghostty types, it preventDefaults, and the menu only hears
     // keys the page left unhandled, so on Linux Alt+1 to Alt+4 stay the shell's.
     if (isAppKeyInTerminal(event)) return
+    const character = characterWithAlt(event)
+    if (character) {
+      type(character)
+      return event.preventDefault()
+    }
     if (!IS_MAC) {
       if (IS_WINDOWS && copiesSelection(event)) return event.preventDefault()
       if (!event.ctrlKey || !event.shiftKey) return ghosttyKeys(event)
@@ -259,6 +265,15 @@ export function mountTerminal(
   el.addEventListener('keydown', keys)
   // Ghostty's dispose takes it off.
   input.keydownListener = keys
+  // Text no key typed: an emoji from the system's picker, dictation, the syllables some Korean
+  // input methods put in. Ghostty keeps it out of the page and drops it. A key it typed never gets
+  // here, nor does composed text, which it takes as the composition ends. But on Windows one key
+  // can put in two characters, as x does after a dead ´, and Ghostty has typed the x by then.
+  const inserted = (event: InputEvent) => {
+    if (IS_WINDOWS || event.isComposing || event.inputType !== 'insertText') return
+    if (event.data) type(event.data)
+  }
+  el.addEventListener('beforeinput', inserted)
   // Edit → Copy copies what's selected in it.
   const copy = (event: ClipboardEvent) => {
     if (!term.hasSelection()) return
@@ -331,6 +346,7 @@ export function mountTerminal(
       clearTimeout(settleTimer)
       observer.disconnect()
       el.removeEventListener('copy', copy)
+      el.removeEventListener('beforeinput', inserted)
       el.removeEventListener('paste', paste, { capture: true })
       hosts.delete(el)
       delete (el as { terminalText?: string }).terminalText
@@ -339,6 +355,22 @@ export function mountTerminal(
       releaseListeners()
     },
   }
+}
+
+/**
+ * What a character's key types with Alt (Option) held, where Ghostty would lose the letter or the
+ * Alt. On a Mac that's the character itself: ł on a Polish keyboard, … on most; Ghostty types
+ * the ASCII ones, and ⌥Space, a space no shell takes for one, stays nothing. Elsewhere it's Alt,
+ * which a shell hears as ESC and the character in one piece: apart, ESC is a key of its own, which
+ * clears PowerShell's line. Not the keypad's on Windows, where Alt+0233 is é.
+ */
+function characterWithAlt(event: KeyboardEvent) {
+  const { key, code, altKey, ctrlKey, metaKey, isComposing, keyCode } = event
+  if (!altKey || ctrlKey || metaKey || key.length !== 1) return null
+  // An input method has it (229): what it makes of it comes as text.
+  if (isComposing || keyCode === 229) return null
+  if (IS_MAC) return key > '\xa0' ? key : null
+  return IS_WINDOWS && code.startsWith('Numpad') ? null : `\x1b${key}`
 }
 
 /**
