@@ -1,6 +1,5 @@
 import type { Root as HtmlRoot, Nodes } from 'hast'
 import type { Root as MarkdownRoot } from 'mdast'
-import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
@@ -12,11 +11,12 @@ import {
   type MarkdownBlock,
   type MarkdownUpdate,
 } from './markdown-model'
+import { remarkReply } from './markdown-rules'
 import { boundTables } from './markdown-tables'
 
 export { MAX_MARKDOWN_TAIL } from './markdown-model'
 
-const parser = unified().use(remarkParse).use(remarkGfm)
+const parser = unified().use(remarkParse).use(remarkReply)
 const renderer = unified().use(remarkRehype, {
   // Match ReactMarkdown's escaped HTML, without ever transferring executable raw nodes.
   handlers: {

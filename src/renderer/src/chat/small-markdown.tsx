@@ -1,11 +1,11 @@
 import type { Nodes } from 'hast'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import { cutTexts } from '../lib/long-text'
 import { type Direction, setDirections } from '../lib/text-direction'
+import { remarkReply } from './markdown-rules'
 import { remarkBoundTables } from './markdown-tables'
 
-const plugins = [remarkGfm, remarkBoundTables]
+const plugins = [remarkReply, remarkBoundTables]
 
 function cutAll(node: Nodes) {
   if (!('children' in node)) return
