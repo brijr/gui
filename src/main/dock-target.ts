@@ -1,4 +1,5 @@
 import { type BrowserWindow, type View, WebContentsView } from 'electron'
+import { IS_MAC } from '../shared/platform'
 import { ACCENT, ACCENT_SOFT } from '../shared/theme'
 import type { Rect } from '../shared/types'
 import { smallPage } from './small-page'
@@ -40,7 +41,12 @@ body.reset div { transition: none }
  */
 class DockTarget {
   private readonly view = new WebContentsView({
-    webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      javascript: true,
+      focusOnNavigation: IS_MAC,
+    },
   })
   private shown = false
   private readonly keepPage: () => void

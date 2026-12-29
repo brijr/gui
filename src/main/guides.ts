@@ -16,6 +16,7 @@ import {
   viewportFromView,
 } from '../shared/coords'
 import { Events, type GuidePointerPhase } from '../shared/ipc'
+import { IS_MAC } from '../shared/platform'
 import { isRulersKey } from '../shared/preview-guides'
 import { ACCENT } from '../shared/theme'
 import type { GuideStrips, Point, Rect, RulerGuide, RulersView } from '../shared/types'
@@ -610,7 +611,12 @@ export class Guides {
   private ensureOverlay() {
     if (this.overlay || this.disposed) return
     const overlay = new WebContentsView({
-      webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true },
+      webPreferences: {
+        preload: PRELOAD,
+        sandbox: true,
+        contextIsolation: true,
+        focusOnNavigation: IS_MAC,
+      },
     })
     const wc = overlay.webContents
     guardAppContents(wc)

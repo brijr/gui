@@ -1,4 +1,5 @@
 import { type BrowserWindow, WebContentsView } from 'electron'
+import { IS_MAC } from '../shared/platform'
 import { TOOLTIP } from '../shared/theme'
 import {
   MAX_TOOLTIP_WIDTH,
@@ -108,7 +109,12 @@ window.__setTooltip = (data) => {
  */
 class WindowTooltip {
   private readonly view = new WebContentsView({
-    webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      javascript: true,
+      focusOnNavigation: IS_MAC,
+    },
   })
   private ready = false
   private readonly keepPage: () => void

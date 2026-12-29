@@ -274,6 +274,27 @@ export const rules: Rule[] = [
       }),
   },
   {
+    name: 'views-and-the-keyboard',
+    instead:
+      'Electron gives a view the keyboard whenever a page loads in it, even out of sight, and Gui’s shortcuts are dead then. Say focusOnNavigation: false, or true for a page that should have it.',
+    fixed: ['636d04da'],
+    files: MAIN,
+    bad: [
+      `const view = new WebContentsView()`,
+      `const view = new WebContentsView({ webPreferences: { preload: PRELOAD, sandbox: true } })`,
+    ],
+    good: [
+      `const view = new WebContentsView({ webPreferences: { sandbox: true, focusOnNavigation: false } })`,
+      `const view = new WebContentsView({ webPreferences: { sandbox: true, focusOnNavigation: true } })`,
+      `const strip = new WebContentsView({ webContents: contents })`,
+    ],
+    find: (source) =>
+      calls(source, /^WebContentsView$/).filter((node) => {
+        const [options] = node.arguments
+        return !/\b(focusOnNavigation|webContents):/.test(options ? source.code(options) : '')
+      }),
+  },
+  {
     name: 'both-slashes',
     instead:
       'Windows separates folders with a backslash, so this takes a whole path for one name, or a full path for a short one. Use node:path, or allow both: /[\\\\/]/.',

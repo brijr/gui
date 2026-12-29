@@ -1123,7 +1123,12 @@ export function openMenuScript(items: SerializedMenuItem[], x: number, y: number
  */
 class WindowPopupMenu {
   private readonly view = new WebContentsView({
-    webPreferences: { sandbox: true, contextIsolation: true, javascript: true },
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      javascript: true,
+      focusOnNavigation: IS_MAC,
+    },
   })
   private ready = false
   private readonly keepPage: () => void

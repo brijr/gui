@@ -136,6 +136,8 @@ export class Website {
         contextIsolation: true,
         nodeIntegration: false,
         session: web.ses,
+        // As the app's own page; `keepKeyboard` in tab.ts gives it back likewise.
+        focusOnNavigation: true,
       },
     })
     // A website stays at its fit size: Chromium's own Ctrl+wheel zoom is off here too.
