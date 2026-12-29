@@ -237,7 +237,7 @@ test('a folder with no package.json and its index.html only in docs/ says why no
   const [restarted] = await ask(session, [{ name: 'dev_server_restart' }])
   const text = restarted.content.map((item) => item.text ?? '').join('\n')
   expect(text).toContain(
-    'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve); if a command starts it, call set_start_command',
+    'Gui found nothing to start the app (no package.json, and no page at the project root to serve); if a command starts it, call set_start_command',
   )
 })
 
