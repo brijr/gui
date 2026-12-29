@@ -1,7 +1,21 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { readFileSync, statSync } from 'node:fs'
+import {
+  chmod,
+  link,
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 import { parse } from '@babel/parser'
 import {
   losesSpace,
@@ -806,6 +820,85 @@ describe('which files are rewritten', () => {
     expect(await rewriteText(file, 'Hi', 'Hey', null)).toBe(false)
     expect(new Uint8Array(await readFile(file))).toEqual(latin)
   })
+
+  const LONG = `Hello there ${'many words '.repeat(300)}end`
+
+  // A dev server reads the file at any moment, also halfway a save.
+  test('nothing that reads the file while it is saved finds it empty, or with old text left over', async () => {
+    const page = (words: string) => `<h1>${words}</h1>\n<p>The end</p>\n`
+    const short = page('Hi you')
+    const file = await write('index.html', short)
+    const handle = await open(file)
+    const files = Object.getPrototypeOf(handle)
+    await handle.close()
+    const { truncate } = files
+    const left: string[] = []
+    files.truncate = function (size: number) {
+      left.push(readFileSync(file, 'utf8'))
+      return truncate.call(this, size)
+    }
+    let least = short.length
+    let saving = true
+    const look = () => {
+      least = Math.min(least, statSync(file).size)
+      if (saving) setImmediate(look)
+    }
+    look()
+    try {
+      for (let i = 0; i < 100; i++) {
+        expect(await rewriteText(file, 'Hi you', LONG, null)).toBe(true)
+        expect(await readFile(file, 'utf8')).toBe(page(LONG))
+        expect(await rewriteText(file, LONG, 'Hi you', null)).toBe(true)
+        expect(await readFile(file, 'utf8')).toBe(short)
+      }
+    } finally {
+      saving = false
+      files.truncate = truncate
+    }
+    expect(least).toBe(short.length)
+    expect(new Set(left)).toEqual(new Set([short.padEnd(page(LONG).length, '\n')]))
+  })
+
+  test('it stays the same file, with its rights and its links', async () => {
+    const file = await write('App.tsx', '<h1>Hello there</h1>\n')
+    const directory = join(file, '..')
+    await link(file, join(directory, 'store.tsx'))
+    const windows = process.platform === 'win32'
+    const name = windows ? file : join(directory, 'link.tsx')
+    if (!windows) {
+      await symlink(file, name)
+      await chmod(file, 0o754)
+    }
+    const { ino, mode } = await stat(file)
+    expect(await rewriteText(name, 'Hello there', LONG, null)).toBe(true)
+    expect(await rewriteText(name, LONG, 'Hi', null)).toBe(true)
+    expect(await readFile(join(directory, 'store.tsx'), 'utf8')).toBe('<h1>Hi</h1>\n')
+    expect(await stat(file)).toMatchObject({ ino, mode, nlink: 2 })
+    expect((await lstat(name)).isSymbolicLink()).toBe(!windows)
+  })
+
+  // `ulimit -f` ends a file at 512 kB or 1 MB, as the shell counts; a full disk does the same.
+  // Windows has no such limit.
+  test.skipIf(process.platform === 'win32')(
+    'a full disk leaves the text that was there',
+    async () => {
+      const source = `<h1>Hello there</h1>\n${'<p>line</p>\n'.repeat(35_000)}`
+      const file = await write('index.html', source)
+      const save = `
+        console.error = () => {}
+        const { rewriteText } = await import(${JSON.stringify(join(import.meta.dirname, '../src/main/text-edit.ts'))})
+        console.log(await rewriteText(${JSON.stringify(file)}, 'Hello there', 'x'.repeat(700_000), null))`
+      const { stdout } = await promisify(execFile)('/bin/sh', [
+        '-c',
+        `trap '' XFSZ; ulimit -f 1024; exec "$0" -e "$1"`,
+        process.execPath,
+        save,
+      ])
+      expect(stdout.trim()).toBe('false')
+      expect((await readFile(file, 'utf8')) === source).toBe(true)
+    },
+    20_000,
+  )
 
   test('hostile text is written as text or not at all', async () => {
     const source = 'export const A = () => <h1>Hello there</h1>\n'
