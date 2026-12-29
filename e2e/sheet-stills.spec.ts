@@ -263,7 +263,23 @@ async function sheetOverPictures(session: GuiSession, label: string) {
   await settled(session)
   // The page can be on its way again: Vite may restart itself just after it starts.
   await waitFor(() => viewsShow(session, true), 'the views')
-  const pictures = await session.app.evaluate(viewPictures)
+  // The chat's card about signing in comes once the agents are checked, and fades in.
+  await waitFor(async () => {
+    const { agents } = await session.state()
+    const launched = agents.filter(({ id, enabled }) => enabled && /^(?:claude|codex)$/.test(id))
+    return launched.every(({ status }) => status !== 'unknown' && status !== 'checking')
+  }, 'the agents to be checked')
+  let last = ''
+  const pictures = await waitFor(
+    async () => {
+      const now = await session.app.evaluate(viewPictures)
+      const rests = JSON.stringify(now) === last
+      last = JSON.stringify(now)
+      return rests ? now : null
+    },
+    'the page and the chat to look the same twice',
+    { interval: 300 },
+  )
   const waits = [await openTimed(session)]
   const sheet = session.chrome.getByRole('dialog', { name: 'Keyboard shortcuts' })
   await expect(sheet).toBeVisible()
@@ -293,8 +309,8 @@ async function sheetOverPictures(session: GuiSession, label: string) {
     const wait = await openTimed(session)
     waits.push(wait)
     await expect(sheet).toBeVisible()
-    // The first time an app runs on a GitHub Mac, one picture there takes 430–590 ms. Then, once,
-    // the sheet may open without, but not before main has waited.
+    // The first time an app runs on a GitHub Mac, one picture can take from 0.4 to 2.2 s. Then,
+    // once, the sheet may open without, but not before main has waited.
     const count = await stillCount(session)
     if (count === 0 && wait >= WAITS_MS && without === 0) without++
     else expect(count, `pictures after ${Math.round(wait)} ms`).toBe(pictures.length)
