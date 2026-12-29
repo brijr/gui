@@ -48,6 +48,8 @@ export interface StaticServerOptions {
   onChange?: () => void
   /** Debounce window for `onChange` in milliseconds. */
   debounceMs?: number
+  /** The page at the root's own address while there's no index.html there. */
+  page?: string
 }
 
 type StaticReply =
@@ -120,6 +122,7 @@ export class StaticServer {
   readonly port: number
   readonly url: string
   private readonly watch: SiteWatch | null
+  private readonly page: string | null
   private closing: Promise<void> | null = null
 
   private constructor(
@@ -130,6 +133,7 @@ export class StaticServer {
   ) {
     this.port = port
     this.url = `http://127.0.0.1:${port}/`
+    this.page = options.page ?? null
     this.watch = options.onChange
       ? new SiteWatch(rootReal, options.onChange, options.debounceMs)
       : null
@@ -264,7 +268,9 @@ export class StaticServer {
 
     let file: { path: string; info: Stats } | null = null
     if (info.isDirectory()) {
-      const indexFile = await resolveContainedFile(this.rootReal, join(realTarget, 'index.html'))
+      const find = (name: string) => resolveContainedFile(this.rootReal, join(realTarget, name))
+      const own = realTarget === this.rootReal ? this.page : null
+      const indexFile = (await find('index.html')) ?? (own && (await find(own)))
       if (!indexFile) return textReply(404, 'Not found')
       if (!rawPath.endsWith('/')) {
         const location = `/${segments.map(encodeURIComponent).join('/')}/${query}`

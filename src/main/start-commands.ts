@@ -297,9 +297,10 @@ export async function resolveProject(
   root: string,
   preferredApp: string | null,
   fallback: PackageManagerFallback = 'npm',
+  shownPage?: string,
 ): Promise<DetectedProject> {
   const [detected, custom] = await Promise.all([
-    detectProject(root, preferredApp, fallback),
+    detectProject(root, preferredApp, fallback, shownPage),
     getStartCommand(root),
   ])
   if (!custom) return detected
@@ -327,6 +328,7 @@ export async function resolveProject(
       custom,
       expo: startsExpo(custom.command) ? { port: null, portArg: null } : null,
       staticSite: false,
+      staticPage: undefined,
     },
     apps: detected.apps,
     // The command says what to run: there's nothing to choose.

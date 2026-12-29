@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { access, lstat, opendir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path'
 import type { PackageManager, ProjectInfo, WorkspaceApp } from '../shared/types'
@@ -763,13 +763,18 @@ const PERSONAL_FOLDER = /^(?:Desktop|Documents|Downloads)$/i
 export const MAX_FOLDERS = 100
 const MAX_APP_FOLDERS = 5
 
+/** The home folder, one above it, or one like the Desktop, where files of all kinds lie. */
+async function isPersonal(root: string, home: string) {
+  return PERSONAL_FOLDER.test(basename(root)) || (await realRelative(root, home)) !== null
+}
+
 /**
  * The web apps right inside a project that has nothing to start itself (`frontend/` beside a
  * Python `backend/`). None in a folder that holds whole projects. A clone or a submodule may not
  * be this project's app: like a docs folder's, it's only offered.
  */
 export async function appFolders(root: string, home = homedir()): Promise<Workspace[]> {
-  if (PERSONAL_FOLDER.test(basename(root)) || (await realRelative(root, home)) !== null) return []
+  if (await isPersonal(root, home)) return []
   const dirs = await expandPatterns(root, ['*'])
   if (dirs.length > MAX_FOLDERS) return []
   const isRepo = (dir: string) => exists(join(root, dir, '.git'))
@@ -820,12 +825,14 @@ async function onlyStorybook(root: string, pkg: PackageJson | null) {
  * script, plus the root's own app when its dev script isn't one that starts every
  * package at once (turbo, `pnpm -r`). Gui runs the remembered `preferredApp`, the only
  * one there is, or (with several) the one the user picks. With nothing to start in any of
- * these, the web apps in the folders right inside the root count (`appFolders`).
+ * these, the web apps in the folders right inside the root count (`appFolders`), and then a page
+ * with another name or place than index.html's (`otherPage`; `shownPage` is the one on screen).
  */
 export async function detectProject(
   root: string,
   preferredApp: string | null = null,
   fallback: PackageManagerFallback = 'npm',
+  shownPage?: string,
 ): Promise<DetectedProject> {
   const pkg = await readPackageJson(root)
   // One that's there but can't be read (a merge conflict, a stray comma) may well name a dev
@@ -878,12 +885,12 @@ export async function detectProject(
     const nothing = !unreadable && !rootScript && !rootExpo && !rootChoice.production
     const staticSite = nothing && (await hasStaticIndex(root))
     const folders = nothing && !staticSite ? await appFolders(root) : []
-    if (folders.length === 0)
-      return {
-        project: run(rootScript, null, rootExpo, null, staticSite),
-        apps: [],
-        choosing: false,
-      }
+    if (folders.length === 0) {
+      const page = nothing && !staticSite ? await otherPage(root, shownPage) : null
+      const inPublic = page === PUBLIC_PAGE ? 'public' : null
+      const found = run(rootScript, inPublic, rootExpo, null, staticSite || page !== null)
+      return { project: page ? { ...found, staticPage: page } : found, apps: [], choosing: false }
+    }
     const apps = folders.map(({ dir, name }) => ({ dir, name }))
     const [only, another] = folders.filter((app) => !app.beside)
     const chosen = folders.find((app) => app.dir === preferredApp) ?? (another ? undefined : only)
@@ -1060,9 +1067,66 @@ async function workspaceMember(root: string, dir: string): Promise<WorkspaceMemb
   return apps.some((app) => app.dir === appDir) ? { root, appDir } : null
 }
 
-/** Whether `root` has a contained non-hidden regular `index.html` file Gui can serve statically. */
-async function hasStaticIndex(root: string): Promise<boolean> {
-  const index = join(root, 'index.html')
+/** Where a page with everything it needs beside it often is, for hosts such as Firebase. */
+const PUBLIC_PAGE = 'public/index.html'
+export const isPage = (name: string) => /^[^.].*\.html?$/i.test(name)
+/** What a plain page has beside it. Any other file may be what starts the real app. */
+const PAGE_FILE =
+  /^(?:readme|licen[cs]e|cname|.+\.(?:css|m?js|json|map|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|mp[34]|webm|wav|ogg|pdf|txt|md))$/i
+/** Names of those kinds that say there's more to it: packages, a server, a build */
+const APP_FILE =
+  /^(?:(?:package|package-lock|composer|deno|angular|nx|turbo)\.json|requirements.*\.txt|cmakelists\.txt|server\.m?js|.+\.config\.m?js)$/i
+const PAGE_FOLDER =
+  /^(?:css|js|styles?|scripts?|img|images?|assets?|fonts?|icons?|media|videos?|audio)$/i
+/** A plain page has fewer files than this right beside it. */
+const MAX_PAGE_FILES = 200
+
+/**
+ * The page of a project with no index.html, no package.json and nothing else to start: the only
+ * one at the root, or `public/index.html`. Null unless all that's there belongs to a plain page: a
+ * file of any other kind, or a folder of another name, may be an app Gui can't start (Django, Go,
+ * templates, a build). With several pages it doesn't guess, and `shown`, the one on screen, stays.
+ */
+export async function otherPage(
+  root: string,
+  shown?: string,
+  home = homedir(),
+): Promise<string | null> {
+  if (await isPersonal(root, home)) return null
+  const pages: string[] = []
+  let scripts = false
+  let inPublic = false
+  let files = 0
+  try {
+    for await (const entry of await opendir(root)) {
+      const { name } = entry
+      if (++files > MAX_PAGE_FILES) return null
+      if (name.startsWith('.')) continue
+      if (entry.isDirectory()) {
+        if (name === 'public') inPublic = true
+        else if (!PAGE_FOLDER.test(name)) return null
+      } else if (isPage(name)) pages.push(name)
+      else if (!PAGE_FILE.test(name) || APP_FILE.test(name)) return null
+      else scripts ||= /\.m?js$/i.test(name)
+    }
+  } catch {
+    return null
+  }
+  // Beside `public`, a script is likelier the server than the page's.
+  if (inPublic) {
+    return pages.length === 0 && !scripts && (await isStaticPage(root, PUBLIC_PAGE))
+      ? PUBLIC_PAGE
+      : null
+  }
+  const page = pages.length === 1 ? pages[0] : pages.find((name) => name === shown)
+  return page && (await isStaticPage(root, page)) ? page : null
+}
+
+const hasStaticIndex = (root: string) => isStaticPage(root, 'index.html')
+
+/** Whether `page` is a contained non-hidden regular file in `root` that Gui can serve statically. */
+async function isStaticPage(root: string, page: string): Promise<boolean> {
+  const index = join(root, page)
   const rel = await realRelative(root, index)
   if (!rel || rel.split('/').some((part) => part.startsWith('.'))) return false
   const info = await stat(index).catch(() => null)

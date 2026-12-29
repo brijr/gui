@@ -177,7 +177,7 @@ export function startupFailure(
   }
   if (!project.devCommand && !project.staticSite && project.noPackageJson) {
     const nothing =
-      'Gui found nothing to start the app (no package.json, and no index.html at the project root to serve)'
+      'Gui found nothing to start the app (no package.json, and no page at the project root to serve)'
     return tools
       ? `${nothing}; if a command starts it, call set_start_command with that, which the user is asked to approve.`
       : `${nothing}.`
@@ -237,7 +237,9 @@ export function describeServer(state: StartupState): string {
         : 'from package.json'
     lines.push(`Start command: ${oneLine(project.devCommand)} (${where})`)
   } else if (project.staticSite) {
-    lines.push('Start command: built-in static server (serving index.html)')
+    lines.push(
+      `Start command: built-in static server (serving ${project.staticPage ?? 'index.html'})`,
+    )
   } else {
     lines.push('Start command: none found')
   }

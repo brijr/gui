@@ -302,6 +302,7 @@ import {
   resolveEditableSource,
   screenshotName,
   shownTools,
+  waitsForApp,
 } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
@@ -1835,7 +1836,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.layout()
       track('project_opened', { framework: startFramework(project, choosing) })
 
-      if (!hasDevServerConfig(project) && !project.staticSite) this.watchForApp(project.root)
+      if (waitsForApp(project)) this.watchForApp(project.root)
 
       void this.setUpAndStart()
       // A list that can't be read or written is no reason to close the project again.
@@ -3314,7 +3315,8 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * A project with no dev script yet, like a new empty one, gets one once the agent (or the
    * user) writes its package.json or an index.html, or makes the app in a folder of its own. Gui
-   * starts it then, instead of waiting for a reopen. Also while Gui asks which app to show: an app of the root's own needs no asking.
+   * starts it then, instead of waiting for a reopen. Also while Gui asks which app to show: an app
+   * of the root's own needs no asking. And while a page that isn't index.html stands in for one.
    */
   private watchForApp(root: string) {
     this.appWatcher = new AppWatch(root, (change) => void this.checkForApp(change))
@@ -3343,12 +3345,25 @@ export class ProjectTab implements ChatPanelOwner {
     const { apps } = detected
     let { project, choosing } = detected
     let found = !!project.devCommand || project.staticSite
+    const page = this.state.project?.staticPage
     if (!found && !choosing && this.apps.length === 0) {
       // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
       // card and the agent hear the one that's true now.
       const now = await this.withOffer(project)
-      if (devServer === this.resources.devServer && this.appWatcher) this.patch({ project: now })
+      if (devServer !== this.resources.devServer || !this.appWatcher) return
+      if (page && !now.offer) return
+      if (page && !(await this.leavePage(devServer))) return
+      this.patch({ project: now })
       return
+    }
+    // The page that shows is still the one, or its folder's index.html now is, which its server
+    // has as well.
+    if (page && project.staticSite && project.appDir === this.state.project?.appDir) {
+      if (page === project.staticPage) return
+      if (!project.staticPage) {
+        this.stopWatchingForApp()
+        return this.patch({ project })
+      }
     }
     let setup = await this.setupUnlessInstalling(project, choosing ? apps : null, change)
     if (setup === 'installing') {
@@ -3358,7 +3373,8 @@ export class ProjectTab implements ChatPanelOwner {
       setup = await detectSetup(project, apps, defaultPm)
     }
     if (devServer !== this.resources.devServer || !this.appWatcher) return
-    if (found) this.stopWatchingForApp()
+    if (page && !(await this.leavePage(devServer))) return
+    if (found && !project.staticPage) this.stopWatchingForApp()
     this.apps = apps
     devServer.setCwd(appRoot(project))
     this.patch({ project, setup })
@@ -3388,6 +3404,14 @@ export class ProjectTab implements ChatPanelOwner {
     }
     if (began) this.appWatcher?.waitForPackages()
     return 'installing'
+  }
+
+  /** Something better than the page that stood in for the app (`staticPage`): its server ends. */
+  private async leavePage(devServer: DevServer) {
+    await devServer.stopAndWait()
+    if (devServer !== this.resources.devServer || !this.appWatcher) return false
+    this.clearPage()
+    return true
   }
 
   private disposeProjectResources() {
@@ -6976,7 +7000,7 @@ export class ProjectTab implements ChatPanelOwner {
         if (devServer !== this.resources.devServer) return
         const watching = this.watchStartFiles(project)
         if (!(await this.startsFrom(project, devServer, read, watching))) return
-        await devServer.startStatic(appRoot(project))
+        await devServer.startStatic(appRoot(project), project.staticPage)
         return
       }
       let address = project.expo ? null : (project.custom?.url ?? null)
@@ -7461,11 +7485,16 @@ export class ProjectTab implements ChatPanelOwner {
   private showAppChooser() {
     this.resources.names?.end()
     void this.resources.devServer?.stop()
+    this.clearPage()
+    this.patchSetup({ apps: this.apps })
+  }
+
+  /** Nothing of the app on screen: the canvas has its card again. */
+  private clearPage() {
     void this.inspector.clearHighlight()
     this.setPreviewVisible(false)
     this.preview.webContents.loadURL('about:blank').catch(() => undefined)
     this.patchPreview({ url: null, error: null, visible: false, selecting: false })
-    this.patchSetup({ apps: this.apps })
   }
 
   /** Gui's Node.js download moved on: follow it while waiting on it, and go on once it's in. */
@@ -7532,6 +7561,7 @@ export class ProjectTab implements ChatPanelOwner {
       root,
       lookupProjectSetting(getPrefs().apps, root) ?? null,
       defaultPm,
+      this.state.project?.staticPage,
     )
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer) return
@@ -7559,7 +7589,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.resources.startWatch?.close()
       this.resources.startWatch = null
     }
-    if (hasDevServerConfig(project) || project.staticSite) this.stopWatchingForApp()
+    if (!waitsForApp(project)) this.stopWatchingForApp()
     else if (!this.appWatcher) this.watchForApp(root)
     await this.setUpAndStart()
   }

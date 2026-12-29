@@ -6,6 +6,7 @@ import { FRAMES_DIR } from '../shared/board'
 import { MAX_PNG_BYTES } from '../shared/bounded'
 import { type DeviceRect, shotRectFromDevice } from '../shared/coords'
 import {
+  hasDevServerConfig,
   type ImageAttachment,
   isAttachedProject,
   type PreviewFrame,
@@ -114,6 +115,11 @@ export function isAllowedPreviewFrameUrl(url: string, remoteOrigin: string | nul
 }
 
 export { appRoot } from './project'
+
+/** Nothing to start here yet, or only a page that isn't the index.html an app would have. */
+export function waitsForApp(project: ProjectInfo) {
+  return !hasDevServerConfig(project) && (!project.staticSite || !!project.staticPage)
+}
 
 /** Commands that run on Node.js. */
 const NODE_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'pnpx', 'yarn', 'corepack'])

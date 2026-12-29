@@ -1,6 +1,6 @@
 import { type FSWatcher, watch } from 'node:fs'
 import { join } from 'node:path'
-import { exists, expandPatterns, MAX_FOLDERS } from './project'
+import { exists, expandPatterns, isPage, MAX_FOLDERS } from './project'
 import { fileStamp } from './setup'
 
 /** A package.json being written fires several changes; look once they've settled. */
@@ -15,8 +15,8 @@ export type AppChange = 'own' | 'folder' | 'none'
 
 /**
  * Watches a project with nothing to start for something that is: calls `onChange` once its
- * package.json or index.html changed, or one of its folders got a package.json or packages
- * (`npm create vite my-app` in a terminal). The folders aren't watched themselves: on a Mac each
+ * package.json or a page changed, or one of its folders got a package.json or packages
+ * (`npm create vite my-app` in a terminal), or `public` its page. The folders aren't watched themselves: on a Mac each
  * watcher more loses what the others were about to hear, and on Windows it holds the folder.
  */
 export class AppWatch {
@@ -36,7 +36,7 @@ export class AppWatch {
     this.had = this.folders()
     try {
       this.watcher = watch(root, (event, name) => {
-        if (!name || name === 'package.json' || name === 'index.html') {
+        if (!name || name === 'package.json' || isPage(name)) {
           this.own = true
           this.lookIn(SETTLE_MS, true)
         } else if (event === 'rename' && !name.startsWith('.') && name !== 'node_modules') {
@@ -87,6 +87,7 @@ export class AppWatch {
     if (dirs.length > MAX_FOLDERS) return new Map<string, string>()
     const holds = async (dir: string) => {
       const stamp = await fileStamp(join(this.root, dir, 'package.json'))
+      if (dir === 'public' && !stamp) return fileStamp(join(this.root, dir, 'index.html'))
       return stamp && `${stamp} ${await exists(join(this.root, dir, 'node_modules'))}`
     }
     return new Map(await Promise.all(dirs.map(async (dir) => [dir, await holds(dir)] as const)))

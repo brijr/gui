@@ -197,6 +197,8 @@ export interface ProjectInfo {
    * with its built-in static server, without needing Node.js or a package.json.
    */
   staticSite?: boolean
+  /** Its page when that isn't the root's index.html: the only one there, or `public/index.html` */
+  staticPage?: string
   noPackageJson?: boolean
   /** The root's package.json is there but couldn't be read (invalid JSON, too big, a dead link) */
   unreadablePackageJson?: boolean
