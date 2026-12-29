@@ -8475,6 +8475,16 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.keyboardBeforeLoad) this.keyboardBeforeLoad = this.keyboardOwner()
   }
 
+  /**
+   * Before the page goes out of sight (its app stopped or crashed, nothing answers there): on
+   * Windows and Linux nobody has the keyboard then, and no shortcut works. The window takes it.
+   */
+  private leaveKeyboard() {
+    // Focusing web contents also raises its window, which a background one mustn't.
+    if (IS_MAC || !this.host.win.isFocused()) return
+    if (this.preview.webContents.isFocused()) this.host.win.webContents.focus()
+  }
+
   /** Places the tab's views over the canvas; only the active tab's are in the window. */
   layout(fromCamera = false) {
     // A camera move (a pan or a zoom) only moves the preview: the drawer and the chat panel
@@ -8513,6 +8523,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.morph.finish(false)
       if (this.appliedClipVisible !== false) {
         this.appliedClipVisible = false
+        this.leaveKeyboard()
         this.previewClip.setVisible(false)
         setPageShown(this.preview, false)
       }
