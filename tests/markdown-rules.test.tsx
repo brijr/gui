@@ -99,6 +99,43 @@ test('an address somebody marked as a link, or as code, is left alone', () => {
   expect(reply('`http://a.b，x`')).toBe('<code>http://a.b，x</code>')
 })
 
+test('bold beside a mark needs no space where the language has none', () => {
+  for (const [text, html] of [
+    ['**注意：**这很重要', '<strong>注意：</strong>这很重要'],
+    ['**「設定」**を開いてください', '<strong>「設定」</strong>を開いてください'],
+    ['**버튼(Button)**을 클릭', '<strong>버튼(Button)</strong>을 클릭'],
+    ['**หมายเหตุ:**นี่', '<strong>หมายเหตุ:</strong>นี่'],
+    ['サーバー**【重要】**ー', 'サーバー<strong>【重要】</strong>ー'],
+    ['使用**`npm i`**安装', '使用<strong><code>npm i</code></strong>安装'],
+    ['需要**$5**元', '需要<strong>$5</strong>元'],
+    [
+      '他说：**这很重要**，**那也是**。',
+      '他说：<strong>这很重要</strong>，<strong>那也是</strong>。',
+    ],
+    ['***「a」***を', '<em><strong>「a」</strong></em>を'],
+  ])
+    expect(reply(text)).toBe(html)
+})
+
+test('asterisks that make nothing bold stay as they are', () => {
+  for (const text of [
+    '**Note:**this',
+    'a**(b)**c',
+    'a**(b)**',
+    '**(b)**c',
+    '2 ** 3 ** 4',
+    '**注意： **这',
+    '所有*.ts、*.js',
+    'test.*和foo.*的',
+    '(a+b)*宽，(c+d)*高',
+    'src/**和lib/**里',
+    '匹配**/a和**/b',
+  ])
+    expect(reply(text)).toBe(text)
+  expect(reply('`**注意：**这`')).toBe('<code>**注意：**这</code>')
+  expect(reply('\\*\\*注意：\\*\\*这')).toBe('**注意：**这')
+})
+
 test('a long address is not read again for each of its letters', () => {
   // It takes a tenth of a second, and would run into the test's time limit.
   completeMarkdown(`http://${'日a'.repeat(60_000)}`)
@@ -108,6 +145,6 @@ test('a long address is not read again for each of its letters', () => {
 test("the parser's development build, which `bun run dev` uses, finds nothing wrong with the rules", async () => {
   const parser = new URL('../src/renderer/src/chat/markdown-parser.ts', import.meta.url)
   const script = `import { completeMarkdown } from ${JSON.stringify(fileURLToPath(parser))}
-completeMarkdown('http://localhost:3000/a.。http://localhost，www.a.b？http://a.b/&amp;')`
+completeMarkdown('http://localhost:3000/a.。http://localhost，www.a.b？http://a.b/&amp;，**注：**这')`
   await promisify(execFile)(process.execPath, ['--conditions=development', '-e', script])
 })

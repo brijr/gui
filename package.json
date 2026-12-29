@@ -89,6 +89,7 @@
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-markdown": "^10.1.0",
+    "micromark-core-commonmark": "^2.0.3",
     "micromark-util-types": "^2.0.2",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",

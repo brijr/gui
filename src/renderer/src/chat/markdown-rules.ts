@@ -1,4 +1,5 @@
 import type { Nodes, Root } from 'mdast'
+import { attention } from 'micromark-core-commonmark'
 import type { Code, Construct, Effects, State } from 'micromark-util-types'
 import remarkGfm from 'remark-gfm'
 import type { Processor } from 'unified'
@@ -19,6 +20,7 @@ export function remarkReply(this: Processor) {
         )
     }
   }
+  micromarkExtensions.push({ text: { 42: bold } })
   fromMarkdownExtensions.push({ transforms: [endAddresses] })
 }
 
@@ -117,4 +119,36 @@ function endAddresses(parent: Root | Nodes) {
     node.url = node.url.slice(0, -rest.length)
     children.splice(index + 1, 0, { type: 'text', value: rest })
   }
+}
+
+/** Letters of languages without spaces between words, and Korean's, where endings follow at once. */
+const UNSPACED =
+  /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u
+/** Not / and *, or "src/**和lib/**里" would be bold. */
+const MARK = /[^/*\P{P}]|\p{S}/u
+
+/**
+ * `**` beside a mark counts only with a space or another mark on its far side, which "**注意：**这"
+ * doesn't have, nor "使用**`npm`**安装". There a letter that needs no space before it is enough. Not
+ * for a single *, which is as often a file pattern or a multiplication: "所有*.ts、*.js".
+ */
+const bold: Construct = {
+  ...attention,
+  tokenize(effects, ok, nok) {
+    const before = String.fromCharCode(this.previous ?? 32)
+    return attention.tokenize.call(
+      this,
+      effects,
+      (code) => {
+        const [, run] = this.events[this.events.length - 1]
+        const after = String.fromCharCode(code ?? 32)
+        if (run.end.offset - run.start.offset > 1) {
+          if (UNSPACED.test(before) && MARK.test(after)) run._open = true
+          if (MARK.test(before) && UNSPACED.test(after)) run._close = true
+        }
+        return ok(code)
+      },
+      nok,
+    )
+  },
 }
