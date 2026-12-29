@@ -63,6 +63,8 @@ const REPROBE_STARTING_MS = 350
 const MAX_PRINTED = 10
 /** After this long, accept any listener on the port even if we can't prove it's ours. */
 const OWNERSHIP_GRACE_MS = 20_000
+/** Laravel's Vite plugin prints the app's address 100 ms after Vite's own; more if it's busy. */
+const APP_URL_MS = 500
 /** How often a slower front end's address is tried: a connection, which starts no program. */
 const LATER_TRY_MS = 1000
 /** A line about a page beside the app, not the app's own. */
@@ -976,8 +978,11 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     const { named, names } = this
     if (!named || !names || named.said === 'no') return false
     if (named.said === 'asked') return true
-    const early = !known || Date.now() - named.since < SETTLE_MS
-    if (early && !names.own(named.url)) return true
+    const waited = Date.now() - named.since
+    // The user's yes is to the name at any port, so also to that of Vite's own files: the app's
+    // address, which comes a moment after, goes first.
+    const sure = names.own(named.url) && (named.kind === 'app' || waited >= APP_URL_MS)
+    if (!sure && (!known || waited < SETTLE_MS)) return true
     named.said = 'asked'
     void names.ask(named.url).then((own) => {
       if (!this.looking(run) || this.named !== named) return
