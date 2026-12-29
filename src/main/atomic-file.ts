@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto'
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from 'node:fs'
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
@@ -139,7 +147,8 @@ export function writeFileAtomicSync(file: string, text: string, options?: Replac
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
     const fd = openSync(tmp, 'wx', 0o600)
     try {
-      writeSync(fd, text)
+      // Not `writeSync`: a nearly full disk takes part of the text without an error.
+      writeFileSync(fd, text)
       fsyncSync(fd)
     } finally {
       closeSync(fd)
