@@ -91,6 +91,11 @@ function terminalTheme(interactive: boolean): ITheme {
 }
 
 type Keys = (event: KeyboardEvent) => void
+/** Ghostty's own listeners for what's typed, which it keeps private. */
+interface Listeners {
+  keydownListener: Keys | null
+  compositionEndListener: ((event: { data: string }) => void) | null
+}
 
 /** What a terminal's host shows, for tests and tools to read: whether it draws, and its text. */
 const hosts = new WeakMap<Element, { rendering: () => boolean; text: () => string }>()
@@ -214,10 +219,12 @@ export function mountTerminal(
   // ⌘ keys are the app's, as in Terminal. Ghostty would type them and keep them from the menu,
   // so its listener never hears them; they go on, unhandled, to the page and the menu. Not ⌘C
   // and ⌘V, which it leaves to Edit → Copy and Paste.
-  const input = (term as unknown as { inputHandler?: { keydownListener: Keys | null } })
-    .inputHandler
+  const { inputHandler: input } = term as unknown as { inputHandler?: Listeners }
   const ghosttyKeys = input?.keydownListener
-  if (!input || !ghosttyKeys) throw new Error('ghostty-web: no key listener to wrap')
+  const ghosttyComposed = input?.compositionEndListener
+  if (!input || !ghosttyKeys || !ghosttyComposed) {
+    throw new Error('ghostty-web: no key and composition listeners to wrap')
+  }
   /** Ctrl+C copied, and is still held down. */
   let copying = false
   /**
@@ -265,15 +272,31 @@ export function mountTerminal(
   el.addEventListener('keydown', keys)
   // Ghostty's dispose takes it off.
   input.keydownListener = keys
-  // Text no key typed: an emoji from the system's picker, dictation, the syllables some Korean
-  // input methods put in. Ghostty keeps it out of the page and drops it. A key it typed never gets
-  // here, nor does composed text, which it takes as the composition ends. But on Windows one key
-  // can put in two characters, as x does after a dead ´, and Ghostty has typed the x by then.
+  // Text no key typed. Nobody pressed Return in it either, so it never runs a line: more than one
+  // goes in as a paste does if the program asked for its marks, and else on one line.
+  const insert = (text: string) => {
+    if (term.hasBracketedPaste() && /[\r\n]/.test(text)) return term.paste(betweenMarks(text))
+    const line = text.replace(/[\t-\r]+/g, ' ').replace(CONTROLS, '')
+    if (line) type(line)
+  }
+  // An emoji from the system's picker, dictation, the syllables some Korean input methods put in.
+  // Ghostty keeps it out of the page and drops it. A key it typed never gets here, nor does
+  // composed text. But on Windows one key can put in two characters, as x does after a dead ´,
+  // and Ghostty has typed the x by then.
   const inserted = (event: InputEvent) => {
     if (IS_WINDOWS || event.isComposing || event.inputType !== 'insertText') return
-    if (event.data) type(event.data)
+    if (event.data) insert(event.data)
   }
   el.addEventListener('beforeinput', inserted)
+  // Composed text, which Ghostty would type as it is; it still takes the word off the page.
+  const composed = (event: { data: string }) => {
+    ghosttyComposed({ data: '' })
+    insert(event.data)
+  }
+  el.removeEventListener('compositionend', ghosttyComposed)
+  el.addEventListener('compositionend', composed)
+  // Ghostty's dispose takes it off.
+  input.compositionEndListener = composed
   // Edit → Copy copies what's selected in it.
   const copy = (event: ClipboardEvent) => {
     if (!term.hasSelection()) return
@@ -373,19 +396,17 @@ function characterWithAlt(event: KeyboardEvent) {
   return IS_WINDOWS && code.startsWith('Numpad') ? null : `\x1b${key}`
 }
 
+/** The control characters but white space: to a shell they're keys, as ⌃C is. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters
+const CONTROLS = /[\x00-\x08\x0e-\x1f\x7f-\x9f]/g
+
 /**
  * `text` as it goes between the marks of a paste: a line ends as Return does, and nothing in it
  * can end the paste early, so that what follows would count as typed. That's the end mark, and
  * the control characters a terminal acts on itself (⌃C, ⌃D, ⌃Z); tabs stay.
  */
 function betweenMarks(text: string) {
-  return (
-    text
-      .replaceAll('\x1b[201~', '')
-      .replace(/\r?\n/g, '\r')
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters
-      .replace(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/g, '')
-  )
+  return text.replaceAll('\x1b[201~', '').replace(/\r?\n/g, '\r').replace(CONTROLS, '')
 }
 
 /** Calls `heard` each time `target`'s method `name` is called. */

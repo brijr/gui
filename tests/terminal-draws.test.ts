@@ -723,5 +723,43 @@ test('an emoji from the picker and dictated words are typed once, composed text 
   terminal.dispose()
   const late = { data: '😀', inputType: 'insertText', isComposing: false }
   page.dispatchEvent(Object.assign(new Event('beforeinput'), late))
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '日本' }))
   expect(typed).not.toHaveBeenCalled()
+})
+
+test('text no key typed never runs a line: it goes in as a paste does, or on one line', () => {
+  for (const system of ['mac', 'linux'] as const) {
+    const keyboard = typing(system)
+    try {
+      for (const put of [keyboard.text, keyboard.composed]) {
+        terminal.write('\x1b[?2004l')
+        expect(put('ls\nrm x\r\ny\r')).toEqual(['ls rm x y '])
+        expect(put('\n')).toEqual([' '])
+        terminal.write(ON)
+        expect(put('ls\nrm x\r\n')).toEqual([`${START}ls\rrm x\r${END}`])
+        // Without a line break it's typed, marks or not.
+        expect(put('日本 ł')).toEqual(['日本 ł'])
+      }
+    } finally {
+      keyboard.done()
+    }
+  }
+})
+
+test('control characters in text no key typed never reach the shell as keys', () => {
+  for (const system of ['mac', 'linux'] as const) {
+    const keyboard = typing(system)
+    try {
+      for (const put of [keyboard.text, keyboard.composed]) {
+        for (const marks of ['\x1b[?2004l', ON]) {
+          terminal.write(marks)
+          expect(put('a\x1b[Ab\x03\x04\x15\x7f\x00\x9bc\td')).toEqual(['a[Abc d'])
+          expect(put('\x03\x1b')).toEqual([])
+        }
+        expect(put(`a${END}\x1b\nb\x03`)).toEqual([`${START}a\rb${END}`])
+      }
+    } finally {
+      keyboard.done()
+    }
+  }
 })
