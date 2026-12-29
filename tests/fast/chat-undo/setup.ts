@@ -89,6 +89,7 @@ mock.module('../../../src/main/shell-env', () => ({
   getShellEnv: async () => ({ PATH: process.env.PATH }),
   addToPath: async () => {},
 }))
+const { execFileSync } = await import('../../../src/main/process')
 const history = await import('../../../src/main/history')
 const { ChatController } = await import('../../../src/main/chat')
 export const { Checkpoints, holdCheckout, shadowRepoName } = await import(
@@ -115,6 +116,14 @@ process.on('exit', () => {
   console.error(`${passed} of ${checks} cases passed.`)
   process.exitCode = 1
 })
+
+/** Starts a git repository in `cwd`, with a commit if asked. */
+export function repositoryIn(cwd: string, commit = false) {
+  execFileSync('git', ['init', '--quiet'], { cwd })
+  const who = ['-c', 'user.name=a', '-c', 'user.email=a@a']
+  const args = [...who, 'commit', '--quiet', '--allow-empty', '-m', 'one']
+  if (commit) execFileSync('git', args, { cwd })
+}
 
 export type Files = Record<string, string | null>
 type Saved = Awaited<ReturnType<typeof history.loadHistory>>
