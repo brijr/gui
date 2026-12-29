@@ -117,6 +117,9 @@ function usedNames({ nodes, around }: Source): Map<string, number[]> {
   return names
 }
 
+const within = (inner: Node, outer?: Node | null) =>
+  !!outer && inner.start >= outer.start && inner.end <= outer.end
+
 /** `mock.module('…/shared/platform', …)`, or a `process.platform` of its own */
 function replacesPlatform(node: Node): boolean {
   if (node.type === 'AssignmentExpression') return node.left.property?.name === 'platform'
@@ -411,6 +414,47 @@ export const rules: Rule[] = [
         const attribute = outer.findIndex((around) => around.type === 'JSXExpressionContainer')
         return attribute >= 0 && !outer.slice(0, attribute).some(isFunction)
       }),
+  },
+  {
+    name: 'composing-keys',
+    instead:
+      'Esc also cancels a word being composed in Chinese, Japanese or Korean, and there it’s the input method’s. Leave it alone while event.isComposing (event.nativeEvent.isComposing in React).',
+    fixed: ['b9cffa3c'],
+    files: /^src\/(renderer|preload)\//,
+    bad: [
+      `const onKeyDown = (event) => { if (event.key === 'Escape') close() }`,
+      `const onKeyDown = (event) => { if (event.key !== 'Escape') return; close() }`,
+      `const onKeyDown = (event) => { if (event.key === 'Enter' && !event.isComposing) save(); else if (event.key === 'Escape') close() }`,
+      `const onKeyDown = (event) => { if (event.key === 'Enter' && !event.isComposing) return save(); if (matchesShortcut(event, 'closeFind')) close() }`,
+    ],
+    good: [
+      `const onKeyDown = (event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) close() }`,
+      `const onKeyDown = (event) => { if (event.key !== 'Escape' || event.isComposing) return; close() }`,
+      `const onKeyDown = (event) => { if (event.isComposing) return; if (event.key === 'Escape') close() }`,
+      `const onKeyDown = (event) => { if (event.key === 'Enter') save() }`,
+    ],
+    find(source) {
+      const composing = source.nodes.filter(({ name }) => name === 'isComposing')
+      return source.nodes.filter((node) => {
+        const cancels =
+          (node.type === 'BinaryExpression' &&
+            node.left.property?.name === 'key' &&
+            node.right.value === 'Escape') ||
+          (calledName(node) === 'matchesShortcut' && node.arguments[1]?.value === 'closeFind')
+        if (!cancels) return false
+        const outer = source.around(node)
+        const handler = outer.find(isFunction)
+        return !composing.some((word) => {
+          if (!within(word, handler)) return false
+          const asked = source.around(word)
+          const test = asked.find(({ type }) => type === 'IfStatement')
+          if (!within(word, test?.test)) return false
+          // `if (event.isComposing) return` before it, or in the same condition
+          const leaves = !asked.some((at) => at.type === 'UnaryExpression' && within(at, test))
+          return within(node, test?.test) || (leaves && word.end < node.start)
+        })
+      })
+    },
   },
   {
     name: 'used-outside-tests',

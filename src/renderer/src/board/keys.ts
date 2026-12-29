@@ -106,6 +106,7 @@ export function boardKey(key: BoardKey, board: KeyBoard): KeyAction | null {
   if (plain && key.code === 'KeyH') return { type: 'tool', tool: 'hand' }
   if (plain && key.code === 'KeyV') return { type: 'tool', tool: 'move' }
   if (plain && key.key === 'Enter' && ids.length === 1) return { type: 'open', id: ids[0] }
+  // guard-ok composing-keys: the board hears no key typed in a name's field
   if (key.key === 'Escape' && ids.length) return { type: 'pick', ids: [], section: null }
   // What a double-click and a right-click do, from the keyboard: on the section picked by its
   // name, or the one frame selected.
