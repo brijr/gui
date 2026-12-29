@@ -55,7 +55,9 @@ function waitSync(ms: number) {
 /** Between tries at a file that's there but can't be read: launch waits for this, 150 ms in all. */
 const READ_DELAYS_MS = [10, 20, 40, 80]
 
-const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+/** Nothing is there; `ENOTDIR`, because its folder is a file. */
+const isMissing = (error: unknown) =>
+  ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null)?.code ?? '')
 
 const cantRead = (file: string, cause: unknown) =>
   new Error(`Gui can’t read ${basename(file)} right now. Try again in a moment.`, { cause })

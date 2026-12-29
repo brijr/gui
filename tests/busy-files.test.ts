@@ -38,6 +38,9 @@ test('a file that isn’t there is no error, and holds nothing up', async () => 
   writeFileSync(none, '')
   expect(await readKept(none)).toBe('')
   expect(readKeptSync(none)).toBe('')
+  // A path under what turns out to be a file: a dropped file is asked whether it's a canvas.
+  expect(await readKept(join(none, 'canvas.json'))).toBeNull()
+  expect(readKeptSync(join(none, 'canvas.json'))).toBeNull()
 })
 
 // Root reads whatever it likes.
