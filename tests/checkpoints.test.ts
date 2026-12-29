@@ -3376,6 +3376,18 @@ describe.skipIf(!gitRuns)('the app that’s open, in a folder with a repository 
     expect(fingerprint(join(root, APP, '.git'))).toBe(own)
   })
 
+  // As the chat of an older Gui may ask, which had it as a link.
+  test('a Redo to a version that has it as a link touches nothing there', async () => {
+    const root = shop('redo-link')
+    const link = await new Checkpoints(root, store, env).snapshot('as a link')
+    expect(recorded(root, link)).toEqual(['backend/main.py', APP])
+    const points = opened(root)
+    const ran = await run(points, root, work)
+    const how = { since: ran.before, redo: [ran] }
+    expect(await points.restore(link, ran.paths, how)).toEqual([])
+    expect(state(root, files)).toEqual({ ...work, 'backend/main.py': 'old\n' })
+  })
+
   test.skipIf(!CAN_SYMLINK_FILES)(
     'one the user moved, with a link left in its place, stays as it is',
     async () => {

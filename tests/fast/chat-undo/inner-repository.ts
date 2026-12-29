@@ -8,6 +8,10 @@ import { check, dialogs, open } from './setup'
 const start = { 'app.ts': 'old\n', 'web/page.tsx': 'old\n', 'lib/x.ts': 'old\n' }
 const changed = { 'app.ts': 'turn\n', 'web/page.tsx': 'turn\n' }
 const init = (dir: string) => execFileSync('git', ['init', '--quiet'], { cwd: dir })
+const commitIn = (cwd: string) => {
+  const who = ['-c', 'user.name=a', '-c', 'user.email=a@a']
+  execFileSync('git', [...who, 'commit', '--quiet', '--allow-empty', '-m', 'one'], { cwd })
+}
 
 // The app that's open has a repository of its own in the project, as `create-next-app` makes.
 await check('Undoing changes to an app with a repository of its own', async () => {
@@ -152,11 +156,7 @@ await check('Undo while that version has nothing of the folder', async () => {
   for (const commit of [true, false]) {
     const tab = await open(`inner-merged-${commit}`, start, null, undefined, 'web')
     init(join(tab.root, 'web'))
-    if (commit) {
-      const who = ['-c', 'user.name=a', '-c', 'user.email=a@a']
-      const args = [...who, 'commit', '--quiet', '--allow-empty', '-m', 'one']
-      execFileSync('git', args, { cwd: join(tab.root, 'web') })
-    }
+    if (commit) commitIn(join(tab.root, 'web'))
     const work = { 'web/page.tsx': 'turn\n', 'web/new.tsx': 'turn\n' }
     const first = await tab.turn(work)
     const second = await tab.turn({ 'app.ts': 'second\n' })
@@ -200,6 +200,57 @@ await check('Undo of a file that has come to be ignored since', async () => {
   tab.has({ 'app.ts': 'turn\n', 'data.db': 'turn\n' })
   await tab.close()
   await other.close()
+})
+
+// The turn "deleted" the file by the other tab's Undo alone. Nothing of the turn's is missing after
+// Redo, so there is nothing to try again.
+await check('Redo is done when all it leaves is an ignored file', async () => {
+  const rows = { ...start, 'data.db': 'old\n', '.gitignore': '*.db\n' }
+  const [tab, other] = [await open('inner-again', rows), await open('inner-again', {})]
+  const theirs = await other.turn({ '.gitignore': '' })
+  await tab.chat.writeTextEdit({ before: 'old', after: 'new' }, join(tab.root, 'app.ts'), () =>
+    other.chat.restoreTurn(theirs).then(() => {
+      tab.put({ 'app.ts': 'turn\n' })
+      return true
+    }),
+  )
+  const id = tab.chat.snapshot().turns[0].id
+  await tab.chat.restoreTurn(id)
+  await tab.chat.redo()
+  tab.has({ 'app.ts': 'turn\n', 'data.db': 'old\n', '.gitignore': '*.db\n' })
+  const why = 'Your repository ignores it, so you or your app may have changed it.'
+  assert.deepEqual(tab.notes(id), [`Redo left data.db alone. ${why}`])
+  assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+  await tab.close()
+  await other.close()
+})
+
+await check('A Redo that something of the user’s is in the way of can be done later', async () => {
+  for (const repository of [true, false]) {
+    const tab = await open(`inner-later-${repository}`, start)
+    const id = await tab.turn({ 'app.ts': 'turn\n', tools: 'turn\n' })
+    await tab.chat.restoreTurn(id)
+    tab.put({ 'tools/mine.txt': 'mine\n' })
+    if (repository) {
+      init(join(tab.root, 'tools'))
+      commitIn(join(tab.root, 'tools'))
+    }
+    // Twice: it has to still be there after the first.
+    for (const _ of [1, 2]) {
+      await tab.chat.redo()
+      tab.has({ 'app.ts': 'turn\n', 'tools/mine.txt': 'mine\n' })
+      assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [id])
+    }
+    const why = repository
+      ? 'Gui couldn’t safely change files there.'
+      : 'Files were added or changed there since, and they would be lost.'
+    assert.deepEqual(tab.notes(id), [`Redo left tools alone. ${why}`])
+    tab.put({ tools: null })
+    await tab.chat.redo()
+    tab.has({ 'app.ts': 'turn\n', tools: 'turn\n' })
+    assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+    await tab.close()
+  }
 })
 
 await check('What Undo left alone for a repository is not in the way of Redo', async () => {
