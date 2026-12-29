@@ -50,6 +50,14 @@ mock.module('electron', () => ({
 const history = await import('../../src/main/history')
 const { ChatController } = await import('../../src/main/chat')
 const { trust, untrust } = await import('../../src/main/trust')
+const { agentHealth } = await import('../../src/main/agent-status')
+const { saveAgentSetting } = await import('../../src/main/prefs')
+
+type Health = Partial<import('../../src/shared/types').AgentHealth>
+const setAgent = (patch: Health) =>
+  (agentHealth as unknown as { set: (id: string, patch: Health) => void }).set('claude', patch)
+/** Long enough for a message that goes out to have started an agent */
+const nothingMore = () => new Promise((resolve) => setTimeout(resolve, 100))
 
 // A canvas Gui didn't make has no setup card, so its chat asks before a message starts the agent
 // (chat.ts `confirmTrust`). A project's chat never asks: its card does.
@@ -81,6 +89,7 @@ async function open(askTrust?: ChatOptions['askTrust']) {
   return {
     root,
     controller,
+    ended,
     starts,
     turns: () => controller.snapshot().turns,
     meta: () => controller.snapshot().meta,
@@ -178,6 +187,92 @@ const notices = (chat: Awaited<ReturnType<typeof open>>) =>
   await chat.send('Make it blue')
   assert.deepEqual(chat.starts, [])
   assert.deepEqual(notices(chat), ['Not started: agree to start this project first, on its card.'])
+  const [refused] = chat.turns()
+  const settled = async (does: () => unknown) => {
+    const end = chat.ended()
+    does()
+    await end
+  }
+  // The agent getting ready isn't the user agreeing.
+  setAgent({ status: 'signed-out' })
+  setAgent({ status: 'ready' })
+  await nothingMore()
+  assert.equal(chat.turns()[0]?.items.length, 1)
+  // Whatever says that they have, it's looked up again: no trust, no agent.
+  await settled(() => chat.controller.agreed())
+  assert.deepEqual(chat.starts, [])
+  assert.deepEqual(notices(chat), ['Not started: agree to start this project first, on its card.'])
+  // Trust alone doesn't send it either; the user's yes does, in its own place, and once.
+  await trust(chat.root)
+  await nothingMore()
+  assert.deepEqual(chat.starts, [])
+  await settled(() => chat.controller.agreed())
+  assert.equal(chat.starts.length, 1)
+  assert.deepEqual(
+    chat.turns().map((turn) => [turn.id, turn.prompt, turn.status, turn.items]),
+    [[refused?.id, 'Make it blue', 'error', []]],
+  )
+  chat.controller.agreed()
+  await nothingMore()
+  assert.equal(chat.starts.length, 1)
+  await chat.close()
+}
+
+/** Once the user did anything else, it stays where it is, whenever they agree. */
+const { now } = Date
+type Chat = Awaited<ReturnType<typeof open>>
+const kept: Record<string, (chat: Chat) => unknown> = {
+  'a new chat was started': (chat) => chat.controller.reset(),
+  'the project was closed': (chat) => chat.controller.dispose(),
+  'the agent was turned off': () => setAgent({ enabled: false }),
+  'another model was picked': () => saveAgentSetting('claude', 'model', 'other'),
+  'ten minutes had passed': () => (Date.now = () => now() + 10 * 60_000 + 1),
+}
+for (const [what, meanwhile] of Object.entries(kept)) {
+  const chat = await open()
+  await chat.send('Make it blue')
+  await meanwhile(chat)
+  await trust(chat.root)
+  chat.controller.agreed()
+  await nothingMore()
+  assert.deepEqual(chat.starts, [], what)
+  Date.now = now
+  setAgent({ enabled: true })
+  await chat.close()
+}
+
+/** Stopped while Gui looked whether the folder is trusted, it isn't sent later. */
+{
+  const chat = await open()
+  const end = chat.ended()
+  chat.controller.send('Make it blue')
+  chat.controller.cancel()
+  await end
+  await trust(chat.root)
+  chat.controller.agreed()
+  await nothingMore()
+  assert.deepEqual(chat.starts, [])
+  await chat.close()
+}
+
+/** Of two sent before the yes, the last goes: the user wrote it knowing the first hadn't. */
+{
+  const chat = await open()
+  await chat.send('Make it blue')
+  await chat.send('No, red')
+  await trust(chat.root)
+  const end = chat.ended()
+  chat.controller.agreed()
+  await end
+  await nothingMore()
+  assert.equal(chat.starts.length, 1)
+  assert.deepEqual(
+    chat.turns().map((turn) => [turn.prompt, turn.status]),
+    [
+      ['Make it blue', 'cancelled'],
+      ['No, red', 'error'],
+    ],
+  )
   await chat.close()
 }
 

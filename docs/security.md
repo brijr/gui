@@ -74,6 +74,7 @@ Your app can open a window of its own beside the preview (`src/main/pop-ups.ts`)
 
 Nothing of a project runs until you agree on its card, which lists under **What runs** the scripts its own package.json files have the package manager run: the `dev` script and those before and after it (`predev`, `postdev`), and for an install the install scripts of the root, the app, and every other package of the workspace (those with the same script share a line, and past a few lines the card says how many are left). Gui keeps what you agreed to and asks again when any of it changes, whoever changed it.
 
+- A message sent to the agent before you agreed waits, and starts nothing. It goes out when you agree on the card, unless you did something else in the chat since, stopped it, or more than ten minutes passed; never by itself after Gui was closed.
 - When Gui can't look through a whole workspace (a package outside the project's folder, a file it can't read, tens of thousands of folders), the card says that more install scripts may run. It says so too when what you opened, or the folder your app is in, belongs to a workspace from further up: a package manager then installs that one, with its scripts.
 - The card doesn't list what the packages you depend on run as they install, what a package manager's own project settings run (`.pnpmfile.cjs`, Yarn plugins), or the other scripts and tasks a listed script starts.
 - A start command you set in Gui is yours: Gui doesn't ask about it again.

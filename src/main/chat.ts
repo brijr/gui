@@ -501,10 +501,16 @@ export class ChatController extends EventEmitter<ChatEvents> {
     payload: QueuedPayload
   } | null = null
   /**
-   * The latest turn, when its message failed only because the agent was missing or signed out:
-   * until when, and with which of the agent's settings, it goes out by itself (`sendAfterSetup`).
+   * The latest turn, when its message failed only because the agent was missing or signed out, or
+   * waits for the user to agree to the project (`trust`): until when, and with which of the
+   * agent's settings, it goes out by itself (`sendAfterSetup`).
    */
-  private afterSetup: { record: TurnRecord; until: number; settings: string } | null = null
+  private afterSetup: {
+    record: TurnRecord
+    for: 'agent' | 'trust'
+    until: number
+    settings: string
+  } | null = null
   /** The turn whose prompt the agent has now: a message can be steered into it (`steer`). */
   private prompting: { record: TurnRecord; agent: AgentSession; info: AgentInfo } | null = null
   /** Queued messages on their way into the reply: they can't be edited or removed meanwhile. */
@@ -1290,19 +1296,31 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (!(failure instanceof AgentAuthError || failure instanceof AgentMissingError)) return
     if (record.again || record.fix) return
     if (items.length > 0 || changes?.length) return
+    this.sendsLater(record, 'agent')
+  }
+
+  private sendsLater(record: TurnRecord, waitsFor: 'agent' | 'trust') {
     const settings = JSON.stringify(savedAgentSettings(this.meta.agentId))
-    this.afterSetup = { record, until: Date.now() + SEND_AFTER_SETUP_MS, settings }
+    const until = Date.now() + SEND_AFTER_SETUP_MS
+    this.afterSetup = { record, for: waitsFor, until, settings }
+  }
+
+  /** The user has just agreed to the project on its card: the message that waited for it goes. */
+  agreed() {
+    this.sendAfterSetup('trust')
   }
 
   /**
-   * The agent has just been installed or signed in: the message that failed for want of it goes
-   * out, in its own place in the chat. Not once the user has done anything else here meanwhile.
+   * The agent has just been installed or signed in, or the project agreed to: the message that
+   * failed for want of that goes out, in its own place in the chat, and is checked for both like
+   * any other. Not once the user has done anything else here meanwhile.
    */
-  private sendAfterSetup() {
+  private sendAfterSetup(came: 'agent' | 'trust') {
     const waits = this.afterSetup
+    if (waits?.for !== came) return
     this.afterSetup = null
     const sent = this.lastSent
-    if (!waits || this.lock || Date.now() > waits.until) return
+    if (this.lock || Date.now() > waits.until) return
     const { id } = waits.record.turn
     if (sent?.turnId !== id || this.records.at(-1) !== waits.record) return
     if (this.meta.queue.length > 0 || !this.meta.agent?.enabled) return
@@ -2426,7 +2444,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.flushTurn(record)
       if (retryable && live()) {
         this.patchMeta({ retryTurnId: record.turn.id })
-        this.awaitSetup(record, failure)
+        // A project's card is still there to agree on; a canvas asks again at the next message.
+        const onCard = pause === 'untrusted' && !this.options.askTrust
+        if (!onCard) this.awaitSetup(record, failure)
+        else if (!record.fix && !record.cancelRequested) this.sendsLater(record, 'trust')
       }
       if (live()) {
         if (this.meta.status === 'working') this.patchMeta({ status: 'ready' })
@@ -2999,7 +3020,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.resumeSessionId = this.sessionId
     }
     if (this.meta.queuePauseReason === 'setup' && agent?.status === 'ready') this.sendQueuedNow()
-    else if (was !== 'ready' && agent?.status === 'ready') this.sendAfterSetup()
+    else if (was !== 'ready' && agent?.status === 'ready') this.sendAfterSetup('agent')
   }
 
   private refreshModels = () => {

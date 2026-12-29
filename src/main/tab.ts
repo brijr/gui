@@ -3230,7 +3230,9 @@ export class ProjectTab implements ChatPanelOwner {
     const key = JSON.stringify([consent, scripts])
     const shown = this.consent?.key === key ? this.consent : null
     if (agreed !== null && shown?.id === agreed) {
+      const { chat } = this.resources
       await agreeTo(project.root, scripts)
+      chat?.agreed()
       return this.agreed()
     }
     const fromAgent = this.agentStarting > 0

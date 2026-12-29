@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-test('a canvas the user hasn’t trusted asks at each message and starts no agent until they agree', async () => {
+test('no agent starts until the user agrees: a canvas asks at each message, a project’s waits', async () => {
   const result = await promisify(execFile)(process.execPath, [
     join(import.meta.dirname, 'fast', 'chat-trust.ts'),
   ])
