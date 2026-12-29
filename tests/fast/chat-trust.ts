@@ -195,9 +195,11 @@ const notices = (chat: Awaited<ReturnType<typeof open>>) =>
   }
   // The agent getting ready isn't the user agreeing.
   setAgent({ status: 'signed-out' })
+  let ends = 0
+  chat.controller.on('turnEnd', () => ends++)
   setAgent({ status: 'ready' })
   await nothingMore()
-  assert.equal(chat.turns()[0]?.items.length, 1)
+  assert.equal(ends, 0)
   // Whatever says that they have, it's looked up again: no trust, no agent.
   await settled(() => chat.controller.agreed())
   assert.deepEqual(chat.starts, [])
