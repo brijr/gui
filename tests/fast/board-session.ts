@@ -19,6 +19,8 @@ const base = await fs.mkdtemp(join(tmpdir(), 'gui-board-session-test-'))
 const openBoards: { dispose(): Promise<void> }[] = []
 let frameRead: { directory: string; gate: Promise<void>; calls: number } | null = null
 let manifestRead: { root: string; gate: Promise<void> } | null = null
+/** Reads of a manifest that fail, after `skip` that don't */
+let heldManifest: { path: string; reads: number; skip?: number } | null = null
 let writing: ((root: string, manifest: BoardManifest) => Promise<void>) | null = null
 let competingPage: { path: string; html: string } | null = null
 let failedPage: string | null = null
@@ -63,6 +65,11 @@ mock.module('node:fs/promises', () => ({
   }) as typeof fs.readdir,
   readFile: (async (...args: Parameters<typeof fs.readFile>) => {
     const [path] = args
+    if (heldManifest?.skip && path === heldManifest.path) heldManifest.skip--
+    else if (heldManifest && path === heldManifest.path && heldManifest.reads > 0) {
+      heldManifest.reads--
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    }
     if (manifestRead && path === join(manifestRead.root, 'canvas.json')) await manifestRead.gate
     return nativeFs.readFile(...args)
   }) as typeof fs.readFile,
@@ -360,6 +367,30 @@ try {
     ),
   )
   assert.equal((await persisted(saved.root)).name, 'External')
+  // One the agent just wrote that a virus scanner still holds: taken as it is once it can be
+  // read, and never written over while it can't.
+  const path = join(saved.root, 'canvas.json')
+  const byHand = async (name: string, reads: number) => {
+    await nativeFs.writeFile(path, JSON.stringify({ ...external, name }))
+    heldManifest = { path, reads }
+    emitWatch(saved.root, 'canvas.json')
+  }
+  await byHand('Held a moment', 2)
+  await until(() => saved.name === 'Held a moment')
+  // The board's own save of it, with where it was looking.
+  await saved.save()
+  const { logged } = await quietly(async () => {
+    await byHand('Held for long', 5)
+    await until(() => heldManifest?.reads === 0)
+    await new Promise((done) => setTimeout(done, 50))
+  })
+  assert.match(logged.join('\n'), /can’t read canvas.json right now/)
+  assert.equal(saved.name, 'Held a moment')
+  assert.equal((await persisted(saved.root)).name, 'Held for long')
+  await byHand('External', 0)
+  await until(() => saved.name === 'External')
+  await saved.save()
+
   // A broken manifest (a bad hand edit, a half-written file) keeps the board, and is repaired.
   await saved.create({ name: 'Kept', width: 400, height: 300 })
   await saved.arrange([{ id: 'kept', x: 777, y: 55 }])
@@ -681,6 +712,24 @@ try {
   emitWatch(brokenClose.root, 'canvas.json')
   await brokenClose.dispose()
   assert.equal((await persisted(brokenClose.root)).frames[0]?.x, 321)
+
+  // One that can't be read just then may well be good, so neither opening nor closing writes over
+  // what someone else put there.
+  const heldClose = await board('held-close', [], false)
+  const heldFile = join(heldClose.root, 'canvas.json')
+  heldManifest = { path: heldFile, skip: 1, reads: 5 }
+  const asTheyWroteIt = JSON.stringify({ ...manifest(), camera: undefined }, null, 7)
+  await nativeFs.writeFile(heldFile, asTheyWroteIt)
+  await heldClose.open()
+  assert.equal(heldManifest.reads, 0)
+  assert.equal(await nativeFs.readFile(heldFile, 'utf8'), asTheyWroteIt)
+  const renamed = JSON.stringify({ ...manifest(), name: 'Theirs' })
+  await nativeFs.writeFile(heldFile, renamed)
+  heldManifest = { path: heldFile, reads: 5 }
+  await heldClose.dispose()
+  assert.equal(heldManifest.reads, 0)
+  assert.equal(await nativeFs.readFile(heldFile, 'utf8'), renamed)
+  heldManifest = null
 
   // Sections are set exactly as asked or not at all.
   const sectioned = await board('sectioned', [

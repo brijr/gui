@@ -4,12 +4,13 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { mkdir, open, rename, rm } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 
 // Gui's own files are written whole to a temp file beside them, flushed to disk, and renamed
 // over the old one: a crash or power loss leaves the old file or the new one, never a
@@ -44,6 +45,52 @@ export async function writeTemp(file: string, text: string, reuse = false): Prom
 const RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const RETRY_DELAYS_MS = [10, 20, 40, 80, 160]
 let waitBuffer: Int32Array | null = null
+
+/** Holds the calling thread. */
+function waitSync(ms: number) {
+  waitBuffer ??= new Int32Array(new SharedArrayBuffer(4))
+  Atomics.wait(waitBuffer, 0, 0, ms)
+}
+
+/** Between tries at a file that's there but can't be read: launch waits for this, 150 ms in all. */
+const READ_DELAYS_MS = [10, 20, 40, 80]
+
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
+
+const cantRead = (file: string, cause: unknown) =>
+  new Error(`Gui can’t read ${basename(file)} right now. Try again in a moment.`, { cause })
+
+/**
+ * The text of a file Gui keeps, or null when there is none yet. An antivirus scanner, a backup
+ * or a sync can hold a file for a moment, so one that can't be read is tried again, then throws:
+ * it isn't empty or damaged, and whoever reads it must not write over it as if it were.
+ */
+export async function readKept(file: string): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await readFile(file, 'utf8')
+    } catch (error) {
+      if (isMissing(error)) return null
+      const delay = READ_DELAYS_MS[attempt]
+      if (delay === undefined) throw cantRead(file, error)
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
+/** `readKept` on the calling thread, for what launch can't go on without. */
+export function readKeptSync(file: string): string | null {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readFileSync(file, 'utf8')
+    } catch (error) {
+      if (isMissing(error)) return null
+      const delay = READ_DELAYS_MS[attempt]
+      if (delay === undefined) throw cantRead(file, error)
+      waitSync(delay)
+    }
+  }
+}
 
 export interface ReplaceFileOptions {
   /**
@@ -124,8 +171,7 @@ export function replaceFileSync(from: string, to: string, options: ReplaceFileSy
     } catch (error) {
       const delay = delays[attempt]
       if (delay === undefined || !isWindowsSharingError(error, platform)) throw error
-      waitBuffer ??= new Int32Array(new SharedArrayBuffer(4))
-      Atomics.wait(waitBuffer, 0, 0, delay)
+      waitSync(delay)
     }
   }
 }
