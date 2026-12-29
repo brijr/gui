@@ -828,6 +828,28 @@ describe.skipIf(!gitRuns)('what a checkpoint leaves out', () => {
     expect(get(grown, 'src/app.ts')).toBe('old\n')
     expect(lstatSync(join(grown, 'data/dev.db')).size).toBe(MAX_CHECKPOINT_FILE_BYTES + 1)
   })
+
+  // The turn "deleted" it by that alone. The undo finds it as it was, and the redo has to leave it.
+  test('a recorded file that another tab’s undo had ignored again during the turn', async () => {
+    const files = { 'src/app.ts': 'old\n', 'dev.db': 'data\n', '.gitignore': '*.db\n' }
+    const root = project('left-out-again', files)
+    const points = new Checkpoints(root, store, env)
+    const other = await turn(points, root, () => put(root, '.gitignore', ''))
+    expect(other.paths).toEqual(['.gitignore', 'dev.db'])
+    const before = await points.snapshot('before turn')
+    await undo(points, [other])
+    put(root, 'src/app.ts', 'agent\n')
+    const after = await points.snapshot('after turn')
+    const paths = (await points.diff(before, after)).map((change) => change.path)
+    expect(paths).toEqual(['.gitignore', 'dev.db', 'src/app.ts'])
+    const undone = { before, after, paths }
+    await undo(points, [undone])
+    expect([get(root, 'src/app.ts'), get(root, 'dev.db')]).toEqual(['old\n', 'data\n'])
+    await points.snapshot('before redo')
+    const left = await points.restore(after, paths, { since: before, redo: [undone] })
+    expect(left).toEqual([{ name: 'dev.db', why: 'ignored', files: ['dev.db'] }])
+    expect([get(root, 'src/app.ts'), get(root, 'dev.db')]).toEqual(['agent\n', 'data\n'])
+  })
 })
 
 describe.skipIf(!gitRuns)('many new or changed files', () => {

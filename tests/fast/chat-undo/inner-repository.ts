@@ -194,6 +194,8 @@ await check('Undo of a file that has come to be ignored since', async () => {
   await tab.chat.restoreTurn(id)
   dialogs.asked.length = 0
   tab.has({ 'app.ts': 'old\n', 'data.db': 'turn\n' })
+  const why = 'Your repository ignores it, so you or your app may have changed it.'
+  assert.deepEqual(tab.notes(id), [`Undo left data.db alone. ${why}`])
   await tab.chat.redo()
   tab.has({ 'app.ts': 'turn\n', 'data.db': 'turn\n' })
   await tab.close()

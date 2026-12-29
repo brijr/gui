@@ -201,9 +201,9 @@ export interface LeftAlone {
   name: string
   /**
    * `repository`: a folder with a git repository of its own (`nested`), or a link that took a
-   * folder's place. `unrecorded`: no
-   * checkpoint holds what is, or was, there. `added`: files put there since are in the way.
-   * `ignored`: the repository the project is a folder in ignores it (`theirs`).
+   * folder's place. `unrecorded`: no checkpoint holds what is, or was, there. `added`: files put
+   * there since are in the way. `ignored`: git ignores it, in the project (`way` in `plan`) or in
+   * the repository the project is a folder in (`theirs`).
    * `lost`: not left alone, but the turn deleted its repository, and that isn't back.
    */
   why: 'repository' | 'unrecorded' | 'added' | 'ignored' | 'lost'
@@ -678,7 +678,10 @@ export class Checkpoints {
    *   ignored, or changed a moment ago;
    * - a file the checkpoint can't speak for (`unknownAt`): it was there and wasn't recorded, so
    *   its absence from the checkpoint doesn't mean that the turn made it;
+   * - a file that would be lost, as the checkpoint its redo uses (for a redo, its own) can't
+   *   speak for it, such as one ignored since;
    * - a file that a repository around the project ignores (`theirs`);
+   * - what a link the user put in a folder's place leads to, and the link;
    * - a folder that stands where a file goes (or a file where a folder goes), when something in
    *   it isn't the turn's own work, left as the turn left it.
    *
@@ -720,9 +723,10 @@ export class Checkpoints {
       for (const file of its) sources.get(file)?.push(before)
       asked.push([before, its], [after, []])
     }
-    // Undo takes nothing its redo couldn't bring back.
-    const way = back ?? last.sha
-    if (undo.length > 0) asked.push([way, files])
+    // Where the files are afterwards, or for an undo, after its redo. What that can't say of a file
+    // that is there would be lost: it stays.
+    const way = undo.length > 0 ? (back ?? last.sha) : sha
+    asked.push([way, files])
     for (const { before, paths: changed } of redo) {
       asked.push([before, changed.map((path) => toRepoPath(repo.root, path))])
     }
@@ -857,9 +861,10 @@ export class Checkpoints {
           : sameEntry(at(last.sha, file), entry)
         if (right) return
         const held = [...recorded.keys()].some((from) => isAt(from, file))
-        const comesBack = undo.length === 0 || saysHow(way, file)
-        const free = held && comesBack && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
-        if (!free) return leave(file, file, 'unrecorded')
+        const says = saysHow(way, file)
+        const free = held && says && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
+        const isLeftOut = within(file, leftOut.get(way)?.paths ?? missed)
+        if (!free) return leave(file, file, says || isLeftOut ? 'unrecorded' : 'ignored')
       }
       if (now?.kind === 'behind-link') behind.set(file, now.link)
       if (entry) {
