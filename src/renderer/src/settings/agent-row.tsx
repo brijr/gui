@@ -40,7 +40,6 @@ export function AgentRow({ agentId, name, health, detail, actions, error }: Agen
   // A disabled agent isn't checked, so whatever status it last had would mislead.
   const live = health?.enabled ? health : null
   const enabled = live !== null
-  const busy = live?.status === 'checking' || live?.status === 'signing-in'
   // What the agent said, unless it only says its status again ("Amp is not signed in.").
   const message =
     live && live.status !== 'ready' && live.message !== `${name} is not signed in.`
@@ -86,8 +85,8 @@ export function AgentRow({ agentId, name, health, detail, actions, error }: Agen
         <>
           {live?.signIn && live.status !== 'ready' && (
             <Button
-              disabled={busy}
-              loading={live.status === 'signing-in'}
+              // Not while signing in: the browser's page may be closed, and this opens it again.
+              disabled={live.status === 'checking'}
               onClick={() => void signIn(live.id)}
             >
               {live.signIn.label}

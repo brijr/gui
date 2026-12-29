@@ -54,6 +54,8 @@ const AUTH_REPORT_MS = 5_000
 const PROVIDER_TIMEOUT_MS = 10_000
 /** Browser sign-in waits on the user. */
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
+/** A press this soon after the last is a double click, or the browser is still opening. */
+const SIGN_IN_AGAIN_MS = 4_000
 /** Browser-based sign-in methods Gui can drive; API keys belong in the user's environment. */
 const SIGN_IN_METHODS = [
   'claude-ai-login',
@@ -148,7 +150,10 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   customError: string | null = null
   /** Probe processes still alive; detached, so they'd outlive the app if not stopped. */
   private sessions = new Set<AgentSession>()
-  private signIns = new Set<ChildProcess>()
+  /** Browser sign-ins under way: since when, and what ends the process Gui started for one */
+  private signIns = new Map<AgentId, { since: number; end: () => void }>()
+  /** Of those, ended by a second press: that isn't the agent failing */
+  private startingOver = new Set<AgentId>()
   private downloads = new Set<AbortController>()
   private lastProgress = new Map<AgentId, number>()
   private disposed = false
@@ -377,6 +382,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   async connect(id: AgentId) {
     const status = () => this.health.get(id)
     if (this.disposed || !status()?.enabled) return
+    if (this.signIns.has(id)) return this.signIn(id)
     if (status()?.status === 'too-old') return this.update(id)
     // Joins a check already running (on launch, say) rather than starting another.
     if (status()?.status === 'unknown' || status()?.status === 'checking') await this.check(id)
@@ -392,10 +398,24 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (next?.status === 'signed-out' && next.signIn) await this.signIn(id)
   }
 
-  /** Runs the agent's own sign-in flow (usually opens the browser), then re-checks. */
-  signIn(id: AgentId) {
+  /**
+   * Runs the agent's own sign-in flow (usually opens the browser), then re-checks. Pressed again
+   * while that waits, its browser tab may be gone: it's ended, and starts over unless it went
+   * through at that very moment.
+   */
+  async signIn(id: AgentId): Promise<void> {
+    const going = this.signIns.get(id)
+    if (going) {
+      const over = this.running.get(id)
+      if (this.now() - going.since < SIGN_IN_AGAIN_MS) return over
+      this.startingOver.add(id)
+      going.end()
+      await over
+      this.startingOver.delete(id)
+      if (this.health.get(id)?.status !== 'ready') await this.check(id)
+    }
     const methodId = this.health.get(id)?.signIn?.methodId
-    if (!methodId || this.disposed) return Promise.resolve()
+    if (!methodId || this.disposed) return
     if (methodId === TERMINAL_SIGN_IN) return this.signInInTerminal(id)
     const method = this.methods.get(id)
     const pinned = pinnedAgent(id)
@@ -412,6 +432,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       try {
         await this.runSignIn(pinned, method.terminalArgs)
       } catch (error) {
+        if (this.startingOver.has(id)) return
         const { message, detail } = describeError(error)
         this.set(id, { status: 'signed-out', message, detail })
         return
@@ -530,7 +551,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     this.disposed = true
     for (const session of this.sessions) session.dispose()
     this.sessions.clear()
-    for (const child of this.signIns) killGroup(child)
+    for (const { end } of this.signIns.values()) end()
     this.signIns.clear()
     for (const download of this.downloads) download.abort()
     this.downloads.clear()
@@ -574,7 +595,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   private async signInInTerminal(id: AgentId) {
     const agent = this.health.get(id)
     const login = this.terminalSignIns.get(id)
-    if (!agent || !login) return
+    // Pressed twice: Terminal already has it, until the user is back in Gui.
+    if (!agent || !login || this.awaitingTerminal.has(id)) return
     await runInTerminal(login.command, `Signing in to ${agent.name}. ${login.hint}`)
     this.awaitingTerminal.add(id)
     this.set(id, {
@@ -612,7 +634,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     })
-    this.signIns.add(child)
+    this.signIns.set(id, { since: this.now(), end: () => killGroup(child) })
     let output = ''
     const collect = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-2000)
@@ -633,7 +655,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
         'Sign-in timed out.',
       )
     } finally {
-      this.signIns.delete(child)
+      this.signIns.delete(id)
       killGroup(child)
     }
   }
@@ -731,6 +753,10 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       session = new AgentSession(id, dir, noopHandlers)
       this.sessions.add(session)
       if (quietly) this.asking = session
+      const signingIn = session
+      if (authenticate) {
+        this.signIns.set(id, { since: this.now(), end: () => signingIn.dispose() })
+      }
       const info = await withTimeout(
         session.start({ mcpServers: [], authenticate }),
         authenticate ? SIGN_IN_TIMEOUT_MS : CHECK_TIMEOUT_MS,
@@ -755,7 +781,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       })
       if (connecting) track('agent_connected', { agent: usageAgent(id) })
     } catch (error) {
-      if (quietly) return
+      if (quietly || this.startingOver.has(id)) return
       if (!(error instanceof AgentMissingError)) this.countUnavailable(id, agentUnavailable(error))
       if (error instanceof AgentAuthError) {
         this.foundSignedOut.add(id)
@@ -784,6 +810,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
         })
       }
     } finally {
+      if (authenticate) this.signIns.delete(id)
       if (session) {
         this.sessions.delete(session)
         session.dispose()

@@ -91,13 +91,15 @@ export function ConnectAgent({
         {CHOICES.map((choice) => {
           const health = healthOf(choice.id)
           const busy = chosen === choice.id && health !== null && BUSY.has(health.status)
+          // Pressed again while the browser has it, the sign-in starts over.
+          const off = busy && health.status !== 'signing-in'
           return (
             <li key={choice.id}>
               <ListRow
                 flush
-                aria-disabled={busy}
+                aria-disabled={off}
                 onClick={() => {
-                  if (!busy) void connect(choice.id)
+                  if (!off) void connect(choice.id)
                 }}
                 leading={<AgentIcon agentId={choice.id} />}
                 heading={choice.title}

@@ -89,6 +89,8 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
   const setUp = onSetUp && (() => void action.run(onSetUp))
   // Claude Code and Codex: Gui downloads the CLI. Other agents: opens their install page.
   const install = setUp ?? (() => void action.run(() => gui.installAgent(health.id)))
+  // The chat may only set its own agent up, not call for a sign-in: there it has to be `setUp`.
+  const signIn = setUp ?? (() => void action.run(() => gui.signIn(health.id)))
   const check = setUp ?? (() => gui.checkAgents())
   // Looks for the CLI again and checks it, never downloads: setting up would install Gui's copy
   // over a Claude Code the user just updated.
@@ -105,7 +107,17 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
     case 'checking':
       return <Waiting text={`Checking ${name}…`} />
     case 'signing-in':
-      return <Waiting text={health.message ?? 'Waiting for you to sign in…'} />
+      return (
+        <div className="flex flex-col items-start gap-2">
+          <Waiting text={health.message ?? 'Waiting for you to sign in…'} />
+          {/* The browser's page may be closed by now: this opens it again */}
+          {health.signIn && (
+            <Button variant="ghost" bleed="start" onClick={signIn}>
+              {health.signIn.label}
+            </Button>
+          )}
+        </div>
+      )
     case 'installing':
       return <InstallProgress name={name} progress={health.progress} />
     case 'not-installed':
@@ -150,10 +162,7 @@ function AgentNextStepContent({ name, health, onSetUp }: AgentNextStepProps) {
           error={error}
         >
           {health.signIn ? (
-            <Button
-              variant="primary"
-              onClick={setUp ?? (() => void action.run(() => gui.signIn(health.id)))}
-            >
+            <Button variant="primary" onClick={signIn}>
               {health.signIn.label}
             </Button>
           ) : (

@@ -159,3 +159,21 @@ test('an agent that runs in WSL is to be installed on Windows, in the chat and i
     expect(row({ ...inWsl, ...other })).not.toContain('from its website')
   }
 })
+
+// The browser's tab closed, "Continue in your browser…" stood there for five minutes with nothing
+// to press in the chat, and a button that took no press in Settings.
+
+test('while a sign-in waits in the browser, its button is there to press again', () => {
+  const waiting = claude({
+    status: 'signing-in',
+    message: 'Continue in your browser to sign in…',
+    signIn: { methodId: 'claude-ai-login', label: 'Sign in with Claude' },
+  })
+  for (const html of [render(waiting), row(waiting)]) {
+    expect(html).toContain('Continue in your browser')
+    const button = /<button(?:(?!<button).)*?Sign in with Claude/.exec(html)?.[0]
+    expect(button).toBeDefined()
+    expect(button).not.toMatch(/ disabled=|aria-disabled="true"|aria-busy/)
+  }
+  expect(row({ ...waiting, status: 'checking' })).toMatch(/<button[^>]* disabled=/)
+})

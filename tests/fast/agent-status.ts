@@ -15,6 +15,8 @@ import { AGENTS, type AgentHealth, type AgentId, type ModelSettings } from '../.
 // status is still unknown is checked then.
 
 let userData = ''
+/** Codex signs in through its session, not through its CLI */
+const CODEX_LOGIN = { id: 'chat-gpt', name: 'ChatGPT', terminalArgs: null }
 /** Agents a session was started for, in order: each start is a check. */
 const started: AgentId[] = []
 /** Agents whose CLI is gone when a check starts them, though the scan found them */
@@ -60,6 +62,12 @@ const CLAUDE_LOGIN = {
 }
 /** Sign-ins run in the agent's own CLI (`runSignIn`): its arguments */
 const signIns: string[][] = []
+/** Their processes still alive, and the ones ended from outside */
+const alive = new Map<number, () => void>()
+const ended: number[] = []
+/** Commands run in the user's terminal, and whether agents sign in there */
+const terminal: string[] = []
+let signInThere = false
 /** Usage events sent */
 const tracked: { event: string; props: unknown }[] = []
 /** Agents whose CLI Gui downloaded */
@@ -98,7 +106,7 @@ mock.module('../../src/main/agents', () => ({
         command: null,
         installed: !missing.has(agent.id),
         installUrl: null,
-        terminalSignIn: null,
+        terminalSignIn: signInThere ? { command: `${agent.id} login`, hint: '' } : null,
       })),
       customError: null,
     }
@@ -116,7 +124,7 @@ mock.module('../../src/main/agent', () => ({
     constructor(readonly agentId: AgentId) {
       this.ended.catch(() => undefined)
     }
-    async start() {
+    async start({ authenticate }: { authenticate?: string } = {}) {
       started.push(this.agentId)
       checks.running++
       checks.most = Math.max(checks.most, checks.running)
@@ -133,7 +141,11 @@ mock.module('../../src/main/agent', () => ({
       }
       if (failing.has(this.agentId)) throw new Error('fetch failed')
       if (gone.has(this.agentId)) throw new AgentMissingError(`${this.agentId} isn't installed.`)
-      if (signedOut.has(this.agentId)) throw new AgentAuthError(`Sign in to ${this.agentId}.`)
+      if (authenticate) signedOut.delete(this.agentId)
+      if (signedOut.has(this.agentId)) {
+        const methods = this.agentId === 'codex' ? [CODEX_LOGIN] : []
+        throw new AgentAuthError(`Sign in to ${this.agentId}.`, methods)
+      }
       return { models: lists.get(this.agentId) ?? null }
     }
     async signInRequired() {
@@ -164,18 +176,26 @@ mock.module('../../src/main/process', () => ({
   readLimit: (timeout: number) => ({ timeout }),
   spawnProcess: (_path: string, args: string[]) => {
     signIns.push(args)
-    saysSignedOut.delete('claude')
     const child = new EventEmitter() as EventEmitter & { pid: number; exitCode: number | null }
-    child.pid = 1
+    child.pid = signIns.length
     child.exitCode = null
+    alive.set(child.pid, () => child.emit('exit', null))
     const done = browser ?? new Promise((resolve) => setTimeout(resolve, 2))
     void done.then(() => {
+      if (!alive.delete(child.pid)) return
+      saysSignedOut.delete('claude')
       child.exitCode = 0
       child.emit('exit', 0)
     })
     return child
   },
-  killProcessGroup: () => undefined,
+  killProcessGroup: (pid: number) => {
+    const end = alive.get(pid)
+    if (!end) return
+    alive.delete(pid)
+    ended.push(pid)
+    end()
+  },
   // Imported along the way (tailscale.ts), never run here.
   execFile: () => {
     throw new Error('Not run in this test')
@@ -211,7 +231,9 @@ mock.module('../../src/main/shell-env', () => ({
     if (found) path = nextPath
   },
 }))
-mock.module('../../src/main/terminal', () => ({ runInTerminal: async () => undefined }))
+mock.module('../../src/main/terminal', () => ({
+  runInTerminal: async (command: string) => void terminal.push(command),
+}))
 
 const { AgentHealthStore, agentHealth } = await import('../../src/main/agent-status')
 const { flushPrefsSync, setPrefs } = await import('../../src/main/prefs')
@@ -243,6 +265,10 @@ beforeEach(() => {
   signedOut.clear()
   saysSignedOut.clear()
   signIns.length = 0
+  alive.clear()
+  ended.length = 0
+  terminal.length = 0
+  signInThere = false
   tracked.length = 0
   installs.length = 0
   lists.clear()
@@ -614,6 +640,151 @@ test('setting it up from there runs its sign-in, then it’s ready and counted a
   expect(signIns).toEqual([['auth', 'login', '--claudeai']])
   expect(statusOf('claude')).toBe('ready')
   expect(tracked).toContainEqual({ event: 'agent_connected', props: { agent: 'claude' } })
+})
+
+// The browser's tab closed, a sign-in went on waiting for five minutes, and every press of its
+// button joined that one: nothing happened. A second press starts it over.
+
+/** Claude signed out, its sign-in waiting in a browser that never comes back. `at.now`: the clock. */
+async function leftInBrowser() {
+  setPrefs({ disabledAgents: [] })
+  saysSignedOut.add('claude')
+  const at = { now: 0 }
+  store = new AgentHealthStore(() => at.now)
+  await store.checkOnLaunch('claude')
+  browser = new Promise(() => {})
+  const first = store.connect('claude')
+  await until(() => signIns.length === 1)
+  expect(statusOf('claude')).toBe('signing-in')
+  return { at, first }
+}
+
+for (const press of ['connect', 'signIn'] as const) {
+  test(`a sign-in left behind in the browser starts over when pressed again (${press})`, async () => {
+    const { at, first } = await leftInBrowser()
+    at.now = 4_000
+    browser = null
+    const failures = tracked.length
+    const seen = watch('claude')
+    await store[press]('claude')
+    expect(seen).toEqual(['checking', 'signed-out', 'signing-in', 'checking', 'ready'])
+    expect(tracked.slice(failures).map(({ event }) => event)).toEqual(['agent_connected'])
+    expect(ended).toEqual([1])
+    expect(signIns.length).toBe(2)
+    expect(statusOf('claude')).toBe('ready')
+    await first
+    expect(statusOf('claude')).toBe('ready')
+  })
+}
+
+test('a double click on Sign in opens the browser once, also when starting over', async () => {
+  const { at, first } = await leftInBrowser()
+  at.now = 3_999
+  void store.connect('claude')
+  void store.signIn('claude')
+  await pause(20)
+  expect(ended).toEqual([])
+  expect(signIns.length).toBe(1)
+  at.now = 4_000
+  void store.signIn('claude')
+  void store.connect('claude')
+  void store.signIn('claude')
+  await first
+  await until(() => signIns.length === 2)
+  void store.signIn('claude')
+  await pause(20)
+  expect(ended).toEqual([1])
+  expect(signIns.length).toBe(2)
+  expect(statusOf('claude')).toBe('signing-in')
+})
+
+test('a sign-in that went through as it was pressed again counts, and isn’t asked twice', async () => {
+  const { at } = await leftInBrowser()
+  at.now = 60_000
+  // Its login is saved, and it hasn't ended yet.
+  saysSignedOut.delete('claude')
+  await store.connect('claude')
+  expect(statusOf('claude')).toBe('ready')
+  expect(signIns.length).toBe(1)
+})
+
+test('a sign-in that failed can be pressed again at once', async () => {
+  const { first } = await leftInBrowser()
+  browser = null
+  alive.get(1)?.()
+  await first
+  expect(statusOf('claude')).toBe('signed-out')
+  await store.connect('claude')
+  expect(signIns.length).toBe(2)
+  expect(statusOf('claude')).toBe('ready')
+
+  // Through the agent itself, too.
+  signedOut.add('codex')
+  await store.check('codex')
+  failing.add('codex')
+  await store.signIn('codex')
+  expect(statusOf('codex')).toBe('error')
+  failing.delete('codex')
+  await store.connect('codex')
+  expect(statusOf('codex')).toBe('ready')
+})
+
+test('closing Gui ends a sign-in', async () => {
+  await leftInBrowser()
+  store.dispose()
+  expect(ended).toEqual([1])
+})
+
+test('closing Gui as it is pressed again starts no other', async () => {
+  const { at } = await leftInBrowser()
+  at.now = 60_000
+  const again = store.connect('claude')
+  store.dispose()
+  await again
+  await pause(20)
+  expect(ended).toEqual([1])
+  expect(signIns.length).toBe(1)
+})
+
+test('a sign-in through the agent itself starts over as well', async () => {
+  setPrefs({ disabledAgents: [] })
+  signedOut.add('codex')
+  const at = { now: 0 }
+  store = new AgentHealthStore(() => at.now)
+  await store.checkOnLaunch('claude')
+  slow = new Promise(() => {})
+  void store.connect('codex')
+  await until(() => statusOf('codex') === 'signing-in' && checks.running === 1)
+  const before = started.length
+  at.now = 1_000
+  void store.signIn('codex')
+  await pause(20)
+  expect(started.length).toBe(before)
+  at.now = 5_000
+  slow = null
+  const seen = watch('codex')
+  await store.signIn('codex')
+  expect(started.length).toBe(before + 2)
+  expect(givenUp).toBe(1)
+  // Ended by the press, not by the agent: never shown as failed, nor counted.
+  expect(seen).toEqual(['checking', 'signed-out', 'signing-in', 'ready'])
+  expect(statusOf('codex')).toBe('ready')
+})
+
+test('a sign-in in Terminal is opened there once until the user is back', async () => {
+  setPrefs({ disabledAgents: [] })
+  signInThere = true
+  signedOut.add('opencode')
+  store = new AgentHealthStore()
+  await store.checkOnLaunch('claude')
+  await store.check('opencode')
+  await store.signIn('opencode')
+  await store.signIn('opencode')
+  expect(terminal).toEqual(['opencode login'])
+  await store.onAppFocus()
+  await until(() => statusOf('opencode') === 'signed-out')
+  await store.signIn('opencode')
+  expect(terminal.length).toBe(2)
 })
 
 // Check again on a Claude Code or Codex the user had to update used to set the agent up in the
