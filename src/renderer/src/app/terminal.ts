@@ -1,13 +1,16 @@
 import { FitAddon, Ghostty, type ITheme, Terminal } from 'ghostty-web'
-import wasmUrl from 'ghostty-web/ghostty-vt.wasm?url'
 import { TERMINAL_SCROLLBACK_BYTES } from '../../../shared/bounded'
 import type { TextMatch } from '../../../shared/find'
 import { IS_MAC, IS_WINDOWS } from '../../../shared/platform'
 import { isAppKeyInTerminal } from '../../../shared/shortcuts'
+import { reportError } from '../lib/crash-reports'
+import wasmUrl from './ghostty-vt.wasm?url'
 import { guardGhosttyWrites } from './ghostty-write'
 
 // Ghostty's terminal, compiled to WebAssembly: loaded once, with the module that draws the
-// drawer's terminals. It measures the mono font as it draws, so that loads first too.
+// drawer's terminals. It measures the mono font as it draws, so that loads first too. The file
+// is ours, not the package's: the same source, built to throw where that one hangs
+// (scripts/build-ghostty.ts).
 const [wasm] = await Promise.all([
   fetch(wasmUrl)
     .then((response) => response.arrayBuffer())
@@ -42,10 +45,11 @@ const SETTLE_MS = 120
 function ownGhostty() {
   const instance: WebAssembly.Instance = new WebAssembly.Instance(wasm, {
     env: {
-      // As Ghostty.load has it: what Ghostty logs, to the console.
+      // As Ghostty.load has it: what Ghostty logs, to the console. Not each time it makes room
+      // for more colors, which is news only when built safe.
       log: (at: number, length: number) => {
-        const text = new Uint8Array(memory().buffer, at, length)
-        console.log('[ghostty-vt]', new TextDecoder().decode(text))
+        const text = new TextDecoder().decode(new Uint8Array(memory().buffer, at, length))
+        if (!text.startsWith('info')) console.log('[ghostty-vt]', text)
       },
     },
   })
@@ -119,6 +123,8 @@ interface TerminalOptions {
   interactive: boolean
   /** The element resized: the size in characters that fits it now */
   onResize: (cols: number, rows: number) => void
+  /** Ghostty couldn't fit its lines to a new size, and is of no more use: make another */
+  onBroken: () => void
   /** A ⌘ key the view handles itself (true), before the app's menu would */
   onCommand?: (event: KeyboardEvent) => boolean
 }
@@ -130,7 +136,7 @@ interface TerminalOptions {
  */
 export function mountTerminal(
   el: HTMLElement,
-  { interactive, onResize, onCommand }: TerminalOptions,
+  { interactive, onResize, onBroken, onCommand }: TerminalOptions,
 ) {
   const { ghostty, memory } = ownGhostty()
   const term = new Terminal({
@@ -197,7 +203,11 @@ export function mountTerminal(
     cancelFrame()
   }
   // All that Ghostty draws from. The scrollbar's fade isn't here: it draws its own frames.
-  const parts = term as unknown as Record<'wasmTerm' | 'renderer' | 'selectionManager', object>
+  const parts = term as unknown as Record<'renderer' | 'selectionManager', object> & {
+    wasmTerm: { free: () => void }
+  }
+  // Its memory goes with it (`ownGhostty`). One that failed would throw at being freed.
+  parts.wasmTerm.free = () => {}
   // Ghostty has read all of a write when it returns, so the next frame shows all of it.
   onCall(parts.wasmTerm, 'write', askForFrame)
   onCall(parts.renderer, 'setHoveredHyperlinkId', wake)
@@ -291,13 +301,25 @@ export function mountTerminal(
     reportedAt = performance.now()
     onResize(term.cols, term.rows)
   }
+  let broken = false
+  const fitToElement = () => {
+    if (broken) return
+    try {
+      fit.fit()
+    } catch (error) {
+      broken = true
+      pause()
+      reportError(error)
+      onBroken()
+    }
+  }
   const resize = () => {
     // Closed, or not laid out yet: it keeps the size it had.
     if (el.clientHeight < 20) return
     // The grid follows the element every frame; the program in it hears of a new size at most
     // every REPORT_MS while it keeps changing (the drawer's edge dragged), and once more for
     // where it ends, so a full-screen program redraws at the size it's left at.
-    fit.fit()
+    fitToElement()
     const wait = REPORT_MS - (performance.now() - reportedAt)
     if (wait <= 0) report()
     else reportTimer ??= setTimeout(report, wait)
@@ -306,7 +328,7 @@ export function mountTerminal(
     clearTimeout(settleTimer)
     settleTimer = setTimeout(() => {
       if (disposed || el.clientHeight < 20) return
-      fit.fit()
+      fitToElement()
       report()
     }, SETTLE_MS)
   }
@@ -315,7 +337,10 @@ export function mountTerminal(
 
   return {
     term,
-    write: (data: string) => term.write(data),
+    // Main keeps what comes meanwhile, for the one made in its place.
+    write: (data: string) => {
+      if (!broken) term.write(data)
+    },
     outgrown: () => memory().buffer.byteLength > MAX_TERMINAL_MEMORY,
     pause,
     resume() {

@@ -29,7 +29,7 @@ export interface OutputSource {
  * reach the shell.
  *
  * A terminal that can't draw, or has outgrown its memory, asks to be made again (`remount`).
- * Once Ghostty has failed a write it fails every one after it, so a terminal that threw is
+ * What Ghostty holds after a write it failed isn't to be trusted, so a terminal that threw is
  * always made again. The new one draws main's snapshot, so nothing on screen is lost; but when
  * this one threw before it drew any output, the snapshot is what it couldn't draw, and the new
  * one starts after it (`fromSnapshot` false) rather than fail on it again: what is lost is only

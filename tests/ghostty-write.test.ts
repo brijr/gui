@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, test } from 'bun:test'
 import { Ghostty, GhosttyTerminal } from 'ghostty-web'
 import { guardGhosttyWrites } from '../src/renderer/src/app/ghostty-write'
 
-const wasm = `${import.meta.dirname}/../node_modules/ghostty-web/dist/ghostty-vt.wasm`
+const wasm = `${import.meta.dirname}/../src/renderer/src/app/ghostty-vt.wasm`
 const config = { scrollbackLimit: 16 * 1024 * 1024, fgColor: 0, bgColor: 0, cursorColor: 0 }
 
 interface Exports {
@@ -16,15 +16,11 @@ async function freshTerminal() {
   return { terminal: ghostty.createTerminal(120, 24, config), exports, memory }
 }
 
-/** Lines of grapheme clusters in many colors: past about 500 at 120 columns, Ghostty 0.4 traps. */
-function graphemesInColor(lines: number) {
-  let text = ''
-  for (let i = 0; i < lines; i++) text += `\x1b[38;2;${i & 255};${i >> 8};0m👩‍👩‍👧‍👦 x\x1b[0m\r\n`
-  return text
-}
+/** A control sequence without its number, which no program prints: Ghostty 0.4 stops at it. */
+const FAILS = '\x1b[?W'
 
-// Ghostty as published, before the guard. If one of these starts failing, an update fixed it.
-describe('ghostty-web 0.4, as published', () => {
+// Ghostty before the guard. If one of these starts failing, an update fixed it.
+describe('Ghostty 0.4, unguarded', () => {
   test('hands back -1 for zero bytes, which Uint8Array.set rejects as V8’s "offset is out of bounds"', async () => {
     const { exports, memory } = await freshTerminal()
     const at = exports.ghostty_wasm_alloc_u8_array(0)
@@ -81,24 +77,21 @@ describe('a guarded Ghostty write', () => {
     expect(copied).toEqual([])
   })
 
-  test('a write Ghostty itself fails on says how big it was, and every write after fails too', async () => {
+  test('a write Ghostty itself fails on says how big it was, and fails in the next terminal too', async () => {
     const { terminal } = await freshTerminal()
     let thrown: Error | null = null
     try {
-      terminal.write(graphemesInColor(1000))
+      terminal.write(FAILS)
     } catch (error) {
       thrown = error as Error
     }
-    // "memory access out of bounds" in Chromium.
     expect(thrown).toBeInstanceOf(WebAssembly.RuntimeError)
     expect(thrown?.stack?.split('\n').at(-1)).toMatch(
       /^ {4}ghostty: wasm memory \d+ bytes, chunk \d+ bytes, pointer [1-9]\d*$/,
     )
-    // Why a terminal that threw is always made again.
-    expect(() => terminal.write('plain\r\n')).toThrow()
-    // And why the next one starts after main's snapshot when it holds what failed.
+    // Why the next one starts after main's snapshot when it holds what failed.
     const next = await freshTerminal()
-    expect(() => next.terminal.write(graphemesInColor(1000))).toThrow()
+    expect(() => next.terminal.write(FAILS)).toThrow()
     const after = await freshTerminal()
     after.terminal.write('plain\r\n')
   })
