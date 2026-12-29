@@ -162,8 +162,10 @@ function appSaved(userData: string, root: string, dir: string) {
 
 /** Gui itself changed `before` to “Changed” in `file`, nothing else; Undo puts it all back. */
 async function writtenThenUndone(session: GuiSession, file: string, was: string, before: string) {
-  await waitFor(async () => readFileSync(file, 'utf8') !== was, 'the source to be rewritten')
-  expect(readFileSync(file, 'utf8')).toBe(was.replace(`>${before}<`, '>Changed<'))
+  // A file being written can be read half written: it's what it becomes that counts.
+  await expect
+    .poll(() => readFileSync(file, 'utf8'), { message: 'the source to be rewritten' })
+    .toBe(was.replace(`>${before}<`, '>Changed<'))
   const turn = await waitFor(
     async () => (await session.chatSnapshot()).turns[0] ?? null,
     'the edit to show in the chat',
@@ -387,8 +389,9 @@ test('Astro-style source attributes map a picked element to its file', async ({ 
   await session.editText('h1')
   await preview.keyboard.type('Changed')
   await preview.keyboard.press('Enter')
-  await waitFor(async () => readFileSync(hero, 'utf8') !== source, 'the source to be rewritten')
-  expect(readFileSync(hero, 'utf8')).toBe(source.replace('Gui Astro-like fixture', 'Changed'))
+  await expect
+    .poll(() => readFileSync(hero, 'utf8'), { message: 'the source to be rewritten' })
+    .toBe(source.replace('Gui Astro-like fixture', 'Changed'))
 })
 
 test('a change in a folder with a git repository of its own says that Undo doesn’t cover it', async ({
