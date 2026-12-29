@@ -630,6 +630,16 @@ async function boardSettled(board: BoardSession) {
   }
 }
 
+/** Whether `rect` reaches more than a rounded pixel past `area`. */
+function reachesPast(rect: Rect, area: Rect) {
+  return (
+    rect.x < area.x - 1 ||
+    rect.y < area.y - 1 ||
+    rect.x + rect.width > area.x + area.width + 1 ||
+    rect.y + rect.height > area.y + area.height + 1
+  )
+}
+
 /**
  * One project in a window's tab: its preview and chat views, dev server, terminals, agent,
  * inspector, preview tools and problems, plus where its chat panel sits. Only the window's
@@ -8372,7 +8382,9 @@ export class ProjectTab implements ChatPanelOwner {
     // layout size, as before.)
     const target = { rect: bounds, scale, frame }
     const live = this.morph.place(target)
-    this.placePreviewView(live?.rect ?? bounds, live ? live.emulation : emulation)
+    const at = live?.rect ?? bounds
+    this.placePreviewView(at, live ? live.emulation : emulation)
+    this.host.setPageOverChrome(visibleShown && reachesPast(at, area))
     // A website the agent opened lies over the app, in its viewport, whether or not the app
     // has a page to show; with the app on a phone, it stays out of sight. Wait for its first
     // navigation to paint so it never flashes blank.

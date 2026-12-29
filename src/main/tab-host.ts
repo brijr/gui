@@ -32,6 +32,11 @@ export interface TabHost {
    * views' pictures (sheet-stills.ts): they stay on screen for those.
    */
   readonly sheetShown: boolean
+  /**
+   * The page is laid out larger than the canvas that clips it (zoomed in), or no longer is. On
+   * Linux the chrome behind it has to be kept drawing meanwhile.
+   */
+  setPageOverChrome(over: boolean): void
   setFocusMode(on: boolean): void
   /** Shows Custom Size…'s sheet over the window (WindowState.viewportSheetOpen). */
   setViewportSheetOpen(open: boolean): void
