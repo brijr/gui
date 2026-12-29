@@ -103,7 +103,7 @@ async function load() {
 }
 
 const { Guides } = await import('../../src/main/guides')
-const { setPrefs } = await import('../../src/main/prefs')
+const { flushPrefsSync, setPrefs } = await import('../../src/main/prefs')
 
 const x = (at: number): RulerGuide => ({ axis: 'x', at })
 const box = { x: 0, y: 0, width: 800, height: 600 }
@@ -200,5 +200,7 @@ try {
   assert.ok(open.every((view) => view.webContents.closed))
   console.log('Guides keep their lines passed.')
 } finally {
+  // A change still being saved would look for the folder after it's gone.
+  flushPrefsSync()
   await rm(userData, { recursive: true, force: true })
 }
