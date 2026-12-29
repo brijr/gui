@@ -1256,6 +1256,38 @@ describe.skipIf(!gitRuns || process.platform !== 'win32')('what another program 
     expect(state(root, ran.paths)).toEqual({ ...back, 'm.ts': 'mine\n' })
   })
 
+  test('one opened while the others are being undone is named too, and stops nothing', async () => {
+    const root = project('busy-midway', start)
+    const points = new Checkpoints(root, store, env)
+    const many = Object.fromEntries([...Array(400).keys()].map((n) => [`many/${n}`, `${n}\n`]))
+    const ran = await turn(points, root, { ...did, ...many, 'many/x/last.db': 'agent\n' })
+    // Undo deletes from the top down, and puts back what the turn changed after that.
+    const script = `while (Test-Path many/0) {}
+$held = foreach ($file in 'many/x/last.db', 'm.ts') { try { [IO.File]::Open("$pwd/$file", 'Open', 'Read', 'ReadWrite') } catch {} }
+'done'; [void][Console]::In.ReadLine()`
+    const holder = spawnProcess('powershell.exe', ['-NoProfile', '-Command', `'here'; ${script}`], {
+      cwd: root,
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    const closed = once(holder, 'close')
+    await once(holder.stdout as Readable, 'data')
+    let undone: Awaited<ReturnType<typeof undo>>
+    try {
+      undone = await undo(points, [ran])
+    } finally {
+      holder.stdin?.end('\n')
+      await closed
+    }
+    // How many it got at in time isn't certain. What it did get stayed as it was, and is named.
+    const now = state(root, ran.paths)
+    const same = ran.paths.filter((file) => now[file] === 'agent\n')
+    expect(undone.alone).toEqual(same)
+    const wanted = { ...back, 'many/x/last.db': null } as Record<string, Text>
+    for (const file of ran.paths.filter((path) => !same.includes(path))) {
+      expect(now[file]).toBe(wanted[file] ?? null)
+    }
+  }, 20_000)
+
   test('a database keeps what SQLite has beside it', async () => {
     const root = project('busy-database', start)
     const points = new Checkpoints(root, store, env)
