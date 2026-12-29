@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Emulation } from '../../src/main/viewport'
 import type { Rect } from '../../src/shared/types'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
@@ -51,6 +52,12 @@ function slowPage() {
       await page.asked()
       pending.shift()?.()
       await settle()
+    },
+    /** Lands too, but takes most of a frame over it. */
+    async landSlowly() {
+      await page.asked()
+      await sleep(12)
+      await page.land()
     },
   }
   const emulation = new ViewportEmulation(
@@ -126,9 +133,9 @@ try {
       await page.asked()
       await place(width + 100)
       await place(width)
-      await page.land()
+      await page.landSlowly()
     }
-    await page.land()
+    await page.landSlowly()
     assert.deepEqual(widths, [1100, 900, 600, 300])
     // The sizes in between are never asked of the page, which has a frame to draw each it is.
     assert.deepEqual(page.sent, widths)
@@ -146,6 +153,22 @@ try {
     }
     assert.deepEqual(widths, [1100, 1000, 900])
     assert.deepEqual(page.sent, widths)
+
+    // Asked for two at once, a quick page goes straight to the newest: nothing waits. (Again
+    // when the computer was too busy for it to be quick.)
+    for (let quick = false; !quick; ) {
+      const { page, widths, place } = openTab()
+      const start = performance.now()
+      await place(1100)
+      await place(900)
+      await page.land()
+      quick = performance.now() - start < 8
+      if (!quick) continue
+      assert.deepEqual(widths, [])
+      assert.deepEqual(page.sent, [1100, 900])
+      await page.land()
+      assert.deepEqual(widths, [900])
+    }
     console.log('A preview in step with a quick page passed.')
   }
 
@@ -154,7 +177,7 @@ try {
     const { page, widths, place } = openTab()
     await place(1100)
     await place(CANVAS, null)
-    await page.land()
+    await page.landSlowly()
     await page.asked()
     assert.deepEqual(page.sent, [1100, null])
     assert.deepEqual(widths, [1100, CANVAS])
