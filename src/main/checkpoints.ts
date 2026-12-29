@@ -877,10 +877,20 @@ export class Checkpoints {
     const theirs = await this.theirs(repo.root, [...write.keys(), ...remove.keys()])
     for (const [file, name] of theirs) leave(file, name, 'ignored')
     // The user moved a folder and left a link: its files aren't here, and the link is theirs. One
-    // that a turn made goes, and then so does what is behind it.
+    // that a turn made goes, and then so does what is behind it. On Windows no checkpoint has
+    // links (`leftOut`): there it's a turn's when nothing was left of the folder after it.
+    const byTurn = new Set(remove.keys())
+    for (const link of IS_WINDOWS ? new Set(behind.values()) : []) {
+      for (const { before, after } of undo) {
+        const [had, has] = await Promise.all(
+          [before, after].map((from) => this.listed(repo, from, [link])),
+        )
+        if (had.size > 0 && has.size === 0) byTurn.add(link)
+      }
+    }
     for (const [file, link] of behind) {
       const isPlanned = write.has(file) || remove.has(file)
-      if (isPlanned && !remove.has(link)) leave(file, link, 'repository')
+      if (isPlanned && !byTurn.has(link)) leave(file, link, 'repository')
     }
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
