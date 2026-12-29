@@ -410,6 +410,62 @@ try {
   ])
   await saved.dispose()
 
+  // A git checkout or pull that removes or adds a page changes canvas.json with it. The board hears
+  // of the page first, and takes the layout git wrote rather than saving its own over it.
+  const layoutAt = (id: string, x: number) => ({ id, name: id, x, y: 0, width: 400, height: 300 })
+  const checkout = async (id: string, text: string | null) => {
+    const value = await board(id, [layoutAt('a', 0), layoutAt('b', 480)])
+    // A move of the user's own, saved before git ran
+    await value.arrange([{ id: 'a', x: 5 }])
+    await value.save()
+    const file = join(value.root, 'canvas.json')
+    await nativeFs.rm(value.framePath('b'))
+    await nativeFs.writeFile(value.framePath('c'), '<h1>Theirs</h1>')
+    if (text === null) await nativeFs.rm(file)
+    else await nativeFs.writeFile(file, text)
+    for (const changed of ['frames/b.html', 'frames/c.html', 'canvas.json'])
+      emitWatch(value.root, changed)
+    await until(() => value.has('c') && !value.has('b'))
+    await value.dispose()
+    return { frames: value.frames, saved: await nativeFs.readFile(file, 'utf8') }
+  }
+  const theirs5000 = manifest([layoutAt('a', 5000), layoutAt('c', 9000)])
+  const theirText = JSON.stringify(theirs5000, null, 3)
+  const mineText = JSON.stringify(manifest([layoutAt('a', 5), layoutAt('b', 480)]))
+  const [switched, pulled, gone, cut] = await Promise.all([
+    checkout('checkout', theirText),
+    checkout('conflict', `<<<<<<< HEAD\n${mineText}\n=======\n${theirText}\n>>>>>>> theirs\n`),
+    checkout('checkout-gone', null),
+    checkout('checkout-cut', theirText.slice(0, 90)),
+  ])
+  assert.equal(switched.saved, theirText, 'The layout git wrote must stay as git wrote it')
+  assert.deepEqual(switched.frames, theirs5000.frames)
+  // Pulled into a conflict: both sides, less the page that's gone.
+  assert.deepEqual(JSON.parse(pulled.saved).frames, [layoutAt('a', 5), layoutAt('c', 9000)])
+  // Gone or cut short, there is no layout to take: the board keeps its own.
+  for (const { saved: text } of [gone, cut]) {
+    const { frames } = JSON.parse(text) as BoardManifest
+    assert.deepEqual(frames[0], layoutAt('a', 5))
+    assert.equal(frames.map((frame) => frame.id).join(), 'a,c')
+  }
+
+  // Only a page is new: a move that couldn't be saved yet stays, and is saved with it.
+  const unsaved = await board('unsaved-move', [layoutAt('a', 0)])
+  writing = async () => {
+    throw new Error('No room on the disk')
+  }
+  const full = await quietly(async () => {
+    await unsaved.arrange([{ id: 'a', x: 777 }])
+    await new Promise((done) => setTimeout(done, 20))
+  })
+  assert.match(full.logged.join(), /No room on the disk/)
+  writing = null
+  await nativeFs.writeFile(unsaved.framePath('b'), '<h1>New</h1>')
+  emitWatch(unsaved.root, 'frames/b.html')
+  await until(async () => (await persisted(unsaved.root)).frames.length === 2)
+  assert.equal((await persisted(unsaved.root)).frames[0]?.x, 777)
+  await unsaved.dispose()
+
   // Someone else rewriting a page (the agent, by hand) ends what ⌘Z can undo on the board, so
   // undoing the frame's creation can't delete what they wrote. The board's own writes don't.
   const outside = await board('outside')

@@ -1108,6 +1108,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   private async resync() {
     const before = new Set(this.manifest.frames.map((frame) => frame.id))
+    // A git checkout or pull changes the layout along with the pages. Theirs is taken first:
+    // `syncFrames` saves the board, and would put the old layout over it.
+    await this.onManifestFile()
     await this.syncFrames()
     for (const frame of this.manifest.frames) {
       if (before.has(frame.id)) continue
