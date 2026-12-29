@@ -5,7 +5,7 @@ import type { StorageKind, StorageUsage } from '../shared/types'
 import { shadowRepoName } from './checkpoints'
 import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
-import { tailFile } from './history-summary'
+import { tailFile, unsentFile } from './history-summary'
 import { recordingProjectKey } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { speechModel } from './speech-model'
@@ -112,7 +112,9 @@ export async function clearStorage(kind: StorageKind, openRoots: string[]) {
       dirs.chats(),
       new Set([
         ...keep,
-        ...claimedHistoryFiles().flatMap((file) => [basename(file), basename(tailFile(file))]),
+        ...claimedHistoryFiles().flatMap((file) =>
+          [file, tailFile(file), unsentFile(file)].map((each) => basename(each)),
+        ),
       ]),
     )
     return

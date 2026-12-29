@@ -150,6 +150,7 @@ function createPanelHarness({
     win,
     focusMode: false,
     sheetShown: false,
+    sheetHasKeyboard: false,
     chromeHeight: TOOLBAR_HEIGHT,
     canvas: { x: 0, y: TOOLBAR_HEIGHT, width, height: height - TOOLBAR_HEIGHT },
     isActive: () => true,
@@ -244,6 +245,9 @@ function createPanelHarness({
     },
     get focusPageCalls() {
       return focusPageCalls
+    },
+    get chatFocused() {
+      return chatFocused
     },
     get selectingChanges() {
       return selectingChanges
@@ -750,4 +754,21 @@ test('still bubble click re-layouts if canvas changes during press and ignores l
   } finally {
     h.dispose()
   }
+})
+
+test('under a sheet the chat shows for whoever asked, and leaves the sheet its keyboard', () => {
+  const harness = createPanelHarness({ selecting: false })
+  harness.state.chatVisible = false
+  harness.host.sheetHasKeyboard = true
+  harness.panel.focusChat()
+  expect(harness.state.chatVisible).toBe(true)
+  expect(harness.chatFocused).toBe(false)
+  // A pick still being read as the sheet opened.
+  harness.panel.focusAfterPick()
+  expect(harness.chatFocused).toBe(false)
+
+  harness.host.sheetHasKeyboard = false
+  harness.panel.focusChat()
+  expect(harness.chatFocused).toBe(true)
+  harness.dispose()
 })

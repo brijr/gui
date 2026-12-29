@@ -1,5 +1,4 @@
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { MAX_TRUSTED_REMOTE_ORIGINS } from '../shared/bounded'
@@ -22,7 +21,7 @@ import {
   viewportPreset,
   type WhileWorking,
 } from '../shared/types'
-import { asidePath, replaceFileSync } from './atomic-file'
+import { asidePath, readKeptSync, replaceFileSync } from './atomic-file'
 import { CoalescedFile, diskFile } from './coalesced-file'
 import { parseRemotePreviewUrl } from './remote-url'
 
@@ -155,6 +154,8 @@ const MAX_KEPT_CANVASES = 10
 const MAX_LENGTH = 10_000
 const file = () => join(app.getPath('userData'), 'prefs.json')
 let cached: Prefs | null = null
+/** The file is there, but couldn't be read (`getPrefs`). */
+let unread = false
 
 export const prefsEvents = new EventEmitter<{ change: [prefs: Prefs] }>()
 // Every open chat listens.
@@ -297,10 +298,50 @@ function viewportPresets(value: unknown): ViewportPreset[] {
   return [...presets.values()].slice(0, MAX_VIEWPORT_PRESETS)
 }
 
+const defaults = (): Prefs => ({
+  ...DEFAULTS,
+  chatSize: { ...DEFAULTS.chatSize },
+  chatCorner: { ...DEFAULTS.chatCorner },
+  apps: {},
+  agentSettings: {},
+  recentModels: [],
+  askRoots: [],
+  autoRoots: [],
+  viewportPresets: [],
+  guides: {},
+  previewTargets: {},
+  projectCanvases: {},
+  trustedRemoteOrigins: [],
+})
+
+/**
+ * Whether what the user chose is unknown, because their file couldn't be read. Until Gui quits
+ * it goes by the defaults and what they change meanwhile, keeps none of it, and asks where they
+ * may have said to (auto-approve.ts): the file stays as it is, for the next launch.
+ */
+export function prefsUnread() {
+  getPrefs()
+  return unread
+}
+
 export function getPrefs(): Prefs {
   if (cached) return cached
+  let text: string | null
   try {
-    const parsed = JSON.parse(readFileSync(file(), 'utf8')) as Partial<Prefs>
+    text = readKeptSync(file())
+  } catch (error) {
+    console.error('[gui] couldn’t read the preferences, so they stay as they are', error)
+    unread = true
+    // They may have switched these off, and what's sent can't be taken back.
+    cached = { ...defaults(), crashReports: false, shareUsage: false }
+    return cached
+  }
+  if (text === null) {
+    cached = defaults()
+    return cached
+  }
+  try {
+    const parsed = JSON.parse(text) as Partial<Prefs>
     cached = {
       agentId: currentAgentId(parsed.agentId) ?? DEFAULT_AGENT_ID,
       chatSidebar:
@@ -357,30 +398,14 @@ export function getPrefs(): Prefs {
   } catch (error) {
     // A damaged file would otherwise be replaced by defaults on the next save, losing (among
     // the rest) which projects are in Ask mode. Keep it aside instead.
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      const aside = asidePath(file())
-      console.error(`[gui] unreadable preferences, moved to ${aside}`, error)
-      try {
-        replaceFileSync(file(), aside)
-      } catch {
-        // Unreadable and immovable; the next save replaces it.
-      }
+    const aside = asidePath(file())
+    console.error(`[gui] damaged preferences, moved to ${aside}`, error)
+    try {
+      replaceFileSync(file(), aside)
+    } catch {
+      // Damaged and immovable; the next save replaces it.
     }
-    cached = {
-      ...DEFAULTS,
-      chatSize: { ...DEFAULTS.chatSize },
-      chatCorner: { ...DEFAULTS.chatCorner },
-      apps: {},
-      agentSettings: {},
-      recentModels: [],
-      askRoots: [],
-      autoRoots: [],
-      viewportPresets: [],
-      guides: {},
-      previewTargets: {},
-      projectCanvases: {},
-      trustedRemoteOrigins: [],
-    }
+    cached = defaults()
   }
   return cached
 }
@@ -401,7 +426,7 @@ const writer = new CoalescedFile(
  */
 export function setPrefs(patch: Partial<Prefs>) {
   cached = { ...getPrefs(), ...patch }
-  writer.changed()
+  if (!unread) writer.changed()
   prefsEvents.emit('change', cached)
 }
 

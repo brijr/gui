@@ -1559,6 +1559,7 @@ test("what's logged by then isn't an address an agent may act on", async () => {
  * https://myapp.test. Vite prints that address, and has no page of its own.
  */
 const VITE = '  \u279c  Local:   http://localhost:5173/'
+const VITE_ON_NAME = '  \u279c  Local:   https://myapp.test:5173/'
 const APP_URL = '  \u279c  APP_URL: https://myapp.test'
 
 /** What the tab says of names: each is asked about until `answer`, and leads to `at`. */
@@ -1608,6 +1609,49 @@ test('an address with a name that the command prints is asked about, and opens o
   expect(questions.map(({ url }) => url)).toEqual(['https://myapp.test/'])
   expect(server.found()).toBeNull()
   await questions[0]?.answer(true)
+  const app = asked.at(-1)
+  expect(app).toMatchObject({ url: 'https://myapp.test/', host: '127.0.0.1' })
+  await app?.answer('page')
+  expect(server.found()).toBe('https://myapp.test/')
+})
+
+test('Vite’s Local banner on the app’s name gives way to APP_URL, not the hot-reload port', async () => {
+  const server = await starting()
+  const { questions } = named(server.server)
+  listening = [listener(5173)]
+  open = [5173, 443]
+  // Laravel's Vite plugin prints the site on the same host Vite serves assets on.
+  await server.print(VITE_ON_NAME)
+  await server.print(APP_URL)
+  await noPage()
+  for (let i = 0; i < 8; i++) {
+    wait(500)
+    await server.look()
+    await noPage()
+  }
+  expect(questions.map(({ url }) => url)).toEqual(['https://myapp.test/'])
+  await questions[0]?.answer(true)
+  const app = asked.at(-1)
+  expect(app).toMatchObject({ url: 'https://myapp.test/', host: '127.0.0.1' })
+  await app?.answer('page')
+  expect(server.found()).toBe('https://myapp.test/')
+})
+
+test('the next start goes to APP_URL too, though the name is known as Vite prints its own', async () => {
+  const server = await starting()
+  named(server.server).said.own = true
+  listening = [listener(5173)]
+  open = [5173, 443]
+  await server.print(VITE_ON_NAME)
+  await server.look()
+  // Laravel's Vite plugin prints it 100 ms after Vite's banner.
+  wait(100)
+  await server.print(APP_URL)
+  await server.look()
+  for (let i = 0; i < 3; i++) {
+    wait(500)
+    await server.look()
+  }
   const app = asked.at(-1)
   expect(app).toMatchObject({ url: 'https://myapp.test/', host: '127.0.0.1' })
   await app?.answer('page')

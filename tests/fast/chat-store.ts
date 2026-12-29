@@ -493,6 +493,75 @@ assert.equal(keepUnsentCalls, 0)
 disconnectDebounce()
 assert.equal(keepUnsentCalls, 1)
 
+// Typing on without a pause, main still hears of it about once a second.
+const pressed = new Map<string, (event: { key: string }) => void>()
+Object.assign(window, {
+  addEventListener: (name: string, listener: (event: { key: string }) => void) =>
+    pressed.set(name, listener),
+  removeEventListener: (name: string) => pressed.delete(name),
+})
+useChat.setState({ draft: createDraft(), ...empty })
+const disconnectBox = connectChat()
+requests.shift()?.resolve({ meta, turns: [], revisions: {} })
+await new Promise((resolve) => setTimeout(resolve, 10))
+keepUnsentCalls = 0
+const typingSince = performance.now()
+while (performance.now() - typingSince < 1500) {
+  applyDraft(useChat.getState().draft.tr.insertText('k'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+}
+const typedFor = (performance.now() - typingSince) / 1000
+assert.ok(keepUnsentCalls >= 1, 'main heard nothing while they typed')
+assert.ok(keepUnsentCalls <= typedFor * 4 + 1, `${keepUnsentCalls} messages in ${typedFor} s`)
+// The ⌘ of ⌘Q or ⌘W sends what was typed just before it; a letter doesn't.
+applyDraft(useChat.getState().draft.tr.insertText('!'))
+keepUnsentCalls = 0
+pressed.get('keydown')?.({ key: 'q' })
+assert.equal(keepUnsentCalls, 0)
+pressed.get('keydown')?.({ key: 'Meta' })
+assert.equal(keepUnsentCalls, 1)
+assert.ok(unsent.draft?.includes('!'))
+// So does the box losing the keyboard, as to a click on the tab's ×.
+applyDraft(useChat.getState().draft.tr.insertText('?'))
+pressed.get('blur')?.({ key: '' })
+assert.equal(keepUnsentCalls, 2)
+assert.ok(unsent.draft?.includes('?'))
+
+// A project opens in a page that's there already: its unsent message comes with the chat, with
+// nothing to undo, and ⌘Z then undoes only what's typed after it.
+const { undo } = await import('prosemirror-history')
+const boxText = () => serializeDraft(useChat.getState().draft.doc).text
+const undoBox = () => undo(useChat.getState().draft, applyDraft)
+useChat.setState({ draft: createDraft(), ...empty })
+const left = JSON.stringify(createDraft('Left here 👋').doc)
+emit('onChatReset', { meta, turns: [], revisions: {}, unsent: { draft: left } })
+assert.equal(boxText(), 'Left here 👋')
+assert.equal(undoBox(), false)
+applyDraft(useChat.getState().draft.tr.insertText('!'))
+assert.equal(boxText(), 'Left here 👋!')
+undoBox()
+assert.equal(boxText(), 'Left here 👋')
+// That project closed and its page stays: its message goes from the box, and main hears so at once.
+useChat.setState({ followUp: 'turn' })
+emit('onChatReset', { meta, turns: [], revisions: {}, unsent: null })
+assert.equal(boxText(), '')
+assert.equal(useChat.getState().followUp, null)
+assert.equal(unsent.draft, JSON.stringify(createDraft().doc))
+assert.equal(undoBox(), false)
+useChat.setState({ draft: createDraft('Left here 👋') })
+// New chat keeps the box, and a message never takes the place of one that's there.
+emit('onChatReset', { meta, turns: [], revisions: {} })
+assert.equal(boxText(), 'Left here 👋')
+const older = JSON.stringify(createDraft('Older').doc)
+emit('onChatReset', { meta, turns: [], revisions: {}, unsent: { draft: older } })
+assert.equal(boxText(), 'Left here 👋')
+useChat.setState({ draft: createDraft(), ...empty, followUp: 'earlier-turn' })
+emit('onChatReset', { meta, turns: [], revisions: {}, unsent: { draft: older } })
+assert.equal(boxText(), '')
+disconnectBox()
+assert.equal(pressed.size, 0)
+Reflect.deleteProperty(window, 'addEventListener')
+
 // Files go in as pieces that are their paths, each once; what can't is said.
 const { attachFiles } = await import('../../src/renderer/src/chat/store')
 const { MAX_FILES, MAX_IMAGES } = await import('../../src/shared/bounded')
@@ -729,5 +798,5 @@ expectWrites(0, false)
 assert.equal(requests.length, 0)
 stopCounting()
 console.log(
-  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload, attached files, the image limit with one still loading, stopped-reply prompt restoration, and text streamed out of sight.',
+  'Chat store checks passed: initial race, duplicates, recovery, deferred reset, final-event retries, queue edit/reorder/send-from-middle, bounded failures, retry cancellation, a transcript beside an image, debounced unsent sync, an unsent message kept across a reload and put back when its project opens, attached files, the image limit with one still loading, stopped-reply prompt restoration, and text streamed out of sight.',
 )

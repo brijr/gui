@@ -150,6 +150,48 @@ test('with nothing to start, an app started outside Gui is offered, shown, and l
   expect((await session.state()).devServer).toMatchObject({ status: 'idle', attached: false })
 })
 
+test('an app found running, or gone, while a start command is typed waits until that’s through', async ({
+  launch,
+}) => {
+  test.skip(process.platform === 'win32', 'Windows doesn’t say where a program works')
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { chrome } = session
+  const { root } = session.fixture
+  rmSync(join(root, 'package.json'))
+  rmSync(join(root, 'index.html'))
+  writeFileSync(join(root, 'server.mjs'), SERVER)
+  await chrome.evaluate((target) => window.gui.openRecent(target), root)
+  const canvas = chrome.getByRole('main')
+  const set = canvas.getByRole('button', { name: 'Set', exact: true })
+  const command = canvas.getByLabel('Dev server command')
+  const offer = canvas.getByText('Your app is already running')
+  /** Gui looks, and knows of the app or of none. */
+  const look = async (running: boolean) => {
+    await chrome.evaluate(() => window.gui.startDevServer())
+    await expect
+      .poll(async () => (await session.state()).devServer.alreadyRunning !== null)
+      .toBe(running)
+  }
+
+  await set.click()
+  await command.fill('python manage.py')
+  const { child } = await startOutside(root)
+  await look(true)
+  await expect(command).toHaveValue('python manage.py')
+  await expect(command).toBeFocused()
+  await canvas.getByRole('button', { name: 'Cancel' }).click()
+  await expect(offer).toBeVisible()
+
+  await set.click()
+  await command.fill('bin/rails server')
+  child.kill()
+  await look(false)
+  await expect(command).toHaveValue('bin/rails server')
+  await canvas.getByRole('button', { name: 'Cancel' }).click()
+  await expect(offer).toHaveCount(0)
+  await expect(set).toBeVisible()
+})
+
 test('“Stop it and start here” ends the one outside, and Gui runs the app', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { root, open } = await openShop(session)

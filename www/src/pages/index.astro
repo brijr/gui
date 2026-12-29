@@ -29,8 +29,9 @@ import Base from '../layouts/Base.astro'
 
 // The copy on this page is written in ASD-STE100 Simplified Technical English.
 const site = 'https://usegui.com'
-// Where feedback goes: a direct message on X.
+// Where feedback goes: a direct message on X, or email.
 const feedback = 'https://x.com/bridgerto'
+const email = 'hello@usegui.com'
 const github = 'https://github.com/brijr/gui'
 const title = 'Gui — Web design and UI design with your AI agent, on Mac, Windows, and Linux'
 const description =
@@ -566,7 +567,9 @@ const narrow = '(min-width: 48rem) 38rem, calc(100vw - 3rem)'
     <h2>Tell us what to fix</h2>
     <p>
       Gui is in alpha. Tell us what is wrong or what is missing, and we fix it.{' '}
-      <a href={feedback} target="_blank" rel="noopener">Send a message on X</a>.
+      <a href={feedback} target="_blank" rel="noopener">Send a message on X</a>
+      {' '}or email{' '}
+      <a href={`mailto:${email}`}>{email}</a>.
     </p>
   </section>
 

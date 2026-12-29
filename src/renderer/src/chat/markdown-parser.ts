@@ -5,6 +5,7 @@ import remarkParse from 'remark-parse'
 import remarkRehype from 'remark-rehype'
 import { unified } from 'unified'
 import { cutTexts } from '../lib/long-text'
+import { type Direction, setDirections } from '../lib/text-direction'
 import {
   MARKDOWN_NODE_BUDGET,
   MAX_MARKDOWN_TAIL,
@@ -66,11 +67,15 @@ function html(tree: MarkdownRoot) {
   return renderer.runSync(tree) as HtmlRoot
 }
 
-/** Parse once off the UI thread. References and footnotes see the whole document. */
-export function completeMarkdown(text: string): MarkdownBlock[] {
+/**
+ * Parse once off the UI thread. References and footnotes see the whole document. `before` is how
+ * what the text answers reads, for a start with no letter to go by.
+ */
+export function completeMarkdown(text: string, before: Direction = 'ltr'): MarkdownBlock[] {
   const parsed = parser.parse(text)
   boundTables(parsed, text)
   const tree = html(parsed)
+  setDirections(tree, before)
   const blocks: MarkdownBlock[] = []
   for (const child of tree.children) {
     // remark-rehype separates root blocks with newlines; the view supplies these between
@@ -99,18 +104,24 @@ export class StreamingMarkdown {
   /** Cells the settled blocks' tables added to their short rows. */
   private added = 0
   private live = true
+  /** How the last settled block reads. */
+  private direction: Direction
+
+  constructor(private before: Direction = 'ltr') {
+    this.direction = before
+  }
 
   update(text: string, live: boolean): MarkdownUpdate {
     const reset = !text.startsWith(this.source) || (!this.live && live)
-    if (reset) this.offset = this.added = 0
+    if (reset) this.restart()
     this.source = text
     this.live = live
     if (!live) {
-      this.offset = this.added = 0
+      this.restart()
       return {
         reset: true,
         complete: true,
-        blocks: completeMarkdown(text),
+        blocks: completeMarkdown(text, this.before),
         tail: null,
         raw: '',
         parsedSize: text.length,
@@ -129,6 +140,7 @@ export class StreamingMarkdown {
       const root: MarkdownRoot = { type: 'root', children: [node] }
       this.added = boundTables(root, pending, this.added)
       const rendered = html(root)
+      this.direction = setDirections(rendered, this.direction)
       // Definitions don't draw anything; keep them in the original source for completion.
       if (rendered.children.length) blocks.push(block(String(start), end, rendered))
     }
@@ -138,7 +150,9 @@ export class StreamingMarkdown {
       this.offset += last.position?.start.offset ?? 0
       const root: MarkdownRoot = { type: 'root', children: [last] }
       boundTables(root, pending, this.added)
-      tail = block(String(this.offset), text.length, html(root))
+      const rendered = html(root)
+      setDirections(rendered, this.direction)
+      tail = block(String(this.offset), text.length, rendered)
     }
     // A very dense unfinished list/table also stays text: bounding bytes alone doesn't
     // bound the number of React elements a mutable root block could recreate.
@@ -151,5 +165,9 @@ export class StreamingMarkdown {
       raw,
       parsedSize: pending.length,
     }
+  }
+  private restart() {
+    this.offset = this.added = 0
+    this.direction = this.before
   }
 }

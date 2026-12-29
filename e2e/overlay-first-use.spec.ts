@@ -180,3 +180,131 @@ test('a click the moment Design mode comes on never reaches the app', async ({ l
   await session.pickElement('h1')
   await expect(page.locator('.counter')).toHaveText('count is 0')
 })
+
+const chooseDesignMode = (session: GuiSession) =>
+  session.app.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu()
+      ?.items.flatMap((item) => item.submenu?.items ?? [])
+      .find((item) => item.label === 'Design Mode')
+      ?.click()
+  })
+
+/** Turns Design mode on from the menu, and waits until its overlay has the keyboard. */
+async function intoDesignMode(session: GuiSession) {
+  await chooseDesignMode(session)
+  await session.startPicking()
+  await waitFor(async () => (await keyboard(session)) === 'pick.html', 'the overlay to be focused')
+}
+
+/** Esc, to the page that has the keyboard. */
+const pressEsc = (session: GuiSession) =>
+  session.app.evaluate(({ webContents }) => {
+    const focused = webContents.getAllWebContents().find((wc) => wc.isFocused())
+    for (const type of ['keyDown', 'keyUp'] as const)
+      focused?.sendInputEvent({ type, keyCode: 'Escape' })
+  })
+
+for (const chatSidebar of [false, true]) {
+  test(`Design mode ended without a pick, typing goes on in the ${chatSidebar ? 'docked' : 'floating'} chat`, async ({
+    launch,
+  }) => {
+    test.skip(takesFocus, TAKES_FOCUS)
+    const session = await launch({ fixture: 'vite', prefs: { chatSidebar } })
+    await session.waitForPreview()
+    const box = session.chat.getByRole('textbox')
+    await writeInChat(session)
+    await type(session, 'make')
+    const ended = async () => !(await session.state()).preview.selecting
+
+    await intoDesignMode(session)
+    // What's typed there is nobody's, then or later.
+    await type(session, 'zz')
+    await pressEsc(session)
+    await waitFor(ended, 'Esc to end Design mode')
+    await type(session, ' it')
+    await expect(box).toHaveText('make it')
+
+    await intoDesignMode(session)
+    await chooseDesignMode(session)
+    await waitFor(ended, 'the menu to end Design mode')
+    await type(session, ' red')
+    await expect(box).toHaveText('make it red')
+    expect(await keyboard(session)).toBe('chat.html')
+  })
+}
+
+test('Design mode ended without a pick, the keyboard is back in the page, or stays where you went', async ({
+  launch,
+}) => {
+  test.skip(takesFocus, TAKES_FOCUS)
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const page = await session.previewPage()
+  await page.evaluate(() => {
+    const field = document.body.appendChild(document.createElement('input'))
+    field.id = 'field'
+    field.value = 'ad'
+    field.focus()
+    field.setSelectionRange(1, 1)
+  })
+  await session.bringToFront()
+  await session.app.evaluate(({ webContents }) => {
+    webContents
+      .getAllWebContents()
+      .find((wc) => /^https?:/.test(wc.getURL()))
+      ?.focus()
+  })
+  const ended = async () => !(await session.state()).preview.selecting
+  await intoDesignMode(session)
+  await pressEsc(session)
+  await waitFor(ended, 'Esc to end Design mode')
+  await type(session, 'bc')
+  await expect(page.locator('#field')).toHaveValue('abcd')
+
+  // Off to the toolbar while Design mode is on: it ends without calling you back.
+  await intoDesignMode(session)
+  await session.app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.webContents.focus(),
+  )
+  await chooseDesignMode(session)
+  await waitFor(ended, 'the menu to end Design mode')
+  await sleep(300)
+  expect(await keyboard(session)).toBe('index.html')
+})
+
+test('after a pick, Esc held in Design mode goes back to the message box and keeps the pick', async ({
+  launch,
+}) => {
+  test.skip(takesFocus, TAKES_FOCUS)
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.bringToFront()
+  await session.app.evaluate(({ webContents }) => {
+    webContents
+      .getAllWebContents()
+      .find((wc) => /^https?:/.test(wc.getURL()))
+      ?.focus()
+  })
+  await intoDesignMode(session)
+  await session.pickElement('h1')
+  await waitFor(async () => (await keyboard(session)) === 'chat.html', 'the pick to reach the chat')
+
+  // A click back on the page has the keyboard in the overlay again.
+  await session.app.evaluate(({ webContents }) => {
+    webContents
+      .getAllWebContents()
+      .find((wc) => wc.getURL().endsWith('/pick.html'))
+      ?.focus()
+  })
+  await waitFor(async () => (await keyboard(session)) === 'pick.html', 'the overlay to be focused')
+  await pressEsc(session)
+  await waitFor(async () => (await keyboard(session)) === 'chat.html', 'the chat to be focused')
+  await session.app.evaluate(({ webContents }) => {
+    const focused = webContents.getAllWebContents().find((wc) => wc.isFocused())
+    const held = { type: 'keyDown', keyCode: 'Escape', modifiers: ['isautorepeat'] } as const
+    for (let i = 0; i < 5; i++) focused?.sendInputEvent({ ...held, modifiers: [...held.modifiers] })
+  })
+  await sleep(300)
+  expect((await session.chatSnapshot()).meta.selection).toHaveLength(1)
+  expect((await session.state()).preview.selecting).toBe(false)
+})

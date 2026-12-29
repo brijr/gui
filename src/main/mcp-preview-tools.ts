@@ -222,17 +222,12 @@ export function describeClip(clip: {
   frameCount: number
   timestamps: number[]
   website?: string
-  droppedFrames?: number
 }) {
   const lines = [
     clip.website
       ? `Website recording ${clip.id} (not the user's app): ${clip.width}×${clip.height}, ${Math.round(clip.durationMs)} ms, ${clip.frameCount} frames (indexes 0–${Math.max(0, clip.frameCount - 1)}). Started at:\n${fenceUntrusted('website_url', clip.website)}`
       : `Recording ${clip.id}: ${clip.width}×${clip.height}, ${Math.round(clip.durationMs)} ms, ${clip.frameCount} frames (indexes 0–${Math.max(0, clip.frameCount - 1)}).`,
   ]
-  if (clip.droppedFrames)
-    lines.push(
-      `${clip.droppedFrames} frame${clip.droppedFrames === 1 ? ' was' : 's were'} left out because a form field or embedded page could not be covered.`,
-    )
   const at = clip.timestamps.map((ms) => Math.round(ms))
   if (at.length <= LISTED_TIMESTAMPS) {
     if (at.length) lines.push(`Frame timestamps (ms): ${at.join(', ')}`)

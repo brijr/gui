@@ -181,7 +181,9 @@ test('an app at a name of its own is asked about once, and then it’s the app',
     url,
   )
   await expect(question(session, 'myapp.test')).toBeVisible()
-  await expect(canvas(session).getByText(url)).toBeVisible()
+  await expect(canvas(session).getByText(url).first()).toBeVisible()
+  // The start command's address, so a hot-reload port auto-detect picked can be set by hand.
+  await expect(canvas(session).getByRole('button', { name: 'Change' })).toBeVisible()
   await session.shot('ask')
 
   // Only the card answers, and only what it asked: not the chat, whose page shows what an agent
@@ -282,6 +284,8 @@ test('an address typed in Gui is asked about too, and a no opens it as a website
   )
   expect(views).toEqual([])
   await expect(session.chrome.getByRole('button', { name: 'Design mode' })).toBeDisabled()
+  // Nor how the app starts, which has nothing to do with it.
+  await expect(canvas(session).getByRole('button')).toHaveCount(2)
   await session.shot('ask-typed')
 
   await answer(session, 'No, open it as a website')
@@ -572,6 +576,28 @@ test('the app opens though what’s left of the page before is slow to go', asyn
   expect(await inPage(session, 'document.body.innerText')).toBe('App')
 })
 
+// Asked by Chromium, a page on Linux crashes itself ("Crashing because hung"), and is there until the
+// system has saved a dump of it. That took longer than Gui waits, and the yes was lost. Here what
+// Chromium asks does nothing at all.
+test('a yes counts though the page before won’t end when Chromium asks', async ({ launch }) => {
+  const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
+  const session = await launch({ fixture: 'vite', args: siteArgs(proxy) })
+  await session.waitForPreview()
+  const url = proxy.url('myapp.test')
+  await follow(session, url)
+  await shown(session, url, 'website')
+  await type(session, url)
+  await waitFor(async () => (await session.state()).nameQuestion, 'the question')
+  await session.app.evaluate(({ webContents }, at) => {
+    const wc = webContents.getAllWebContents().find((it) => it.getURL() === at)
+    if (!wc) throw new Error('No page to end')
+    wc.forcefullyCrashRenderer = () => undefined
+  }, url)
+  await answer(session, YES)
+  expect(await shown(session, url, 'app')).toMatchObject({ error: null })
+  expect(answers(session)).toEqual({ [session.fixture.root]: { 'myapp.test': 'own' } })
+})
+
 test('a page that brings an address of its own along doesn’t open', async ({ launch }) => {
   const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
   const url = proxy.url('myapp.test')
@@ -785,7 +811,8 @@ const server = createServer(page).listen(0, 'localhost', () => {
   const still = async (name: string, id: string | undefined) => {
     expect((await session.state()).nameQuestion?.id).toBe(id)
     await expect(question(session, name)).toBeVisible()
-    await expect(canvas(session).getByRole('button')).toHaveCount(2)
+    await expect(button(session, YES)).toBeVisible()
+    await expect(canvas(session).getByRole('button', { name: /^No,/ })).toBeVisible()
   }
 
   // Made in a terminal, and not installed yet: that one is only offered.

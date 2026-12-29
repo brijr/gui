@@ -65,6 +65,9 @@ files:
 extraResources:
   - from: bin/gui
     to: bin/gui
+  # The licenses of what is built into Gui: the terminals' engine, and speech on Windows.
+  - LICENSE
+  - NOTICE
 
 # Where installed copies look for updates (src/main/updates.ts): an R2 bucket served by the
 # usegui.com worker (www/worker.js). An installed copy follows the channel of its own version:
@@ -243,10 +246,6 @@ win:
     - package.json
     - "!**/node_modules/node-pty/prebuilds/darwin-*{,/**}"
     - "!**/node_modules/@expo/serve-sim/**"
-  # Its licenses (Apache-2.0, and MIT for the ONNX Runtime in it) go where it goes.
-  extraResources:
-    - LICENSE
-    - NOTICE
 
 nsis:
   oneClick: true

@@ -278,6 +278,7 @@ const api: GuiApi = {
   loadCommands: () => legacyInvoke(Invoke.loadCommands),
   setProvider: (value) => legacyInvoke(Invoke.setProvider, value),
   startRecording: (narrate) => legacyInvoke(Invoke.startRecording, narrate === true),
+  recordingCovered: (id) => legacyInvoke(Invoke.recordingCovered, id),
   saveRecordingFrame: (id, at, jpeg) => legacyInvoke(Invoke.recordingFrame, id, at, jpeg),
   saveRecordingVideo: (id, chunk) => legacyInvoke(Invoke.recordingVideo, id, chunk),
   finishRecording: (id, duration, startedAt, audio) =>
@@ -285,7 +286,6 @@ const api: GuiApi = {
   prepareNarration: () => legacyInvoke(Invoke.prepareNarration),
   discardRecording: (id) => legacyInvoke(Invoke.discardRecording, id),
   onRecordingCursor: (cb) => subscribe(Events.recordingCursor, cb),
-  onRecordingMask: (cb) => subscribe(Events.recordingMask, cb),
   onRecordingAttach: (cb) => subscribe(Events.recordingAttach, cb),
   onRecordingUpdate: (cb) => subscribe(Events.recordingUpdate, cb),
   takeScreenshot: (at) => legacyInvoke(Invoke.takeScreenshot, at),

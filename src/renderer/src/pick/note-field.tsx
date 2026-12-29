@@ -214,6 +214,7 @@ export function PickNoteField({
         <textarea
           ref={inputRef}
           data-pick-note-input=""
+          dir="auto"
           rows={1}
           readOnly={saying}
           maxLength={saying ? undefined : maxLength}

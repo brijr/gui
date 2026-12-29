@@ -21,7 +21,7 @@ import {
   type TurnItem,
   viewportSpec,
 } from '../src/shared/types'
-import { electronExecutable, sleep, waitFor } from './helpers/env'
+import { electronExecutable, sleep, TAKES_FOCUS, takesFocus, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { terminalFocused } from './helpers/terminal'
 import { expect, test } from './helpers/test'
@@ -602,6 +602,43 @@ test('every shortcut in the registry is in the app menu, and ⌘/ lists them all
   await passesThrough(toolbar.getByLabel('App address'), session.chrome)
   await session.chrome.keyboard.press('Escape')
   await passesThrough(session.chat.getByRole('textbox', { name: /^Message / }), session.chat)
+})
+
+test('with a sheet open, ⌘D, ⌘\\, ⇧⌘M and F6 leave it the keyboard, so Esc closes it', async ({
+  launch,
+}) => {
+  test.skip(takesFocus, TAKES_FOCUS)
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.bringToFront()
+  const sheets = [
+    ['Keyboard shortcuts', () => clickMenu(session, 'Keyboard Shortcuts')],
+    ['Custom size', () => session.chrome.evaluate(() => window.gui.setViewportSheetOpen(true))],
+  ] as const
+  const focused = () =>
+    session.app.evaluate(({ webContents }) => {
+      const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+      return wc?.getURL().split('/').pop() ?? null
+    })
+  for (const [name, open] of sheets) {
+    const sheet = session.chrome.getByRole('dialog', { name })
+    for (const item of ['Design Mode', 'Focus Mode', 'Choose Model…', 'Focus Next Pane']) {
+      await open()
+      await expect(sheet).toBeVisible()
+      await waitFor(async () => (await focused()) === 'index.html', 'the sheet to be focused')
+      await clickMenu(session, item)
+      await sleep(300)
+      expect(await focused(), `${item} under ${name}`).toBe('index.html')
+      expect((await session.state()).preview.selecting).toBe(false)
+      await session.app.evaluate(({ webContents }) => {
+        const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+        for (const type of ['keyDown', 'keyUp'] as const)
+          wc?.sendInputEvent({ type, keyCode: 'Escape' })
+      })
+      await expect(sheet).toHaveCount(0)
+      await session.chrome.evaluate(() => window.gui.setFocusMode(false))
+    }
+  }
 })
 
 test('⇧⌘L focuses the address, ⇧⌘R reloads around the cache, ⇧⌘S opens the screenshot menu', async ({

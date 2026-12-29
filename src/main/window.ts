@@ -138,6 +138,8 @@ export class ProjectWindow implements TabHost {
    * under it when they could be (`stills`).
    */
   private covered = false
+  /** The page's view reaches past the canvas that clips it (`setPageOverChrome`). */
+  private pageOverChrome = false
   /**
    * A sheet asked for waits on the pictures of the tab's views (`pictureViews`): it opens, and
    * the views hide, once they're drawn under where it will be. Till then the chrome isn't told.
@@ -204,7 +206,9 @@ export class ProjectWindow implements TabHost {
     const shownChanged = () => {
       // Quitting takes the tabs away before the window. Then Settings going, or on Linux the
       // chat's own window, hands this one the keyboard, with no chat left to be told.
-      if (!this.disposed) this.active.windowShownChanged()
+      if (this.disposed) return
+      this.active.windowShownChanged()
+      this.syncChromeDrawing()
     }
     this.win.on('show', shownChanged)
     this.win.on('hide', shownChanged)
@@ -266,8 +270,31 @@ export class ProjectWindow implements TabHost {
     return this.covered
   }
 
+  get sheetHasKeyboard() {
+    return this.covered && this.sheetLeaving === null
+  }
+
   isActive(tab: ProjectTab) {
     return tab === this.active && !this.disposed
+  }
+
+  setPageOverChrome(over: boolean) {
+    if (over === this.pageOverChrome) return
+    this.pageOverChrome = over
+    this.syncChromeDrawing()
+  }
+
+  /**
+   * On Linux, Chromium takes a zoomed-in page for covering the whole window: it sees the page's
+   * view, not the clip that keeps it off the bars, and stops drawing them. So the chrome keeps
+   * drawing until the page fits again, or nobody can see the window. Only the chrome: covered
+   * by another window or behind a locked screen, the page and the chat still rest.
+   */
+  private syncChromeDrawing() {
+    if (!IS_LINUX) return
+    const chrome = this.win.webContents
+    const rests = !this.pageOverChrome || this.win.isMinimized() || !this.win.isVisible()
+    if (chrome.getBackgroundThrottling() !== rests) chrome.setBackgroundThrottling(rests)
   }
 
   /** The active tab's state, with the tab strip. */

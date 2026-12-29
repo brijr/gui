@@ -12,7 +12,7 @@ import {
   type CustomAgentEntry,
 } from '../shared/types'
 import { AgentMissingError } from './agent-binaries'
-import { writeFileAtomic } from './atomic-file'
+import { readKept, writeFileAtomic } from './atomic-file'
 import { openPath } from './desktop-open'
 import { type CommandFallback, findAgentCommand } from './executables'
 import { getShellEnv } from './shell-env'
@@ -323,12 +323,13 @@ const isStringRecord = (value: unknown): value is Record<string, string> =>
  * Read fresh each time, so edits apply to the next session without a restart.
  */
 async function loadCustomAgents(): Promise<{ agents: AgentDefinition[]; error: string | null }> {
-  let text: string
+  let text: string | null
   try {
-    text = await readFile(customFile(), 'utf8')
-  } catch {
-    return { agents: [], error: null }
+    text = await readKept(customFile())
+  } catch (error) {
+    return { agents: [], error: error instanceof Error ? error.message : String(error) }
   }
+  if (text === null) return { agents: [], error: null }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -387,10 +388,8 @@ export async function customAgentEntries(): Promise<{
 
 /** agents.json as parsed, and the object holding the agents (Zed's wrapper or the top level). */
 async function readCustomFile() {
-  let text: string
-  try {
-    text = await readFile(customFile(), 'utf8')
-  } catch {
+  const text = await readKept(customFile())
+  if (text === null) {
     const root: Record<string, unknown> = {}
     return { root, servers: root }
   }

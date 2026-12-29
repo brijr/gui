@@ -1,7 +1,16 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  type FileHandle,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -75,6 +84,31 @@ describe('Recordings', () => {
     recordings.dispose()
   })
 
+  test('a disk that takes only part of a write gets the rest of it too', async () => {
+    const recordings = new Recordings(root)
+    const id = await recordings.start(false)
+    const { video } = (recordings as unknown as { draft: { video: FileHandle } }).draft
+    const write = video.write.bind(video) as (
+      bytes: Uint8Array,
+      offset: number,
+      length: number,
+      position: number,
+    ) => Promise<{ bytesWritten: number }>
+    // As Linux does with little room left: fewer bytes, and no error.
+    video.write = ((bytes: Uint8Array, offset: number, length: number, position: number) =>
+      write(bytes, offset, Math.min(length, 1), position)) as unknown as FileHandle['write']
+    await recordings.frame(id, 0, FRAME)
+    await recordings.video(id, FIRST)
+    await recordings.video(id, MORE)
+    await recordings.finish(id, 1500)
+    const saved = await readFile(join(dirOf(id), 'video.webm'))
+    expect(saved.length).toBe(FIRST.length + 11 + MORE.length)
+    const at = saved.indexOf(Buffer.from([0x44, 0x89, 0x88])) + 3
+    expect(saved.readDoubleBE(at)).toBe(1500)
+    expect([...saved.subarray(saved.length - MORE.length)]).toEqual([...MORE])
+    recordings.dispose()
+  })
+
   // Transcription runs only on macOS 26 and later.
   test.skipIf(transcriptionUnavailable() !== null)(
     'a clip kept as its project closes ends "stopped", not "Transcribing…"',
@@ -112,27 +146,29 @@ describe('Recordings', () => {
     const { describeClip } = await import('../src/main/mcp-preview-tools')
     const recordings = new Recordings(root)
     await expect(recordings.start(false, 'file:///etc/passwd')).rejects.toThrow(
-      'Invalid website address.',
+      'This page can’t be recorded.',
     )
-    const id = await recordings.start(false, 'https://example.com/demo')
+    const id = await recordings.start(
+      false,
+      'https://anna:pass-secret@example.com/demo?q=typed-secret#key-secret',
+    )
     expect(await recordings.frame(id, 0, FRAME)).toBe(true)
     expect(await recordings.video(id, FIRST)).toBe(true)
-    const clip = await recordings.finish(id, 1000, { droppedFrames: 3 })
+    const clip = await recordings.finish(id, 1000)
     expect(clip.name).toBe('Website recording')
     expect(clip.website).toBe('https://example.com/demo')
-    expect('droppedFrames' in clip).toBe(false)
     const info = await recordings.info(id)
-    expect(info.droppedFrames).toBe(3)
+    expect(JSON.stringify(info)).not.toContain('secret')
     const blocks = await recordingBlocks(recordings, clip, { tools: true, images: false })
     const prompt = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
     expect(prompt).toContain("recording of a website (not the user's app)")
     expect(prompt).toMatch(/<website_url_[a-f0-9]{8}>/)
     expect(prompt).toContain('https://example.com/demo')
-    expect(prompt).toContain('3 frames were left out')
+    expect(prompt).not.toContain('secret')
+    expect(prompt).toContain('form fields are black in the frames')
     const header = describeClip(info)
     expect(header).toContain('Website recording')
     expect(header).toMatch(/<website_url_[a-f0-9]{8}>/)
-    expect(header).toContain('3 frames were left out')
     await recordings.discard(id)
     recordings.dispose()
   })

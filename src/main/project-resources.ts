@@ -11,6 +11,7 @@ import type { ProjectNames } from './project-names'
 import type { Recordings } from './recordings'
 import type { StartWatch } from './start-watch'
 import type { Terminals } from './terminals'
+import type { UnsentFile } from './unsent-file'
 
 interface HistoryClaims {
   release(file: string): void
@@ -28,6 +29,8 @@ export class ProjectResources {
   expoViews: ExpoViews | null = null
   terminals: Terminals | null = null
   chat: ChatController | null = null
+  /** The message being written in its chat, on disk */
+  unsent: UnsentFile | null = null
   recordings: Recordings | null = null
   mcp: RunningMcpServer | null = null
   previewTools: PreviewTools | null = null
@@ -138,6 +141,7 @@ export class ProjectResources {
       names,
       terminals,
       chat,
+      unsent,
       recordings,
       mcp,
       board,
@@ -156,6 +160,7 @@ export class ProjectResources {
     this.pulling = null
     this.terminals = null
     this.chat = null
+    this.unsent = null
     this.recordings = null
     this.mcp = null
     this.previewTools = null
@@ -181,6 +186,7 @@ export class ProjectResources {
       pulling,
     ]).catch((error: unknown) => console.error('[gui] project process teardown failed', error))
     const saved = safely(() => chat?.dispose())
+    const unsentSaved = safely(() => unsent?.close())
     safely(() => mcp?.close())
     safely(() => startWatch?.close())
     safely(() => fixWatch?.close())
@@ -191,6 +197,7 @@ export class ProjectResources {
       Promise.resolve(saved).catch((error: unknown) =>
         console.error('[gui] final chat save failed', error),
       ),
+      unsentSaved,
       Promise.resolve(boardSaved).catch((error: unknown) =>
         console.error('[gui] final canvas save failed', error),
       ),

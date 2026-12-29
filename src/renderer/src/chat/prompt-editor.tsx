@@ -17,7 +17,7 @@ import { cn } from '../lib/cn'
 import { FileText, Folder } from '../lib/icons'
 import { hasLongWord } from '../lib/long-text'
 import { ComposerSettled } from './arrive'
-import { draftText, isPiece, type PieceKind, pieceIds, schema } from './draft'
+import { draftText, isPiece, type PieceKind, pieceIds, rightToLeftLines, schema } from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
 import { pickById, pieceAttached, typeDraft, useChat } from './store'
@@ -34,9 +34,11 @@ function pickNumber(id: string) {
 
 /**
  * A piece as a small tag in the sentence, here and in a sent message (turn-view.tsx): a tinted
- * box a line-height shorter than the text's, on its baseline, so it never moves the line.
+ * box a line-height shorter than the text's, on its baseline, so it never moves the line. It
+ * leads with its badge or icon in an Arabic line too, as the page's own badge does.
  */
-export const PIECE = 'inline-flex max-w-56 items-baseline gap-1 pr-1.5 leading-4 select-none'
+export const PIECE =
+  'inline-flex max-w-56 items-baseline gap-1 pr-1.5 leading-4 select-none [direction:ltr]'
 /**
  * A pick is in the page's blue, led by the badge the page shows it with (PICK_NUMBER), and
  * round like it: a pill a pixel around the badge.
@@ -176,12 +178,19 @@ function pieceView(node: Node): NodeView {
 /** Pieces inside a selection, marked so they show it (they take no text highlight). */
 function selectedPieces(state: EditorState) {
   const { from, to, empty } = state.selection
-  if (empty) return null
   const selected: Decoration[] = []
+  if (empty) return selected
   state.doc.nodesBetween(from, to, (node, pos) => {
     if (isPiece(node)) selected.push(Decoration.node(pos, pos + 1, { 'data-selected': '' }))
   })
-  return DecorationSet.create(state.doc, selected)
+  return selected
+}
+
+function decorations(state: EditorState) {
+  const found = selectedPieces(state)
+  for (const { from, to } of rightToLeftLines(state.doc))
+    found.push(Decoration.node(from, to, { dir: 'rtl' }))
+  return found.length > 0 ? DecorationSet.create(state.doc, found) : null
 }
 
 const pieceText = (node: Node) =>
@@ -355,7 +364,7 @@ export function PromptEditor({
       state: useChat.getState().draft,
       attributes: (state) => attributesRef.current(state),
       nodeViews: { piece: (node) => pieceView(node) },
-      decorations: selectedPieces,
+      decorations,
       handleKeyDown: (_view, event) => latest.current.onKeyDown(event),
       handlePaste: (editorView, event) => {
         if (latest.current.onPaste(event)) return true

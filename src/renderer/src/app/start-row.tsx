@@ -106,7 +106,7 @@ export function StartRow({
       >
         <span
           className={cn(
-            'truncate',
+            'own-direction truncate',
             quiet ? 'text-muted' : 'text-fg',
             live && 'group-hover/row:text-fg',
             yields === 'name' ? 'min-w-0 flex-1' : 'max-w-2/3 shrink-0',

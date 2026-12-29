@@ -151,6 +151,7 @@ export function LogsView(props: ViewProps) {
     const terminal = mountTerminal(el, {
       interactive: false,
       onResize: (cols, rows) => gui.resizeLogs(cols, rows),
+      onBroken: () => remount(true),
     })
     mounted.current = terminal
     term.current = terminal.term
@@ -221,6 +222,7 @@ export function ShellView({ id, ...props }: ViewProps & { id: TerminalId }) {
     const terminal = mountTerminal(el, {
       interactive: true,
       onResize: (cols, rows) => gui.resizeTerminal(id, cols, rows),
+      onBroken: () => remount(true),
       onCommand,
     })
     mounted.current = terminal

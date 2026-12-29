@@ -1,5 +1,6 @@
--- `bun run stats`: downloads, and the usage events and update checks passed on to PostHog, in
--- total and for the last 7 and 30 days.
+-- `bun run stats`: downloads from usegui.com (Homebrew's are the DMGs with a version in their
+-- name), downloads from GitHub Releases (the first day has all of them until then), and the usage
+-- events and update checks passed on to PostHog, in total and for the last 7 and 30 days.
 SELECT
   'downloads' AS what,
   COUNT(*) AS total,

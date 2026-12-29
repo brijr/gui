@@ -3,17 +3,19 @@
 // (scripts/release.sh, scripts/publish-linux.sh and scripts/publish-windows.sh publish there).
 // /download is the static download page where visitors pick any platform, and /download/<file>
 // serves the newest build for each platform (stable once published, else alpha), counted in the
-// gui-www D1 database. Both send the part of a file a Range header asks for, so an update
-// downloads only what changed and an interrupted download can resume. /downloads is that count
-// as one number, for the homepage. /crash keeps the crash reports installed copies send
-// (src/main/crash-reports.ts) in the same database. /t/v1 takes the app's usage events
-// (src/main/analytics.ts) and passes the ones it knows on to PostHog, so where they are kept can
-// change here without a new app; update feed requests are counted the same way. Everything else is
-// the static site in dist/ (with dist/404.html for pages that don't exist); its videos are sent in
-// parts too, and /install.sh, the Linux install script, is sent as plain text. /crash and /t/v1
-// refuse an address that sends more than the limits in wrangler.jsonc allow; downloads and feed
-// requests past a limit are still sent, just not counted. /crash and /t/v1 also take only so much
-// in a day, from everyone, and nothing a web page sends.
+// gui-www D1 database. So is a version's own DMG under /releases/, which is how Homebrew
+// installs Gui. Both send the part of a file a Range header asks for, so an update downloads
+// only what changed and an interrupted download can resume. /downloads is that count and
+// GitHub's own for the files on Gui's releases there (asked every hour), as one number for the
+// homepage. /crash keeps the crash reports installed copies send (src/main/crash-reports.ts) in
+// the same database. /t/v1 takes the app's usage events (src/main/analytics.ts) and passes the
+// ones it knows on to PostHog, so where they are kept can change here without a new app; update
+// feed requests are counted the same way. Everything else is the static site in dist/ (with
+// dist/404.html for pages that don't exist); its videos are sent in parts too, and /install.sh,
+// the Linux install script, is sent as plain text. /crash and /t/v1 refuse an address that sends
+// more than the limits in wrangler.jsonc allow; downloads and feed requests past a limit are
+// still sent, just not counted. /crash and /t/v1 also take only so much in a day, from everyone,
+// and nothing a web page sends.
 
 /**
  * The direct downloads served at /download/<key>, mapped to the attachment filename browsers
@@ -88,11 +90,18 @@ export default {
     if (file) {
       if (file.endsWith('.yml') && request.method === 'GET')
         countUpdateCheck(request, env, ctx, file)
-      return release(request, env, file)
+      const response = await release(request, env, file)
+      if (VERSION_DMG.test(file) && response.ok && startsDownload(request))
+        ctx.waitUntil(countDownload(request, env, file))
+      return response
     }
     const asset = await env.ASSETS.fetch(request)
     const video = url.pathname.startsWith('/video/')
     return secure(video ? await inParts(request, asset) : asset, url.pathname)
+  },
+  /** Every hour (`triggers` in wrangler.jsonc). @param {unknown} _event @param {Env} env */
+  async scheduled(_event, env) {
+    await keepGitHubDownloads(env)
   },
 }
 
@@ -232,6 +241,12 @@ function unsatisfiable(/** @type {number} */ size) {
   })
 }
 
+/**
+ * A version's own DMG, such as Gui-1.2.0-arm64.dmg. Homebrew downloads these. An installed Gui
+ * never does: its updates are the ZIPs, so they are not counted as downloads.
+ */
+const VERSION_DMG = /^Gui-\d[\w.-]*-(arm64|x64)\.dmg$/
+
 /** Crawlers and link previews, which fetch /download but are not people downloading Gui. */
 const BOT = /bot|crawl|spider|slurp|preview|facebookexternalhit|headless/i
 
@@ -246,7 +261,7 @@ function startsDownload(/** @type {Request} */ request) {
   return range === null || /^bytes=0-$/i.test(range.trim())
 }
 
-/** @param {Request} request @param {Env} env @param {string} file The DMG that was sent. */
+/** @param {Request} request @param {Env} env @param {string} file The file that was sent. */
 async function countDownload(request, env, file) {
   // One address counts a few downloads a minute at most; past that it is still sent the file.
   if (!(await underLimit(env.COUNT_LIMITER, 'download', request))) return
@@ -267,8 +282,8 @@ async function countDownload(request, env, file) {
 const COUNT_MAX_AGE = 300
 
 /**
- * The public total from the downloads table: one number, and none of the row fields.
- * Auto-updates through /releases/ are not in this table.
+ * The public total, from the downloads table and what is kept of GitHub's count: one number, and
+ * none of the row fields. Automatic updates are in neither.
  * @param {Request} request @param {Env} env @param {Context} ctx
  */
 async function countedDownloads(request, env, ctx) {
@@ -280,7 +295,11 @@ async function countedDownloads(request, env, ctx) {
   const hit = await cache?.match(key).catch(() => null)
   if (hit) return hit
   try {
-    const row = await env.DB.prepare('SELECT COUNT(*) AS downloads FROM downloads').first()
+    const row = await env.DB.prepare(
+      `SELECT (SELECT COUNT(*) FROM downloads) +
+        (SELECT COALESCE(SUM(total), 0) FROM daily_totals WHERE what = 'github_download')
+       AS downloads`,
+    ).first()
     const downloads = Number(row?.downloads)
     if (!Number.isInteger(downloads) || downloads < 0) return omitCount()
     const response = countResponse(downloads)
@@ -300,6 +319,62 @@ function countResponse(/** @type {number} */ downloads) {
 
 function omitCount() {
   return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } })
+}
+
+const GITHUB_RELEASES = 'https://api.github.com/repos/brijr/gui/releases'
+/** GitHub lists 100 releases a page. This many pages is years away. */
+const MAX_RELEASE_PAGES = 20
+/** The files on a GitHub Release that are Gui itself, not checksums, update feeds or blockmaps. */
+const GUI_FILE = /\.(dmg|exe|deb|AppImage)$/
+
+/**
+ * Keeps GitHub's count of Gui's downloads there. What it grew by since the last answer goes into
+ * today's total (daily_totals), so the days add up to the largest count GitHub has given. That
+ * never goes down: not when GitHub gives no answer, as it often does to an address as shared as
+ * Cloudflare's are, and not when a file there is replaced and counts from 0 again.
+ * @param {Env} env
+ */
+async function keepGitHubDownloads(env) {
+  try {
+    const downloads = await githubDownloads()
+    await env.DB.prepare(
+      `INSERT INTO daily_totals (day, what, total)
+       SELECT ?1, 'github_download', ?2 - kept FROM (
+         SELECT COALESCE(SUM(total), 0) AS kept FROM daily_totals WHERE what = 'github_download'
+       ) WHERE ?2 > kept
+       ON CONFLICT (day, what) DO UPDATE SET total = total + excluded.total`,
+    )
+      .bind(new Date().toISOString().slice(0, 10), downloads)
+      .run()
+  } catch (error) {
+    console.error('GitHub download count failed', error)
+  }
+}
+
+/**
+ * How often the files on all of Gui's GitHub Releases were downloaded. Throws unless GitHub
+ * answers for every page, and with real counts: a count that is too high would be kept for good.
+ */
+async function githubDownloads() {
+  // By file: a release published between two pages moves another onto the next page too.
+  /** @type {Map<unknown, number>} */
+  const counts = new Map()
+  for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+    const response = await fetch(`${GITHUB_RELEASES}?per_page=100&page=${page}`, {
+      headers: { accept: 'application/vnd.github+json', 'user-agent': 'usegui.com' },
+    })
+    if (!response.ok) throw new Error(`GitHub answered ${response.status}`)
+    for (const { assets } of await response.json()) {
+      for (const { id, name, download_count: count } of assets) {
+        if (!GUI_FILE.test(name)) continue
+        if (!Number.isSafeInteger(count) || count < 0) throw new Error(`${name} has no count`)
+        counts.set(id, count)
+      }
+    }
+    if (!response.headers.get('link')?.includes('rel="next"'))
+      return [...counts.values()].reduce((sum, count) => sum + count, 0)
+  }
+  throw new Error(`GitHub has more than ${MAX_RELEASE_PAGES} pages of releases`)
 }
 
 /** The same browser rules as the pages, so this JSON is not framed and stays on HTTPS. */

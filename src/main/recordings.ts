@@ -24,7 +24,7 @@ import { fileResponse } from './byte-range'
 import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
-import type { TraceEntry } from './recording-trace'
+import { recordedAddress, type TraceEntry } from './recording-trace'
 import { type EarlySpeech, prepareSpeech, transcribeSpeech } from './speech'
 import { speechModel } from './speech-model'
 import { thumbnail } from './thumbnail'
@@ -63,10 +63,18 @@ const open = new Set<Recordings>()
 /** Projects swept since launch. */
 const swept = new Set<string>()
 
+/** All of `bytes` at `position`: one `write` may take fewer on a nearly full disk, without an error. */
+async function writeAt(handle: FileHandle, bytes: Uint8Array, position: number) {
+  for (let done = 0; done < bytes.byteLength; ) {
+    const left = bytes.byteLength - done
+    const { bytesWritten } = await handle.write(bytes, done, left, position + done)
+    if (bytesWritten === 0) throw new Error('The disk took none of the recording.')
+    done += bytesWritten
+  }
+}
+
 interface Manifest extends RecordingAttachment {
   timestamps: number[]
-  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
-  droppedFrames?: number
 }
 
 export interface FinishedRecording {
@@ -74,8 +82,6 @@ export interface FinishedRecording {
   cursor?: CursorLog | null
   /** 16 kHz mono WAV of what the user said, for a narrated clip */
   audio?: Uint8Array | null
-  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
-  droppedFrames?: number
 }
 
 /** What turns a narrated clip's sound into text */
@@ -182,13 +188,13 @@ export class Recordings {
 
   async start(narrated = false, website: string | null = null) {
     if (this.disposed || this.draft) throw new Error('A recording is already active.')
-    if (website !== null && !/^https?:\/\//i.test(website))
-      throw new Error('Invalid website address.')
+    const address = website && recordedAddress(website)
+    if (address && !/^https?:/.test(address)) throw new Error('This page can’t be recorded.')
     const id = randomUUID()
     const draft: Draft = {
       id,
       narrated,
-      website,
+      website: address,
       early: null,
       dir: this.path(id),
       timestamps: [],
@@ -264,7 +270,7 @@ export class Recordings {
       const handle = draft.video
       if (!handle || this.draft !== draft) throw new Error('Recording is no longer active.')
       const bytes = next()
-      await handle.write(bytes, 0, bytes.byteLength, draft.fileBytes)
+      await writeAt(handle, bytes, draft.fileBytes)
       draft.fileBytes += bytes.byteLength
     })
   }
@@ -315,7 +321,7 @@ export class Recordings {
   async finish(
     id: string,
     durationMs: number,
-    { timeline = [], cursor = null, audio = null, droppedFrames = 0 }: FinishedRecording = {},
+    { timeline = [], cursor = null, audio = null }: FinishedRecording = {},
   ): Promise<RecordingAttachment> {
     const draft = this.draft
     if (!draft || draft.id !== id || this.disposed || draft.writing || draft.finishing)
@@ -337,7 +343,7 @@ export class Recordings {
     if (draft.fileBytes < 4) throw new Error('Invalid or oversized recording video.')
     if (draft.duration) {
       const bytes = durationBytes(durationMs, draft.duration)
-      await handle.write(bytes, 0, bytes.byteLength, draft.duration.offset)
+      await writeAt(handle, bytes, draft.duration.offset)
     }
     await closeVideo(draft)
     const sound = draft.narrated && audio && isWav(audio) ? audio : null
@@ -360,7 +366,6 @@ export class Recordings {
       frameCount: draft.timestamps.length,
       timestamps: draft.timestamps,
       ...(draft.website ? { website: draft.website } : {}),
-      ...(droppedFrames > 0 ? { droppedFrames } : {}),
       ...(draft.narrated
         ? {
             narration: sound
@@ -566,11 +571,7 @@ export class Recordings {
     return join(base(), recordingProjectKey(this.root), id)
   }
 
-  private attachment({
-    timestamps: _timestamps,
-    droppedFrames: _droppedFrames,
-    ...attachment
-  }: Manifest) {
+  private attachment({ timestamps: _timestamps, ...attachment }: Manifest) {
     return attachment
   }
 }

@@ -1,11 +1,12 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import type { TraceEntry } from '../src/main/recording-trace'
 import { THIS_COMPUTER } from '../src/shared/platform'
 import type { RecordingAttachment } from '../src/shared/types'
-import { sleep, waitFor } from './helpers/env'
+import { waitFor } from './helpers/env'
 import { chooseFromGuideMenu } from './helpers/menus'
 import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -121,12 +122,14 @@ interface Site {
 }
 
 /** A server that records every request and upgrade it gets, and answers each with `page`. */
-async function startServer(page: (path: string) => string | { redirect: string } | null) {
+async function startServer(
+  page: (path: string) => string | { redirect: string } | null | Promise<string>,
+) {
   const requests: Site['requests'] = []
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const path = request.url ?? '/'
     requests.push({ method: request.method ?? '', path, cookie: request.headers.cookie ?? '' })
-    const answer = page(path)
+    const answer = await page(path)
     if (answer === null) {
       response.writeHead(404)
       response.end()
@@ -152,19 +155,45 @@ async function startServer(page: (path: string) => string | { redirect: string }
 const FIELD = `<!doctype html><title>Pay</title>
 <button id="field" style="position:fixed;inset:0" onclick="this.textContent = Number(this.textContent) + 1">0</button>`
 
-/** A page with form fields and an embedded iframe for website recording tests. */
-const RECORD_FRAME = `<!doctype html><title>Embed</title>
-<input id="embed-input" type="text" value="embed-secret-value" style="width:200px;height:36px;font-size:20px;color:#fff;background:#09090b">`
-const RECORD_PAGE = `<!doctype html><title>Record</title>
-<style>@keyframes drift{from{transform:translateX(0)}to{transform:translateX(40px)}}#pulse{width:16px;height:16px;background:#e11d48;animation:drift .5s infinite alternate}</style>
+/** What's typed on RECORD_PAGE, in a colour nothing else there has: magenta blocks, and a word. */
+const TYPED = 'typed-secret ██████'
+const LOUD =
+  'color:#f0f !important;-webkit-text-fill-color:#f0f !important;font:32px monospace;width:420px;height:44px'
+/**
+ * Fields of every kind, one that the site keeps restyling over whatever is laid on it, one in a
+ * closed shadow root, and another site's page (sandboxed, so in a process of its own).
+ */
+const RECORD_PAGE = `<!doctype html><meta charset="utf-8"><title>Record</title>
+<style>
+  @keyframes drift { to { transform: translateX(300px) } }
+  #pulse { width: 40px; height: 40px; background: #06c; animation: drift 0.7s infinite alternate }
+  #restyled { transition: all 1s !important }
+  #restyled.on { background: #fff !important; filter: none !important; clip-path: none !important; opacity: 1 !important }
+</style>
 <body style="background:#fff;color:#111">
 <h1>Reference</h1>
 <div id="pulse"></div>
-<input id="name" type="text" value="input-secret-value" style="width:240px;height:36px;font-size:20px">
-<textarea id="bio" style="width:240px;height:60px;font-size:20px">textarea-secret-value</textarea>
-<div id="editable" contenteditable="true" style="width:240px;height:40px;font-size:20px">editable-secret-value</div>
-<iframe id="child" src="/record-frame" style="width:260px;height:80px;border:0"></iframe>
-<a id="next" href="/signup">Next page</a></body>`
+<input id="name" value="${TYPED}" style="${LOUD}">
+<input id="restyled" value="${TYPED}" style="${LOUD}">
+<textarea style="${LOUD}">${TYPED}</textarea>
+<div contenteditable style="${LOUD}">${TYPED}</div>
+<div id="closed"></div>
+<iframe sandbox src="/record-frame" style="width:440px;height:60px;border:0"></iframe>
+<script>
+  document.getElementById('closed').attachShadow({ mode: 'closed' }).innerHTML = '<input value="${TYPED}" style="${LOUD}">'
+  setInterval(() => document.getElementById('restyled').classList.toggle('on'), 130)
+  // On to the next page by itself, each after fewer frames, so some go before Gui covers them.
+  const hops = Number(new URLSearchParams(location.search).get('hops'))
+  let frames = hops * hops
+  const next = () => (frames-- ? requestAnimationFrame(next) : (location.href = '/record?hops=' + (hops - 1)))
+  if (hops) next()
+</script></body>`
+
+/** Lets `/record?held` answer. */
+let release = () => {}
+const held = new Promise<void>((resolve) => {
+  release = resolve
+})
 
 /** Another server on this Mac, which no website may reach. */
 let local: Awaited<ReturnType<typeof startServer>>
@@ -179,8 +208,9 @@ test.beforeAll(async () => {
     if (path.startsWith('/signup')) return SIGNUP
     if (path === '/autopost') return AUTOPOST
     if (path === '/dialogs') return DIALOGS
-    if (path === '/record') return RECORD_PAGE
-    if (path === '/record-frame') return RECORD_FRAME
+    if (path.startsWith('/record?held')) return held.then(() => RECORD_PAGE)
+    if (path === '/record-frame') return `<body style="background:#f0f">`
+    if (path.startsWith('/record')) return RECORD_PAGE
     if (path === '/hostile') return hostile(local.port, DOWNLOAD)
     if (path === '/redirect') return { redirect: `http://127.0.0.1:${local.port}/redirected` }
     if (path === '/file.bin') return 'data'
@@ -1062,31 +1092,126 @@ test('with the rulers on, a website’s device frame and the agent’s overlay l
   await expect.poll(framed).toEqual(app)
 })
 
-test('a website can be recorded with fields covered in every frame, and stops when it closes', async ({
+/** Magenta pixels in each picture of a clip, its video a frame at a time, as a page sees them. */
+async function magenta(session: GuiSession, dir: string) {
+  const stills = readdirSync(dir).filter((file) => file.endsWith('.jpg'))
+  const read = (file: string) => readFileSync(join(dir, file)).toString('base64')
+  // Any page can show a video; the user's app is back in the preview, and has no rules on it.
+  const app = await waitFor(
+    () =>
+      session.app
+        .context()
+        .pages()
+        .find((page) => page.url().startsWith('http://localhost')),
+    'the app',
+  )
+  return app.evaluate(
+    async ({ stills, video }) => {
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      const count = (source: ImageBitmap | HTMLVideoElement, width: number, height: number) => {
+        canvas.width = width
+        canvas.height = height
+        context?.drawImage(source, 0, 0)
+        const { data } = context?.getImageData(0, 0, width, height) ?? { data: [] }
+        let found = 0
+        for (let i = 0; i < data.length; i += 4)
+          if (Math.min(data[i], data[i + 2]) - data[i + 1] > 60) found++
+        return found
+      }
+      const blob = async (type: string, data: string) =>
+        (await fetch(`data:${type};base64,${data}`)).blob()
+      const inStills: number[] = []
+      for (const still of stills) {
+        const image = await createImageBitmap(await blob('image/jpeg', still))
+        inStills.push(count(image, image.width, image.height))
+      }
+      const clip = document.createElement('video')
+      clip.src = URL.createObjectURL(await blob('video/webm', video))
+      await new Promise((resolve, reject) => {
+        clip.onloadeddata = resolve
+        clip.onerror = reject
+      })
+      const inVideo: number[] = []
+      for (let at = 0; at < clip.duration; at += 1 / 30) {
+        const there = new Promise((resolve) =>
+          clip.addEventListener('seeked', resolve, { once: true }),
+        )
+        clip.currentTime = at
+        await there
+        inVideo.push(count(clip, clip.videoWidth, clip.videoHeight))
+      }
+      return { stills: inStills, video: inVideo }
+    },
+    { stills: stills.map(read), video: read('video.webm') },
+  )
+}
+
+test('a website can be recorded with nothing typed in any frame, and is itself again after', async ({
   launch,
 }) => {
   const session = await launchWithSite(launch)
   const [opened] = await ask(session, [
-    { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+    {
+      name: 'preview_open_website',
+      args: { url: `${site.url}/record?reset=address-secret#address-secret` },
+    },
   ])
   expect(opened.isError, text(opened)).not.toBe(true)
   const page = await websitePage(session)
 
   // Design mode, Screenshot and Rulers stay off on a website; Record is allowed.
-  await expect(session.chrome.getByRole('button', { name: 'Rulers', exact: true })).toHaveAttribute(
-    'aria-disabled',
-    'true',
-  )
-  await expect(
-    session.chrome.getByRole('button', { name: 'Design mode', exact: true }),
-  ).toHaveAttribute('aria-disabled', 'true')
-  await expect(
-    session.chrome.getByRole('button', { name: 'Screenshot', exact: true }),
-  ).toHaveAttribute('aria-disabled', 'true')
-  await expect(
-    session.chrome.getByRole('button', { name: 'Record preview', exact: true }),
-  ).not.toHaveAttribute('aria-disabled')
+  for (const name of ['Rulers', 'Design mode', 'Screenshot'])
+    await expect(session.chrome.getByRole('button', { name, exact: true })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+  const record = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+  await expect(record).not.toHaveAttribute('aria-disabled')
 
+  /** The website draws so many more frames, also as another page is on its way. */
+  const drawn = (frames: number) =>
+    session.app.evaluate(
+      ({ webContents }, { host, frames }) =>
+        webContents
+          .getAllWebContents()
+          .find((each) => each.getURL().includes(host))
+          ?.mainFrame.executeJavaScript(
+            `new Promise((resolve) => { let left = ${frames}; const next = () => left-- ? requestAnimationFrame(next) : resolve(); next() })`,
+          ),
+      { host: HOST, frames },
+    )
+  // Each page is on screen for a few frames before Gui gets to cover it, as on a busy computer:
+  // only leaving those frames out keeps the fields from the clip.
+  await session.app.evaluate(({ webContents }, host) => {
+    const website = webContents.getAllWebContents().find((each) => each.getURL().includes(host))
+    if (!website) throw new Error('No website')
+    const insert = website.insertCSS.bind(website)
+    website.insertCSS = async (...rule) => {
+      await website.mainFrame.executeJavaScript(
+        'new Promise((resolve) => { let left = 6; const next = () => left-- ? requestAnimationFrame(next) : resolve(); next() })',
+      )
+      return insert(...rule)
+    }
+  }, HOST)
+  const shown = () =>
+    page.evaluate(() => getComputedStyle(document.getElementById('name') as Element).filter)
+  expect(await shown()).toBe('none')
+
+  const clips = join(session.fixture.userData, 'recordings')
+  const folder = () =>
+    existsSync(clips)
+      ? readdirSync(clips).flatMap((project) =>
+          readdirSync(join(clips, project)).map((id) => join(clips, project, id)),
+        )[0]
+      : undefined
+  const stills = () =>
+    readdirSync(folder() ?? session.fixture.userData).filter((file) => file.endsWith('.jpg')).length
+  /** The recording goes on: it has taken more of what the page shows now. */
+  const more = async () => {
+    const before = stills()
+    await waitFor(() => stills() > before + 4, 'more of the recording')
+  }
   const attached = session.chat.evaluate(
     () =>
       new Promise<RecordingAttachment>((resolve) => {
@@ -1096,55 +1221,78 @@ test('a website can be recorded with fields covered in every frame, and stops wh
         })
       }),
   )
+  await chooseFromGuideMenu(session.app, 'Record', () => record.click())
+  await waitFor(() => folder() !== undefined, 'the recording')
+  await more()
+
+  // What's typed in a filter goes to the address too.
+  await page.evaluate(() => {
+    for (const typed of ['a', 'ad', 'address-secret'])
+      history.replaceState(null, '', `?filter=${typed}`)
+    history.pushState(null, '', '/record/list?filter=address-secret')
+  })
+
+  // A page that takes its time: the one before stays in the clip, and nothing of the new one
+  // comes in before it's covered.
+  const go = (path: string) =>
+    page.evaluate((path) => {
+      location.href = path
+    }, path)
+  await go('/record?held')
+  await waitFor(() => site.requests.some(({ path }) => path === '/record?held'), 'the request')
+  await drawn(30)
+  release()
+  await page.waitForURL(`${site.url}/record?held`)
+  await more()
+
+  await go('/record?hops=6')
+  await page.waitForURL(`${site.url}/record?hops=0`)
+  await more()
+
+  await session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true }).click()
+  const clip = await attached
+  await expect.poll(shown).toBe('none')
+  expect(clip.name).toBe('Website recording')
+  expect(clip.website).toBe(`${site.url}/record`)
+
+  const dir = folder() ?? ''
+  for (const file of ['manifest.json', 'timeline.json'])
+    expect(readFileSync(join(dir, file), 'utf8')).not.toContain('secret')
+  const timeline: TraceEntry[] = JSON.parse(readFileSync(join(dir, 'timeline.json'), 'utf8'))
+  const visited = timeline.flatMap((entry) => (entry.kind === 'navigate' ? [entry.url] : []))
+  expect(visited.slice(0, 2)).toEqual([`${site.url}/record/list`, `${site.url}/record`])
+
+  await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
+  await waitFor(() => !websiteOpen(session), 'the website to close')
+  const found = await magenta(session, dir)
+  expect(found.video.length).toBeGreaterThan(30)
+  expect(found.stills.length).toBeGreaterThan(15)
+  expect(Math.max(...found.stills), `stills ${found.stills}`).toBeLessThan(30)
+  expect(Math.max(...found.video), `video ${found.video}`).toBeLessThan(30)
+})
+
+test('a website recording ends with its website', async ({ launch }) => {
+  const session = await launchWithSite(launch)
+  const [opened] = await ask(session, [
+    { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+  ])
+  expect(opened.isError, text(opened)).not.toBe(true)
+  const attached = session.chat.evaluate(
+    () =>
+      new Promise<string>((resolve) => {
+        const off = window.gui.onRecordingAttach((clip) => {
+          off()
+          resolve(clip.name)
+        })
+      }),
+  )
   await chooseFromGuideMenu(session.app, 'Record', () =>
     session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
   )
   await expect(
     session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true }),
   ).toBeVisible()
-  // Every field (input, textarea, contenteditable, and iframe input) is covered while recording,
-  // even when nothing has focus.
-  const masked = await page.evaluate(() => {
-    const iframe = document.getElementById('child') as HTMLIFrameElement | null
-    const childInput = iframe?.contentDocument?.getElementById('embed-input')
-    return ['#name', '#bio', '#editable']
-      .map((selector) => getComputedStyle(document.querySelector(selector) as Element).color)
-      .concat(childInput ? [getComputedStyle(childInput).color] : ['missing'])
-  })
-  expect(masked).toEqual([
-    'rgba(0, 0, 0, 0)',
-    'rgba(0, 0, 0, 0)',
-    'rgba(0, 0, 0, 0)',
-    'rgba(0, 0, 0, 0)',
-  ])
-  await sleep(600)
-  await page.locator('#next').click()
-  await page.waitForURL(`${site.url}/signup`)
-  await sleep(800)
-  // Closing the website ends the clip automatically.
   await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
   await waitFor(() => !websiteOpen(session), 'the website to close')
-  const clip = await attached
-  expect(clip.name).toBe('Website recording')
-  expect(clip.website).toBe(`${site.url}/record`)
-
-  const dir = await session.app.evaluate(async ({ app }, url) => {
-    const parsed = new URL(url)
-    return `${app.getPath('userData')}/recordings/${parsed.hostname}${parsed.pathname.replace('/video.webm', '')}`
-  }, clip.url)
-  expect(existsSync(join(dir, '0.jpg'))).toBe(true)
-  const timeline = readFileSync(join(dir, 'timeline.json'), 'utf8')
-  const cursor = existsSync(join(dir, 'cursor.json'))
-    ? readFileSync(join(dir, 'cursor.json'), 'utf8')
-    : ''
-  expect(timeline).toContain(`${site.url}/signup`)
-  for (const secret of [
-    'input-secret-value',
-    'textarea-secret-value',
-    'editable-secret-value',
-    'embed-secret-value',
-  ]) {
-    expect(timeline).not.toContain(secret)
-    expect(cursor).not.toContain(secret)
-  }
+  expect(await attached).toBe('Website recording')
 })

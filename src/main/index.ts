@@ -228,6 +228,7 @@ import type { OpeningOptions, ProjectTab } from './tab'
 import { showToolbarMenu, toolbarMenuItems } from './toolbar-menu'
 import { prepareTranscription } from './transcribe'
 import { isTrusted } from './trust'
+import { flushUnsentSync } from './unsent-file'
 import {
   checkForUpdatesByHand,
   offerMoveToApplications,
@@ -1123,8 +1124,6 @@ function registerIpc() {
       throw new Error('Preview is unavailable for recording.')
     const store = tab.recordings
     const website = tab.recordingWebsite
-    const websiteUrl = website && /^https?:\/\//i.test(website.url) ? website.url : null
-    if (website && !websiteUrl) throw new Error('Preview is unavailable for recording.')
     // Where the system can't hear speech, Gui's own model has to be here first: a sheet offers it.
     if (narrate === true && speechModel.supported && !(await speechModel.ready())) {
       win.setSpeechSheetOpen(true)
@@ -1146,7 +1145,7 @@ function registerIpc() {
     }
     // The speech model downloads while they talk, not after they stop.
     if (narrated) void prepareTranscription()
-    const id = await store.start(narrated, websiteUrl)
+    const id = await store.start(narrated, website?.url)
     if (
       tab.recordings !== store ||
       captures.has(event.sender.id) ||
@@ -1157,16 +1156,10 @@ function registerIpc() {
     }
     const owner = event.sender.id
     const sender = event.sender
-    const trace = tab.traceRecording(
-      (frame) => {
-        if (!sender.isDestroyed() && captures.get(owner)?.id === id)
-          sender.send(Events.recordingCursor, { id, ...frame })
-      },
-      (safe) => {
-        if (!sender.isDestroyed() && captures.get(owner)?.id === id)
-          sender.send(Events.recordingMask, { id, safe })
-      },
-    )
+    const trace = tab.traceRecording((frame) => {
+      if (!sender.isDestroyed() && captures.get(owner)?.id === id)
+        sender.send(Events.recordingCursor, { id, ...frame })
+    })
     const timer = setTimeout(
       () => {
         captures.delete(owner)
@@ -1198,21 +1191,11 @@ function registerIpc() {
         void capture.store.discard(capture.id).catch(console.error)
       })
     }
-    await trace.ready()
-    if (
-      captures.get(owner)?.id !== id ||
-      tab.recordings !== store ||
-      tab.recordingWebsite !== website
-    ) {
-      if (captures.get(owner)?.id === id) {
-        clearTimeout(timer)
-        captures.delete(owner)
-      }
-      trace.dispose()
-      await store.discard(id)
-      throw new Error('Preview changed while recording was starting.')
-    }
-    return { id, narrated, notice, website: websiteUrl, maskSafe: trace.safe }
+    return { id, narrated, notice, website: website !== null }
+  })
+  handleLegacy(Invoke.recordingCovered, (event, id: unknown) => {
+    const capture = captures.get(event.sender.id)
+    return capture && id === capture.id ? capture.trace.covered() : null
   })
   handleLegacy(Invoke.recordingFrame, (event, id: unknown, at: unknown, jpeg: unknown) => {
     const capture = captures.get(event.sender.id)
@@ -1227,10 +1210,6 @@ function registerIpc() {
     // A website closing while stopping still flushes the final video chunk: drop the late still
     // instead of failing the clip.
     if (!capture.tab.canRecord || capture.tab.recordingWebsite !== capture.website) return true
-    if (!capture.trace.safe) {
-      capture.trace.recordDrop()
-      return true
-    }
     return capture.store.frame(capture.id, at, jpeg)
   })
   handleLegacy(Invoke.recordingVideo, (event, id: unknown, chunk: unknown) => {
@@ -1266,12 +1245,10 @@ function registerIpc() {
         let traced: Awaited<ReturnType<typeof capture.trace.finish>> | null = null
         if (isNumber(startedAt)) traced = await capture.trace.finish(startedAt, duration)
         else capture.trace.dispose()
-        const droppedFrames = capture.trace.dropped
         const clip = await capture.store.finish(capture.id, duration, {
           timeline: traced?.timeline ?? [],
           cursor: traced?.cursor ?? null,
           audio: capture.narrated && audio instanceof Uint8Array ? audio : null,
-          droppedFrames,
         })
         if (capture.tab?.recordings !== capture.store) {
           await capture.store.discard(capture.id)
@@ -1280,15 +1257,6 @@ function registerIpc() {
         capture.tab.attachRecording(clip)
       } catch (error) {
         await capture.store.discard(capture.id)
-        if (
-          capture.website &&
-          capture.trace.dropped > 0 &&
-          error instanceof Error &&
-          error.message === 'No usable recording frames.'
-        )
-          throw new Error(
-            'No usable recording frames: a form field or embedded page could not be covered.',
-          )
         throw error
       }
     },
@@ -1412,9 +1380,11 @@ function registerIpc() {
         new Set(ids).size !== ids.length
       )
         return false
-      return (
-        tabFor(event)?.sendChatMessage(text, sent, ids, followUp ?? null, steer === true) ?? false
-      )
+      const tab = tabFor(event)
+      if (!tab) return false
+      // The canvas sends messages of its own (its starters), which the message box didn't hold.
+      const written = event.sender === tab.chatView.webContents
+      return tab.sendChatMessage(text, sent, ids, followUp ?? null, steer === true, written)
     },
   )
   handleLegacy(Invoke.showToolbarMenu, async (event, items: unknown, at: unknown) => {
@@ -2944,6 +2914,7 @@ function shutdown() {
   // A copy from GitHub not done yet is stopped, and its folder removed.
   endHalfCopies()
   flushHistorySync()
+  flushUnsentSync()
   // A preference changed a moment ago may still be on its way to disk; after the windows,
   // which are the last thing that could change one.
   flushPrefsSync()
