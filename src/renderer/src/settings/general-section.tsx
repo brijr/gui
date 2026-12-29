@@ -48,6 +48,9 @@ const WHILE_WORKING_OPTIONS: readonly { value: WhileWorking; label: string }[] =
   { value: 'steer', label: 'Steer' },
 ]
 
+/** Steer only works when the agent advertises ACP `_session/steering` (Claude Code and Codex). */
+const WHILE_WORKING_DETAIL = `Queue waits until the agent finishes. Steer adds to the reply under way, with Claude Code and Codex. Other agents always queue. ${shortcutText('sendOther')} does the other for one message.`
+
 /** Settings → General: app-wide chat layout, message queuing, notifications, sounds, preview sizes, and power behavior. */
 export function GeneralSection({ settings }: { settings: SettingsState }) {
   const position = settings.chatSidebar ? settings.chatSidebarSide : 'floating'
@@ -88,7 +91,7 @@ export function GeneralSection({ settings }: { settings: SettingsState }) {
           />
           <ListItem
             heading="Sending while the agent works"
-            detail={`Queue waits until the agent finishes. Steer adds to the reply under way. ${shortcutText('sendOther')} does the other for one message.`}
+            detail={WHILE_WORKING_DETAIL}
             trailing={
               <SegmentedControl
                 aria-label="Sending while the agent works"

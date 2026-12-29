@@ -575,6 +575,10 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
   // Queue first, and chosen.
   await expect(choice.getByRole('radio')).toHaveText(['Queue', 'Steer'])
   await expect(choice.getByRole('radio', { name: 'Queue' })).toHaveAttribute('aria-checked', 'true')
+  await expect(
+    page.getByText('Steer adds to the reply under way, with Claude Code and Codex.'),
+  ).toBeVisible()
+  await expect(page.getByText('Other agents always queue.')).toBeVisible()
   await choice.getByRole('radio', { name: 'Steer' }).click()
   await waitFor(
     async () => (await session.chatSnapshot()).meta.whileWorking === 'steer',

@@ -180,6 +180,8 @@ With Claude Code and Codex, you can also steer an active reply mid-turn:
 - Press ⌘↩ (or click **Send now** on a queued message) to send the message into the current reply so the agent reads it on its next step.
 - Change what ↩ does while the agent works between **Queue** (default) and **Steer** in **Settings → General → Sending while the agent works**.
 
+Other agents always queue, even when Steer is chosen.
+
 ### Permissions: Auto and Ask
 
 Use the Auto/Ask button in the composer (or press ⇧⌘A) to switch how Gui handles agent permission requests. Each project keeps its own setting.
