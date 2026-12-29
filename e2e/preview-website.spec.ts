@@ -156,8 +156,10 @@ const FIELD = `<!doctype html><title>Pay</title>
 const RECORD_FRAME = `<!doctype html><title>Embed</title>
 <input id="embed-input" type="text" value="embed-secret-value" style="width:200px;height:36px;font-size:20px;color:#fff;background:#09090b">`
 const RECORD_PAGE = `<!doctype html><title>Record</title>
+<style>@keyframes drift{from{transform:translateX(0)}to{transform:translateX(40px)}}#pulse{width:16px;height:16px;background:#e11d48;animation:drift .5s infinite alternate}</style>
 <body style="background:#fff;color:#111">
 <h1>Reference</h1>
+<div id="pulse"></div>
 <input id="name" type="text" value="input-secret-value" style="width:240px;height:36px;font-size:20px">
 <textarea id="bio" style="width:240px;height:60px;font-size:20px">textarea-secret-value</textarea>
 <div id="editable" contenteditable="true" style="width:240px;height:40px;font-size:20px">editable-secret-value</div>
