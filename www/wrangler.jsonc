@@ -12,10 +12,13 @@
   },
   // Gui's builds and update feed, published by scripts/release.sh.
   "r2_buckets": [{ "binding": "RELEASES", "bucket_name": "gui-releases" }],
+  // Asks GitHub how often Gui was downloaded there, for /downloads (worker.js `scheduled`). Not
+  // on the hour, when the addresses this shares with other workers are busiest.
+  "triggers": { "crons": ["23 * * * *"] },
   // A row for each counted download, and /downloads reads the total.
-  // Crash reports, and how many usage events and update checks each day had. A new file in
-  // migrations/ is applied (`bun run migrate`) before the worker that needs it is deployed; one
-  // that drops a table, after the worker that no longer uses it is.
+  // Crash reports, and how many usage events, update checks and downloads from GitHub each day
+  // had. A new file in migrations/ is applied (`bun run migrate`) before the worker that needs it
+  // is deployed; one that drops a table, after the worker that no longer uses it is.
   "d1_databases": [
     {
       "binding": "DB",

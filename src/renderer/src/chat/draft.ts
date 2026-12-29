@@ -5,6 +5,7 @@ import { Fragment, type Node, Schema, Slice } from 'prosemirror-model'
 import { EditorState, Plugin, Selection, TextSelection, type Transaction } from 'prosemirror-state'
 import { fileLink, fileLinkParts } from '../../../shared/file-links'
 import { imageRef, pickRef } from '../../../shared/image-refs'
+import { type Direction, textDirection } from '../lib/text-direction'
 
 /**
  * The message being written: a ProseMirror document of paragraphs holding text and pieces.
@@ -107,6 +108,27 @@ export function createDraft(
 
 /** The text with each piece as OBJECT and a newline between paragraphs: what offsets count. */
 export const draftText = (doc: Node) => doc.textBetween(0, doc.content.size, '\n', OBJECT)
+
+/**
+ * The lines that read from the right (Arabic, Hebrew), each by its own first letter; pieces don't
+ * count. A line with none yet goes on as the one above, so the caret waits where the next letter
+ * will come. The message box marks them on the line rather than on itself: ProseMirror's arrow
+ * keys go by it, and the box's scrollbar and padding stay on their sides.
+ */
+export function rightToLeftLines(doc: Node) {
+  const lines: { from: number; to: number }[] = []
+  let direction: Direction = 'ltr'
+  doc.forEach((line, from) => {
+    for (const child of line.children) {
+      const own = child.text ? textDirection(child.text) : null
+      if (!own) continue
+      direction = own
+      break
+    }
+    if (direction === 'rtl') lines.push({ from, to: from + line.nodeSize })
+  })
+  return lines
+}
 
 /** Whether anything is written besides pieces and space. */
 export const hasWords = (doc: Node) => draftText(doc).replaceAll(OBJECT, '').trim() !== ''

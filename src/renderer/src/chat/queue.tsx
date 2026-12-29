@@ -235,6 +235,7 @@ function QueuedItem({
       <li data-queue-item={item.id} className="flex items-start gap-2 py-1 pl-3">
         <Textarea
           ref={field}
+          dir="auto"
           aria-label={`Edit queued message: ${name}`}
           value={draft}
           rows={1}
@@ -294,7 +295,7 @@ function QueuedItem({
       )}
       {/* A text edit shows beside the message and stays out of its text, which is what Edit edits. */}
       <p
-        className="min-w-0 flex-1 truncate text-small"
+        className="own-direction min-w-0 flex-1 truncate text-left text-small"
         title={edit ? `${withFileNames(item.prompt)} ${edit}` : withFileNames(item.prompt)}
         onDoubleClick={startEdit}
       >

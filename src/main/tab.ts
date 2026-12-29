@@ -168,7 +168,6 @@ import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { type Answer, EarlyPage } from './early-page'
-import { endPageProcess } from './end-page'
 import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { FixWatch } from './fix-watch'
@@ -203,6 +202,7 @@ import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedba
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { nameIn, nameRefusal } from './own-names'
+import { setPageBounds, setPageShown } from './page-capture'
 import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
@@ -314,6 +314,7 @@ import {
   askToTrust,
   consentText,
   isTrusted,
+  NOTHING_AGREED,
   promptName,
   promptText,
   recordTrustedScripts,
@@ -321,6 +322,7 @@ import {
   trust,
   trustedScripts,
 } from './trust'
+import { EMPTY, readUnsent, UnsentFile } from './unsent-file'
 import { currentOffer, updateOffer } from './updates'
 import { Variations } from './variations'
 import {
@@ -396,6 +398,8 @@ const STILL_CAPTURE_MS = 500
 const TEXT_EDIT_ASK_MS = 2000
 /** The longest an agent's width check waits for the preview to resize into its viewport */
 const MORPH_WAIT_MS = 2000
+/** How long a page's process has to end (`endPage`), which takes a moment */
+const END_WAIT_MS = 5000
 /** How much of the dev server's output the agent's dev server tools return */
 const AGENT_LOG_LINES = 60
 /** Frames export at this device scale factor: as sharp as on a Retina display. */
@@ -454,8 +458,6 @@ const agentSettings = (what: 'project' | 'canvas') =>
   `the ${what}’s own agent settings (like .claude/settings.json), which can run commands on ${YOUR_COMPUTER}`
 /** One agreement covers the agent too: the card says so under what runs. */
 const AGENT_TOO = `Your agent will work in this folder too. It loads ${agentSettings('project')}. Only start projects you trust.`
-/** A project trusted to run a start command set in Gui, and nothing of its own yet */
-const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
 /** An install that runs longer than this is stuck (a prompt, a hung download): Gui stops it. */
 const INSTALL_TIMEOUT_MS = 20 * 60_000
 /** What the logs say when the files the app starts from changed (`RestartLimit`). */
@@ -631,6 +633,16 @@ async function boardSettled(board: BoardSession) {
       board.on('change', done)
     })
   }
+}
+
+/** Whether `rect` reaches more than a rounded pixel past `area`. */
+function reachesPast(rect: Rect, area: Rect) {
+  return (
+    rect.x < area.x - 1 ||
+    rect.y < area.y - 1 ||
+    rect.x + rect.width > area.x + area.width + 1 ||
+    rect.y + rect.height > area.y + area.height + 1
+  )
 }
 
 /**
@@ -918,8 +930,15 @@ export class ProjectTab implements ChatPanelOwner {
   private noticeSeen: (() => void) | null = null
   /** The turn last seen starting, so a new one is told from a permission card being answered */
   private runningTurn: string | null = null
-  /** The message being written in the chat page, for when it has to load again (`keepUnsent`) */
-  private readonly unsent: Partial<Record<UnsentPart, string>> = {}
+  /**
+   * The message being written in the chat page, for when it has to load again (`keepUnsent`).
+   * Its text is on disk too, for when Gui does (unsent-file.ts).
+   */
+  private unsent: Partial<Record<UnsentPart, string>> = {}
+  /** The project or canvas `unsent` was written for */
+  private unsentFor: string | null = null
+  /** The chat page was told to empty its box, and hasn't said it did (`emptyBox`) */
+  private emptying = false
   /**
    * The open canvas is in a git repo (canvas-git.ts): its menu offers Commit to Git. Known
    * once it's trusted and checked, as it opens and after each turn.
@@ -982,6 +1001,8 @@ export class ProjectTab implements ChatPanelOwner {
   private opened: { url: string; status: number } | null = null
   /** The view that had the keyboard when the preview's page started loading (`keepKeyboard`). */
   private keyboardBeforeLoad: WebContents | null = null
+  /** Who had the keyboard when picking started, or a pick's marker went to (`returnKeyboard`). */
+  private keyboardBeforePicking: WebContents | null = null
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
   private readonly externalOpens = new ExternalOpens()
   /** The page the preview last committed (`did-navigate`), so a canvas knows which frame shows. */
@@ -1247,6 +1268,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.appliedPreviewVisible = visible
     this.previewClip.setVisible(visible)
     this.preview.setVisible(visible)
+    setPageShown(this.preview, visible)
   }
 
   private createGuides(inspector: Inspector) {
@@ -1460,6 +1482,7 @@ export class ProjectTab implements ChatPanelOwner {
     else contentView.addChildView(this.chatView)
     this.resources.popUps.show(this.host.win)
     this.layout()
+    setPageShown(this.preview, this.previewShown)
     // A permission card that came up in the background is what the user switched here for
     // (in a focused window: focusing the chat would raise it).
     if (this.resources.chat?.awaitingPermission && this.host.win.isFocused()) this.panel.focusChat()
@@ -1541,6 +1564,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.deactivate()
     const { contentView } = this.host.win
     contentView.removeChildView(this.previewHost())
+    setPageShown(this.preview, false)
     this.guides.unmount()
     contentView.removeChildView(this.picker.view)
     if (this.website) {
@@ -1595,6 +1619,7 @@ export class ProjectTab implements ChatPanelOwner {
   getChat(): ChatSnapshot {
     // A page that asks has just loaded: it starts from whether it's in sight now.
     const seen = this.panel.syncSeen()
+    this.emptying = false
     if (this.resources.chat)
       return {
         ...this.resources.chat.snapshot(),
@@ -1645,6 +1670,7 @@ export class ProjectTab implements ChatPanelOwner {
         ownPermissions: declaresOwnPermissions(this.state.agentId),
         autoNoteSeen: getPrefs().autoNoteSeen,
         toolNotice: null,
+        unsaved: null,
       },
       turns: [],
       float: this.panel.float(),
@@ -1704,6 +1730,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.ensurePreviewPartition(PREVIEW_PARTITION)
     this.opening = root
     this.openingKind = 'project'
+    this.boxFor(root)
     const resources = this.createProjectResources()
     this.resources = resources
     const generation = resources.generation
@@ -1811,9 +1838,14 @@ export class ProjectTab implements ChatPanelOwner {
       if (!hasDevServerConfig(project) && !project.staticSite) this.watchForApp(project.root)
 
       void this.setUpAndStart()
-      const recent = await withChats(await addRecent({ root, name: project.name }))
+      // A list that can't be read or written is no reason to close the project again.
+      const recent = await addRecent({ root, name: project.name }).catch((error: unknown) => {
+        console.error('[gui] couldn’t add to the recent projects', error)
+        return null
+      })
+      const shown = recent && (await withChats(recent))
       if (!current()) return
-      this.host.shareRecent(recent)
+      if (shown) this.host.shareRecent(shown)
     } catch (error) {
       // A failed setup must not leave a hidden chat or server running. A superseded
       // opening disposes only its own lifetime, never the replacement project's UI.
@@ -1843,6 +1875,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.ensurePreviewPartition(PREVIEW_PARTITION)
     this.opening = root
     this.openingKind = 'canvas'
+    this.boxFor(root)
     const resources = this.createProjectResources()
     this.resources = resources
     const generation = resources.generation
@@ -2534,13 +2567,19 @@ export class ProjectTab implements ChatPanelOwner {
     this.stopPreview(board.frameAt(this.committedUrl) === id)
   }
 
-  /** Ends the preview's process, which a page has stopped from answering (see `stopping`). */
+  /**
+   * Ends the preview's process, which a page has stopped from answering (see `stopping`). The
+   * system is told to first: asked by Chromium, a page on Linux crashes itself, and is there for
+   * as long as the system then takes to save a dump of it, seconds with a big one.
+   */
   private stopPreview(hung: boolean, again?: () => void) {
     if (this.stopping) return
     // On Windows and Linux the page has had it since it was asked for (`keyboardBeforeLoad`).
     const keyboard = this.keyboardOwner() ?? this.keyboardBeforeLoad
     this.stopping = { hung, again, keyboard }
-    this.preview.webContents.forcefullyCrashRenderer()
+    const wc = this.preview.webContents
+    endOwnProcess(wc.getOSProcessId())
+    wc.forcefullyCrashRenderer()
   }
 
   /**
@@ -2708,6 +2747,7 @@ export class ProjectTab implements ChatPanelOwner {
     recordings.retain(
       saved?.turns.flatMap((turn) => turn.recordings?.map((clip) => clip.id) ?? []) ?? [],
     )
+    const left = readUnsent(file)
     void recordings
       .sweep(() => chatReferences(root).then((found) => found?.recordings ?? null))
       .catch((error: unknown) => console.error('[gui] failed to clean up recordings', error))
@@ -2735,8 +2775,13 @@ export class ProjectTab implements ChatPanelOwner {
       console.error('[gui] preview tools unavailable', error)
       return null
     })
+    const draft = await left
     if (!resources.attachMcp(mcp) || !current()) return false
     resources.attachHistory(root, file)
+    resources.unsent = new UnsentFile(file)
+    // A page still loading asks for it (`getChat`); one that's there hears of it with the chat.
+    const box = resources.unsent.start(this.unsent.draft, draft)
+    if (box) this.unsent.draft = box
 
     // Made now, or once the user shows the chat of an opening that began without one.
     const startChat = () => {
@@ -2800,7 +2845,7 @@ export class ProjectTab implements ChatPanelOwner {
     chat.setCanSelect(this.canSelect)
     if (board) chat.setCanvasEmpty(board.frames.length === 0)
     this.patch({ agentId: chat.meta.agentId })
-    this.sendChat(Events.chatReset, chat.snapshot())
+    this.sendChat(Events.chatReset, { ...chat.snapshot(), unsent: this.unsent })
   }
 
   /** The chat of an opening that began without one starts: the user wants it now. */
@@ -3406,6 +3451,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.activeNoteDraft = null
     this.clickPick = null
     this.textEditAsked = null
+    this.keyboardBeforePicking = null
     if (this.state.preview.selecting) {
       this.state = { ...this.state, preview: { ...this.state.preview, selecting: false } }
     }
@@ -3413,7 +3459,10 @@ export class ProjectTab implements ChatPanelOwner {
 
   closeProject() {
     const wasRemote = this.state.remote !== null
+    // Its file has the message in the box, and gives it back when it opens again.
+    const kept = this.resources.unsent !== null
     const closed = this.disposeProjectResources()
+    if (kept) this.emptyBox()
     this.problems.clear()
     void this.inspector.clearHighlight()
     this.inspector.takeNotes(null)
@@ -3493,8 +3542,7 @@ export class ProjectTab implements ChatPanelOwner {
       )
     }
     if (!root || !nothing() || !(await isTrusted(root))) return
-    const url = await appRunningIn(root)
-    if (nothing()) devServer?.offerRunning(url)
+    await devServer?.offerRunning(appRunningIn(root), nothing)
   }
 
   /** The names that are this project's own app, for as long as it's open. */
@@ -3504,8 +3552,8 @@ export class ProjectTab implements ChatPanelOwner {
       show: (nameQuestion) => {
         if (this.disposed) return
         // It covers the page, which mustn't get the keys meant for the card.
-        const pageFocused = nameQuestion && this.preview.webContents.isFocused()
         if (nameQuestion && this.state.preview.selecting) void this.setSelecting(false)
+        const pageFocused = nameQuestion && this.preview.webContents.isFocused()
         this.patch({ nameQuestion })
         this.layout()
         if (pageFocused) this.host.win.webContents.focus()
@@ -3561,8 +3609,6 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Ends the preview's process and leaves a blank page in a new one: a process keeps the scripts
    * it ran for the next page of the same site, whatever is cleared. Rejects if it doesn't end.
-   * Chromium is asked first; a hung renderer (a yes to https://local.example.org) is killed by
-   * the OS so the answer isn't lost and Gui doesn't sit until Chromium crashes it.
    */
   private async endPage() {
     const wc = this.preview.webContents
@@ -3571,21 +3617,12 @@ export class ProjectTab implements ChatPanelOwner {
       blank = wc.loadURL('about:blank').catch(() => undefined)
     }
     wc.stop()
+    const gone = once(wc, 'render-process-gone').then(() => true)
     // Another page asked for meanwhile takes the blank one's place (`ask`).
-    const ended = await endPageProcess(
-      wc,
-      () => {
-        if (this.stopping) this.stopping.again = open
-        else this.stopPreview(false, open)
-      },
-      endOwnProcess,
-    )
-    if (!ended) throw new Error('The page before it didn’t go away')
-    // Dead without Chromium saying so: still leave a blank page, as `render-process-gone` would.
-    if (blank === undefined && !wc.isDestroyed()) {
-      this.stopping = null
-      open()
-    }
+    if (this.stopping) this.stopping.again = open
+    else this.stopPreview(false, open)
+    if (!(await Promise.race([gone, sleep(END_WAIT_MS, false)])))
+      throw new Error('The page before it didn’t go away')
     await blank
     this.ended = true
   }
@@ -4519,6 +4556,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The keyboard to the page (focus mode, where Esc on it ends focus mode). */
   focusPreview() {
+    if (this.host.sheetHasKeyboard) return
     // A phone is drawn by the window's own page.
     if (this.showsPhone) return this.host.win.webContents.focus()
     this.pageKeyboard().focus()
@@ -4557,6 +4595,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   focusPane(step: 1 | -1) {
     if (!this.host.isActive(this) || !this.host.win.isFocused()) return
+    if (this.host.sheetHasKeyboard) return
     const chrome = this.host.win.webContents
     const panes = [{ contents: chrome, focus: () => chrome.focus() }]
     const page = this.website?.view ?? this.preview
@@ -4850,6 +4889,9 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.state.preview.selecting) {
         event.preventDefault()
         void this.setSelecting(false)
+      } else if (input.isAutoRepeat) {
+        // Still held from ending Design mode, which gave the page the keyboard back.
+        return
       } else if (this.host.focusMode && this.host.isActive(this)) {
         event.preventDefault()
         this.host.setFocusMode(false)
@@ -5084,7 +5126,7 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   async toggleSelect() {
-    const id = this.frameToPick()
+    const id = this.host.sheetShown ? null : this.frameToPick()
     if (id) {
       await this.openFrame(id)
       await this.setSelecting(true)
@@ -5491,7 +5533,14 @@ export class ProjectTab implements ChatPanelOwner {
     }
     const draft = this.activeNoteDraft
     if (draft) this.setPickNote(draft.id, draft.text)
-    return this.deliverFeedback([...this.feedbackWaiters], this.currentSelection(), message)
+    const written = this.unsent.draft
+    const sent = await this.deliverFeedback(
+      [...this.feedbackWaiters],
+      this.currentSelection(),
+      message,
+    )
+    if (sent) this.unsentSent(written)
+    return sent
   }
 
   /** Hands `picks` to `waiters`, and takes them off the page once one of the agents has them. */
@@ -5603,14 +5652,15 @@ export class ProjectTab implements ChatPanelOwner {
       this.patchPreview({ selecting: false })
       return
     }
-    if (this.state.nameQuestion) return
+    // Either covers what there is to pick from, and has the keyboard.
+    if (this.state.nameQuestion || this.host.sheetShown) return
     const isRemote = this.state.remote !== null
     // What's picked goes to the chat (or remoteSelection on a remote tab): an opening without
     // chat starts its held chat only for local projects/canvases.
     if (!isRemote) this.startHeldChat()
     const canHoldSelection = isRemote || this.resources.chat !== null
     if (this.showsPhone) {
-      if (!this.phoneShown || !canHoldSelection || this.host.sheetShown) return
+      if (!this.phoneShown || !canHoldSelection) return
       // The chrome draws the phone, and what's dragged out over it (device-screen.tsx).
       if (this.host.win.isFocused()) this.host.win.webContents.focus()
       if (!isRemote) this.panel.untuck()
@@ -5628,6 +5678,7 @@ export class ProjectTab implements ChatPanelOwner {
     void this.inspector.clearHighlight()
     this.syncOutlined()
     if (!isRemote) readySources()
+    this.keyboardBeforePicking = this.keyboardOwnerNow()
     this.picker.start(this.placement, this.cursorOverPreview(), this.previewOffset())
     // Picking has its own bubble, and the panel comes back once it ends.
     if (!isRemote) this.panel.untuck()
@@ -5761,6 +5812,7 @@ export class ProjectTab implements ChatPanelOwner {
       return null
     }
     const node = this.inspector.nodeAt(at)
+    this.keyboardBeforePicking = this.preview.webContents
     void this.setSelecting(false)
     // The double-click's first click picked: that pick goes, and its marker with it.
     if (asked.click) {
@@ -6195,6 +6247,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (!isRemote) {
         if (this.state.preview.voice && pending) this.panel.showAfterPick()
         else this.panel.focusAfterPick()
+        this.keyboardBeforePicking = this.chatView.webContents
         if (pending) this.panel.dodge(picked.rect, this.viewPlacement, this.emulation.scale)
         else if (picked.phone) {
           const { bounds, scale } = placeFrame(picked.viewport, this.previewArea())
@@ -6599,7 +6652,7 @@ export class ProjectTab implements ChatPanelOwner {
    * On a canvas, each image's full-quality copy (`SentImage.asset`) is saved to its assets/
    * first, and the agent is told where; a project's folder is the user's repo, so nothing is
    * written there and the copies are dropped. So are they for a session command (/compact),
-   * which goes to the agent without its images.
+   * which goes to the agent without its images. `written`: it's what was in the message box.
    */
   async sendChatMessage(
     text: string,
@@ -6607,7 +6660,9 @@ export class ProjectTab implements ChatPanelOwner {
     ids: string[] = [],
     followUp: string | null = null,
     steer = false,
+    written = false,
   ) {
+    const draft = written ? this.unsent.draft : undefined
     const recordings = this.recordings
     const chat = this.resources.chat
     if (!chat || !recordings) return false
@@ -6625,6 +6680,7 @@ export class ProjectTab implements ChatPanelOwner {
         this.resources.stillCurrent(generation) &&
         chat.send(text, images, clips, followUp, steer)
       ) {
+        this.unsentSent(draft)
         recordings.retain(ids)
         // A message from outside the chat (the board's starters): the chat shows it going.
         if (this.panel.untuck()) this.layout()
@@ -7758,6 +7814,8 @@ export class ProjectTab implements ChatPanelOwner {
    */
   chooseModel() {
     if (!this.resources.chat) return shell.beep()
+    // Under a sheet the picker would open unseen; the popped-out chat isn't under it.
+    if (this.host.sheetHasKeyboard && !this.panel.popoutWindow) return
     this.panel.focusChat()
     this.sendChat(Events.command, 'chooseModel')
   }
@@ -8123,6 +8181,8 @@ export class ProjectTab implements ChatPanelOwner {
     const popout = this.panel.popoutWindow
     if (popout) focusWindow(popout)
     else if (!this.host.win.isFocused()) return
+    // Hidden meanwhile (focus mode, turned on under them): the page has it.
+    else if (!this.panel.chatInView) return this.focusPage()
     this.chatView.webContents.focus()
   }
 
@@ -8158,7 +8218,37 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   keepUnsent(part: UnsentPart, json: string) {
+    if (this.emptying) {
+      // Until the page says its box is empty, what comes was written for the last project.
+      this.emptying = part !== 'draft' || json !== EMPTY
+      return
+    }
     this.unsent[part] = json
+    if (part === 'draft') this.resources.unsent?.keep(json)
+  }
+
+  /**
+   * `root` opens in this tab. What someone wrote for it while it was opening is still in the box
+   * when that failed; what they wrote for another project isn't this one's.
+   */
+  private boxFor(root: string) {
+    if (this.unsentFor && this.unsentFor !== root) this.emptyBox()
+    this.unsentFor = root
+  }
+
+  private emptyBox() {
+    this.unsent = {}
+    this.unsentFor = null
+    const snapshot = this.getChat()
+    this.emptying = true
+    this.sendChat(Events.chatReset, { ...snapshot, unsent: null })
+  }
+
+  /** The message in the box was sent, unless something else is in it by now. */
+  private unsentSent(draft: string | undefined) {
+    if (draft === undefined || this.unsent.draft !== draft) return
+    delete this.unsent.draft
+    this.resources.unsent?.sent()
   }
 
   /** A press in the page (the board's, from the chrome): see `ChatPanel.pagePressed`. */
@@ -8340,6 +8430,37 @@ export class ProjectTab implements ChatPanelOwner {
     return true
   }
 
+  /** Who has the keyboard as picking starts: a view of Gui's own, or else the page. */
+  private keyboardOwnerNow() {
+    const { popoutWindow } = this.panel
+    // On a Mac the popped-out chat counts as focused in its window while this one is in front.
+    const elsewhere = popoutWindow && !popoutWindow.isFocused() ? this.chatView.webContents : null
+    const owner = this.keyboardViews().find((wc) => wc !== elsewhere && wc.isFocused())
+    return owner ?? this.keyboardBeforeLoad ?? this.preview.webContents
+  }
+
+  /**
+   * Picking ended with the keyboard in its overlay, which is hidden now: whoever had it before
+   * has it back, so typing goes on. Not in a window or tab the user has left, nor under a sheet,
+   * which has it.
+   */
+  private returnKeyboard() {
+    const owner = this.keyboardBeforePicking
+    this.keyboardBeforePicking = null
+    if (!owner || !this.host.isActive(this) || !this.host.win.isFocused()) return
+    if (this.host.sheetShown) return
+    const { popoutWindow, docked, chatInView } = this.panel
+    const pageInSight = this.previewShown || this.website !== null
+    if (owner === this.preview.webContents && pageInSight) this.focusPage()
+    else if (owner === this.chatView.webContents && chatInView) {
+      // Floating, it was a bubble meanwhile, and its message box is drawn anew.
+      if (popoutWindow || docked) this.returnToChat()
+      else this.panel.focusChat()
+    } else this.host.win.webContents.focus()
+    // A page still loading gives it back to them too, no longer to the overlay.
+    if (this.keyboardBeforeLoad) this.keyboardBeforeLoad = this.keyboardOwner()
+  }
+
   /** Places the tab's views over the canvas; only the active tab's are in the window. */
   layout(fromCamera = false) {
     // A camera move (a pan or a zoom) only moves the preview: the drawer and the chat panel
@@ -8379,6 +8500,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.appliedClipVisible !== false) {
         this.appliedClipVisible = false
         this.previewClip.setVisible(false)
+        setPageShown(this.preview, false)
       }
     }
     // Where the view goes: here, or mid-morph where its resize has got to on the way. (A
@@ -8386,7 +8508,9 @@ export class ProjectTab implements ChatPanelOwner {
     // layout size, as before.)
     const target = { rect: bounds, scale, frame }
     const live = this.morph.place(target)
-    this.placePreviewView(live?.rect ?? bounds, live ? live.emulation : emulation)
+    const at = live?.rect ?? bounds
+    this.placePreviewView(at, live ? live.emulation : emulation)
+    this.host.setPageOverChrome(visibleShown && reachesPast(at, area))
     // A website the agent opened lies over the app, in its viewport, whether or not the app
     // has a page to show; with the app on a phone, it stays out of sight. Wait for its first
     // navigation to paint so it never flashes blank.
@@ -8394,7 +8518,7 @@ export class ProjectTab implements ChatPanelOwner {
     const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
       const fit = this.websitePlacement()
-      website.view.setBounds(fit.bounds)
+      setPageBounds(website.view, fit.bounds)
       website.view.setVisible(websiteShown)
       website.emulation.set(fit.emulation)
       if (website.picker.guiding) {
@@ -8643,11 +8767,12 @@ export class ProjectTab implements ChatPanelOwner {
       lastView.height !== viewBounds.height
     ) {
       this.appliedView = viewBounds
-      this.preview.setBounds(viewBounds)
+      setPageBounds(this.preview, viewBounds)
     }
     if (this.appliedClipVisible !== this.previewShown) {
       this.appliedClipVisible = this.previewShown
       this.previewClip.setVisible(this.previewShown)
+      setPageShown(this.preview, this.previewShown)
     }
     if (this.appliedPreviewVisible !== true) {
       this.appliedPreviewVisible = true
@@ -9444,7 +9569,10 @@ export class ProjectTab implements ChatPanelOwner {
     // Picking draws the floating chat as a bubble (see `bubbled`).
     if (preview.visible !== visible || preview.selecting !== selecting) this.layout()
     if (this.endLostSelecting() || preview.selecting === selecting) return
+    let overlayHadKeyboard = false
     if (!preview.selecting && this.picker.picking) {
+      // Clicked elsewhere meanwhile, the keyboard is there already, and stays.
+      overlayHadKeyboard = this.picker.contents?.isFocused() === true
       this.picker.stop()
       this.syncHighlight()
     }
@@ -9457,6 +9585,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.phonePicked.clear()
       this.syncPhonePicks()
       this.panel.attentionShown()
+      if (overlayHadKeyboard) this.returnKeyboard()
     }
   }
 

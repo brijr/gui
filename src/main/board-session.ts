@@ -50,7 +50,7 @@ import {
 } from '../shared/board-clipboard'
 import { MAX_UNDO_BYTES } from '../shared/bounded'
 import type { BoardFrame, BoardState } from '../shared/types'
-import { writeFileAtomic } from './atomic-file'
+import { readKept, writeFileAtomic } from './atomic-file'
 import { thumbsDir, thumbsUrl, writeManifest } from './board'
 import { isBoardAsset } from './board-assets'
 import { BoardCaptures } from './board-capture'
@@ -1048,8 +1048,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   private async checkManifest() {
     if (!this.loaded) return true
     await this.writer.idle().catch(() => undefined)
-    const text = await readFile(join(this.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-    if (text !== null && isReadableManifest(text)) return true
+    const text = await readKept(join(this.root, BOARD_MANIFEST)).catch(() => undefined)
+    // One that can't be read may well be good.
+    if (text === undefined || (text !== null && isReadableManifest(text))) return true
     this.writer.invalidate()
     return false
   }
@@ -1068,7 +1069,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     await this.writer.idle().catch(() => undefined)
     const revision = this.manifestRevision
     const writtenGeneration = this.writer.generation
-    const text = await readFile(join(this.root, BOARD_MANIFEST), 'utf8').catch(() => null)
+    // Can't be read: this throws, and what they wrote stays.
+    const text = await readKept(join(this.root, BOARD_MANIFEST))
     await this.writer.idle().catch(() => undefined)
     if (revision !== this.manifestRevision || writtenGeneration !== this.writer.generation) {
       this.settle('manifest', () => this.onManifestFile())

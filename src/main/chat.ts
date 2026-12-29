@@ -554,6 +554,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       whileWorking: getPrefs().whileWorking,
       autoNoteSeen: getPrefs().autoNoteSeen,
       toolNotice: null,
+      unsaved: null,
     }
     this.load(saved)
     this.meta = { ...this.meta, resumeTurnId: this.interruptedTurnId() }
@@ -561,6 +562,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     // Loaded from that file, so it's already saved there until something changes.
     this.history = new HistoryWriter(options.historyFile, () => this.savedChat(), {
       saved: saved !== null,
+      onUnsaved: (unsaved) => {
+        if (unsaved !== this.meta.unsaved) this.patchMeta({ unsaved })
+      },
     })
     // A health check may list the agent's models, and another window may change the choice.
     agentHealth.on('change', this.refreshModels)

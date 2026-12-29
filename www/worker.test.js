@@ -1506,3 +1506,261 @@ test('downloads and update checks past the count limit are still sent, just not 
   expect(env.COUNT_LIMITER.calls.map((call) => call.key)).toContain('download:203.0.113.7')
   expect(env.COUNT_LIMITER.calls.map((call) => call.key)).toContain('update_check:203.0.113.7')
 })
+
+const VERSION_DMG = 'Gui-0.1.0-alpha.59-arm64.dmg'
+/** What Homebrew says it is. */
+const HOMEBREW = { 'user-agent': 'Homebrew/5.2.1 (Macintosh; arm64 Mac OS X 27.0) curl/8.17.0' }
+
+test('Homebrew installing Gui is counted once, under the name of the file', async () => {
+  files[VERSION_DMG] = 'arm dmg'
+  files['Gui-0.1.0-alpha.59-x64.dmg'] = 'intel dmg'
+  // Homebrew asks for the headers first, then for the whole file.
+  expect((await get(`/releases/${VERSION_DMG}`, HOMEBREW, 'HEAD')).status).toBe(200)
+  expect(await counted()).toEqual([])
+  const response = await get(`/releases/${VERSION_DMG}`, HOMEBREW)
+  expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+  expect(response.headers.has('content-disposition')).toBe(false)
+  expect(await response.text()).toBe('arm dmg')
+  expect(await counted()).toEqual([{ file: VERSION_DMG }])
+  await get('/releases/Gui-0.1.0-alpha.59-x64.dmg', HOMEBREW)
+  expect(await counted()).toEqual([{ file: VERSION_DMG }, { file: 'Gui-0.1.0-alpha.59-x64.dmg' }])
+  expect(await (await get()).json()).toEqual({ downloads: 2 })
+})
+
+test('a stable version’s DMG is counted, and one that is not there is not', async () => {
+  files['Gui-1.2.0-arm64.dmg'] = 'stable dmg'
+  await get('/releases/Gui-1.2.0-arm64.dmg', HOMEBREW)
+  expect((await get('/releases/Gui-1.2.1-arm64.dmg', HOMEBREW)).status).toBe(404)
+  expect(await counted()).toEqual([{ file: 'Gui-1.2.0-arm64.dmg' }])
+})
+
+test('a version’s DMG in parts is counted once, for the range from the first byte to the end', async () => {
+  files[VERSION_DMG] = '0123456789'
+  for (const range of ['bytes=0-', 'bytes=4-', 'bytes=0-0', 'bytes=0-9', 'bytes=-3']) {
+    expect((await get(`/releases/${VERSION_DMG}`, { ...HOMEBREW, range })).status).toBe(206)
+  }
+  expect((await get(`/releases/${VERSION_DMG}`, { range: 'bytes=50-' })).status).toBe(416)
+  expect(await counted()).toEqual([{ file: VERSION_DMG }])
+})
+
+test('a bot’s download of a version’s DMG is not counted, and past the limit none is', async () => {
+  files[VERSION_DMG] = 'arm dmg'
+  await get(`/releases/${VERSION_DMG}`, { 'user-agent': 'Googlebot/2.1' })
+  expect(await counted()).toEqual([])
+  env.COUNT_LIMITER = limiter(2)
+  for (let i = 0; i < 4; i++) {
+    const response = await get(`/releases/${VERSION_DMG}`, HOMEBREW)
+    expect(await response.text()).toBe('arm dmg')
+  }
+  expect(await counted()).toHaveLength(2)
+})
+
+test('automatic updates are not counted as downloads', async () => {
+  const names = [
+    ZIP,
+    `${ZIP}.blockmap`,
+    'alpha-mac.yml',
+    'Gui-0.1.0-alpha.59-x64-setup.exe',
+    'Gui-0.1.0-alpha.59-x86_64.AppImage',
+    'Gui-0.1.0-alpha.59-amd64.deb',
+    // No version: what /download/ serves and counts itself.
+    'Gui-alpha-arm64.dmg',
+    'Gui-arm64.dmg',
+  ]
+  for (const name of names) {
+    files[name] = 'an update'
+    expect((await get(`/releases/${name}`, { 'user-agent': 'Gui/0.1.0-alpha.58' })).status).toBe(
+      200,
+    )
+  }
+  expect(await counted()).toEqual([])
+})
+
+/** What GitHub was asked: each request's URL, and all else that went with it. */
+let askedGitHub = /** @type {{ url: string, init: RequestInit }[]} */ ([])
+/** GitHub's release list, answering page by page from `pages`: releases, or a whole answer. */
+function github(/** @type {...(object[] | Response | Error)} */ ...pages) {
+  askedGitHub = []
+  globalThis.fetch = /** @type {typeof fetch} */ (
+    /** @type {unknown} */ (
+      async (/** @type {string} */ url, /** @type {RequestInit} */ init) => {
+        askedGitHub.push({ url, init })
+        const page = Number(new URL(url).searchParams.get('page'))
+        const answer = pages[page - 1]
+        if (answer instanceof Error) throw answer
+        if (answer instanceof Response) return answer
+        const next = `<${GITHUB}?per_page=100&page=${page + 1}>; rel="next"`
+        const link = page < pages.length ? { link: `${next}, <${GITHUB}>; rel="last"` } : undefined
+        return Response.json(answer, { headers: link })
+      }
+    )
+  )
+}
+const GITHUB = 'https://api.github.com/repos/brijr/gui/releases'
+let fileId = 0
+/** A release with these files, by name, and how often each was downloaded. */
+const githubRelease = (/** @type {Record<string, unknown>} */ counts) => ({
+  assets: Object.entries(counts).map(([name, download_count]) => {
+    fileId += 1
+    return { id: fileId, name, download_count }
+  }),
+})
+/** The hourly run, with its complaints kept off the screen; how many it had. */
+const hourly = async () => {
+  const error = console.error
+  let complaints = 0
+  console.error = () => {
+    complaints += 1
+  }
+  try {
+    await worker.scheduled(undefined, env)
+  } finally {
+    console.error = error
+  }
+  return complaints
+}
+/** The number the homepage gets, past the five minutes a location keeps it. */
+const shown = async () => {
+  await Promise.all(pending)
+  cacheStore.clear()
+  return (await (await get()).json()).downloads
+}
+
+test('/downloads adds the files on every GitHub Release that are Gui, and nothing else there', async () => {
+  files['Gui-arm64.dmg'] = 'newest dmg'
+  files[VERSION_DMG] = 'arm dmg'
+  await get('/download/Gui-arm64.dmg')
+  await get(`/releases/${VERSION_DMG}`, HOMEBREW)
+  github(
+    [
+      githubRelease({
+        'Gui-x64-setup.exe': 100,
+        'Gui-arm64-setup.exe': 20,
+        'Gui-x64-setup.exe.blockmap': 5000,
+        SHA256SUMS: 5000,
+        'SHA256SUMS-windows': 5000,
+        'SHA256SUMS-windows-arm64': 5000,
+        'alpha.yml': 5000,
+        'Source.zip': 5000,
+      }),
+      githubRelease({}),
+    ],
+    [githubRelease({ 'Gui-x86_64.AppImage': 3, 'Gui-arm64.AppImage': 0, 'Gui-amd64.deb': 4 })],
+    [githubRelease({ 'Gui-0.1.0-alpha.22-arm64.deb': 5 })],
+  )
+  expect(await hourly()).toBe(0)
+  expect(askedGitHub.map(({ url }) => url)).toEqual(
+    [1, 2, 3].map((page) => `${GITHUB}?per_page=100&page=${page}`),
+  )
+  const response = await get()
+  expect(response.headers.get('cache-control')).toBe('public, max-age=300')
+  expect(await response.json()).toEqual({ downloads: 2 + 132 })
+})
+
+test('a release that moves onto the next page while GitHub is asked counts once', async () => {
+  const moved = githubRelease({ 'Gui-amd64.deb': 40 })
+  github([githubRelease({ 'Gui-amd64.deb': 2 }), moved], [moved])
+  await hourly()
+  expect(await shown()).toBe(42)
+})
+
+const BAD_ANSWERS = /** @type {Record<string, () => (object[] | Response | Error)[]>} */ ({
+  'cannot be reached': () => [new Error('unreachable')],
+  'says 403, over the limit': () => [Response.json({ message: 'limit' }, { status: 403 })],
+  'says 429, over the limit': () => [new Response('', { status: 429 })],
+  'has an error': () => [Response.json([githubRelease({ 'Gui-amd64.deb': 900 })], { status: 502 })],
+  'fails on a later page': () => [
+    [githubRelease({ 'Gui-amd64.deb': 900 })],
+    new Response('', { status: 403 }),
+  ],
+  'sends a page that is not JSON': () => [new Response('<html>')],
+  'sends half an answer': () => [new Response('[{"assets":[{"id":1,"name":"Gui-amd64.deb"')],
+  'sends no list': () => [Response.json({ message: 'Not Found' })],
+  'sends nothing': () => [Response.json(null)],
+  'sends a release without files': () => [[githubRelease({ 'Gui-amd64.deb': 900 }), {}]],
+  'sends a count that is text': () => [[githubRelease({ 'Gui-amd64.deb': '900' })]],
+  'sends a count below zero': () => [[githubRelease({ 'Gui-a.deb': 900, 'Gui-b.deb': -1 })]],
+  'sends no count': () => [[githubRelease({ 'Gui-a.deb': 900, 'Gui-b.deb': undefined })]],
+  'never gets to the last page': () =>
+    Array.from({ length: 200 }, () => [githubRelease({ 'Gui-amd64.deb': 900 })]),
+})
+for (const [what, answer] of Object.entries(BAD_ANSWERS)) {
+  test(`when GitHub ${what}, /downloads keeps the last good number`, async () => {
+    files['Gui-arm64.dmg'] = 'newest dmg'
+    await get('/download/Gui-arm64.dmg')
+    // Nothing kept yet: the site's own count alone.
+    github(...answer())
+    expect(await hourly()).toBe(1)
+    expect(await shown()).toBe(1)
+    github([githubRelease({ 'Gui-amd64.deb': 641 })])
+    expect(await hourly()).toBe(0)
+    expect(await shown()).toBe(642)
+    github(...answer())
+    expect(await hourly()).toBe(1)
+    expect(await shown()).toBe(642)
+    // Never asked for much, whatever it answers.
+    expect(askedGitHub.length).toBeLessThanOrEqual(20)
+  })
+}
+
+test('GitHub’s number only ever grows, over days too, and an empty list changes nothing', async () => {
+  const says = async (/** @type {number} */ count, /** @type {number} */ day) => {
+    at(day * 1440)
+    github([githubRelease({ 'Gui-amd64.deb': count })])
+    expect(await hourly()).toBe(0)
+    return shown()
+  }
+  expect(await says(0, 0)).toBe(0)
+  expect(await says(600, 0)).toBe(600)
+  expect(await says(633, 0)).toBe(633)
+  // A file that was replaced counts from 0 again.
+  expect(await says(500, 0)).toBe(633)
+  expect(await says(500, 1)).toBe(633)
+  expect(await says(633, 1)).toBe(633)
+  expect(await says(641, 2)).toBe(641)
+  expect(await says(650, 2)).toBe(650)
+  github([])
+  await hourly()
+  expect(await shown()).toBe(650)
+  // Each day has what it added, as the other daily totals do.
+  expect(
+    db.query("SELECT day, total FROM daily_totals WHERE what = 'github_download'").all(),
+  ).toEqual([
+    { day: '2026-12-26', total: 633 },
+    { day: '2026-12-28', total: 17 },
+  ])
+})
+
+test('usage events and update checks are not in /downloads', async () => {
+  setTotal('usage', 5000)
+  setTotal('update_check', 5000)
+  expect(await shown()).toBe(0)
+})
+
+test('visitors never make the site ask GitHub: it asks once an hour, and says nothing about them', async () => {
+  const visitor = {
+    'cf-connecting-ip': '203.0.113.7',
+    'user-agent': MAC,
+    referer: 'https://x.com/someone',
+    cookie: 'a=b',
+  }
+  files['Gui-arm64.dmg'] = 'newest dmg'
+  files[VERSION_DMG] = 'arm dmg'
+  github([githubRelease({ 'Gui-amd64.deb': 7 })])
+  for (const path of ['/', '/downloads', '/download/Gui-arm64.dmg', `/releases/${VERSION_DMG}`]) {
+    await get(path, visitor)
+  }
+  await shown()
+  expect(askedGitHub).toEqual([])
+  await hourly()
+  expect(askedGitHub).toEqual([
+    {
+      url: `${GITHUB}?per_page=100&page=1`,
+      init: { headers: { accept: 'application/vnd.github+json', 'user-agent': 'usegui.com' } },
+    },
+  ])
+  const config = await Bun.file(new URL('./wrangler.jsonc', import.meta.url)).text()
+  const { crons } = Bun.JSONC.parse(config).triggers
+  expect(crons).toHaveLength(1)
+  expect(crons[0]).toMatch(/^[1-5]?\d \* \* \* \*$/)
+})

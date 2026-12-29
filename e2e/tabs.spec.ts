@@ -179,6 +179,32 @@ async function windowInfo({ BrowserWindow, WebContentsView }: typeof import('ele
   }
 }
 
+/** Runs in main: where the page on screen is, and the clip it's drawn in; null with none. */
+function shownPage({ BrowserWindow, WebContentsView }: typeof import('electron/main')) {
+  for (const clip of BrowserWindow.getAllWindows()[0]?.contentView.children ?? []) {
+    if (clip instanceof WebContentsView || !clip.getVisible()) continue
+    const view = clip.children.find(
+      (child) => child instanceof WebContentsView && /^https?:/.test(child.webContents.getURL()),
+    )
+    if (view?.getVisible()) return { clip: clip.getBounds(), page: view.getBounds() }
+  }
+  return null
+}
+
+/** Runs in main: counts how often a page's clip is hidden from now on (`guiPagesHidden`). */
+function watchPagesHide({ BrowserWindow, WebContentsView }: typeof import('electron/main')) {
+  const store = globalThis as { guiPagesHidden?: number }
+  store.guiPagesHidden = 0
+  for (const child of BrowserWindow.getAllWindows()[0]?.contentView.children ?? []) {
+    if (child instanceof WebContentsView) continue
+    const setVisible = child.setVisible.bind(child)
+    child.setVisible = (visible) => {
+      if (!visible && child.getVisible()) store.guiPagesHidden = (store.guiPagesHidden ?? 0) + 1
+      setVisible(visible)
+    }
+  }
+}
+
 /** The chat page that isn't one of `known`: a new tab's. */
 async function newChatPage(session: GuiSession, known: Page[]) {
   const find = () =>
@@ -227,6 +253,99 @@ function tabStatus(session: GuiSession, id: string, status: TabInfo['status']) {
     return tab?.status === status ? tab : null
   }, `tab ${id} to be ${status}`)
 }
+
+test('switching tabs never takes the page off screen, and a tab is found as it was left', async ({
+  launch,
+  copyFixture,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  const first = (await session.waitForPreview()).activeTab
+  const secondRoot = secondProject(session, copyFixture('vite'))
+  await openNewFromFinder(session, secondRoot)
+  const second = await waitFor(
+    async () => {
+      const state = await session.state()
+      const running = state.devServer.status === 'running' && state.preview.visible
+      return state.project?.root === secondRoot && running ? state.activeTab : null
+    },
+    'the second project to run',
+    { timeout: 120_000 },
+  )
+  const show = async (id: string) => {
+    await session.chrome.evaluate((tab) => window.gui.selectTab(tab), id)
+    // Drawn, and its canvas measured: whatever the switch does to the page has been done.
+    await session.chrome.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+    )
+    await waitFor(async () => {
+      const state = await session.state()
+      return state.activeTab === id && state.preview.visible
+    }, `tab ${id} to be shown`)
+  }
+  const page = () => session.app.evaluate(shownPage)
+
+  await show(first)
+  // Zoomed in twice and dragged to one side.
+  await session.chrome.evaluate(() => {
+    window.gui.zoomPreview(1)
+    window.gui.zoomPreview(1)
+    window.gui.panPreview({ phase: 'start', dx: 0, dy: 0 })
+    window.gui.panPreview({ phase: 'move', dx: 90, dy: 60 })
+    window.gui.panPreview({ phase: 'end', dx: 0, dy: 0 })
+  })
+  let last = ''
+  const left = await waitFor(async () => {
+    const now = await page()
+    const still = JSON.stringify(now) === last
+    last = JSON.stringify(now)
+    await sleep(200)
+    return still && now ? now : null
+  }, 'the zoomed page at rest')
+  const { x, width } = left.page
+  expect(width).toBeGreaterThan(left.clip.width)
+  // Not where zooming alone leaves it.
+  expect(Math.abs(x + (width - left.clip.width) / 2)).toBeGreaterThan(20)
+
+  await session.app.evaluate(watchPagesHide)
+  for (let i = 0; i < 5; i++) {
+    await show(second)
+    await show(first)
+    expect(await page()).toEqual(left)
+  }
+  expect(
+    await session.app.evaluate(() => (globalThis as { guiPagesHidden?: number }).guiPagesHidden),
+  ).toBe(0)
+
+  // Design Mode chosen the moment a tab is shown stays on.
+  for (const id of [second, first]) {
+    await session.chrome.evaluate((tab) => {
+      window.gui.selectTab(tab)
+      window.gui.toggleSelect()
+    }, id)
+    const selecting = async () => (await session.state()).preview.selecting
+    await waitFor(selecting, 'Design Mode')
+    await sleep(400)
+    expect(await selecting()).toBe(true)
+    await session.chrome.evaluate(() => window.gui.stopSelecting())
+    await waitFor(async () => !(await selecting()), 'Design Mode to end')
+  }
+
+  // A tab with no page still takes the last one's away.
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await waitFor(async () => (await page()) === null, 'no page on the start screen')
+})
+
+test('a window Gui cannot draw says so, with no page in the way', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  expect(await session.app.evaluate(shownPage)).not.toBeNull()
+  await session.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.webContents.send('state', { tabs: null })
+  })
+  await expect(session.chrome.getByText('Gui couldn’t draw this window.')).toBeVisible()
+  const page = () => session.app.evaluate(shownPage)
+  await waitFor(async () => (await page()) === null, 'the page out of the way', { timeout: 5_000 })
+})
 
 test('projects open as tabs, each with its own preview, chat and dev server', async ({
   launch,

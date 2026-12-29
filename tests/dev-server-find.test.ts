@@ -1637,6 +1637,27 @@ test('Vite’s Local banner on the app’s name gives way to APP_URL, not the ho
   expect(server.found()).toBe('https://myapp.test/')
 })
 
+test('the next start goes to APP_URL too, though the name is known as Vite prints its own', async () => {
+  const server = await starting()
+  named(server.server).said.own = true
+  listening = [listener(5173)]
+  open = [5173, 443]
+  await server.print(VITE_ON_NAME)
+  await server.look()
+  // Laravel's Vite plugin prints it 100 ms after Vite's banner.
+  wait(100)
+  await server.print(APP_URL)
+  await server.look()
+  for (let i = 0; i < 3; i++) {
+    wait(500)
+    await server.look()
+  }
+  const app = asked.at(-1)
+  expect(app).toMatchObject({ url: 'https://myapp.test/', host: '127.0.0.1' })
+  await app?.answer('page')
+  expect(server.found()).toBe('https://myapp.test/')
+})
+
 test('on a no, what the server itself has is shown, and nothing asks again', async () => {
   const server = await starting()
   const { questions } = named(server.server)

@@ -219,7 +219,9 @@ test('the chat pops out into a window of its own and comes back when that closes
   // Closing its window puts it back as the sidebar it was.
   await session.app.evaluate(({ BrowserWindow }) => {
     const wins = BrowserWindow.getAllWindows()
-    wins.find((win) => win.getTitle().endsWith('— Chat'))?.close()
+    const chat = wins.find((win) => win.getTitle().endsWith('— Chat'))
+    // Not in the middle of what Gui is doing, where the debugger may run this (pop-ups.spec.ts)
+    setImmediate(() => chat?.close())
   })
   const back = await layoutWhen(
     session,

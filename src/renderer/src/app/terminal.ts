@@ -1,13 +1,16 @@
 import { FitAddon, Ghostty, type ITheme, Terminal } from 'ghostty-web'
-import wasmUrl from 'ghostty-web/ghostty-vt.wasm?url'
 import { TERMINAL_SCROLLBACK_BYTES } from '../../../shared/bounded'
 import type { TextMatch } from '../../../shared/find'
 import { IS_MAC, IS_WINDOWS } from '../../../shared/platform'
 import { isAppKeyInTerminal } from '../../../shared/shortcuts'
+import { reportError } from '../lib/crash-reports'
+import wasmUrl from './ghostty-vt.wasm?url'
 import { guardGhosttyWrites } from './ghostty-write'
 
 // Ghostty's terminal, compiled to WebAssembly: loaded once, with the module that draws the
-// drawer's terminals. It measures the mono font as it draws, so that loads first too.
+// drawer's terminals. It measures the mono font as it draws, so that loads first too. The file
+// is ours, not the package's: the same source, built to throw where that one hangs
+// (scripts/build-ghostty.ts).
 const [wasm] = await Promise.all([
   fetch(wasmUrl)
     .then((response) => response.arrayBuffer())
@@ -42,10 +45,11 @@ const SETTLE_MS = 120
 function ownGhostty() {
   const instance: WebAssembly.Instance = new WebAssembly.Instance(wasm, {
     env: {
-      // As Ghostty.load has it: what Ghostty logs, to the console.
+      // As Ghostty.load has it: what Ghostty logs, to the console. Not each time it makes room
+      // for more colors, which is news only when built safe.
       log: (at: number, length: number) => {
-        const text = new Uint8Array(memory().buffer, at, length)
-        console.log('[ghostty-vt]', new TextDecoder().decode(text))
+        const text = new TextDecoder().decode(new Uint8Array(memory().buffer, at, length))
+        if (!text.startsWith('info')) console.log('[ghostty-vt]', text)
       },
     },
   })
@@ -91,6 +95,11 @@ function terminalTheme(interactive: boolean): ITheme {
 }
 
 type Keys = (event: KeyboardEvent) => void
+/** Ghostty's own listeners for what's typed, which it keeps private. */
+interface Listeners {
+  keydownListener: Keys | null
+  compositionEndListener: ((event: { data: string }) => void) | null
+}
 
 /** What a terminal's host shows, for tests and tools to read: whether it draws, and its text. */
 const hosts = new WeakMap<Element, { rendering: () => boolean; text: () => string }>()
@@ -119,6 +128,8 @@ interface TerminalOptions {
   interactive: boolean
   /** The element resized: the size in characters that fits it now */
   onResize: (cols: number, rows: number) => void
+  /** Ghostty couldn't fit its lines to a new size, and is of no more use: make another */
+  onBroken?: () => void
   /** A ⌘ key the view handles itself (true), before the app's menu would */
   onCommand?: (event: KeyboardEvent) => boolean
 }
@@ -130,7 +141,7 @@ interface TerminalOptions {
  */
 export function mountTerminal(
   el: HTMLElement,
-  { interactive, onResize, onCommand }: TerminalOptions,
+  { interactive, onResize, onBroken, onCommand }: TerminalOptions,
 ) {
   const { ghostty, memory } = ownGhostty()
   const term = new Terminal({
@@ -197,7 +208,11 @@ export function mountTerminal(
     cancelFrame()
   }
   // All that Ghostty draws from. The scrollbar's fade isn't here: it draws its own frames.
-  const parts = term as unknown as Record<'wasmTerm' | 'renderer' | 'selectionManager', object>
+  const parts = term as unknown as Record<'renderer' | 'selectionManager', object> & {
+    wasmTerm: { free: () => void }
+  }
+  // Its memory goes with it (`ownGhostty`). One that failed would throw at being freed.
+  parts.wasmTerm.free = () => {}
   // Ghostty has read all of a write when it returns, so the next frame shows all of it.
   onCall(parts.wasmTerm, 'write', askForFrame)
   onCall(parts.renderer, 'setHoveredHyperlinkId', wake)
@@ -214,10 +229,12 @@ export function mountTerminal(
   // ⌘ keys are the app's, as in Terminal. Ghostty would type them and keep them from the menu,
   // so its listener never hears them; they go on, unhandled, to the page and the menu. Not ⌘C
   // and ⌘V, which it leaves to Edit → Copy and Paste.
-  const input = (term as unknown as { inputHandler?: { keydownListener: Keys | null } })
-    .inputHandler
+  const { inputHandler: input } = term as unknown as { inputHandler?: Listeners }
   const ghosttyKeys = input?.keydownListener
-  if (!input || !ghosttyKeys) throw new Error('ghostty-web: no key listener to wrap')
+  const ghosttyComposed = input?.compositionEndListener
+  if (!input || !ghosttyKeys || !ghosttyComposed) {
+    throw new Error('ghostty-web: no key and composition listeners to wrap')
+  }
   /** Ctrl+C copied, and is still held down. */
   let copying = false
   /**
@@ -234,11 +251,17 @@ export function mountTerminal(
     term.clearSelection()
     return true
   }
+  const type = (text: string) => term.input(text, true)
   const keys: Keys = (event) => {
     // A tab's key goes on to the menu too, though it isn't a ⌘ key on Linux; so does a
     // viewport's on a Mac. Any key Ghostty types, it preventDefaults, and the menu only hears
     // keys the page left unhandled, so on Linux Alt+1 to Alt+4 stay the shell's.
     if (isAppKeyInTerminal(event)) return
+    const character = characterWithAlt(event)
+    if (character) {
+      type(character)
+      return event.preventDefault()
+    }
     if (!IS_MAC) {
       if (IS_WINDOWS && copiesSelection(event)) return event.preventDefault()
       if (!event.ctrlKey || !event.shiftKey) return ghosttyKeys(event)
@@ -259,6 +282,31 @@ export function mountTerminal(
   el.addEventListener('keydown', keys)
   // Ghostty's dispose takes it off.
   input.keydownListener = keys
+  // Text no key typed. Nobody pressed Return in it either, so it never runs a line: more than one
+  // goes in as a paste does if the program asked for its marks, and else on one line.
+  const insert = (text: string) => {
+    if (term.hasBracketedPaste() && /[\r\n]/.test(text)) return term.paste(betweenMarks(text))
+    const line = text.replace(/[\t-\r]+/g, ' ').replace(CONTROLS, '')
+    if (line) type(line)
+  }
+  // An emoji from the system's picker, dictation, the syllables some Korean input methods put in.
+  // Ghostty keeps it out of the page and drops it. A key it typed never gets here, nor does
+  // composed text. But on Windows one key can put in two characters, as x does after a dead ´,
+  // and Ghostty has typed the x by then.
+  const inserted = (event: InputEvent) => {
+    if (IS_WINDOWS || event.isComposing || event.inputType !== 'insertText') return
+    if (event.data) insert(event.data)
+  }
+  el.addEventListener('beforeinput', inserted)
+  // Composed text, which Ghostty would type as it is; it still takes the word off the page.
+  const composed = (event: { data: string }) => {
+    ghosttyComposed({ data: '' })
+    insert(event.data)
+  }
+  el.removeEventListener('compositionend', ghosttyComposed)
+  el.addEventListener('compositionend', composed)
+  // Ghostty's dispose takes it off.
+  input.compositionEndListener = composed
   // Edit → Copy copies what's selected in it.
   const copy = (event: ClipboardEvent) => {
     if (!term.hasSelection()) return
@@ -291,13 +339,25 @@ export function mountTerminal(
     reportedAt = performance.now()
     onResize(term.cols, term.rows)
   }
+  let broken = false
+  const fitToElement = () => {
+    if (broken) return
+    try {
+      fit.fit()
+    } catch (error) {
+      broken = true
+      pause()
+      reportError(error)
+      onBroken?.()
+    }
+  }
   const resize = () => {
     // Closed, or not laid out yet: it keeps the size it had.
     if (el.clientHeight < 20) return
     // The grid follows the element every frame; the program in it hears of a new size at most
     // every REPORT_MS while it keeps changing (the drawer's edge dragged), and once more for
     // where it ends, so a full-screen program redraws at the size it's left at.
-    fit.fit()
+    fitToElement()
     const wait = REPORT_MS - (performance.now() - reportedAt)
     if (wait <= 0) report()
     else reportTimer ??= setTimeout(report, wait)
@@ -306,7 +366,7 @@ export function mountTerminal(
     clearTimeout(settleTimer)
     settleTimer = setTimeout(() => {
       if (disposed || el.clientHeight < 20) return
-      fit.fit()
+      fitToElement()
       report()
     }, SETTLE_MS)
   }
@@ -315,7 +375,10 @@ export function mountTerminal(
 
   return {
     term,
-    write: (data: string) => term.write(data),
+    // Main keeps what comes meanwhile, for the one made in its place.
+    write: (data: string) => {
+      if (!broken) term.write(data)
+    },
     outgrown: () => memory().buffer.byteLength > MAX_TERMINAL_MEMORY,
     pause,
     resume() {
@@ -331,6 +394,7 @@ export function mountTerminal(
       clearTimeout(settleTimer)
       observer.disconnect()
       el.removeEventListener('copy', copy)
+      el.removeEventListener('beforeinput', inserted)
       el.removeEventListener('paste', paste, { capture: true })
       hosts.delete(el)
       delete (el as { terminalText?: string }).terminalText
@@ -342,18 +406,32 @@ export function mountTerminal(
 }
 
 /**
+ * What a character's key types with Alt (Option) held, where Ghostty would lose the letter or the
+ * Alt. On a Mac that's the character itself: ł on a Polish keyboard, … on most; Ghostty types
+ * the ASCII ones, and ⌥Space, a space no shell takes for one, stays nothing. Elsewhere it's Alt,
+ * which a shell hears as ESC and the character in one piece: apart, ESC is a key of its own, which
+ * clears PowerShell's line. Not the keypad's on Windows, where Alt+0233 is é.
+ */
+function characterWithAlt(event: KeyboardEvent) {
+  const { key, code, altKey, ctrlKey, metaKey, isComposing, keyCode } = event
+  if (!altKey || ctrlKey || metaKey || key.length !== 1) return null
+  // An input method has it (229): what it makes of it comes as text.
+  if (isComposing || keyCode === 229) return null
+  if (IS_MAC) return key > '\xa0' ? key : null
+  return IS_WINDOWS && code.startsWith('Numpad') ? null : `\x1b${key}`
+}
+
+/** The control characters but white space: to a shell they're keys, as ⌃C is. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters
+const CONTROLS = /[\x00-\x08\x0e-\x1f\x7f-\x9f]/g
+
+/**
  * `text` as it goes between the marks of a paste: a line ends as Return does, and nothing in it
  * can end the paste early, so that what follows would count as typed. That's the end mark, and
  * the control characters a terminal acts on itself (⌃C, ⌃D, ⌃Z); tabs stay.
  */
 function betweenMarks(text: string) {
-  return (
-    text
-      .replaceAll('\x1b[201~', '')
-      .replace(/\r?\n/g, '\r')
-      // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters
-      .replace(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/g, '')
-  )
+  return text.replaceAll('\x1b[201~', '').replace(/\r?\n/g, '\r').replace(CONTROLS, '')
 }
 
 /** Calls `heard` each time `target`'s method `name` is called. */

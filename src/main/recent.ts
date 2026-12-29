@@ -1,8 +1,7 @@
-import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
 import type { RecentProject } from '../shared/types'
-import { writeFileAtomic } from './atomic-file'
+import { readKept, writeFileAtomic } from './atomic-file'
 import { lastMessageAt } from './history'
 import { canonical } from './root-store'
 
@@ -12,7 +11,7 @@ let pendingWrite: Promise<unknown> = Promise.resolve()
 
 function updateRecent(update: (recent: RecentProject[]) => RecentProject[]) {
   const task = pendingWrite.then(async () => {
-    const next = update(await loadRecent())
+    const next = update(await readRecent())
     await writeFileAtomic(file(), JSON.stringify(next, null, 2))
     return next
   })
@@ -27,14 +26,22 @@ function isRecent(entry: unknown): entry is RecentProject {
   return typeof root === 'string' && root !== '' && typeof name === 'string'
 }
 
-export async function loadRecent(): Promise<RecentProject[]> {
+/** Throws when the list is there but can't be read, so a change never replaces it. */
+async function readRecent(): Promise<RecentProject[]> {
+  const text = await readKept(file())
   try {
-    const parsed: unknown = JSON.parse(await readFile(file(), 'utf8'))
+    const parsed: unknown = JSON.parse(text ?? '[]')
     return Array.isArray(parsed) ? parsed.filter(isRecent) : []
   } catch {
     return []
   }
 }
+
+export const loadRecent = () =>
+  readRecent().catch((error: unknown): RecentProject[] => {
+    console.error('[gui] couldn’t read the recent projects', error)
+    return []
+  })
 
 /** The last list `withChats` made: a new tab starts with it, then reads it again. */
 let lastWithChats: RecentProject[] | null = null

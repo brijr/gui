@@ -39,6 +39,7 @@ function opening() {
   }
   const tab: Tab = Object.assign(Object.create(ProjectTab.prototype), {
     state: {},
+    unsent: {},
     resources: { chat, generation: 0, stillCurrent: () => true },
     feedbackWaiters: new Set(),
     feedbackTracker: new FeedbackTracker(),

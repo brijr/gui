@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { type FileHandle, open, readFile, stat } from 'node:fs/promises'
 import type { ElementContext } from '../shared/types'
 import { offsetOf } from './jsx-source'
 
@@ -165,6 +165,36 @@ export function losesSpace(text: string, whiteSpace = '') {
   return kept || /[^\S\t\n\f\r ]/.test(text.trim())
 }
 
+/** All of `bytes`, from the file's start: a nearly full disk can take part of them without an error. */
+async function writeOver(handle: FileHandle, bytes: Buffer) {
+  for (let done = 0; done < bytes.length; ) {
+    const { bytesWritten } = await handle.write(bytes, done, bytes.length - done, done)
+    if (bytesWritten === 0) throw new Error('The disk took none of the text.')
+    done += bytesWritten
+  }
+}
+
+/**
+ * Writes `next` over `was` in a file of the user's, which stays the same file: its rights, links
+ * and attributes. Never through `writeFile`, which empties it first: a dev server could read it
+ * then, and a full disk left it so. What a shorter text leaves over is blank until it's cut off.
+ */
+async function overwrite(file: string, was: Buffer, next: Buffer) {
+  const handle = await open(file, 'r+')
+  try {
+    const blank = Buffer.alloc(Math.max(0, was.length - next.length), '\n')
+    await writeOver(handle, Buffer.concat([next, blank]))
+    if (blank.length > 0) await handle.truncate(next.length)
+  } catch (error) {
+    // The old text fits where it was, however full the disk.
+    await writeOver(handle, was)
+    await handle.truncate(was.length)
+    throw error
+  } finally {
+    await handle.close()
+  }
+}
+
 /**
  * Rewrites the page copy `before` as `after` in `file`, as `replaceText` would; whether it
  * did. The dev server's hot reload, or the canvas's, shows the change. `place` was found at
@@ -186,9 +216,10 @@ export async function rewriteText(
     if (!isUtf8(bytes)) return false
     const next = replaceText(bytes.toString('utf8'), before, after, place)
     if (next === null) return false
-    await writeFile(file, next)
+    await overwrite(file, bytes, Buffer.from(next))
     return true
-  } catch {
+  } catch (error) {
+    console.error('[gui] couldn’t write the text into its source', error)
     return false
   }
 }

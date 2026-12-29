@@ -166,6 +166,24 @@ test('⌘J opens a terminal at the project root; it takes keys, copy and paste, 
     timeout: 10_000,
   })
 
+  // A letter made with Option, one held down, and text no key typed, as from the emoji picker:
+  // each once. Playwright's own keys carry no letter Option makes.
+  const devtools = await session.chrome.context().newCDPSession(session.chrome)
+  await session.chrome.keyboard.type(" printf '<%s>\\n' ")
+  for (const [key, code] of [
+    ['ł', 'KeyL'],
+    ['ó', 'KeyO'],
+    ['ó', 'KeyO'],
+    ['€', 'KeyE'],
+  ] as const) {
+    const event = { key, code, modifiers: 1 }
+    await devtools.send('Input.dispatchKeyEvent', { type: 'keyDown', text: key, ...event })
+    await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event })
+  }
+  await session.chrome.keyboard.insertText('😀')
+  await session.chrome.keyboard.press('Enter')
+  await waitForOutput(session, first, /<łóó€😀>/, 'the letters and the emoji')
+
   // The app menu's keys aren't the terminal's: the page leaves them alone, so ⌘W still closes
   // the project tab and ⌘J the drawer. ⌘A selects everything in the terminal on its way.
   await session.chrome.evaluate(recordKeys)
@@ -233,9 +251,13 @@ test('lines pasted at once wait for Return, after a lot of output and in another
       document.activeElement?.dispatchEvent(event)
     }, text)
 
-  // zsh asks for marks around a paste: it shows the lines, and runs none before Return.
+  // zsh asks for marks around a paste: it shows the lines, and runs none before Return. It asks
+  // with each new prompt, so not yet while a command runs, and the terminal hears of it a moment
+  // after main does.
   await run(session, 'echo ready-$((1+1))')
-  await waitForOutput(session, id, /ready-2/, 'the shell')
+  await waitForOutput(session, id, /ready-2[\s\S]*\?2004h/, 'the next prompt')
+  await expect.poll(() => screenText(panel(session, id))).toMatch(/ready-2\s+\S/)
+  await sleep(500)
   await paste('echo one-$((1+1))\necho two-$((2+2))\necho three-$((3+3))')
   await waitForOutput(session, id, /echo three-/, 'the pasted lines')
   await sleep(500)
@@ -570,7 +592,11 @@ test('closing the window ends its terminals', async ({ launch }) => {
   const shell = await shellPid(session, id, 'shell')
   const job = await startJob(session, id, 'job')
 
-  await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close())
+  // Not in the middle of what Gui is doing, where the debugger may run this (pop-ups.spec.ts)
+  await session.app.evaluate(({ BrowserWindow }) => {
+    const [win] = BrowserWindow.getAllWindows()
+    setImmediate(() => win?.close())
+  })
   await waitFor(async () => (await session.windowCount()) === 0, 'the window to close')
   await waitForGone([shell, job], 'the shell and its job to end')
 })
@@ -739,6 +765,14 @@ test('on Linux, plain Ctrl keys reach the shell and Ctrl+Shift keys copy, paste 
   await run(session, 'echo copy-marker-$((40+2))')
   await waitForOutput(session, id, /copy-marker-42/, 'the shell after ^C')
   await expect.poll(() => screenText(panel(session, id))).toContain('copy-marker-42')
+
+  // Alt+B goes back a word and Alt+D deletes it, instead of typing b and d.
+  await session.chrome.keyboard.type(' echo alt-marker-one two')
+  await session.chrome.keyboard.press('Alt+b')
+  await session.chrome.keyboard.press('Alt+d')
+  await run(session, 'three')
+  // The command keeps both spaces, so this is what it printed.
+  await expect.poll(() => screenText(panel(session, id))).toContain('alt-marker-one three')
 
   await session.app.evaluate(({ clipboard }) => clipboard.clear())
   await waitFor(

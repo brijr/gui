@@ -1528,6 +1528,8 @@ export interface ChatMeta {
    * per chat under the message box, until the next message goes; null otherwise.
    */
   toolNotice: string | null
+  /** Why the chat isn't being saved, in plain words, for as long as it isn't; null otherwise */
+  unsaved: string | null
   /**
    * The model the next turn uses: the running session's, or before it starts, the agent's
    * list (from its last check) with the user's choice applied. Null when the agent has none.
@@ -1879,8 +1881,11 @@ export interface ChatSnapshot {
   float?: ChatFloat
   /** Whether anyone can see the chat page now (`onChatSeen`); when it asks (`getChat`) */
   seen?: boolean
-  /** What was being written when the page went away (`keepUnsent`), when it asks (`getChat`) */
-  unsent?: Partial<Record<UnsentPart, string>>
+  /**
+   * What was being written when the page went away (`keepUnsent`), when it asks (`getChat`).
+   * Null: the project closed and its tab stays, so the box empties.
+   */
+  unsent?: Partial<Record<UnsentPart, string>> | null
 }
 
 /** A preview clip saved locally, attached to a draft or kept with a turn. */

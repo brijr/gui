@@ -292,8 +292,7 @@ export class Guides {
     this.drag = null
     this.selected = null
     this.unmount()
-    for (const strip of this.strips.values()) closeContents(strip.webContents)
-    this.strips.clear()
+    this.closeStrips()
     if (this.overlay) closeContents(this.overlay.webContents)
     this.overlay = null
   }
@@ -546,12 +545,7 @@ export class Guides {
 
   private syncStrips() {
     const wanted = new Set(this.wanted().map(({ id }) => id))
-    for (const [id, strip] of this.strips) {
-      if (wanted.has(id)) continue
-      this.strips.delete(id)
-      this.host?.removeChildView(strip)
-      closeContents(strip.webContents)
-    }
+    this.closeStrips(wanted)
     if (wanted.size) this.ensureOverlay()
     else if (this.overlay) {
       // Rulers off: its process goes too, until they're on again.
@@ -560,6 +554,25 @@ export class Guides {
     }
     this.layoutStrips()
     this.sendStrips()
+  }
+
+  private closeStrips(except: ReadonlySet<string> = new Set()) {
+    for (const [id, strip] of this.strips) {
+      if (except.has(id)) continue
+      this.strips.delete(id)
+      this.host?.removeChildView(strip)
+      closeContents(strip.webContents)
+    }
+  }
+
+  /** The overlay page crashed, and its strips with it: loaded again, it opens new ones. */
+  private lostStrips() {
+    if (this.selected) this.deps.focusPage()
+    this.selected = null
+    this.hover = null
+    this.endDrag(null)
+    this.closeStrips()
+    this.sendRulers()
   }
 
   /** Puts each strip on its guide's line; out of sight when the line is off the page. */
@@ -616,6 +629,7 @@ export class Guides {
       }
     })
     wc.on('did-finish-load', () => this.sendStrips())
+    wc.on('render-process-gone', () => this.overlay === overlay && this.lostStrips())
     this.overlay = overlay
     loadRenderer(wc, 'guides').catch((error) =>
       console.error('[gui] failed to load the guides overlay', error),

@@ -3,9 +3,10 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { DOUBLE_CLICK_MS } from '../src/renderer/src/board/gestures'
 import { MAX_FRAMES, SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
-import { electronExecutable, waitFor } from './helpers/env'
+import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -1196,7 +1197,9 @@ test('⌘C and ⌘V copy frames onto the same canvas and another, as one undo st
   await undo(session)
   await waitFor(async () => (await board(session)).frames.length === 2, 'the paste undone')
 
-  // Edit › Copy and Paste from the menu are the board's too, with no text field focused.
+  // Edit › Copy and Paste from the menu are the board's too, with no text field focused. Clicked
+  // once the first click is too long ago for this one to make a double-click, which opens the frame.
+  await sleep(DOUBLE_CLICK_MS)
   await mobile.click()
   await session.app.evaluate(() => {
     ;(globalThis as unknown as { guiClipboard: unknown[] }).guiClipboard.length = 0

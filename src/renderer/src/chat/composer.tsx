@@ -59,6 +59,7 @@ import {
   dismissProblems,
   draftHasWords,
   FEEDBACK_SENT,
+  flushUnsent,
   noteSend,
   removeAttachments,
   removeRecordings,
@@ -233,6 +234,8 @@ export function Composer({
     // Pieces are numbered in the order the message names them, and the images go in that order
     // (main has the picks in it already: they follow their markers).
     const { text: message, order } = serializeDraft(draft.doc)
+    // Main has the box as it's sent, so it knows what's no longer unsent once it takes it.
+    flushUnsent()
     const sent = inTextOrder(attachments, order.image)
     const clips = recordings.map((clip) => clip.id)
     sending.current = true
@@ -327,14 +330,14 @@ export function Composer({
       void submit(undefined, steers(matchesShortcut(event, 'sendOther')))
       return true
     }
-    // Esc while picking ends picking, as it does over the page; then it clears the picks, and
-    // their markers with them.
+    // Esc while picking ends picking, as it does over the page; then, pressed again, it clears
+    // the picks, and their markers with them. Held down, it's still the press that ended picking.
     if (event.key === 'Escape' && !event.isComposing) {
       if (meta.selecting) {
         gui.stopSelecting()
         return true
       }
-      if (meta.selection.length > 0) gui.clearSelection()
+      if (meta.selection.length > 0 && !event.repeat) gui.clearSelection()
     }
     return false
   }
@@ -396,6 +399,13 @@ export function Composer({
                   Replies appear there.
                 </>
               )}
+            </Line>
+          </div>
+        )}
+        {meta.unsaved && (
+          <div className={cn(fromTop && 'order-last')}>
+            <Line tone="error" role="status">
+              {meta.unsaved}
             </Line>
           </div>
         )}

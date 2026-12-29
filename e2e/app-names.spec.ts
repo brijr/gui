@@ -284,6 +284,8 @@ test('an address typed in Gui is asked about too, and a no opens it as a website
   )
   expect(views).toEqual([])
   await expect(session.chrome.getByRole('button', { name: 'Design mode' })).toBeDisabled()
+  // Nor how the app starts, which has nothing to do with it.
+  await expect(canvas(session).getByRole('button')).toHaveCount(2)
   await session.shot('ask-typed')
 
   await answer(session, 'No, open it as a website')
@@ -574,41 +576,26 @@ test('the app opens though what’s left of the page before is slow to go', asyn
   expect(await inPage(session, 'document.body.innerText')).toBe('App')
 })
 
-// A hung renderer never handles forcefullyCrashRenderer (HTTPS with a local CA has). Chromium
-// logs "Crashing because hung" and the yes used to fail: "The page before it didn’t go away".
-test('a yes still counts if the page before is hung', async ({ launch }) => {
-  test.skip(process.platform === 'win32', 'Windows can’t hold a process')
+// Asked by Chromium, a page on Linux crashes itself ("Crashing because hung"), and is there until the
+// system has saved a dump of it. That took longer than Gui waits, and the yes was lost. Here what
+// Chromium asks does nothing at all.
+test('a yes counts though the page before won’t end when Chromium asks', async ({ launch }) => {
   const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
   const session = await launch({ fixture: 'vite', args: siteArgs(proxy) })
   await session.waitForPreview()
   const url = proxy.url('myapp.test')
-  // The named host as a website, as https://local.example.org is: then it hangs, then the yes.
   await follow(session, url)
   await shown(session, url, 'website')
   await type(session, url)
   await waitFor(async () => (await session.state()).nameQuestion, 'the question')
-  const pid = await session.app.evaluate(({ webContents }, at) => {
-    const wc =
-      webContents.getAllWebContents().find((it) => it.getURL() === at) ??
-      webContents.getAllWebContents().find((it) => /^https?:/.test(it.getURL()))
-    const page = wc?.getOSProcessId() ?? 0
-    if (page > 0) process.kill(page, 'SIGSTOP')
-    return page
+  await session.app.evaluate(({ webContents }, at) => {
+    const wc = webContents.getAllWebContents().find((it) => it.getURL() === at)
+    if (!wc) throw new Error('No page to end')
+    wc.forcefullyCrashRenderer = () => undefined
   }, url)
-  expect(pid).toBeGreaterThan(0)
-  try {
-    await answer(session, YES)
-    expect(answers(session)).toMatchObject({
-      [session.fixture.root]: { 'myapp.test': 'own' },
-    })
-    expect(await shown(session, url, 'app')).toMatchObject({ error: null })
-  } finally {
-    try {
-      process.kill(pid, 'SIGCONT')
-    } catch {
-      // Already ended, as the yes should have.
-    }
-  }
+  await answer(session, YES)
+  expect(await shown(session, url, 'app')).toMatchObject({ error: null })
+  expect(answers(session)).toEqual({ [session.fixture.root]: { 'myapp.test': 'own' } })
 })
 
 test('a page that brings an address of its own along doesn’t open', async ({ launch }) => {

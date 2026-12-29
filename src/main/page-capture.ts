@@ -1,4 +1,4 @@
-import type { NativeImage, WebContents } from 'electron'
+import type { NativeImage, Rectangle, Size, WebContents, WebContentsView } from 'electron'
 import { type ViewportRect, viewportRect, viewRectFromViewport } from '../shared/coords'
 import { CaptureInterrupted } from './errors'
 
@@ -17,6 +17,67 @@ const DRAWN_TIMEOUT_MS = 300
 const TWO_FRAMES =
   'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'
 
+type PageView = Pick<WebContentsView, 'webContents' | 'getBounds' | 'setBounds'>
+
+/** The pages Chromium is taking captures of: how many, and the view resized meanwhile. */
+const captured = new WeakMap<
+  object,
+  { left: number; resized: { view: PageView; was: Size } | null }
+>()
+
+/** The views off screen, whose pages hear nothing of their size (`setPageShown`). */
+const offScreen = new WeakSet<PageView>()
+
+/**
+ * Sets the bounds of a page's view. Every view whose page is captured goes through this: once
+ * Chromium is done with a capture, it gives the page the size it had when the capture began,
+ * whatever the view was given meanwhile. One begun as the user leaves the tab only ends when
+ * they're back, after the tab was laid out for the window as it is now. `sayAgain` puts that
+ * right.
+ */
+export function setPageBounds(view: PageView, bounds: Rectangle) {
+  const capture = captured.get(view.webContents)
+  if (capture && !capture.resized) {
+    const { width, height } = view.getBounds()
+    if (width !== bounds.width || height !== bounds.height)
+      capture.resized = { view, was: { width, height } }
+  }
+  view.setBounds(bounds)
+}
+
+/** A page's view went on or off screen: one whose capture ended off it is put right once back. */
+export function setPageShown(view: PageView, shown: boolean) {
+  if (!shown) {
+    offScreen.add(view)
+    return
+  }
+  offScreen.delete(view)
+  if (captured.get(view.webContents)?.left === 0) sayAgain(view.webContents)
+}
+
+/** Chromium answered a capture of `wc`. */
+function captureOver(wc: PageView['webContents']) {
+  const capture = captured.get(wc)
+  if (capture && --capture.left === 0) sayAgain(wc)
+}
+
+/**
+ * A view resized under a capture that's over says its size again, by way of the one the page
+ * was given back: that alone changes nothing, but without it the view's own size wouldn't be
+ * news, and the page would never hear it. Nothing is drawn in between.
+ */
+function sayAgain(wc: PageView['webContents']) {
+  const resized = captured.get(wc)?.resized
+  if (resized && !wc.isDestroyed()) {
+    const { view, was } = resized
+    if (offScreen.has(view)) return
+    const bounds = view.getBounds()
+    view.setBounds({ ...bounds, ...was })
+    view.setBounds(bounds)
+  }
+  captured.delete(wc)
+}
+
 /** The inspector's protocol commands (Inspector.command). */
 interface Commands {
   command<T>(method: string, params?: Record<string, unknown>): Promise<T>
@@ -32,11 +93,16 @@ interface Commands {
  * emulation the capture started with, perhaps no longer the current one.
  */
 export async function awaitCapture<T>(
-  wc: Pick<WebContents, 'on' | 'off' | 'isDestroyed'>,
+  wc: WebContents,
   sent: Promise<T>,
   timeoutMs: number,
   lost: () => void,
 ): Promise<T> {
+  const capture = captured.get(wc) ?? { left: 0, resized: null }
+  capture.left++
+  captured.set(wc, capture)
+  const over = () => captureOver(wc)
+  sent.then(over, over)
   let stop = () => {}
   const cutShort = new Promise<never>((_resolve, reject) => {
     const interrupted = () => reject(new CaptureInterrupted())

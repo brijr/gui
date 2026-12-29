@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { open, rm, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { IS_WINDOWS } from '../shared/platform'
 import { replaceFile, writeFileAtomic, writeFileAtomicSync } from './atomic-file'
 import { BackgroundWorker } from './background-worker'
 import type { SavedChat } from './history'
@@ -38,6 +39,22 @@ const writers = new Set<HistoryWriter>()
 const TAIL_FROM_BYTES = 1_000_000
 /** …but only this often: about what a crash can cost in an older Gui, which doesn't read tails. */
 const WHOLE_EVERY_MS = 15_000
+/** After a save that failed, the next try, if nothing in the chat changes sooner. */
+const RETRY_MS = 10_000
+
+/** Why `file` can't be written, and what helps. The worker passes on only the error's text. */
+export function unsavedReason(error: unknown, file: string, windows = IS_WINDOWS) {
+  const text = String(error)
+  if (/\b(ENOSPC|EDQUOT)\b/.test(text))
+    return 'Your disk is full, so this chat isn’t being saved. Free up some space and keep it open: Gui saves it by itself.'
+  if (/\b(EACCES|EPERM|EROFS)\b/.test(text)) {
+    // Windows says the same of a file that a scanner or a sync holds, which is likelier there.
+    if (windows)
+      return `Gui can’t save this chat in ${dirname(file)}: another program is holding it, or changes there aren’t allowed. Keep it open: Gui goes on trying.`
+    return `Gui isn’t allowed to save this chat in ${dirname(file)}. Allow changes to that folder and keep the chat open: Gui saves it by itself.`
+  }
+  return 'Gui can’t save this chat right now. Keep it open: Gui goes on trying.'
+}
 
 /** Archive snapshots use the same yielding serialization and bounded disk worker as live saves. */
 export function writeHistorySnapshot(file: string, snapshot: SavedChat) {
@@ -128,14 +145,25 @@ export class HistoryWriter {
   private syncFinished = false
   private finalChat: SavedChat | null = null
   private base: Base | null = null
+  /** Saves that failed since the last one that worked */
+  private failures = 0
+  private retry: NodeJS.Timeout | null = null
 
-  /** `saved`: the file already holds what `read` returns (the chat was just loaded from it). */
+  /**
+   * `saved`: the file already holds what `read` returns (the chat was just loaded from it).
+   * `onUnsaved`: why the chat isn't being saved, from the second failure in a row on, as one
+   * may be a busy moment; null once it's saved again.
+   */
   constructor(
     private readonly file: string,
     private readonly read: () => SavedChat,
-    { saved = false }: { saved?: boolean } = {},
+    private readonly options: {
+      saved?: boolean
+      onUnsaved?: (reason: string | null) => void
+      retryMs?: number
+    } = {},
   ) {
-    this.unsaved = !saved
+    this.unsaved = !options.saved
     writers.add(this)
   }
 
@@ -252,6 +280,19 @@ export class HistoryWriter {
     }
   }
 
+  private fails(error: unknown) {
+    if (++this.failures > 1) this.options.onUnsaved?.(unsavedReason(error, this.file))
+    if (this.retry) clearTimeout(this.retry)
+    this.retry = setTimeout(() => this.save(), this.options.retryMs ?? RETRY_MS)
+    this.retry.unref()
+  }
+
+  private worksAgain() {
+    this.failures = 0
+    if (this.retry) clearTimeout(this.retry)
+    this.options.onUnsaved?.(null)
+  }
+
   private async drain() {
     while (this.dirty && !this.syncFinished) {
       this.dirty = false
@@ -261,12 +302,15 @@ export class HistoryWriter {
         if (this.syncFinished) return
         this.unsaved = false
         await this.saveWhole(this.finalChat ?? snapshotHistory(this.read()))
+        if (this.failures) this.worksAgain()
       } catch (error) {
         if (this.syncFinished) return
         this.unsaved = true
-        console.error('[gui] failed to save chat history', error)
+        // Once, not for every try of a disk that stays full.
+        if (!this.failures) console.error('[gui] failed to save chat history', error)
         // Ordinary close must still persist if its worker failed or the bounded queue filled.
-        if (this.closed && !this.syncFinished) this.saveSync()
+        if (this.closed) this.saveSync()
+        else this.fails(error)
       }
     }
     if (this.closed) writers.delete(this)
