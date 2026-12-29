@@ -16,6 +16,7 @@ import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
+import { ask as askTools, installToolAgent } from './helpers/tool-agent'
 
 // Laptop, Tablet and Mobile are device frames: the page lays out at exactly the device's CSS
 // size, centered on the canvas and drawn smaller when the canvas can't fit it (Chromium's
@@ -385,6 +386,50 @@ test('each viewport lays the page out at its device size, scaled to fit the wind
   await session.chrome.evaluate(() => window.gui.reload())
   await waitFor(async () => (await session.state()).preview.visible, 'the preview again')
   await expectFrame(session, 'mobile')
+})
+
+test('a window resized while the page is pictured leaves the page at its new size', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.app.evaluate(setContentSize, { width: 1280, height: 800 })
+  await installToolAgent(session)
+  // Smaller at the moment Chromium has been asked for the picture: done with it, Chromium gives
+  // the page the size it had before.
+  await session.app.evaluate(
+    ({ BrowserWindow, webContents }, size) => {
+      const store = globalThis as { guiPicturedAt?: number[] }
+      store.guiPicturedAt = []
+      const preview = webContents.getAllWebContents().find((wc) => /^https?:/.test(wc.getURL()))
+      if (!preview) throw new Error('No preview')
+      const send = preview.debugger.sendCommand.bind(preview.debugger)
+      preview.debugger.sendCommand = (method, ...rest) => {
+        const answer = send(method, ...rest)
+        if (method === 'Page.captureScreenshot') {
+          const win = BrowserWindow.getAllWindows()[0]
+          store.guiPicturedAt?.push(win?.getContentSize()[0] ?? 0)
+          win?.setContentSize(size.width, size.height)
+        }
+        return answer
+      }
+    },
+    { width: 1000, height: 700 },
+  )
+  const [picture] = await askTools(session, [
+    { css: 'body { min-height: 3000px }' },
+    { name: 'preview_screenshot', args: { fullPage: true } },
+  ])
+  expect(picture?.isError).toBeFalsy()
+  // It was the kind Chromium draws anew, begun at the window's old size.
+  expect(
+    await session.app.evaluate(() => (globalThis as { guiPicturedAt?: number[] }).guiPicturedAt),
+  ).toEqual([1280])
+  await waitFor(async () => {
+    const page = await session.app.evaluate(pageSize)
+    const view = (await session.app.evaluate(views))?.preview
+    return view?.width === 1000 && page?.width === view.width && page.height === view.height
+  }, 'the page to be as large as its view')
 })
 
 test('a size the user adds is named, shown, kept in the menu, and deleted in Settings', async ({

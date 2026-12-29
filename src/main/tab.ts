@@ -202,6 +202,7 @@ import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedba
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { nameIn, nameRefusal } from './own-names'
+import { setPageBounds, setPageShown } from './page-capture'
 import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
@@ -1244,6 +1245,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.appliedPreviewVisible = visible
     this.previewClip.setVisible(visible)
     this.preview.setVisible(visible)
+    setPageShown(this.preview, visible)
   }
 
   private createGuides(inspector: Inspector) {
@@ -1457,6 +1459,7 @@ export class ProjectTab implements ChatPanelOwner {
     else contentView.addChildView(this.chatView)
     this.resources.popUps.show(this.host.win)
     this.layout()
+    setPageShown(this.preview, this.previewShown)
     // A permission card that came up in the background is what the user switched here for
     // (in a focused window: focusing the chat would raise it).
     if (this.resources.chat?.awaitingPermission && this.host.win.isFocused()) this.panel.focusChat()
@@ -1538,6 +1541,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.deactivate()
     const { contentView } = this.host.win
     contentView.removeChildView(this.previewHost())
+    setPageShown(this.preview, false)
     this.guides.unmount()
     contentView.removeChildView(this.picker.view)
     if (this.website) {
@@ -8365,6 +8369,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.appliedClipVisible !== false) {
         this.appliedClipVisible = false
         this.previewClip.setVisible(false)
+        setPageShown(this.preview, false)
       }
     }
     // Where the view goes: here, or mid-morph where its resize has got to on the way. (A
@@ -8380,7 +8385,7 @@ export class ProjectTab implements ChatPanelOwner {
     const websiteShown = website?.painted === true && !this.showsPhone && area.width > 0 && !covered
     if (website) {
       const fit = this.websitePlacement()
-      website.view.setBounds(fit.bounds)
+      setPageBounds(website.view, fit.bounds)
       website.view.setVisible(websiteShown)
       website.emulation.set(fit.emulation)
       if (website.picker.guiding) {
@@ -8624,11 +8629,12 @@ export class ProjectTab implements ChatPanelOwner {
       lastView.height !== viewBounds.height
     ) {
       this.appliedView = viewBounds
-      this.preview.setBounds(viewBounds)
+      setPageBounds(this.preview, viewBounds)
     }
     if (this.appliedClipVisible !== this.previewShown) {
       this.appliedClipVisible = this.previewShown
       this.previewClip.setVisible(this.previewShown)
+      setPageShown(this.preview, this.previewShown)
     }
     if (this.appliedPreviewVisible !== true) {
       this.appliedPreviewVisible = true
