@@ -40,6 +40,7 @@
         "electron-vite": "^5.0.0",
         "hast-util-to-jsx-runtime": "^2.3.6",
         "lucide-react": "^1.51.0",
+        "micromark-util-types": "^2.0.2",
         "node-pty-windows-fix": "npm:node-pty@1.2.0-beta.13",
         "prosemirror-commands": "1.7.2",
         "prosemirror-history": "1.5.1",
