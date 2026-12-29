@@ -3490,8 +3490,7 @@ export class ProjectTab implements ChatPanelOwner {
       )
     }
     if (!root || !nothing() || !(await isTrusted(root))) return
-    const url = await appRunningIn(root)
-    if (nothing()) devServer?.offerRunning(url)
+    await devServer?.offerRunning(appRunningIn(root), nothing)
   }
 
   /** The names that are this project's own app, for as long as it's open. */
