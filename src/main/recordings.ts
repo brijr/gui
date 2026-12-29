@@ -24,7 +24,7 @@ import { fileResponse } from './byte-range'
 import { imageSize } from './image-size'
 import type { CursorLog } from './recording-cursor'
 import { captionsVtt, transcriptText } from './recording-narration'
-import type { TraceEntry } from './recording-trace'
+import { recordedAddress, type TraceEntry } from './recording-trace'
 import { type EarlySpeech, prepareSpeech, transcribeSpeech } from './speech'
 import { speechModel } from './speech-model'
 import { thumbnail } from './thumbnail'
@@ -192,13 +192,13 @@ export class Recordings {
 
   async start(narrated = false, website: string | null = null) {
     if (this.disposed || this.draft) throw new Error('A recording is already active.')
-    if (website !== null && !/^https?:\/\//i.test(website))
-      throw new Error('Invalid website address.')
+    const address = website && recordedAddress(website)
+    if (address && !/^https?:/.test(address)) throw new Error('This page can’t be recorded.')
     const id = randomUUID()
     const draft: Draft = {
       id,
       narrated,
-      website,
+      website: address,
       early: null,
       dir: this.path(id),
       timestamps: [],

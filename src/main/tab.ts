@@ -229,7 +229,7 @@ import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
 import { checkRemote, type PullOutcome, pullFastForward, upstreamStatus } from './pull'
 import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
-import { RecordingTrace } from './recording-trace'
+import { RecordingTrace, recordedAddress } from './recording-trace'
 import { Recordings } from './recordings'
 import { type CleanRegionShot, compositeCachedShot, decodeCleanRegionShot } from './region-sketch'
 import { isAllowedAppUrl } from './remote-url'
@@ -822,13 +822,19 @@ export class ProjectTab implements ChatPanelOwner {
     const onStart = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
       if (details.isMainFrame && !details.isSameDocument) void trace.navigating()
     }
-    const onLoad = () => trace.navigated(contents.getURL())
-    const onInPage = (_event: unknown, url: string, isMainFrame: boolean) => {
-      if (isMainFrame) trace.navigated(url)
+    const here = () => (website ? recordedAddress(contents.getURL()) : contents.getURL())
+    let address = here()
+    const onLoad = () => {
+      address = here()
+      trace.navigated(address)
+    }
+    // What's typed in a website's filter can go to its address as well: cut short it's the same.
+    const onInPage = () => {
+      if (here() !== address) onLoad()
     }
     contents.on('did-start-navigation', onStart)
     contents.on('dom-ready', onLoad)
-    contents.on('did-navigate-in-page', onInPage)
+    if (website) contents.on('did-navigate-in-page', onInPage)
     const detach = () => {
       if (this.recordingTrace === trace) this.recordingTrace = null
       if (contents.isDestroyed()) return

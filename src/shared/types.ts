@@ -1898,7 +1898,7 @@ export interface RecordingAttachment {
   width: number
   height: number
   frameCount: number
-  /** Website address when recorded from an opened website rather than the user's app */
+  /** The address it began at, cut short (`recordedAddress`), when it's of an opened website */
   website?: string
   /** The user talked over the clip; absent on silent ones */
   narration?: RecordingNarration

@@ -61,7 +61,8 @@ const TRACER = String.raw`(() => {
     log.push(entry)
   }
   const clip = (value, size = 60) => {
-    const text = String(value ?? '').replace(/\s+/g, ' ').trim()
+    // A picture's address too without what can be private in it (recordedAddress).
+    const text = String(value ?? '').replace(/(url\([^)?#]*)[?#][^"')]*/g, '$1').replace(/\s+/g, ' ').trim()
     return text.length > size ? text.slice(0, size - 1) + '…' : text
   }
   // Finding an element's place looks at all its siblings, so a callback that names several shares
@@ -311,6 +312,17 @@ const TRACER = String.raw`(() => {
   }
   return true
 })()`
+
+/**
+ * A website's address as its recording keeps it: the page, without what follows it (a search
+ * just typed, a private link's key) or a sign-in before it.
+ */
+export function recordedAddress(url: string): string {
+  const address = URL.parse(url)
+  if (!address) return ''
+  const { protocol, host, pathname } = address
+  return /^https?:$/.test(protocol) ? `${protocol}//${host}${pathname}` : protocol
+}
 
 /** Traces one recording of the preview, across reloads and navigations of its page. */
 export class RecordingTrace {

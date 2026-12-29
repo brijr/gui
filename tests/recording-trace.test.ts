@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { type Context, createContext, runInContext } from 'node:vm'
 import type { WebContents } from 'electron'
-import { RecordingTrace } from '../src/main/recording-trace'
+import { RecordingTrace, recordedAddress } from '../src/main/recording-trace'
 
 /** Just enough of a page for the tracer; `looks` counts how often it reads an element's tag. */
 const PAGE = `
@@ -95,6 +95,36 @@ async function traced(code: string) {
 }
 
 const row = (i: number) => `ul > li:nth-of-type(${i}) "Row ${i - 1}"`
+
+describe('addresses in a recording', () => {
+  test.each([
+    ['https://shop.example/search?q=typed#results', 'https://shop.example/search'],
+    ['https://shop.example/#access_token=secret', 'https://shop.example/'],
+    ['https://anna:secret@shop.example:8443/a%20b/', 'https://shop.example:8443/a%20b/'],
+    ['http://shop.example', 'http://shop.example/'],
+    ['blob:https://shop.example/0b1c?secret', 'blob:'],
+    ['data:text/html,secret', 'data:'],
+    ['about:blank#secret', 'about:'],
+    ['not an address?secret', ''],
+  ])('%s is kept as %s', (url, kept) => {
+    expect(recordedAddress(url)).toBe(kept)
+  })
+
+  test('a picture a style changes to keeps nothing after its path', async () => {
+    const { log } = await traced(`
+      const photo = new Element('div')
+      photo.id = 'photo'
+      const image = 'url("/a.png?key=secret#secret"), url(https://b.example/c.png?key=secret) 50%'
+      const style = ['background-image']
+      style.getPropertyValue = () => image
+      photo.style = style
+      document.createElement = () => ({ style: [], setAttribute() {} })
+      mutated([{ type: 'attributes', attributeName: 'style', target: photo, oldValue: '' }])
+    `)
+    expect(JSON.stringify(log)).not.toContain('secret')
+    expect(JSON.stringify(log)).toContain('/a.png')
+  })
+})
 
 describe('recording a page with a long list', () => {
   test('rows added at once are named without looking through the list for each', async () => {
