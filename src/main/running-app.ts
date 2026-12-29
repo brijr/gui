@@ -141,9 +141,10 @@ export async function stopAppAt(url: string, folder: string): Promise<boolean> {
   return false
 }
 
-/** More ports than this from one folder aren't one app; and longer than this isn't waited for. */
+/** More ports than this from one folder aren't one app. */
 const MAX_PORTS = 5
-const LOOK_MS = 2000
+/** Longer than this isn't waited for. Nobody waits for it, and a slow or busy computer needs seconds. */
+const LOOK_MS = 15_000
 /** Tools with a page of their own: Prisma Studio, Storybook, Mailpit, Jupyter, a debugger. */
 const TOOL_PORTS = new Set([5555, 6006, 8025, 8888, 9229])
 

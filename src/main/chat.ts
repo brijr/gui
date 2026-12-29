@@ -85,7 +85,13 @@ import {
   relativizeText,
 } from './chat-paths'
 import { GUI_TOOL_LABELS, previewTool } from './chat-tools'
-import type { Checkpoints, LeftAlone, RestoreOptions, UndoneTurn } from './checkpoints'
+import {
+  type Checkpoints,
+  type LeftAlone,
+  type RestoreOptions,
+  repositoryAround,
+  type UndoneTurn,
+} from './checkpoints'
 import {
   AgentInWslError,
   AgentTooOldError,
@@ -351,6 +357,14 @@ const isWorking = (item: SubagentItem) => item.status === 'running' || item.stat
 const mayWrite = (item: TurnItem) =>
   item.kind === 'tool' && !['read', 'search', 'fetch', 'think'].includes(item.toolKind)
 
+/** The files that a step changed by its own account, as the chat shows them. */
+const editedFiles = (item: TurnItem) =>
+  item.kind === 'tool' &&
+  item.status === 'completed' &&
+  ['edit', 'delete', 'move'].includes(item.toolKind)
+    ? item.locations
+    : []
+
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string) {
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
@@ -540,6 +554,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       whileWorking: getPrefs().whileWorking,
       autoNoteSeen: getPrefs().autoNoteSeen,
       toolNotice: null,
+      unsaved: null,
     }
     this.load(saved)
     this.meta = { ...this.meta, resumeTurnId: this.interruptedTurnId() }
@@ -547,6 +562,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     // Loaded from that file, so it's already saved there until something changes.
     this.history = new HistoryWriter(options.historyFile, () => this.savedChat(), {
       saved: saved !== null,
+      onUnsaved: (unsaved) => {
+        if (unsaved !== this.meta.unsaved) this.patchMeta({ unsaved })
+      },
     })
     // A health check may list the agent's models, and another window may change the choice.
     agentHealth.on('change', this.refreshModels)
@@ -1157,6 +1175,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       if (!(await write())) return false
       record.after = await this.checkpoints.snapshot('after a text edit').catch(() => null)
       if (record.after) record.turn.changes = await this.turnChanges(record.before, record.after)
+      await this.noteNoUndo(record)
       if (!this.live(epoch)) return true
       record.turn.status = 'done'
       record.turn.endedAt = Date.now()
@@ -1703,7 +1722,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.patchMeta({ redoTurnIds: this.redoPoint.turnIds })
       this.schedulePersist()
       const alone = await this.checkpoints.restore(before, paths, how)
-      this.noteLeftAlone(record, 'Undo', alone)
+      const missed = (await this.unrecordedIn(undone))
+        .filter((name) => !alone.some((each) => each.name === name))
+        .map((name) => ({ name, why: 'repository' as const, files: [] }))
+      this.noteLeftAlone(record, 'Undo', [...alone, ...missed])
       // What this undo left as it was isn't Redo's to change either.
       const point = this.redoPoint
       const others = alone.filter((each) => each.why !== 'repository')
@@ -2457,6 +2479,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     record.after = await this.trySnapshot(record, `after message ${record.turn.index + 1}`)
     if (this.disposed) return
     record.turn.changes = record.after ? await this.turnChanges(record.before, record.after) : null
+    await this.noteNoUndo(record)
   }
 
   /**
@@ -3539,6 +3562,34 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const text = `${action} left ${listed}${more > 0 ? ` and ${more} more` : ''} alone. ${reasons[why]}`
       if (record.turn.items.some((item) => item.kind === 'notice' && item.text === text)) continue
       this.pushItem(record, { kind: 'notice', id: randomUUID(), tone: 'info', text })
+    }
+  }
+
+  /**
+   * The folders with a git repository of their own that these turns say they edited files in,
+   * where the turn's changes don't have them. Looks at the disk only for such files.
+   */
+  private async unrecordedIn(records: TurnRecord[]) {
+    const folders = new Set<string>()
+    for (const { turn } of records) {
+      for (const place of [...turn.items.flatMap(editedFiles), turn.editedFile ?? '']) {
+        const file = this.projectPath(place.replace(/:\d+$/, ''))
+        if (!file || turn.changes?.some(({ path }) => path === file)) continue
+        const folder = await repositoryAround(this.root, file)
+        if (folder) folders.add(folder)
+      }
+    }
+    return [...folders]
+  }
+
+  /** Says so of a folder that Undo doesn't cover, the first time the chat changes files in it. */
+  private async noteNoUndo(record: TurnRecord) {
+    for (const folder of await this.unrecordedIn([record])) {
+      const text = `Undo doesn’t cover ${folder}. Gui doesn’t record folders with a git repository of their own.`
+      const said = [...this.records, record].some(({ turn }) =>
+        turn.items.some((item) => item.kind === 'notice' && item.text === text),
+      )
+      if (!said) record.turn.items.push({ kind: 'notice', id: randomUUID(), tone: 'info', text })
     }
   }
 

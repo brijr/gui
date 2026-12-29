@@ -146,6 +146,18 @@ const inPopUp = (session: GuiSession, code: string) =>
     code,
   )
 
+/**
+ * As a click on the close button does, once Gui is done with what it's doing. The debugger runs
+ * this in the middle of anything, and a window gone while Electron is telling of it leaves Gui
+ * stuck behind an error box.
+ */
+const closePopUps = (session: GuiSession) =>
+  session.app.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows())
+      if (!win.webContents.getURL().endsWith('/index.html'))
+        setImmediate(() => !win.isDestroyed() && win.close())
+  })
+
 const onePopUp = async (session: GuiSession, url: string | RegExp) =>
   waitFor(async () => {
     const [only, ...others] = await popUps(session)
@@ -217,11 +229,6 @@ test('a sign-in in a pop-up answers the app, and says whose page it is', async (
 test('a file the app made opens beside it, and the app stays', async ({ launch }) => {
   const { session, preview } = await shop(launch)
   const app = (await session.state()).preview.url
-  const close = () =>
-    session.app.evaluate(({ BrowserWindow }) => {
-      for (const win of BrowserWindow.getAllWindows())
-        if (!win.webContents.getURL().endsWith('/index.html')) win.close()
-    })
   for (const [id, words] of [
     ['#report', 'Report'],
     ['#report-link', 'Linked'],
@@ -232,7 +239,7 @@ test('a file the app made opens beside it, and the app stays', async ({ launch }
     const [there] = await popUps(session)
     expect(there).toMatchObject({ title: new URL(app ?? '').origin, preload: null })
     // Three clicks within ten seconds are all there are.
-    await close()
+    await closePopUps(session)
     await expect.poll(() => popUps(session)).toEqual([])
   }
   await session.chrome.evaluate(() => window.gui.reload())
@@ -282,10 +289,7 @@ test('a PDF shows in one, and a website in the preview gets none', async ({ laun
     )
   await expect.poll(viewer).toBe(true)
   expect(await popUps(session)).toHaveLength(1)
-  await session.app.evaluate(({ BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows())
-      if (!win.webContents.getURL().endsWith('/index.html')) win.close()
-  })
+  await closePopUps(session)
   await expect.poll(() => popUps(session)).toEqual([])
 
   await preview.evaluate((to) => {
@@ -390,6 +394,8 @@ test('a pop-up for a download closes once it’s saved, and one open doesn’t k
   await signIn.evaluate("addEventListener('beforeunload', (event) => event.preventDefault())")
   await signIn.locator('#more').click()
   const child = session.app.process()
-  await session.app.evaluate(({ app }) => app.quit()).catch(() => undefined)
+  await session.app
+    .evaluate(({ app }) => void setImmediate(() => app.quit()))
+    .catch(() => undefined)
   await expect.poll(() => child.exitCode ?? child.signalCode, { timeout: 15_000 }).not.toBeNull()
 })

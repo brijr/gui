@@ -49,8 +49,13 @@ const isStartCommandEntry = (value: unknown): value is StartCommand | null =>
 const { load, update } = rootStore('start-commands.json', isStartCommandEntry)
 
 export async function getStartCommand(root: string): Promise<StartCommand | null> {
-  const saved = await load()
-  const path = await canonical(root)
+  return startOf(await load(), await canonical(root))
+}
+
+async function startOf(
+  saved: Record<string, StartCommand | null>,
+  path: string,
+): Promise<StartCommand | null> {
   if (Object.hasOwn(saved, path)) return saved[path] ?? null
   if (Object.keys(saved).length === 0) return null
   const main = mainWorktreeRoot(path)
@@ -79,12 +84,12 @@ export async function listStartCommands() {
 export async function saveStartCommand(root: string, start: StartCommand | null) {
   const path = await canonical(root)
   const main = start === null ? mainWorktreeRoot(path) : null
-  if (isAttachStartCommand(start)) {
-    const before = await getStartCommand(path)
-    const previous = isAttachStartCommand(before) ? before.previous : before
-    if (previous) start = { ...start, previous }
-  }
-  await update((saved) => {
+  await update(async (saved) => {
+    if (isAttachStartCommand(start)) {
+      const before = await startOf(saved, path)
+      const previous = isAttachStartCommand(before) ? before.previous : before
+      if (previous) start = { ...start, previous }
+    }
     const { [path]: _old, [root]: _given, ...rest } = saved
     if (start) return { ...rest, [path]: start }
     // If the main worktree has a custom command, record an explicit opt-out for this linked

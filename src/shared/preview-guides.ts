@@ -10,3 +10,10 @@ export const PreviewGuides = {
   /** ⇧R pressed in the page, outside anything that takes typing */
   toggle: 'preview-guides:toggle',
 } as const
+
+/**
+ * The R of ⇧R. A keyboard that types no Latin letters (Russian, Greek) has it where R is; on one
+ * that does (French, Dvorak) only its own R counts, wherever that is.
+ */
+export const isRulersKey = ({ key, code }: { key: string; code: string }) =>
+  key === 'R' || (code === 'KeyR' && /^[^\p{Script=Latin}\p{Script=Common}]$/u.test(key))

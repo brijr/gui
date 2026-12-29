@@ -12,7 +12,7 @@ const text = (cells: GhosttyCell[] | null) =>
 // Ghostty reads `scrollback` as bytes of page memory, not lines: 5000 kept only a few hundred.
 test('a wide terminal keeps 5,000 lines of output in its scrollback', async () => {
   const ghostty = await Ghostty.load(
-    join(import.meta.dirname, '../node_modules/ghostty-web/dist/ghostty-vt.wasm'),
+    join(import.meta.dirname, '../src/renderer/src/app/ghostty-vt.wasm'),
   )
   const term = ghostty.createTerminal(240, 40, { scrollbackLimit: TERMINAL_SCROLLBACK_BYTES })
   for (let i = 1; i <= 5000; i++) {

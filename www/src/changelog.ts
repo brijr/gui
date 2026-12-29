@@ -11,6 +11,26 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.59',
+    date: '2026-12-29',
+    changes: [
+      'Gui quits, shuts down with your computer and restarts to update while Settings is open or, on Linux, while the chat is in its own window. Before, it stayed open behind an error box. The restart that installs this version still goes the old way, so close Settings first, and on Linux the chat’s own window.',
+      'Sign-in pop-ups of your app open in a small window over Gui, where they can answer your app, and so do files it makes, such as PDFs. The title bar shows the address: check it before you type a password. If a sign-in refuses to work there, use Open in Browser. Share pop-ups open there too, so you’re not signed in as in your browser.',
+      'The preview keeps moving when it changes size on a heavy page or a slow computer, instead of standing still and then jumping. On a slow or busy Mac, the chat and your app move as one when the chat docks or floats. Dialogs no longer open over an empty gray window when your computer is slow or busy.',
+      'Text you type over in Design mode is now saved at once, with Undo, in plain HTML, Vue, Svelte, Preact and newer Astro pages too, if it’s written right in the element you clicked. Text from a list, a prop or a content file goes to your agent. Before, Gui could change the same words in another place.',
+      'Double-click words beside an icon, a link or bold text to type over just those words; your agent makes the change. Double-clicking an image or a field keeps it picked and Design mode on. In a button’s text, the space bar now types a space instead of pressing the button.',
+      'Apps served over https on localhost open, even with a certificate they made themselves. Another project that used the same address no longer shows in place of yours. If one still does, clear Preview data once in Settings → Storage, which signs you out of your apps in Gui. A package or start command added while Gui installs your app is now used.',
+      'Drag a box on a canvas, and the frames it will select light up before you let go. Thanks to Saikomantisu. A canvas in a git repository can now be committed when the repository’s own checks take longer than two minutes.',
+      'When your project is a folder in a larger git repository, Undo no longer puts back an old database or deletes uploads that the repository ignores. Undo also works with git’s core.safecrlf and core.ignoreStat settings. It doesn’t cover folders with a git repository of their own: the chat now says so, but not for files a shell command changed.',
+      '⌘B (Ctrl+B on Windows and Linux) hides the chat while you type a message, and files you drop just as “Drop files to attach” appears are attached. The chat stays where you scrolled back to, also when your computer is busy for a moment.',
+      'A key you hold down answers only one of your agent’s requests, and undoes only one of its changes. Before, holding ⌘⌫ (Ctrl+Backspace) to clear a message could go on to refuse what your agent asked. To refuse right after deleting text, let go of ⌘ or Ctrl first.',
+      'Several lines pasted in the terminal wait for Return in shells that support it, such as zsh. PowerShell and Command Prompt don’t, so they take each line as before. Esc cancels a half-typed Chinese, Japanese or Korean word without closing the field you’re typing in, and ⇧R works for the rulers on Russian and Greek keyboards.',
+      'Claude Code, Codex and Node.js now install on networks that need your computer’s own proxy or certificate settings, as in some companies and schools, and on very distant connections. A proxy that asks for a typed password still isn’t supported. This is about installing only: to connect from there, an agent can need proxy settings of its own.',
+      'On Windows, Ctrl+C copies the text selected in the terminal. Stopping a program then takes a second Ctrl+C; with nothing selected, one is enough, as before. Claude Code, Codex and Node.js install when your user name has letters your Windows language doesn’t know, and Gui can start an Amp installed with npm.',
+      'On Linux with Wayland, canvases exported at 2× and 3× come out full size. Recordings show your agent where you pointed, picking outlines what’s under the pointer at once, and a ruler guide’s menu opens where you clicked.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.58',
     date: '2026-12-28',
     changes: [

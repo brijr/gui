@@ -2,7 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import { CaptureInterrupted } from '../src/main/errors'
-import { awaitCapture, copyShown, ownScriptsCame, whileDrawing } from '../src/main/page-capture'
+import {
+  awaitCapture,
+  copyShown,
+  ownScriptsCame,
+  setPageBounds,
+  setPageShown,
+  whileDrawing,
+} from '../src/main/page-capture'
 import { viewportRect } from '../src/shared/coords'
 
 // Chromium draws the page at a capture's clip and scale until the capture comes back; one the
@@ -51,6 +58,190 @@ describe('a page capture', () => {
     wc.emit('render-process-gone', {}, { reason: 'crashed' })
     expect(await failed).toBeInstanceOf(CaptureInterrupted)
     expect(lost()).toBe(1)
+  })
+})
+
+// Done with a capture, Chromium gives the page the size it had when the capture began, whatever
+// its view was given meanwhile: a page left and come back to in a smaller window stayed laid
+// out for the larger one until the next resize.
+describe('a view resized under a capture', () => {
+  /** A page's view that is 1440 × 840, and how large its page is laid out (as Chromium does it). */
+  function standInView() {
+    const answers: ((refused?: Error) => void)[] = []
+    let gone = false
+    let shown = true
+    const wc = Object.assign(new EventEmitter(), { isDestroyed: () => gone })
+    let bounds = { x: 0, y: 80, width: 1440, height: 840 }
+    let page = '1440x840'
+    const laidOut: string[] = []
+    const layOut = (size: string) => {
+      if (size !== page) laidOut.push(size)
+      page = size
+    }
+    const view = {
+      webContents: wc as unknown as WebContents,
+      getBounds: () => bounds,
+      // The page hears only of a size that is news to its view.
+      setBounds: (next: typeof bounds) => {
+        const was = bounds
+        bounds = next
+        if (shown && (next.width !== was.width || next.height !== was.height))
+          layOut(`${next.width}x${next.height}`)
+      },
+    }
+    return {
+      view,
+      wc,
+      laidOut,
+      bounds: () => bounds,
+      close: () => {
+        gone = true
+      },
+      capture() {
+        const began = page
+        const sent = new Promise<void>((resolve, reject) => {
+          answers.push((refused) => {
+            if (refused) return reject(refused)
+            // Chromium's own: the view knows nothing of it.
+            page = began
+            resolve()
+          })
+        })
+        return awaitCapture(wc as unknown as WebContents, sent, 15_000, () => {})
+      },
+      async answer(refused?: Error) {
+        answers.shift()?.(refused)
+        await tick()
+      },
+      page: () => page,
+      seen(on: boolean) {
+        shown = on
+        setPageShown(view, on)
+      },
+    }
+  }
+  const small = { x: 0, y: 80, width: 960, height: 560 }
+
+  test('has its page laid out at its own size once the capture is over', async () => {
+    const { view, capture, answer, page, laidOut, bounds } = standInView()
+    void capture()
+    setPageBounds(view, small)
+    await answer()
+    expect(page()).toBe('960x560')
+    expect(bounds()).toEqual(small)
+    // Heard once more, not by way of some other size.
+    expect(laidOut).toEqual(['960x560', '960x560'])
+  })
+
+  test('at the last of several sizes, moved since or not', async () => {
+    const { view, capture, answer, page, laidOut, bounds } = standInView()
+    void capture()
+    setPageBounds(view, { ...small, width: 1200 })
+    setPageBounds(view, small)
+    setPageBounds(view, { ...small, x: 40 })
+    laidOut.length = 0
+    await answer()
+    expect(page()).toBe('960x560')
+    expect(bounds()).toEqual({ ...small, x: 40 })
+    expect(laidOut).toEqual(['960x560'])
+  })
+
+  test('once Chromium is done, however long ago Gui gave up on the capture', async () => {
+    const { view, wc, capture, answer, page } = standInView()
+    const shot = capture().catch((error: unknown) => error)
+    setPageBounds(view, small)
+    wc.emit('did-navigate', {}, 'http://localhost:4322/')
+    expect(await shot).toBeInstanceOf(CaptureInterrupted)
+    // The next capture is on its way when the first is answered, and ends as it began.
+    void capture()
+    setPageBounds(view, { ...small, height: 480 })
+    await answer()
+    await answer()
+    expect(page()).toBe('960x480')
+  })
+
+  test('is left alone when it only moved, has its old size back, or its page is gone', async () => {
+    const calls = async (act: (page: ReturnType<typeof standInView>) => void) => {
+      const page = standInView()
+      void page.capture()
+      act(page)
+      let count = 0
+      const { setBounds } = page.view
+      page.view.setBounds = (next) => {
+        count++
+        setBounds(next)
+      }
+      await page.answer()
+      return { count, laidOut: page.laidOut }
+    }
+    const moved = await calls(({ view }) => setPageBounds(view, { ...view.getBounds(), x: 40 }))
+    expect(moved).toEqual({ count: 0, laidOut: [] })
+    const back = await calls(({ view }) => {
+      const full = view.getBounds()
+      setPageBounds(view, small)
+      setPageBounds(view, full)
+    })
+    expect(back.laidOut).toEqual(['960x560', '1440x840'])
+    const closed = await calls(({ view, close }) => {
+      setPageBounds(view, small)
+      close()
+    })
+    expect(closed.count).toBe(0)
+  })
+
+  test('once it is back on screen, if the capture ended while it was off', async () => {
+    const { view, capture, answer, page, laidOut, seen } = standInView()
+    void capture()
+    setPageBounds(view, small)
+    seen(false)
+    await answer()
+    // Another begun and ended meanwhile changes nothing of it.
+    void capture()
+    await answer()
+    laidOut.length = 0
+    seen(true)
+    expect(page()).toBe('960x560')
+    expect(laidOut).toEqual(['960x560'])
+    // Once is enough.
+    seen(false)
+    seen(true)
+    expect(laidOut).toEqual(['960x560'])
+  })
+
+  test('only at the end of the capture, if it is back on screen before', async () => {
+    const { view, capture, answer, page, laidOut, seen } = standInView()
+    void capture()
+    seen(false)
+    setPageBounds(view, small)
+    seen(true)
+    expect(laidOut).toEqual([])
+    await answer()
+    expect(page()).toBe('960x560')
+  })
+
+  test('as is one only made lower, and one whose last capture was refused', async () => {
+    const { view, capture, answer, page } = standInView()
+    const refused = capture().catch((error: unknown) => error)
+    await answer(new Error('Unable to capture screenshot'))
+    expect(await refused).toBeInstanceOf(Error)
+    void capture()
+    setPageBounds(view, { ...view.getBounds(), height: 560 })
+    await answer()
+    expect(page()).toBe('1440x560')
+  })
+
+  test('has nothing said again for a later capture, or without one', async () => {
+    const { view, capture, answer, laidOut } = standInView()
+    void capture()
+    setPageBounds(view, small)
+    await answer()
+    laidOut.length = 0
+    void capture()
+    await answer()
+    expect(laidOut).toEqual([])
+    setPageBounds(view, { ...small, height: 480 })
+    await tick()
+    expect(laidOut).toEqual(['960x480'])
   })
 })
 

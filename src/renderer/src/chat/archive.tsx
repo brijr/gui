@@ -366,7 +366,7 @@ function ArchivedRow({
   return (
     <li ref={row} className="relative">
       <ListRow
-        heading={<span className="w-full truncate">{name}</span>}
+        heading={<span className="own-direction w-full truncate">{name}</span>}
         detail={detail}
         title={`Open “${name}”`}
         aria-disabled={disabled}
@@ -445,6 +445,7 @@ function RenameField({
   return (
     <Input
       autoFocus
+      dir="auto"
       aria-label={`Name for ${name}`}
       // Its text where the title's was, 14px in.
       className="px-1.75"

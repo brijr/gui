@@ -304,7 +304,7 @@ function AreaPick({
       onPointerCancel={letGo}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape') return
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
         // Focus mode's Esc is for later.
         event.preventDefault()
         // Mid-drag it lets go of the area, and picking goes on.

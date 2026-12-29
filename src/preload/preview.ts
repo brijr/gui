@@ -2,7 +2,7 @@
 
 import { ipcRenderer, webFrame } from 'electron'
 import { IS_MAC } from '../shared/platform'
-import { PreviewGuides } from '../shared/preview-guides'
+import { isRulersKey, PreviewGuides } from '../shared/preview-guides'
 import { MAX_PREVIEW_TEXT, PreviewText } from '../shared/preview-text'
 import { type PreviewPan, PreviewView, type PreviewWheel } from '../shared/preview-view'
 import { ACCENT } from '../shared/theme'
@@ -504,7 +504,7 @@ window.addEventListener(
   'keydown',
   (event) => {
     if (!event.isTrusted || event.repeat || event.isComposing || editing) return
-    if (event.key !== 'R' || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
+    if (!isRulersKey(event) || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
       return
     if (takesTyping(focused())) return
     event.preventDefault()

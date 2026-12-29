@@ -101,6 +101,7 @@ export function Canvas({ state }: { state: WindowState }) {
   const morphing = useMorphDrawsFrame()
   // Under a sheet, the preview's frame stays around the preview's picture (sheet-stills.tsx).
   const pictured = useStillsShown()
+  const [typing, setTyping] = useState(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: switching sides moves the canvas without resizing it.
   useEffect(() => {
@@ -109,6 +110,10 @@ export function Canvas({ state }: { state: WindowState }) {
     let frame = 0
     const send = () => {
       cancelAnimationFrame(frame)
+      // Gone, which the observer sees as 0 × 0. With another tab's canvas in its place that isn't
+      // news: it took the next tab's page off screen until its own canvas reported. With none
+      // (Gui couldn't draw this window), the page has to go, or it would cover the way out.
+      if (!el.isConnected && document.querySelector('main')) return
       const rect = el.getBoundingClientRect()
       gui.setCanvasRect({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
     }
@@ -123,6 +128,8 @@ export function Canvas({ state }: { state: WindowState }) {
     window.addEventListener('resize', report)
     report()
     return () => {
+      // The observer may not live to see it go.
+      if (!el.isConnected) send()
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', report)
@@ -183,7 +190,9 @@ export function Canvas({ state }: { state: WindowState }) {
       <OverStill value={!!still && !preview.visible}>
         {/* Without a project the column has the window to itself, clear of its title bar. */}
         <MessageColumn roomy={!state.project}>
-          <CanvasMessage state={state} />
+          <OnTyping value={setTyping}>
+            <CanvasMessage state={state} typing={typing} />
+          </OnTyping>
         </MessageColumn>
       </OverStill>
       {/* Over the message's scroller, which fills the canvas, as the rulers are. */}
@@ -297,6 +306,9 @@ function Still({ src, frame }: { src: string; frame: ViewportFrame | null }) {
 /** The canvas shows the stopped app's picture (Still): a message over it keeps its card. */
 const OverStill = createContext(false)
 
+/** Told while a start command is being typed (StartCommandForm). */
+const OnTyping = createContext<(typing: boolean) => void>(() => undefined)
+
 /**
  * Where a message on the canvas stands: the middle of it while it fits, its text still starting
  * at the left, and scrolling from the top in a short window, fading at the edge where there's
@@ -323,8 +335,12 @@ const CHEVRON = <ChevronRight className="size-3 shrink-0 text-subtle" aria-hidde
  * Everything between opening a project and seeing its preview: picking the app,
  * installing, starting, and what went wrong. One card, one next step.
  */
-function CanvasMessage({ state }: { state: WindowState }) {
+function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean }) {
   const { project, devServer, preview, setup } = state
+  // An app found running, or gone, would take the card away under a start command being typed.
+  const [running, setRunning] = useState(devServer.alreadyRunning)
+  const waits = typing && devServer.status === 'idle'
+  if (!waits && running !== devServer.alreadyRunning) setRunning(devServer.alreadyRunning)
   // The drawer shows the dev server's output.
   const logsOpen = state.drawer.open && state.drawer.tab === 'server'
 
@@ -404,8 +420,7 @@ function CanvasMessage({ state }: { state: WindowState }) {
     )
   }
 
-  if (devServer.alreadyRunning)
-    return <RunningCard running={devServer.alreadyRunning} project={project} env={env} />
+  if (running) return <RunningCard running={running} project={project} env={env} />
 
   // Ahead of a load error: with its server gone the page can't load, and starting it is the fix.
   if (devServer.status === 'exited') {
@@ -1287,6 +1302,11 @@ function StartCommandForm({
     isAttachedProject(project) ? (project.custom.logFile ?? '') : '',
   )
   const save = useAction()
+  const onTyping = useContext(OnTyping)
+  useEffect(() => {
+    onTyping(true)
+    return () => onTyping(false)
+  }, [onTyping])
   const apply = (start: Parameters<typeof gui.setStartCommand>[0]) =>
     save.run(async () => {
       await gui.setStartCommand(start)
@@ -1319,7 +1339,7 @@ function StartCommandForm({
       // What was wrong may not be any more: it's checked again on saving.
       onChange={save.clear}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !save.pending) onDone()
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !save.pending) onDone()
       }}
     >
       <div className="flex gap-1" role="tablist" aria-label="Dev server mode">
@@ -1830,7 +1850,7 @@ function ProjectForm({
     <form
       className={cn('flex w-full max-w-lg flex-col gap-4', clone && 'min-h-120', className)}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !locked) {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !locked) {
           event.preventDefault()
           cancel(false)
         }

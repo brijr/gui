@@ -63,11 +63,18 @@ const isScripts = (value: unknown): value is TrustedScripts => {
   )
 }
 
-const { load: loadScripts, update: updateScripts } = rootStore('trusted-scripts.json', isScripts)
+const { known: knownScripts, update: updateScripts } = rootStore('trusted-scripts.json', isScripts)
 
-/** The scripts the user last agreed to run in the project; null when none are kept. */
+/** A project that may be worked in, where nothing it runs has been agreed to. */
+export const NOTHING_AGREED: TrustedScripts = { starts: {}, hooks: {}, installs: null }
+
+/**
+ * The scripts the user last agreed to run in the project; null when none are kept. When nobody
+ * can say (the file is damaged, or can't be read) none are agreed to, so the project asks.
+ */
 export async function trustedScripts(root: string): Promise<TrustedScripts | null> {
-  return (await loadScripts())[await canonical(root)] ?? null
+  const saved = await knownScripts()
+  return saved ? (saved[await canonical(root)] ?? null) : NOTHING_AGREED
 }
 
 export async function recordTrustedScripts(root: string, scripts: TrustedScripts) {

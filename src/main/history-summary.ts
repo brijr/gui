@@ -36,6 +36,9 @@ export const summaryFile = (file: string) => `${file.replace(/\.json$/, '')}.sum
 /** The reply under way in a big chat, newer than the chat's own file has it (`HistoryTail`) */
 export const tailFile = (file: string) => `${file.replace(/\.json$/, '')}.tail.json`
 
+/** The message left unsent in a chat's box (unsent-file.ts) */
+export const unsentFile = (file: string) => `${file.replace(/\.json$/, '')}.draft.json`
+
 export interface LiveSummary {
   version: 1
   source: HistoryStamp

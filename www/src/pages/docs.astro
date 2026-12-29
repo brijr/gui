@@ -142,6 +142,11 @@ const shortcuts = [
     or sign in to an agent in a terminal yourself, Gui notices when you come back.
   </p>
   <p>
+    On a company or school network, <strong>Install</strong> also works through your computer’s
+    proxy and certificate settings, unless the proxy asks for a typed password. The agent itself
+    can need proxy settings of its own to connect.
+  </p>
+  <p>
     Gui also works with Cursor, OpenCode (1.0.0+), Amp, Grok Build, Kiro, Devin, Pi, Muse Code,
     fx, jcode, and Antigravity CLI, plus any custom agent that speaks ACP. Switch agents on or off,
     or add your own, in <strong>Settings&nbsp;→ Agents</strong>.
@@ -213,7 +218,11 @@ const shortcuts = [
       own hosts file) works too: enter the address the same way, or type it in the address bar. Gui
       asks once whether it’s your own app; change your answer in{' '}
       <strong>Settings&nbsp;→ Projects&nbsp;→ App addresses</strong>. The address has to lead to
-      your own computer.
+      your own computer, and an https one needs a certificate your computer trusts.
+    </li>
+    <li>
+      An app served over https on <code>localhost</code> opens like any other, even with a
+      certificate your dev server made itself.
     </li>
     <li>
       On Windows, Gui can open a project inside WSL, but can’t start it there yet. Run the command
@@ -298,8 +307,13 @@ const shortcuts = [
     </li>
     <li>
       To edit text in place, turn design mode on, double-click the text, and type. Press Return or
-      click away to save, or Esc to revert. Gui writes plain JSX, Astro, and HTML text directly
-      into your source file where it’s sure of the place, and hands the rest to your agent.
+      click away to save, or Esc to revert. When the words are written right in that element, in
+      JSX, HTML, Vue, Svelte, or Astro, Gui changes your source file at once, as a line in the chat
+      you can undo. Text from a list, a prop, or another file goes to your agent.
+    </li>
+    <li>
+      Beside an icon, a link, or bold words, only the words you double-click are typed over, and
+      your agent makes the change. Double-clicking an image or a field just selects it.
     </li>
     <li>
       On macOS 26+, press ⌥⌘V (or click the microphone beside Design mode) for{' '}
@@ -380,6 +394,11 @@ const shortcuts = [
       commits, or branches. (Canvases inside a git repository can commit their own folder;
       see <a href="#canvases">Canvases</a>.)
     </li>
+    <li>
+      Undo leaves files that git ignores alone, such as a local database or uploads. It doesn’t
+      cover a folder with a git repository of its own either: the chat says so when your agent
+      edits files there, but not when a shell command changes them.
+    </li>
   </ul>
 
   <h3>Queue, steer, and stop</h3>
@@ -392,7 +411,8 @@ const shortcuts = [
   <p>
     Claude Code and Codex can also read a message mid-reply: press ⌘↩ (or click{' '}
     <strong>Send now</strong> on a queued message) to steer the current turn. Switch what ↩ does in{' '}
-    <strong>Settings&nbsp;→ General&nbsp;→ Sending while the agent works</strong>.
+    <strong>Settings&nbsp;→ General&nbsp;→ Sending while the agent works</strong>. Other agents
+    always queue, even if Settings is set to Steer.
   </p>
 
   <h3>Auto and Ask permissions</h3>
@@ -412,8 +432,8 @@ const shortcuts = [
       <strong>Ask:</strong> approves edits to ordinary project source files and asks you in chat
       about commands (also while Claude plans, in a chat you start in Ask), files outside the
       project, sensitive config files, instructions for agents (such as <code>AGENTS.md</code>),
-      and websites. Press ⌘↩ to allow or ⌘⌫ to deny; after two
-      prompts in one turn, the next card offers <strong>Turn on Auto</strong>.
+      and websites. Press ⌘↩ to allow or ⌘⌫ to deny, once for each request; after two prompts in
+      one turn, the next card offers <strong>Turn on Auto</strong>.
     </li>
   </ul>
   <p>
@@ -562,10 +582,22 @@ const shortcuts = [
     page shows its logs and a restart button.
   </p>
   <p>
+    When you click something in your app that opens a sign-in in a pop-up, or a file the app made,
+    such as a PDF, it opens in a small window over Gui. Its title bar shows the address of the page
+    in it: check that before you type a password. If a sign-in refuses to work there, choose{' '}
+    <strong>Open in Browser</strong> from the status dot. Your agent’s clicks don’t open pop-ups.
+  </p>
+  <p>
     Press ⌘J to open the bottom drawer with dev server logs and built-in terminals running your own
     shell in the project folder. Click <strong>+</strong> to add a terminal, press ⌘K to clear it,
     and drag the drawer’s top edge to resize (double-click to reset). Terminals keep running in
     background tabs.
+  </p>
+  <p>
+    On Windows, Ctrl+C copies the text you selected in the terminal. With nothing selected, it stops
+    the program, so after copying, press it again to stop. On Linux, copy with Ctrl+Shift+C. Several
+    lines you paste wait for Return in shells that support it, such as zsh; PowerShell and Command
+    Prompt don’t.
   </p>
 
   <h2 id="canvases">Canvases</h2>
@@ -613,7 +645,8 @@ const shortcuts = [
   <p>
     A canvas can also live inside a git repository. When its folder changes, chat offers{' '}
     <strong>Commit to git</strong> (and <strong>Commit After Each Turn</strong> in the canvas
-    menu), committing only the canvas folder.
+    menu), committing only the canvas folder. Your repository’s own checks run first, for up to an
+    hour.
   </p>
   <p>
     A canvas made outside Gui, cloned, or moved to another folder opens without asking. Your first

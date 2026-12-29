@@ -14,6 +14,7 @@ import type { Page } from '@playwright/test'
 import { IPHONE_CORNER_RADIUS_PT, WHEEL_PAUSE_MS } from '../src/renderer/src/app/device-view'
 import type { DeviceInput } from '../src/shared/device'
 import { fakeMetro, framesOf } from '../tests/fixtures/fake-metro'
+import { pressWhileComposing } from './helpers/composing'
 import { writeFakeExpo } from './helpers/expo'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
@@ -695,6 +696,16 @@ test('an area dragged in design mode goes to the chat, and the phone gets none o
   expect(area?.screenshot).toMatch(/^data:image\/png/)
   expect(await selecting()).toBe(true)
   expect(await app.evaluate(lines)).toEqual([])
+
+  // Esc that cancels a word being composed in its note leaves the note, and design mode on.
+  await overlay.getByRole('button', { name: 'Add a note to selection 1' }).click()
+  const note = overlay.locator('[data-pick-note-input]')
+  await note.fill('Bigger')
+  await pressWhileComposing(chrome, 'Escape')
+  await expect(note).toHaveValue('Bigger')
+  await note.press('Escape')
+  await expect(note).toHaveCount(0)
+  expect(await selecting()).toBe(true)
 
   // Gone with the phone; on the web page it's the page's own.
   await chooseFromButtonMenu(app, viewportButton(chrome), 'Desktop')

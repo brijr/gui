@@ -1,4 +1,4 @@
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import {
   BOARD_MANIFEST,
@@ -6,30 +6,26 @@ import {
   isReadableManifest,
   parseManifest,
 } from '../shared/board'
-import { replaceFile } from './atomic-file'
+import { readKept, replaceFile } from './atomic-file'
 import { manifestText } from './canvas-conflict'
 
 /**
  * A canvas's manifest as it opens. A missing one is a new canvas. One git left a conflict in is
  * both its versions put together: git has them too, so nothing is kept aside, and the caller
- * saves it over the conflict. One that can't be read or
- * isn't a manifest (a bad hand edit, a damaged disk) is moved aside to
- * `canvas.json.broken-<time>` first, so rebuilding the board from its pages never writes over
- * the only copy of where its frames were, what they're called and its sections.
+ * saves it over the conflict. One that isn't a manifest (a bad hand edit, a damaged disk) is
+ * moved aside to `canvas.json.broken-<time>` first, so rebuilding the board from its pages never
+ * writes over the only copy of where its frames were, what they're called and its sections. One
+ * that can't be read may well be good: it stays, and the canvas doesn't open.
  */
 export async function openManifest(
   root: string,
   fallbackName = 'Untitled canvas',
 ): Promise<BoardManifest> {
   const path = join(root, BOARD_MANIFEST)
-  let text: string | null = null
-  try {
-    text = await readFile(path, 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return parseManifest(null, fallbackName)
-  }
-  const good = text === null ? null : (manifestText(text) ?? text)
-  if (good !== null && isReadableManifest(good)) return parseManifest(good, fallbackName)
+  const text = await readKept(path)
+  if (text === null) return parseManifest(null, fallbackName)
+  const good = manifestText(text) ?? text
+  if (isReadableManifest(good)) return parseManifest(good, fallbackName)
   const aside = `${path}.broken-${Date.now()}`
   try {
     await replaceFile(path, aside)

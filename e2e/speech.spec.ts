@@ -264,7 +264,9 @@ test('the speech process that waits for a recording ends with its window, and wi
 
     const closed = await recording()
     await closed.session.app.evaluate(({ BrowserWindow }) => {
-      for (const win of BrowserWindow.getAllWindows()) win.close()
+      // Not in the middle of what Gui is doing, where the debugger may run this (pop-ups.spec.ts)
+      for (const win of BrowserWindow.getAllWindows())
+        setImmediate(() => !win.isDestroyed() && win.close())
     })
     await waitFor(gone(closed.pid), 'the speech process to end with the window')
     await closed.session.close()

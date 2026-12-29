@@ -6,12 +6,14 @@ import {
   type MarkdownDisplay,
   MarkdownRequest,
 } from '../src/renderer/src/chat/markdown-worker-client'
+import type { Direction } from '../src/renderer/src/lib/text-direction'
 
 interface Request {
   owner: number
   id: number
   text: string
   live: boolean
+  before: Direction
   release?: boolean
 }
 
@@ -37,7 +39,7 @@ class ControlledWorker {
   reply() {
     const request = this.queue.shift()
     if (!request) throw new Error('No parser request to resolve')
-    const parser = this.parsers.get(request.owner) ?? new StreamingMarkdown()
+    const parser = this.parsers.get(request.owner) ?? new StreamingMarkdown(request.before)
     this.parsers.set(request.owner, parser)
     this.onmessage?.({
       data: { id: request.id, result: parser.update(request.text, request.live) },
@@ -158,6 +160,8 @@ test('a finished reply that mounts again draws its kept blocks without another p
       expect(kept?.complete).toBe(true)
       expect(kept?.blocks).toHaveLength(2)
       expect(finishedMarkdown('never drawn')).toBeNull()
+      // Drawn as the answer to an English message: one to an Arabic message may read another way.
+      expect(finishedMarkdown(text, 'rtl')).toBeNull()
       if (!kept) return
       second = new MarkdownRequest((display) => displays.push(display), { text, display: kept })
       second.update(text, false)
@@ -174,6 +178,27 @@ test('a finished reply that mounts again draws its kept blocks without another p
     } finally {
       first.dispose()
       second?.dispose()
+    }
+  })
+})
+
+test('a reply goes by the message it answers, also when it is drawn again', async () => {
+  await withWorker(async () => {
+    const text = '`src/app.ts` `src/direction.ts`'
+    const displays: MarkdownDisplay[] = []
+    const request = new MarkdownRequest((display) => displays.push(display), undefined, 'rtl')
+    try {
+      request.update(text, false)
+      await sleep(5)
+      ControlledWorker.instance?.reply()
+      await sleep(10)
+      expect(displays.at(-1)?.blocks[0]?.tree).toMatchObject({
+        children: [{ tagName: 'p', properties: { dir: 'rtl' } }],
+      })
+      expect(finishedMarkdown(text, 'rtl')?.blocks).toEqual(displays.at(-1)?.blocks as never)
+      expect(finishedMarkdown(text)).toBeNull()
+    } finally {
+      request.dispose()
     }
   })
 })

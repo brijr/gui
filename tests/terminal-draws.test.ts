@@ -153,8 +153,8 @@ const real = Object.fromEntries(
 )
 const realNow = [performance.now, Date.now] as const
 
-const wasm = join(import.meta.dirname, '../node_modules/ghostty-web/dist/ghostty-vt.wasm')
-mock.module('ghostty-web/ghostty-vt.wasm?url', () => ({ default: pathToFileURL(wasm).href }))
+const wasm = join(import.meta.dirname, '../src/renderer/src/app/ghostty-vt.wasm')
+mock.module(`${wasm}?url`, () => ({ default: pathToFileURL(wasm).href }))
 
 function restore() {
   for (const [name, own] of Object.entries(real)) {
@@ -172,7 +172,7 @@ restore()
 interface Parts {
   canvas: FakeElement
   renderer: { render: (...args: unknown[]) => void }
-  wasmTerm: object
+  wasmTerm: { resize: (cols: number, rows: number) => void }
   viewportY: number
   scrollbarOpacity: number
   selectionManager: { selectionStart: object; selectionEnd: object }
@@ -545,6 +545,31 @@ for (const state of ['awake', 'at rest']) {
   })
 }
 
+test('a terminal that can’t take a new size asks to be made again, once', async () => {
+  terminal.dispose()
+  const onBroken = mock(() => {})
+  const options = { interactive: true, onResize() {}, onBroken }
+  terminal = mountTerminal(page as unknown as HTMLElement, options)
+  parts = terminal.term as unknown as Parts
+  let asked = 0
+  parts.wasmTerm.resize = () => {
+    asked++
+    throw new WebAssembly.RuntimeError('unreachable')
+  }
+  // Dragged: the element's size changes many times before the view has made another.
+  for (let width = 632; width > 400; width -= 8) {
+    page.clientWidth = width
+    resized()
+    await pass(FRAME)
+    // Main sends more meanwhile: the next terminal draws it.
+    terminal.write('x')
+  }
+  await pass(1000)
+  expect(asked).toBe(1)
+  expect(onBroken).toHaveBeenCalledTimes(1)
+  expect(await drawsIn(5000)).toBe(0)
+})
+
 const ON = '\x1b[?2004h'
 const START = '\x1b[200~'
 const END = '\x1b[201~'
@@ -599,4 +624,167 @@ test('a paste into the dev server’s output, or a closed terminal, goes nowhere
   const after = new Event('paste', { cancelable: true })
   host.dispatchEvent(after)
   expect(after.defaultPrevented).toBe(false)
+})
+
+/** What `system`'s terminal types for a key, or for text put in by something else. */
+function typing(system: 'windows' | 'linux' | 'mac') {
+  const keyboard = onSystem(system)
+  const typed: string[] = []
+  const heard = terminal.term.onData((data) => typed.push(data))
+  return {
+    ...keyboard,
+    /** `mods`: a for Alt, c for Ctrl, s for Shift, m for ⌘. Each write to the shell apart. */
+    key(key: string, code: string, mods = 'a', more: object = {}) {
+      const held = { altKey: mods.includes('a'), ctrlKey: mods.includes('c') }
+      const also = { shiftKey: mods.includes('s'), metaKey: mods.includes('m') }
+      const { handled } = keyboard.press({ key, code, ...held, ...also, ...more })
+      return { typed: typed.splice(0), handled }
+    },
+    text(data: string | null, more: object = {}) {
+      const event = new Event('beforeinput', { cancelable: true })
+      const input = { data, inputType: 'insertText', isComposing: false }
+      page.dispatchEvent(Object.assign(event, input, more))
+      return typed.splice(0)
+    },
+    composed(data: string) {
+      page.dispatchEvent(new Event('compositionstart'))
+      page.dispatchEvent(Object.assign(new Event('compositionend'), { data }))
+      return typed.splice(0)
+    },
+    done() {
+      heard.dispose()
+      keyboard.done()
+    },
+  }
+}
+const nothing = (handled = true) => ({ typed: [], handled })
+const types = (...typed: string[]) => ({ typed, handled: true })
+
+test('on a Mac, a letter made with Option is typed once, as it is', () => {
+  const keyboard = typing('mac')
+  try {
+    for (const letter of 'ąćęłńóśżźĄŁ€–…∫') {
+      expect(keyboard.key(letter, 'KeyL')).toEqual(types(letter))
+    }
+    expect(keyboard.key('Ł', 'KeyL', 'as')).toEqual(types('Ł'))
+    expect(keyboard.key('ł', 'KeyL', 'a', { repeat: true })).toEqual(types('ł'))
+    // As it was: signs, keys that only move or delete, ⌥Space and a dead key.
+    expect(keyboard.key('@', 'KeyL')).toEqual(types('@'))
+    expect(keyboard.key('\\', 'Digit7', 'as')).toEqual(types('\\'))
+    expect(keyboard.key('ArrowLeft', 'ArrowLeft')).toEqual(types('\x1b[1;3D'))
+    expect(keyboard.key('Backspace', 'Backspace')).toEqual(types('\x1b\x7f'))
+    expect(keyboard.key('Enter', 'Enter')).toEqual(types('\x1b\r'))
+    expect(keyboard.key('\xa0', 'Space')).toEqual(nothing())
+    expect(keyboard.key('Dead', 'KeyE')).toEqual(nothing())
+    // The menu's, or an input method's, whose text comes by itself.
+    expect(keyboard.key('ł', 'KeyL', 'am')).toEqual(nothing(false))
+    expect(keyboard.key('ł', 'KeyL', 'a', { keyCode: 229 })).toEqual(nothing(false))
+    expect(keyboard.key('ł', 'KeyL', 'a', { isComposing: true })).toEqual(nothing(false))
+  } finally {
+    keyboard.done()
+  }
+})
+
+test('on Linux and Windows, a key with Alt reaches the shell as Alt and the key, in one piece', () => {
+  for (const system of ['linux', 'windows'] as const) {
+    const keyboard = typing(system)
+    try {
+      for (const [key, code, mods] of [
+        ['b', 'KeyB', 'a'],
+        ['.', 'Period', 'a'],
+        ['1', 'Digit1', 'a'],
+        ['B', 'KeyB', 'as'],
+        ['>', 'Period', 'as'],
+        ['и', 'KeyB', 'a'],
+      ] as const) {
+        expect(keyboard.key(key, code, mods)).toEqual(types(`\x1b${key}`))
+      }
+      expect(keyboard.key('b', 'KeyB', 'a', { repeat: true })).toEqual(types('\x1bb'))
+      expect(keyboard.key('b', 'KeyB', 'a', { keyCode: 229 })).toEqual(nothing(false))
+      // AltGr's signs, whichever way they come, and Alt with a key that types nothing.
+      expect(keyboard.key('@', 'KeyQ', '')).toEqual(types('@'))
+      expect(keyboard.key('@', 'KeyQ', 'ac')).toEqual(types('@'))
+      expect(keyboard.key('Backspace', 'Backspace')).toEqual(types('\x1b\x7f'))
+      expect(keyboard.key('ArrowLeft', 'ArrowLeft')).toEqual(types('\x1b[1;3D'))
+      // On Windows, Alt and digits there are a character by its number.
+      const digit = system === 'windows' ? '2' : '\x1b2'
+      expect(keyboard.key('2', 'Numpad2')).toEqual(types(digit))
+    } finally {
+      keyboard.done()
+    }
+  }
+})
+
+test('on Windows, a letter after a dead key is typed once', () => {
+  const keyboard = typing('windows')
+  try {
+    // ´ then x: a keydown for the x, then both characters, of which the page drops the first.
+    expect(keyboard.key('Dead', 'Equal', '')).toEqual(nothing())
+    expect(keyboard.key('x', 'KeyX', '')).toEqual(types('x'))
+    expect(keyboard.text('x')).toEqual([])
+  } finally {
+    keyboard.done()
+  }
+})
+
+test('an emoji from the picker and dictated words are typed once, composed text as it ends', () => {
+  for (const system of ['mac', 'linux'] as const) {
+    const keyboard = typing(system)
+    try {
+      expect(keyboard.text('👩‍👩‍👧')).toEqual(['👩‍👩‍👧'])
+      expect(keyboard.text('two words')).toEqual(['two words'])
+      expect(keyboard.text(null)).toEqual([])
+      expect(keyboard.text('日', { inputType: 'insertCompositionText' })).toEqual([])
+      expect(keyboard.text('日', { isComposing: true })).toEqual([])
+      expect(keyboard.text('x', { inputType: 'insertFromPaste' })).toEqual([])
+      expect(keyboard.composed('日本')).toEqual(['日本'])
+    } finally {
+      keyboard.done()
+    }
+  }
+  // Closed, it takes no more.
+  const typed = mock(() => {})
+  terminal.term.input = typed
+  terminal.dispose()
+  const late = { data: '😀', inputType: 'insertText', isComposing: false }
+  page.dispatchEvent(Object.assign(new Event('beforeinput'), late))
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '日本' }))
+  expect(typed).not.toHaveBeenCalled()
+})
+
+test('text no key typed never runs a line: it goes in as a paste does, or on one line', () => {
+  for (const system of ['mac', 'linux'] as const) {
+    const keyboard = typing(system)
+    try {
+      for (const put of [keyboard.text, keyboard.composed]) {
+        terminal.write('\x1b[?2004l')
+        expect(put('ls\nrm x\r\ny\r')).toEqual(['ls rm x y '])
+        expect(put('\n')).toEqual([' '])
+        terminal.write(ON)
+        expect(put('ls\nrm x\r\n')).toEqual([`${START}ls\rrm x\r${END}`])
+        // Without a line break it's typed, marks or not.
+        expect(put('日本 ł')).toEqual(['日本 ł'])
+      }
+    } finally {
+      keyboard.done()
+    }
+  }
+})
+
+test('control characters in text no key typed never reach the shell as keys', () => {
+  for (const system of ['mac', 'linux'] as const) {
+    const keyboard = typing(system)
+    try {
+      for (const put of [keyboard.text, keyboard.composed]) {
+        for (const marks of ['\x1b[?2004l', ON]) {
+          terminal.write(marks)
+          expect(put('a\x1b[Ab\x03\x04\x15\x7f\x00\x9bc\td')).toEqual(['a[Abc d'])
+          expect(put('\x03\x1b')).toEqual([])
+        }
+        expect(put(`a${END}\x1b\nb\x03`)).toEqual([`${START}a\rb${END}`])
+      }
+    } finally {
+      keyboard.done()
+    }
+  }
 })

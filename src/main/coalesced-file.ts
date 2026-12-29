@@ -74,6 +74,11 @@ export class CoalescedFile {
     }
   }
 
+  /** Resolves once nothing that was asked for is left to write. */
+  async settled() {
+    while (this.dirty || this.task) await this.task
+  }
+
   private start() {
     if (this.task || !this.dirty) return
     this.task = this.drain().finally(() => {

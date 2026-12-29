@@ -628,7 +628,15 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
     // It has quit already, as Gui does on Windows with its last window.
     return
   }
-  await Promise.race([app.close().catch(() => undefined), sleep(20_000)])
+  // Playwright quits through the debugger, which can run `app.quit()` in the middle of whatever Gui
+  // is doing: the read of an agent's answer, say, whose pipe quitting closes, and Node throws. A
+  // user's quit waits its turn, so this one does too. All else Playwright does at the end stays.
+  const inTurn = app.evaluate(({ app }) => {
+    const quit = app.quit.bind(app)
+    app.quit = () => void setImmediate(quit)
+  })
+  const closed = inTurn.catch(() => undefined).then(() => app.close())
+  await Promise.race([closed.catch(() => undefined), sleep(20_000)])
   if (child.exitCode === null && child.signalCode === null) {
     // With all it started in its group: one left with its output open holds up the whole run's end.
     try {

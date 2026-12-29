@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef } from 'react'
 import { FOCUS_BAR_HEIGHT, TOOLBAR_HEIGHT } from '../../../shared/layout'
+import { isRulersKey } from '../../../shared/preview-guides'
 import type { WindowState } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -60,7 +61,7 @@ export function App() {
   // from a field that takes typing: a capital R there types.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'R' || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
+      if (!isRulersKey(event) || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey)
         return
       if (event.repeat || event.isComposing || event.defaultPrevented) return
       if (takesTyping(document.activeElement)) return
@@ -75,7 +76,8 @@ export function App() {
   useEffect(() => {
     if (!focusMode || sheet || viewportSheet || speechSheet || comparison) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) gui.setFocusMode(false)
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented)
+        gui.setFocusMode(false)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)

@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type QueuedMessage } from '../src/shared/types'
+import { pressWhileComposing } from './helpers/composing'
 import { electronExecutable, holdsIdleSleep, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -436,6 +437,14 @@ test('removing queued messages keeps focus in the queue and composer', async ({ 
   await expect(
     list.getByRole('button', { name: 'Edit queued message: Focus second' }),
   ).toBeFocused()
+  // Editing one: Esc that cancels a word being composed keeps the edit, the next Esc drops it.
+  await list.getByRole('button', { name: 'Edit queued message: Focus second' }).click()
+  const edit = list.getByRole('textbox', { name: 'Edit queued message: Focus second' })
+  await edit.fill('Focus second, and more')
+  await pressWhileComposing(session.chat, 'Escape')
+  await expect(edit).toHaveValue('Focus second, and more')
+  await edit.press('Escape')
+  await expect(edit).toHaveCount(0)
   await list.getByRole('button', { name: 'Remove queued message: Focus second' }).click()
   await expect(session.chat.locator('[data-composer]')).toBeFocused()
 })
@@ -566,6 +575,10 @@ test('with Steer chosen in Settings, Enter steers and ⌘↩ queues', async ({ l
   // Queue first, and chosen.
   await expect(choice.getByRole('radio')).toHaveText(['Queue', 'Steer'])
   await expect(choice.getByRole('radio', { name: 'Queue' })).toHaveAttribute('aria-checked', 'true')
+  await expect(
+    page.getByText('Steer adds to the reply under way, with Claude Code and Codex.'),
+  ).toBeVisible()
+  await expect(page.getByText('Other agents always queue.')).toBeVisible()
   await choice.getByRole('radio', { name: 'Steer' }).click()
   await waitFor(
     async () => (await session.chatSnapshot()).meta.whileWorking === 'steer',
@@ -679,4 +692,41 @@ test('after Stop, a message sent to steer is queued, never steered into the stop
   expect(prompts(stopped.meta.queue)).toEqual(['STOP-B after stop', 'STOP-C asked to steer'])
   expect(stopped.meta.queuePaused).toBe(true)
   expect(recorded().filter((text) => text.startsWith('STEER '))).toEqual([])
+})
+
+test('a chat that can’t be saved says so by the message box, until it’s saved by itself', async ({
+  launch,
+}) => {
+  test.skip(process.platform === 'win32', 'A folder can’t be made read-only this way')
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  const chats = join(session.fixture.userData, 'chats')
+  const saved = () =>
+    readdirSync(chats)
+      .filter((name) => /^[a-f0-9]{16}\.json$/.test(name))
+      .map((name) => readFileSync(join(chats, name), 'utf8'))
+      .join()
+  expect(await send(session, 'First')).toBe(true)
+  await waitForIdle(session, 1)
+  await waitFor(() => saved().includes('"status":"done"'), 'the first message to be saved')
+
+  const notice = session.chat.getByRole('status').filter({ hasText: 'isn’t allowed to save' })
+  const composer = session.chat.locator('[data-composer]')
+  chmodSync(chats, 0o555)
+  try {
+    expect(await send(session, 'Second')).toBe(true)
+    await waitForIdle(session, 2)
+    await composer.pressSequentially('and then')
+    await expect(notice).toHaveCount(1)
+    await expect(notice).toContainText(chats)
+    await expect(composer).toHaveText('and then')
+    await expect(composer).toBeFocused()
+  } finally {
+    chmodSync(chats, 0o755)
+  }
+  await expect(notice).toHaveCount(0)
+  expect(saved()).toContain('Second')
+  expect(saved()).not.toContain('allowed to save')
 })

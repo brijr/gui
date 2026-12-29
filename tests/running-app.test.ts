@@ -451,16 +451,17 @@ describe('an app that runs already, in a project with nothing to start', () => {
     60_000,
   )
 
-  test('is offered while nothing else is going on, and no longer once it’s gone', () => {
+  test('is offered while nothing else is going on, and no longer once it’s gone', async () => {
+    const offer = (found: string | null) => server.offerRunning(Promise.resolve(found), () => true)
     const server = new DevServer(scratch('shop'))
     cleanups.push(() => void server.dispose())
     let changes = 0
     server.on('change', () => changes++)
-    server.offerRunning(null)
+    await offer(null)
     expect(changes).toBe(0)
     const url = 'http://localhost:8000/'
-    server.offerRunning(url)
-    server.offerRunning(url)
+    await offer(url)
+    await offer(url)
     expect(changes).toBe(1)
     expect(server.state).toMatchObject({
       status: 'idle',
@@ -471,11 +472,47 @@ describe('an app that runs already, in a project with nothing to start', () => {
     const preview = { url: null, error: null }
     const said = startupFailure({ project, setup: null, devServer: server.state, preview })
     expect(said).toBe(`The app already runs outside Gui, at ${url}. The user can show it from Gui.`)
-    server.offerRunning(null)
+    await offer(null)
     expect(server.state.alreadyRunning).toBeNull()
     server.fail('It broke.')
-    server.offerRunning(url)
+    await offer(url)
     expect(server.state).toMatchObject({ status: 'exited', alreadyRunning: null })
+  })
+
+  here(
+    'is found on a slow computer too, which takes seconds to look',
+    async () => {
+      const shop = scratch('shop')
+      const listeners = [{ pid: 900_000, port: 8000, host: '127.0.0.1' }]
+      const slow = () => new Promise<void>((resolve) => setTimeout(resolve, 2_500))
+      known = {
+        listeners: () => slow().then(() => listeners),
+        folders: new Map([[900_000, shop]]),
+        pages: true,
+      }
+      expect(await appRunningIn(shop)).toBe('http://localhost:8000/')
+    },
+    30_000,
+  )
+
+  test('is not what an older look says after a later one, or what nobody wants any more', async () => {
+    const server = new DevServer(scratch('shop'))
+    cleanups.push(() => void server.dispose())
+    const url = 'http://localhost:8000/'
+    let answerOlder = (_: string | null) => {}
+    const older = new Promise<string | null>((resolve) => (answerOlder = resolve))
+    const waiting = server.offerRunning(older, () => true)
+    // It has ended since.
+    await server.offerRunning(Promise.resolve(null), () => true)
+    answerOlder(url)
+    await waiting
+    expect(server.state.alreadyRunning).toBeNull()
+    // The project closed, or its start command was set meanwhile.
+    let wanted = true
+    const offered = server.offerRunning(Promise.resolve(url), () => wanted)
+    wanted = false
+    await offered
+    expect(server.state.alreadyRunning).toBeNull()
   })
 })
 

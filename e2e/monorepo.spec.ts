@@ -20,6 +20,7 @@ import { FIXTURES, git } from './helpers/fixtures'
 import { namedSites, siteArgs } from './helpers/named-site'
 import { devServerPids, killAll, pidsInDirectory } from './helpers/processes'
 import { type GuiSession, launchGui } from './helpers/session'
+import { ask, installToolAgent } from './helpers/tool-agent'
 
 // Monorepos and non-React pages. Opening one app's folder of a monorepo opens the monorepo
 // (installs, the agent and checkpoints work from its root) with that app chosen; the
@@ -161,8 +162,10 @@ function appSaved(userData: string, root: string, dir: string) {
 
 /** Gui itself changed `before` to “Changed” in `file`, nothing else; Undo puts it all back. */
 async function writtenThenUndone(session: GuiSession, file: string, was: string, before: string) {
-  await waitFor(async () => readFileSync(file, 'utf8') !== was, 'the source to be rewritten')
-  expect(readFileSync(file, 'utf8')).toBe(was.replace(`>${before}<`, '>Changed<'))
+  // A file being written can be read half written: it's what it becomes that counts.
+  await expect
+    .poll(() => readFileSync(file, 'utf8'), { message: 'the source to be rewritten' })
+    .toBe(was.replace(`>${before}<`, '>Changed<'))
   const turn = await waitFor(
     async () => (await session.chatSnapshot()).turns[0] ?? null,
     'the edit to show in the chat',
@@ -386,8 +389,49 @@ test('Astro-style source attributes map a picked element to its file', async ({ 
   await session.editText('h1')
   await preview.keyboard.type('Changed')
   await preview.keyboard.press('Enter')
-  await waitFor(async () => readFileSync(hero, 'utf8') !== source, 'the source to be rewritten')
-  expect(readFileSync(hero, 'utf8')).toBe(source.replace('Gui Astro-like fixture', 'Changed'))
+  await expect
+    .poll(() => readFileSync(hero, 'utf8'), { message: 'the source to be rewritten' })
+    .toBe(source.replace('Gui Astro-like fixture', 'Changed'))
+})
+
+test('a change in a folder with a git repository of its own says that Undo doesn’t cover it', async ({
+  open,
+}) => {
+  const folder = 'src/components'
+  const { session, root } = await open('astro-like', {
+    prepare: (root) => {
+      git(join(root, folder), 'init', '--quiet')
+      git(join(root, folder), 'add', '-A')
+      git(join(root, folder), 'commit', '--quiet', '-m', 'components')
+    },
+  })
+  await waitForPreview(session)
+  await installToolAgent(session)
+  const file = `${folder}/Hero.astro`
+  const hero = join(root, file)
+  const text = readFileSync(hero, 'utf8')
+  await ask(session, [{ write: { path: file, text: `${text}\n`, told: true } }])
+  await session.expandChat()
+  const reason = 'Gui doesn’t record folders with a git repository of their own'
+  const uncovered = session.chat.getByText(`Undo doesn’t cover ${folder}. ${reason}.`)
+  await expect(uncovered).toBeVisible()
+  await expect(session.chat.getByRole('region', { name: 'Result' })).toHaveCount(0)
+  await session.shot('undo-not-covered')
+
+  // Text typed over in the page always has Undo, which can't put it back in there.
+  const preview = await session.previewPage()
+  await preview.reload()
+  await session.editText('h1')
+  await preview.keyboard.type('Changed')
+  await preview.keyboard.press('Enter')
+  await waitFor(() => readFileSync(hero, 'utf8').includes('Changed'), 'the source to be rewritten')
+  await session.expandChat()
+  const line = session.chat.getByRole('region', { name: 'Text edit' })
+  await line.getByRole('button', { name: 'Undo' }).click()
+  const left = `Undo left ${folder} alone. ${reason}, so it can’t undo changes to them.`
+  await expect(line.getByText(left)).toBeVisible()
+  expect(readFileSync(hero, 'utf8')).toContain('Changed')
+  await session.shot('undo-left-alone')
 })
 
 test('an Astro page still says where its elements are written once the toolbar took that away', async ({

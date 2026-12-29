@@ -97,7 +97,7 @@ export function RecordButton({
     const timer = setTimeout(clear, 8000)
     // Like a notice, it goes with Esc or a click anywhere else.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') clear()
+      if (event.key === 'Escape' && !event.isComposing) clear()
     }
     const onPointerDown = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) clear()

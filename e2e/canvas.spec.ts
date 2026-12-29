@@ -3,9 +3,10 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
+import { DOUBLE_CLICK_MS } from '../src/renderer/src/board/gestures'
 import { MAX_FRAMES, SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
-import { electronExecutable, waitFor } from './helpers/env'
+import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -981,7 +982,9 @@ test('a full canvas explains the frame limit and accepts a new frame once there 
   expect(readdirSync(dir).filter((name) => name.endsWith('.html'))).toHaveLength(MAX_FRAMES)
 })
 
-test('Shift-click selects sections by name and drags them together', async ({ launch }) => {
+test('Shift-click selects sections by name and drags them together, and a box lights up the frames it touches', async ({
+  launch,
+}) => {
   const session = await launch({ fixture: 'vite', open: 'recent', reducedMotion: 'reduce' })
   const { chrome } = session
   await openCanvas(session)
@@ -1028,6 +1031,59 @@ test('Shift-click selects sections by name and drags them together', async ({ la
   expect((await board(session)).frames).toEqual(moved.frames)
   await undo(session)
   await expect.poll(async () => (await board(session)).sections).toEqual(moved.sections)
+
+  // A box dragged over the board lights up the frames it touches before it's let go, and only
+  // those: the first frame, selected until now, goes plain.
+  const [first, second] = moved.frames.map(({ id }) => id)
+  await chrome.evaluate((id) => window.gui.boardSelect([id]), first)
+  const lit = () =>
+    chrome
+      .locator('[data-frame][aria-selected="true"]')
+      .evaluateAll((tiles) => tiles.map((tile) => (tile as HTMLElement).dataset.frame))
+  await expect.poll(lit).toEqual([first])
+  const left = await chrome.locator(`[data-frame="${first}"]`).boundingBox()
+  const right = await chrome.locator(`[data-frame="${second}"]`).boundingBox()
+  if (!left || !right) throw new Error('Missing frames')
+  const y = right.y + right.height / 2
+  const inside = (area: typeof left) => area.x + area.width - 20
+  /**
+   * The first frame's left edge as the canvas draws it, which the box never reaches. Taken in
+   * main: a Playwright screenshot ends the drag.
+   */
+  const edge = () =>
+    session.app.evaluate(
+      async ({ webContents }, clip) => {
+        const page = webContents
+          .getAllWebContents()
+          .find((wc) => /\/index\.html(?:[?#]|$)/.test(wc.getURL()))
+        return (await page?.capturePage(clip))?.toDataURL()
+      },
+      { x: Math.floor(left.x) - 4, y: Math.floor(left.y + left.height / 2), width: 8, height: 8 },
+    )
+  await chrome.mouse.move(inside(right), right.y + right.height + 12)
+  await chrome.mouse.down()
+  await chrome.mouse.move(inside(right) - 10, y, { steps: 5 })
+  await expect.poll(lit).toEqual([second])
+  const plain = await edge()
+  await chrome.mouse.move(inside(left), y, { steps: 5 })
+  await expect.poll(lit).toEqual([first, second])
+  await expect.poll(edge).not.toBe(plain)
+  await chrome.mouse.move(inside(right) - 10, y, { steps: 5 })
+  await expect.poll(lit).toEqual([second])
+  await expect.poll(edge).toBe(plain)
+  // Nothing is selected until it's let go, and then what was lit stays lit throughout.
+  expect((await board(session)).selection).toEqual([first])
+  await chrome.evaluate(() => {
+    const store = window as unknown as { flips: number }
+    store.flips = 0
+    new MutationObserver((changes) => {
+      store.flips += changes.length
+    }).observe(document.body, { subtree: true, attributeFilter: ['aria-selected'] })
+  })
+  await chrome.mouse.up()
+  await expect.poll(async () => (await board(session)).selection).toEqual([second])
+  await expect.poll(lit).toEqual([second])
+  expect(await chrome.evaluate(() => (window as unknown as { flips: number }).flips)).toBe(0)
 })
 
 test('frames in a section keep their names zoomed out, under the section name', async ({
@@ -1141,7 +1197,9 @@ test('⌘C and ⌘V copy frames onto the same canvas and another, as one undo st
   await undo(session)
   await waitFor(async () => (await board(session)).frames.length === 2, 'the paste undone')
 
-  // Edit › Copy and Paste from the menu are the board's too, with no text field focused.
+  // Edit › Copy and Paste from the menu are the board's too, with no text field focused. Clicked
+  // once the first click is too long ago for this one to make a double-click, which opens the frame.
+  await sleep(DOUBLE_CLICK_MS)
   await mobile.click()
   await session.app.evaluate(() => {
     ;(globalThis as unknown as { guiClipboard: unknown[] }).guiClipboard.length = 0

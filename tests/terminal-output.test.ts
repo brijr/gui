@@ -196,7 +196,7 @@ describe('drawing a terminal’s output', () => {
 // JavaScript and every write throws "offset is out of bounds". If this starts failing, an
 // update fixed the leak.
 describe('ghostty-web 0.4', () => {
-  const wasm = `${import.meta.dirname}/../node_modules/ghostty-web/dist/ghostty-vt.wasm`
+  const wasm = `${import.meta.dirname}/../src/renderer/src/app/ghostty-vt.wasm`
   const config = { scrollbackLimit: 5000, fgColor: 0, bgColor: 0, cursorColor: 0, palette: [] }
 
   async function growth(colors: number) {

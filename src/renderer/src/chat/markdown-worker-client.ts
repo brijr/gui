@@ -1,4 +1,5 @@
 import { MAX_FINISHED_MARKDOWN_CHARS } from '../../../shared/bounded'
+import type { Direction } from '../lib/text-direction'
 import { MARKDOWN_NODE_BUDGET, type MarkdownBlock, type MarkdownUpdate } from './markdown-model'
 
 export interface MarkdownDisplay {
@@ -30,6 +31,7 @@ function parse(
   owner: number,
   text: string,
   live: boolean,
+  before: Direction,
   callback: (result: MarkdownUpdate | null) => void,
 ) {
   try {
@@ -49,7 +51,7 @@ function parse(
     }
     const id = ++nextId
     replies.set(id, { owner, callback })
-    worker.postMessage({ owner, id, text, live })
+    worker.postMessage({ owner, id, text, live, before })
   } catch {
     callback(null)
   }
@@ -59,10 +61,13 @@ function parse(
 const finished = new Map<string, MarkdownBlock[]>()
 let finishedChars = 0
 
-function keepFinished(text: string, blocks: MarkdownBlock[]) {
-  if (finished.has(text)) return
-  finished.set(text, blocks)
-  finishedChars += text.length
+/** The same reply can read another way after another message (`before`). */
+const finishedKey = (text: string, before: Direction) => (before === 'rtl' ? `\u200f${text}` : text)
+
+function keepFinished(key: string, blocks: MarkdownBlock[]) {
+  if (finished.has(key)) return
+  finished.set(key, blocks)
+  finishedChars += key.length
   for (const old of finished.keys()) {
     if (finishedChars <= MAX_FINISHED_MARKDOWN_CHARS) break
     finished.delete(old)
@@ -71,11 +76,12 @@ function keepFinished(text: string, blocks: MarkdownBlock[]) {
 }
 
 /** A finished reply's display, if it was drawn before and is still kept. */
-export function finishedMarkdown(text: string): MarkdownDisplay | null {
-  const blocks = finished.get(text)
+export function finishedMarkdown(text: string, before: Direction = 'ltr'): MarkdownDisplay | null {
+  const key = finishedKey(text, before)
+  const blocks = finished.get(key)
   if (!blocks) return null
-  finished.delete(text)
-  finished.set(text, blocks)
+  finished.delete(key)
+  finished.set(key, blocks)
   return { blocks, tail: null, raw: '', waiting: '', complete: true }
 }
 
@@ -106,6 +112,8 @@ export class MarkdownRequest {
   constructor(
     private changed: (display: MarkdownDisplay) => void,
     from?: { text: string; display: MarkdownDisplay },
+    /** How the message it answers reads (`setDirections`). */
+    private before: Direction = 'ltr',
   ) {
     owners.add(this.owner)
     if (from) {
@@ -140,7 +148,7 @@ export class MarkdownRequest {
       this.dirty = false
       this.lastRequest = performance.now()
       const requested = this.latest
-      parse(this.owner, requested.text, requested.live, (result) => {
+      parse(this.owner, requested.text, requested.live, this.before, (result) => {
         this.inFlight = false
         if (this.disposed) return
         // An append can use an earlier result. A replacement must wait for its own parse.
@@ -203,7 +211,7 @@ export class MarkdownRequest {
       })
       if (complete) {
         this.drawn = source
-        keepFinished(source, blocks)
+        keepFinished(finishedKey(source, this.before), blocks)
       }
       this.paint = complete ? null : requestAnimationFrame(step)
     }

@@ -23,7 +23,28 @@ const strips = new Map<string, Strip>()
 /** Each window gets a name of its own: one closing may still hold an old one. */
 let opened = 0
 
-gui.onGuideStrips(({ strips: wanted, dragging, selected, color }: GuideStrips) => {
+/** What main said last, until it's drawn */
+let latest: GuideStrips | null = null
+let drawing = false
+
+// Main can say more while a strip's window opens, and from in there no other window opens: a
+// guide added just then would stay without its strip. So one is drawn after the other.
+gui.onGuideStrips((state) => {
+  latest = state
+  if (drawing) return
+  drawing = true
+  try {
+    while (latest) {
+      const next = latest
+      latest = null
+      draw(next)
+    }
+  } finally {
+    drawing = false
+  }
+})
+
+function draw({ strips: wanted, dragging, selected, color }: GuideStrips) {
   const ids = new Set(wanted.map(({ id }) => id))
   for (const [id, strip] of strips) if (!ids.has(id) || strip.win.closed) strips.delete(id)
   for (const { id, axis } of wanted) {
@@ -49,7 +70,7 @@ gui.onGuideStrips(({ strips: wanted, dragging, selected, color }: GuideStrips) =
       visibility: id === dragging ? 'hidden' : 'visible',
     })
   }
-})
+}
 
 /** A strip's window: main makes it a view over the page (or refuses one it doesn't want). */
 function open(id: string): Strip | null {

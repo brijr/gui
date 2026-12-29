@@ -19,6 +19,7 @@ import { gui } from '../lib/api'
 import {
   appendText,
   createDraft,
+  draftText,
   hasMessage,
   hasWords,
   insertPieces,
@@ -336,8 +337,12 @@ function clearDraft() {
 }
 
 const UNSENT_DEBOUNCE_MS = 250
+/** Typing on without a pause, main still hears of it this often: it keeps the message on disk. */
+const UNSENT_MAX_WAIT_MS = 1000
 const pendingUnsent = new Set<(typeof UNSENT_PARTS)[number]>()
 let unsentTimer: ReturnType<typeof setTimeout> | null = null
+/** When the oldest change main hasn't heard of was made. */
+let unsentSince = 0
 
 /** Sends any queued unsent draft/attachment parts to main immediately. */
 export function flushUnsent() {
@@ -375,14 +380,31 @@ function keepUnsent(state: ChatStore, previous: ChatStore) {
   }
   if (!changed) return
   if (unsentTimer) clearTimeout(unsentTimer)
-  unsentTimer = setTimeout(flushUnsent, UNSENT_DEBOUNCE_MS)
+  else unsentSince = performance.now()
+  const left = unsentSince + UNSENT_MAX_WAIT_MS - performance.now()
+  unsentTimer = setTimeout(flushUnsent, Math.min(UNSENT_DEBOUNCE_MS, Math.max(0, left)))
 }
 
+/** ⌘ goes down before the Q, W or menu that may close Gui: what was just typed is kept first. */
+function flushBeforeShortcut(event: KeyboardEvent) {
+  if (event.key === 'Meta' || event.key === 'Control') flushUnsent()
+}
+
+/** Puts back what was being written, unless there's something in the box. */
 function restoreUnsent({ draft, ...rest }: NonNullable<ChatSnapshot['unsent']>) {
+  const now = useChat.getState()
+  if (draftText(now.draft.doc) || now.attachments.length || now.recordings.length || now.followUp)
+    return
   for (const [part, json] of Object.entries(rest)) useChat.setState({ [part]: JSON.parse(json) })
   if (!draft) return
   const doc = schema.nodeFromJSON(JSON.parse(draft))
   useChat.setState({ draft: createDraft(doc, pieceAttached) })
+}
+
+/** What's in the box was the last project's. Main waits to hear that it's empty. */
+function emptyBox() {
+  useChat.setState({ draft: newDraft(), attachments: [], recordings: [], followUp: null })
+  flushUnsent()
 }
 
 /** Whether the draft has anything to send besides its images and picks. */
@@ -580,6 +602,7 @@ export async function sendFeedback(requestId: string, draft: EditorState) {
     return false
   }
   sendingWith(order.pick)
+  flushUnsent()
   try {
     const accepted = await gui.sendFeedback(requestId, text, order.pick)
     if (accepted && useChat.getState().draft.doc === draft.doc) {
@@ -980,6 +1003,9 @@ function onReset(snapshot: ChatSnapshot) {
   steeringQueued.clear()
   if (sent?.fallback) clearTimeout(sent.fallback)
   sent = null
+  // The project opened in a page that was here already: what its box had when Gui closed.
+  if (snapshot.unsent) restoreUnsent(snapshot.unsent)
+  else if (snapshot.unsent === null) emptyBox()
   applyInOrder(() => {
     if (generation !== recoveryGeneration) return
     forgetSeen()
@@ -1183,6 +1209,9 @@ export function connectChat() {
   if (hasWindowEvents) {
     window.addEventListener('pagehide', flushUnsent)
     window.addEventListener('beforeunload', flushUnsent)
+    // The keyboard went elsewhere: a click on the tab's × or Restart to Update comes next.
+    window.addEventListener('blur', flushUnsent)
+    window.addEventListener('keydown', flushBeforeShortcut, true)
   }
   refreshTransport()
   return () => {
@@ -1190,6 +1219,8 @@ export function connectChat() {
     if (hasWindowEvents) {
       window.removeEventListener('pagehide', flushUnsent)
       window.removeEventListener('beforeunload', flushUnsent)
+      window.removeEventListener('blur', flushUnsent)
+      window.removeEventListener('keydown', flushBeforeShortcut, true)
     }
     dropUnseen()
     recoveryGeneration++

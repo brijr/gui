@@ -135,6 +135,27 @@ try {
     assert.equal(asks, before)
     console.log('Opening with the default package manager passed.')
   }
+
+  {
+    // A folder in the list's place is a file nobody can read, on every system.
+    const list = join(folder, 'recent-projects.json')
+    await rm(list, { force: true })
+    await mkdir(list)
+    const root = await project('unlisted', { 'package.json': app, 'bun.lock': {} })
+    const tab = openTab()
+    const said: unknown[] = []
+    const error = console.error
+    console.error = (what: unknown) => said.push(what)
+    try {
+      await tab.open(root)
+    } finally {
+      console.error = error
+    }
+    assert.equal(tab.shown.length, 1)
+    assert.deepEqual(said, ['[gui] couldn’t add to the recent projects'])
+    await tab.close()
+    console.log('Opening while the recent projects can’t be read passed.')
+  }
   flushPrefsSync()
 } finally {
   await rm(folder, { recursive: true, force: true })

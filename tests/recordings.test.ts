@@ -1,7 +1,16 @@
 import { afterAll, describe, expect, mock, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  type FileHandle,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -72,6 +81,31 @@ describe('Recordings', () => {
     expect(video.readDoubleBE(at)).toBe(1500)
     expect([...video.subarray(video.length - MORE.length)]).toEqual([...MORE])
     recordings.retain([id])
+    recordings.dispose()
+  })
+
+  test('a disk that takes only part of a write gets the rest of it too', async () => {
+    const recordings = new Recordings(root)
+    const id = await recordings.start(false)
+    const { video } = (recordings as unknown as { draft: { video: FileHandle } }).draft
+    const write = video.write.bind(video) as (
+      bytes: Uint8Array,
+      offset: number,
+      length: number,
+      position: number,
+    ) => Promise<{ bytesWritten: number }>
+    // As Linux does with little room left: fewer bytes, and no error.
+    video.write = ((bytes: Uint8Array, offset: number, length: number, position: number) =>
+      write(bytes, offset, Math.min(length, 1), position)) as unknown as FileHandle['write']
+    await recordings.frame(id, 0, FRAME)
+    await recordings.video(id, FIRST)
+    await recordings.video(id, MORE)
+    await recordings.finish(id, 1500)
+    const saved = await readFile(join(dirOf(id), 'video.webm'))
+    expect(saved.length).toBe(FIRST.length + 11 + MORE.length)
+    const at = saved.indexOf(Buffer.from([0x44, 0x89, 0x88])) + 3
+    expect(saved.readDoubleBE(at)).toBe(1500)
+    expect([...saved.subarray(saved.length - MORE.length)]).toEqual([...MORE])
     recordings.dispose()
   })
 

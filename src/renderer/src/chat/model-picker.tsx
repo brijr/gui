@@ -547,12 +547,13 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
 
   /** ↑/↓ and Enter, from the search field. */
   const onListKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
       const next = rows[Math.min(Math.max(activeIndex + step, 0), rows.length - 1)]
       if (next) setActive(next.entry.key)
-    } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+    } else if (event.key === 'Enter') {
       event.preventDefault()
       const row = rows[activeIndex]
       if (row) pick(row)

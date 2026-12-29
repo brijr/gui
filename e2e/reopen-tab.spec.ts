@@ -29,7 +29,7 @@ const canReopen = (session: GuiSession) =>
     ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('reopen-tab')?.enabled ?? null,
   )
 
-test('Reopen Closed Tab brings a closed project back where it was, with its chat', async ({
+test('Reopen Closed Tab brings a closed project back where it was, with its chat and unsent message', async ({
   launch,
 }) => {
   const session = await launch({ fixture: 'vite' })
@@ -42,6 +42,15 @@ test('Reopen Closed Tab brings a closed project back where it was, with its chat
   await ask(session, [{ wait: 10 }])
   const prompt = (await session.chatSnapshot()).turns[0]?.prompt
   expect(prompt).toContain('TOOLS')
+  // And the message being written, which nothing asks about as the tab closes.
+  const box = session.chat.getByRole('textbox', { name: /^Message / })
+  await box.fill('not sent yet')
+  await expect(box).toHaveText('not sent yet')
+  // A click elsewhere tells Gui at once; a hidden test window has no keyboard to lose.
+  await waitFor(
+    async () => (await session.chatSnapshot()).unsent?.draft?.includes('not sent yet'),
+    'Gui to hear of the message',
+  )
 
   // Nothing closed yet: nothing to reopen.
   expect(await canReopen(session)).toBe(false)
@@ -90,13 +99,16 @@ test('Reopen Closed Tab brings a closed project back where it was, with its chat
       return Promise.all(
         pages.map((wc) =>
           wc.executeJavaScript(
-            'window.gui.getChat().then((chat) => chat.turns.map((t) => t.prompt))',
+            `window.gui.getChat().then((chat) => ({
+              prompt: chat.turns[0]?.prompt,
+              box: document.querySelector('[contenteditable="true"]')?.textContent,
+            }))`,
           ),
         ),
       )
     })
-    return chats.length === 1 && chats[0]?.[0] === prompt
-  }, 'the reopened tab’s chat')
+    return chats.length === 1 && chats[0]?.prompt === prompt && chats[0]?.box === 'not sent yet'
+  }, 'the reopened tab’s chat, with the message left in its box')
 
   // Each closed tab reopens once.
   await waitFor(async () => (await canReopen(session)) === false, 'Reopen to be disabled again')

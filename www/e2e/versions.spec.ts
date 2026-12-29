@@ -183,12 +183,21 @@ test.describe('v1 sections, stages, and docs anchors', () => {
     await page.goto('/')
     await expect(page.locator('a[href="/docs#iphone"]')).toBeVisible()
     await expect(page.locator('a[href="/docs#other-agents"]')).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Send a message on X' })).toHaveAttribute(
+      'href',
+      'https://x.com/bridgerto',
+    )
+    await expect(page.getByRole('link', { name: 'hello@usegui.com' })).toHaveAttribute(
+      'href',
+      'mailto:hello@usegui.com',
+    )
 
     await page.goto('/docs')
     await expect(page.locator('h2#iphone')).toBeVisible()
     await expect(page.locator('h2#other-agents')).toBeVisible()
     await expect(page.locator('main')).toContainText('turn design mode on, double-click')
     await expect(page.locator('main')).toContainText('Auto/Ask pill')
+    await expect(page.locator('main')).toContainText('Other agents always queue')
     await expect(page.locator('main')).not.toContainText('shield button')
   })
 })
