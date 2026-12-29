@@ -168,6 +168,7 @@ import type { FramePort } from './device/frames'
 import { createDriver, deviceUnavailable } from './device/registry'
 import { type DeviceSession, type OpenApp, openPage, showDevice } from './device/session'
 import { type Answer, EarlyPage } from './early-page'
+import { endPageProcess } from './end-page'
 import { defaultPackageManagerForPath } from './executables'
 import { ExternalOpens, USER_GESTURES } from './external-opens'
 import { FixWatch } from './fix-watch'
@@ -398,8 +399,6 @@ const STILL_CAPTURE_MS = 500
 const TEXT_EDIT_ASK_MS = 2000
 /** The longest an agent's width check waits for the preview to resize into its viewport */
 const MORPH_WAIT_MS = 2000
-/** How long a page's process has to end (`endPage`), which takes a moment */
-const END_WAIT_MS = 5000
 /** How much of the dev server's output the agent's dev server tools return */
 const AGENT_LOG_LINES = 60
 /** Frames export at this device scale factor: as sharp as on a Retina display. */
@@ -3603,6 +3602,8 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Ends the preview's process and leaves a blank page in a new one: a process keeps the scripts
    * it ran for the next page of the same site, whatever is cleared. Rejects if it doesn't end.
+   * Chromium is asked first; a hung renderer (a yes to https://local.example.org) is killed by
+   * the OS so the answer isn't lost and Gui doesn't sit until Chromium crashes it.
    */
   private async endPage() {
     const wc = this.preview.webContents
@@ -3611,12 +3612,21 @@ export class ProjectTab implements ChatPanelOwner {
       blank = wc.loadURL('about:blank').catch(() => undefined)
     }
     wc.stop()
-    const gone = once(wc, 'render-process-gone').then(() => true)
     // Another page asked for meanwhile takes the blank one's place (`ask`).
-    if (this.stopping) this.stopping.again = open
-    else this.stopPreview(false, open)
-    if (!(await Promise.race([gone, sleep(END_WAIT_MS, false)])))
-      throw new Error('The page before it didn’t go away')
+    const ended = await endPageProcess(
+      wc,
+      () => {
+        if (this.stopping) this.stopping.again = open
+        else this.stopPreview(false, open)
+      },
+      endOwnProcess,
+    )
+    if (!ended) throw new Error('The page before it didn’t go away')
+    // Dead without Chromium saying so: still leave a blank page, as `render-process-gone` would.
+    if (blank === undefined && !wc.isDestroyed()) {
+      this.stopping = null
+      open()
+    }
     await blank
     this.ended = true
   }

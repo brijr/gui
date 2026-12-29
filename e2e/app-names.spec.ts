@@ -181,7 +181,9 @@ test('an app at a name of its own is asked about once, and then it’s the app',
     url,
   )
   await expect(question(session, 'myapp.test')).toBeVisible()
-  await expect(canvas(session).getByText(url)).toBeVisible()
+  await expect(canvas(session).getByText(url).first()).toBeVisible()
+  // The start command's address, so a hot-reload port auto-detect picked can be set by hand.
+  await expect(canvas(session).getByRole('button', { name: 'Change' })).toBeVisible()
   await session.shot('ask')
 
   // Only the card answers, and only what it asked: not the chat, whose page shows what an agent
@@ -572,6 +574,43 @@ test('the app opens though what’s left of the page before is slow to go', asyn
   expect(await inPage(session, 'document.body.innerText')).toBe('App')
 })
 
+// A hung renderer never handles forcefullyCrashRenderer (HTTPS with a local CA has). Chromium
+// logs "Crashing because hung" and the yes used to fail: "The page before it didn’t go away".
+test('a yes still counts if the page before is hung', async ({ launch }) => {
+  test.skip(process.platform === 'win32', 'Windows can’t hold a process')
+  const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
+  const session = await launch({ fixture: 'vite', args: siteArgs(proxy) })
+  await session.waitForPreview()
+  const url = proxy.url('myapp.test')
+  // The named host as a website, as https://local.example.org is: then it hangs, then the yes.
+  await follow(session, url)
+  await shown(session, url, 'website')
+  await type(session, url)
+  await waitFor(async () => (await session.state()).nameQuestion, 'the question')
+  const pid = await session.app.evaluate(({ webContents }, at) => {
+    const wc =
+      webContents.getAllWebContents().find((it) => it.getURL() === at) ??
+      webContents.getAllWebContents().find((it) => /^https?:/.test(it.getURL()))
+    const page = wc?.getOSProcessId() ?? 0
+    if (page > 0) process.kill(page, 'SIGSTOP')
+    return page
+  }, url)
+  expect(pid).toBeGreaterThan(0)
+  try {
+    await answer(session, YES)
+    expect(answers(session)).toMatchObject({
+      [session.fixture.root]: { 'myapp.test': 'own' },
+    })
+    expect(await shown(session, url, 'app')).toMatchObject({ error: null })
+  } finally {
+    try {
+      process.kill(pid, 'SIGCONT')
+    } catch {
+      // Already ended, as the yes should have.
+    }
+  }
+})
+
 test('a page that brings an address of its own along doesn’t open', async ({ launch }) => {
   const proxy = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
   const url = proxy.url('myapp.test')
@@ -785,7 +824,8 @@ const server = createServer(page).listen(0, 'localhost', () => {
   const still = async (name: string, id: string | undefined) => {
     expect((await session.state()).nameQuestion?.id).toBe(id)
     await expect(question(session, name)).toBeVisible()
-    await expect(canvas(session).getByRole('button')).toHaveCount(2)
+    await expect(button(session, YES)).toBeVisible()
+    await expect(canvas(session).getByRole('button', { name: /^No,/ })).toBeVisible()
   }
 
   // Made in a terminal, and not installed yet: that one is only offered.

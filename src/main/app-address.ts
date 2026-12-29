@@ -223,16 +223,48 @@ export function ownPath(url: string, printed: string[], local: ReadonlySet<strin
 }
 
 /**
- * What comes before the app's own address where it has a name: Laravel's Vite plugin
- * (`➜  APP_URL: https://myapp.test`), Vite with that name as its host (`➜  Network: `), DDEV
- * (`Your project can be reached at `).
+ * What comes before the app's own address: Laravel's Vite plugin (`➜  APP_URL:`), DDEV
+ * (`Your project can be reached at `). These name the site, not a hot-reload asset server.
  */
-const NAMED_ADDRESS = /\b(?:APP_URL:?|Local:?|Network:?|reached at)\s+(https?:\/\/[^\s'"]+)/
+const NAMED_APP = /\b(?:APP_URL:?|reached at)\s+(https?:\/\/[^\s'"]+)/
+/**
+ * Vite's own banner with a name as its host (`➜  Local:`, `➜  Network:`): often the asset
+ * server beside the app (Laravel + Vite on :5173), so it only counts until APP_URL arrives.
+ */
+const NAMED_DEV = /\b(?:Local:?|Network:?)\s+(https?:\/\/[^\s'"]+)/
 
-/** The address with a name of its own that a line of output introduces as the app's, if any. */
-export function namedAddress(line: string): string | null {
-  const found = NAMED_ADDRESS.exec(line)?.[1]?.replace(/[).,;\]]+$/, '')
+/** A printed address with a name of its own: `app` is the site, `dev` a tool's banner. */
+export type NamedPrint = { url: string; kind: 'app' | 'dev' }
+
+function namedUrl(raw: string | undefined): string | null {
+  const found = raw?.replace(/[).,;\]]+$/, '')
   return found && nameIn(found) ? new URL(found).toString() : null
+}
+
+/**
+ * The address with a name of its own that a line of output introduces, and whether that's
+ * the app (`APP_URL`, `reached at`) or a dev server's banner (`Local`, `Network`).
+ */
+export function namedPrint(line: string): NamedPrint | null {
+  const app = namedUrl(NAMED_APP.exec(line)?.[1])
+  if (app) return { url: app, kind: 'app' }
+  const dev = namedUrl(NAMED_DEV.exec(line)?.[1])
+  return dev ? { url: dev, kind: 'dev' } : null
+}
+
+/** Usual http(s) ports: the site itself, not Vite's hot-reload port beside it. */
+function usualPort(url: string) {
+  const port = portOf(url)
+  return port === 80 || port === 443
+}
+
+/**
+ * Whether `next` is a better guess at the app than `current`: APP_URL over Vite's Local
+ * banner, and the usual port over a high one of the same kind (assets on :5173).
+ */
+export function betterNamed(current: NamedPrint, next: NamedPrint) {
+  const rank = (it: NamedPrint) => (it.kind === 'app' ? 4 : 0) + (usualPort(it.url) ? 2 : 0)
+  return rank(next) > rank(current)
 }
 
 /** The explicit port, or the protocol's default. */
