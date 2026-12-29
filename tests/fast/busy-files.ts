@@ -117,7 +117,12 @@ try {
     assert.equal(prefs.now().chatSidebarWidth, 444)
     assert.deepEqual(prefs.now().askRoots, [shop, blog])
   } else same(prefs)
-  const beside = realSync.readdirSync(userData).filter((name) => name.startsWith('prefs'))
+  // A save the flush overtook takes its temp file away when the disk is done with it.
+  const besidePrefs = () =>
+    realSync.readdirSync(userData).filter((name) => name.startsWith('prefs'))
+  for (let tries = 0; tries < 500 && besidePrefs().includes('prefs.json.tmp'); tries++)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  const beside = besidePrefs()
   assert.deepEqual(beside, ['prefs.json'], 'a file that may be good isn’t set aside')
 
   // Recent projects.
