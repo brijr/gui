@@ -36,7 +36,6 @@ import type {
   ProjectTemplate,
   RecordingAttachment,
   RecordingCursor,
-  RecordingMask,
   Rect,
   RulerGuide,
   RulersView,
@@ -109,6 +108,7 @@ export const Invoke = {
   showToolbarMenu: 'toolbar:overflow-menu',
   showRecordMenu: 'recording:menu',
   startRecording: 'recording:start',
+  recordingCovered: 'recording:covered',
   recordingFrame: 'recording:frame',
   recordingVideo: 'recording:video',
   finishRecording: 'recording:finish',
@@ -342,7 +342,6 @@ export const Events = {
   recordingAttach: 'recording:attach',
   recordingUpdate: 'recording:update',
   recordingCursor: 'recording:cursor',
-  recordingMask: 'recording:mask',
   voiceCapture: 'voice:capture',
   pickVoice: 'pick:voice',
   chatFloat: 'chat:float',
@@ -1031,17 +1030,21 @@ export interface GuiApi {
    */
   /**
    * Arms a capture of the preview. `narrate` also asks for the microphone; `narrated` says
-   * whether it was given, `notice` why not, and `website` the address when recording an
-   * opened website instead of the user's app. Null when it can't yet: a sheet offers the
+   * whether it was given, `notice` why not, and `website` whether an opened website is
+   * recorded instead of the user's app. Null when it can't yet: a sheet offers the
    * speech model it needs instead (`WindowState.speechSheet`).
    */
   startRecording(narrate?: boolean): Promise<{
     id: string
     narrated: boolean
     notice: string | null
-    website: string | null
-    maskSafe: boolean
+    website: boolean
   } | null>
+  /**
+   * The number of the page whose fields are covered as website recording `id` goes on; null
+   * while another page is on its way. A frame counts when it's the same before and after it.
+   */
+  recordingCovered(id: string): Promise<number | null>
   saveRecordingFrame(id: string, timestampMs: number, jpeg: Uint8Array): Promise<boolean>
   /** The clip's next piece of WebM video, in order, as the recorder makes it */
   saveRecordingVideo(id: string, chunk: Uint8Array): Promise<boolean>
@@ -1060,8 +1063,6 @@ export interface GuiApi {
   discardRecording(id: string): Promise<void>
   /** Where the pointer is over the preview while recording `id`, for the recorder to draw */
   onRecordingCursor(cb: (cursor: RecordingCursor) => void): Unsubscribe
-  /** Whether a website recording's form fields are currently covered */
-  onRecordingMask(cb: (mask: RecordingMask) => void): Unsubscribe
   onRecordingAttach(cb: (recording: RecordingAttachment) => void): Unsubscribe
   /** An attached clip changed: its transcript came in */
   onRecordingUpdate(cb: (recording: RecordingAttachment) => void): Unsubscribe

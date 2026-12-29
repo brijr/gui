@@ -55,6 +55,7 @@ export interface AllIpcRequests {
   [Invoke.showToolbarMenu]: Contract<'showToolbarMenu'>
   [Invoke.showRecordMenu]: Contract<'showRecordMenu'>
   [Invoke.startRecording]: Contract<'startRecording'>
+  [Invoke.recordingCovered]: Contract<'recordingCovered'>
   [Invoke.recordingFrame]: Contract<'saveRecordingFrame'>
   [Invoke.recordingVideo]: Contract<'saveRecordingVideo'>
   [Invoke.finishRecording]: Contract<'finishRecording'>

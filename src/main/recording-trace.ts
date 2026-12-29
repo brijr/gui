@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import { FIELDS } from './website-cover'
 
 /**
  * A text log of what happened in the preview while it was recorded: input, animations and
@@ -81,7 +82,7 @@ const TRACER = String.raw`(() => {
     }
     return name
   }
-  const FIELD = 'input, textarea, select, option, optgroup, datalist, [contenteditable]:not([contenteditable="false" i]), [role="textbox"]'
+  const FIELD = '${FIELDS}, input, option, optgroup, datalist'
   const describe = (el, families = new Map()) => {
     if (!(el instanceof Element)) return part(el, families)
     const parts = [part(el, families)]

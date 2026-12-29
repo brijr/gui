@@ -1904,12 +1904,6 @@ export interface RecordingAttachment {
   narration?: RecordingNarration
 }
 
-/** Whether a website recording's fields are confirmed covered for the current frames. */
-export interface RecordingMask {
-  id: string
-  safe: boolean
-}
-
 /** Where the pointer is over the preview as it's recorded, for the recorder to draw. */
 export interface RecordingCursor {
   /** The recording it's for */

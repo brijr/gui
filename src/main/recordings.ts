@@ -75,8 +75,6 @@ async function writeAt(handle: FileHandle, bytes: Uint8Array, position: number) 
 
 interface Manifest extends RecordingAttachment {
   timestamps: number[]
-  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
-  droppedFrames?: number
 }
 
 export interface FinishedRecording {
@@ -84,8 +82,6 @@ export interface FinishedRecording {
   cursor?: CursorLog | null
   /** 16 kHz mono WAV of what the user said, for a narrated clip */
   audio?: Uint8Array | null
-  /** Frames left out on a website recording because a field or embedded page couldn't be covered */
-  droppedFrames?: number
 }
 
 /** What turns a narrated clip's sound into text */
@@ -325,7 +321,7 @@ export class Recordings {
   async finish(
     id: string,
     durationMs: number,
-    { timeline = [], cursor = null, audio = null, droppedFrames = 0 }: FinishedRecording = {},
+    { timeline = [], cursor = null, audio = null }: FinishedRecording = {},
   ): Promise<RecordingAttachment> {
     const draft = this.draft
     if (!draft || draft.id !== id || this.disposed || draft.writing || draft.finishing)
@@ -370,7 +366,6 @@ export class Recordings {
       frameCount: draft.timestamps.length,
       timestamps: draft.timestamps,
       ...(draft.website ? { website: draft.website } : {}),
-      ...(droppedFrames > 0 ? { droppedFrames } : {}),
       ...(draft.narrated
         ? {
             narration: sound
@@ -576,11 +571,7 @@ export class Recordings {
     return join(base(), recordingProjectKey(this.root), id)
   }
 
-  private attachment({
-    timestamps: _timestamps,
-    droppedFrames: _droppedFrames,
-    ...attachment
-  }: Manifest) {
+  private attachment({ timestamps: _timestamps, ...attachment }: Manifest) {
     return attachment
   }
 }

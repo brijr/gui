@@ -341,7 +341,7 @@ import { onVoiceAvailability, sendCapture, sendSpoken, VoiceMode, voiceUnavailab
 import { recordTestSound, WaitingNotice } from './waiting-notice'
 import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
 import { Website, type WebsiteHooks } from './website'
-import { WebsiteFieldMask } from './website-mask'
+import { WebsiteCover } from './website-cover'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
@@ -781,16 +781,13 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Traces what happens in the preview while it's recorded (recording-trace.ts), and where the
    * pointer goes (recording-cursor.ts), sent to `onCursor` as it moves for the recorder to draw.
-   * When recording a website, also covers its form fields in every frame (website-mask.ts).
+   * A website's fields are covered meanwhile (website-cover.ts), and its addresses cut short.
    */
-  traceRecording(
-    onCursor: (frame: CursorFrame) => void,
-    onMask: (safe: boolean) => void = () => {},
-  ) {
+  traceRecording(onCursor: (frame: CursorFrame) => void) {
     const website = this.recordingWebsite
     const contents = (website?.view ?? this.preview).webContents
     const trace = new RecordingTrace(contents)
-    const mask = website ? new WebsiteFieldMask(contents, onMask) : null
+    const cover = website ? new WebsiteCover(website) : null
     this.recordingTrace = trace
     const cursor = new CursorTrack(contents, {
       pointer: () => {
@@ -843,24 +840,18 @@ export class ProjectTab implements ChatPanelOwner {
       contents.off('did-navigate-in-page', onInPage)
     }
     return {
-      ready: () => (mask ? mask.ready() : Promise.resolve()),
-      get safe() {
-        return mask ? mask.safe : true
-      },
-      get dropped() {
-        return mask?.dropped ?? 0
-      },
-      recordDrop: () => mask?.recordDrop(),
+      /** The website page whose fields are covered, or null (WebsiteCover `now`) */
+      covered: () => cover?.now() ?? null,
       finish: async (startedAt: number, durationMs: number) => {
         detach()
+        cover?.dispose()
         const pointer = await cursor.finish(startedAt, durationMs)
-        mask?.dispose()
         return { timeline: await trace.finish(startedAt, durationMs), cursor: pointer }
       },
       dispose: () => {
         detach()
         cursor.dispose()
-        mask?.dispose()
+        cover?.dispose()
         trace.dispose()
       },
     }

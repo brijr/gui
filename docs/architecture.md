@@ -235,9 +235,10 @@ Agents are instructed to edit, view, exercise, and recheck before replying; resu
 
 ## Recordings and narration
 
-`src/main/recordings.ts`, `recording-trace.ts`, `recording-narration.ts`, `recording-cursor.ts`, `recording-prompt.ts`, `transcribe.ts`, `speech.ts`, `speech-model.ts`, `speech-worker.ts`, `speech-engine.ts`, `speech-words.ts`, `src/renderer/src/app/record-button.tsx`, `recording-voice.ts`, `speech-sheet.tsx`, `native/transcribe/main.swift`
+`src/main/recordings.ts`, `recording-trace.ts`, `recording-narration.ts`, `recording-cursor.ts`, `recording-prompt.ts`, `transcribe.ts`, `speech.ts`, `speech-model.ts`, `speech-worker.ts`, `speech-engine.ts`, `speech-words.ts`, `website-cover.ts`, `src/renderer/src/app/record-button.tsx`, `covered-picture.ts`, `recording-voice.ts`, `speech-sheet.tsx`, `native/transcribe/main.swift`
 
 - The toolbar captures a display-media stream of the preview frame alone (never a screen or window). `MediaRecorder` writes WebM video while decoded frames save as JPEGs with media timestamps.
+- A website the agent opened can be recorded too. `website-cover.ts` keeps one browser-level style rule on it that turns fields black and hides embedded pages, for the user as well, since the capture takes what the page draws. A frame counts only if main names the same covered page before and after it was captured (`covered-picture.ts`), so none counts from the start of a page change until the next page has drawn with the rule on. Its addresses are kept without a sign-in, `?` or `#` part (`recordedAddress`).
 - Limits live in `src/shared/bounded.ts`: 60 s at up to 30 fps for silent clips; 3 min at up to 10 fps for narrated clips. A clip's stills have 128 MB, half of it spread over its length: past its share, the video goes on with fewer stills. Backpressure gaps are recorded in frame timing.
 - Clips live under the project's recordings folder in Gui's app data. Unsent clips delete on removal or project close; sent clips persist across restarts and clear with closed projects' chat history.
 - Agent tools: `recording_frames` (time range or zero-based indices, up to 12 images per call), `recording_timeline` (clip metadata, timing, clicks/keys/scrolls/animations/layout shifts/slow frames), and `recording_narration` (transcript paired with pointer positions).
