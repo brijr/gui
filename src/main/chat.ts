@@ -1670,15 +1670,6 @@ export class ChatController extends EventEmitter<ChatEvents> {
       const message = `before restoring message ${record.turn.index + 1}`
       const current = await this.checkpoints.snapshot(message)
       const { paths, inferred, turns } = await this.changedPaths(undone, current)
-      const how: RestoreOptions = { since: baseline?.sha, undo: turns }
-      const certain = baseline?.complete === true && inferred.length === 0
-      const answer = await this.confirmOverwrite('Undo', before, paths, how, inferred, certain)
-      if (answer === 'no' || !this.live(epoch)) return
-      // The way back, recorded first so a restore that fails halfway can still be redone. Files
-      // may have been saved while the question was open.
-      const latest = answer === 'yes' ? await this.checkpoints.snapshot(message) : current
-      if (!this.live(epoch)) return
-      const turnIds = undone.map((r) => r.turn.id)
       // Later turns already undone and waiting to be redone: undoing further back keeps them,
       // so one Redo brings every turn back. Their point was taken with all of them in place,
       // which is where redo puts this turn's files too.
@@ -1688,6 +1679,16 @@ export class ChatController extends EventEmitter<ChatEvents> {
           const r = this.records.find((candidate) => candidate.turn.id === id)
           return !!r && r.turn.reverted && r.turn.index > record.turn.index
         }) === true
+      const back = keeps ? waiting?.sha : undefined
+      const how: RestoreOptions = { since: baseline?.sha, undo: turns, back }
+      const certain = baseline?.complete === true && inferred.length === 0
+      const answer = await this.confirmOverwrite('Undo', before, paths, how, inferred, certain)
+      if (answer === 'no' || !this.live(epoch)) return
+      // The way back, recorded first so a restore that fails halfway can still be redone. Files
+      // may have been saved while the question was open.
+      const latest = answer === 'yes' ? await this.checkpoints.snapshot(message) : current
+      if (!this.live(epoch)) return
+      const turnIds = undone.map((r) => r.turn.id)
       this.redoPoint =
         waiting && keeps
           ? {
@@ -1800,8 +1801,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // A chat opened meanwhile has its own turns to redo.
       if (!this.live(epoch)) return
       if (first) this.noteLeftAlone(first, 'Redo', alone)
-      // What Undo took from there is nowhere else: the turns stay undone, for another Redo later.
-      if (alone.some((each) => each.why === 'repository')) return
+      // What Undo took is nowhere else: the turns stay undone, for another Redo later. Not for what
+      // the user's repository ignores, which would never be Redo's to change.
+      if (alone.some((each) => each.why !== 'ignored')) return
       for (const r of this.records) {
         if (!point.turnIds.includes(r.turn.id)) continue
         r.turn.reverted = false

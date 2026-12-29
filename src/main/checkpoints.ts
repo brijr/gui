@@ -189,6 +189,8 @@ export interface RestoreOptions {
    * before the first of them that changed it.
    */
   undo?: UndoneTurn[]
+  /** For an undo, the checkpoint its redo will use, when that isn't the last one */
+  back?: string
   /** For a redo, the turns whose undo it reverses, oldest first */
   redo?: UndoneTurn[]
 }
@@ -198,7 +200,8 @@ export interface LeftAlone {
   /** The file, or the outermost folder left whole */
   name: string
   /**
-   * `repository`: a folder with a git repository of its own (`nested`). `unrecorded`: no
+   * `repository`: a folder with a git repository of its own (`nested`), or a link that took a
+   * folder's place. `unrecorded`: no
    * checkpoint holds what is, or was, there. `added`: files put there since are in the way.
    * `ignored`: the repository the project is a folder in ignores it (`theirs`).
    * `lost`: not left alone, but the turn deleted its repository, and that isn't back.
@@ -227,7 +230,9 @@ interface Recorded {
 
 /** What stands where a file goes. */
 type OnDisk =
-  | { kind: 'nothing' | 'folder' | 'closed' | 'behind-link' }
+  | { kind: 'nothing' | 'folder' | 'closed' }
+  /** Not there: `link` is where one of its folders would be. */
+  | { kind: 'behind-link'; link: string }
   /**
    * Not this file, but `file`, which has to go first: one where a folder above this path would
    * be, or one whose name differs in case alone, on a disk that takes the two for the same.
@@ -683,7 +688,7 @@ export class Checkpoints {
     repo: Repo,
     sha: string,
     paths: string[],
-    { since, undo = [], redo = [] }: RestoreOptions,
+    { since, undo = [], back, redo = [] }: RestoreOptions,
   ): Promise<Plan> {
     const plan: Plan = {
       write: new Map(),
@@ -715,6 +720,9 @@ export class Checkpoints {
       for (const file of its) sources.get(file)?.push(before)
       asked.push([before, its], [after, []])
     }
+    // Undo takes nothing its redo couldn't bring back.
+    const way = back ?? last.sha
+    if (undo.length > 0) asked.push([way, files])
     for (const { before, paths: changed } of redo) {
       asked.push([before, changed.map((path) => toRepoPath(repo.root, path))])
     }
@@ -724,24 +732,25 @@ export class Checkpoints {
     plan.recorded = recorded
     const at = (from: string, file: string) => recorded.get(from)?.entries.get(file)
     const opened = new Map([...recorded].map(([from, { left }]) => [from, new Map(left.opened)]))
-    // Moved by the user, with a link in its place: nothing goes through that, or instead of it.
-    const linked = new Set<string>()
-    for (const folder of new Set([...opened.values()].flatMap((folders) => [...folders.keys()]))) {
-      const infos = upTo(folder).map((path) => lstatOrNull(join(repo.root, path)))
-      if ((await Promise.all(infos)).some((info) => info?.isSymbolicLink())) linked.add(folder)
-    }
+    // A repository there is nothing to a redo: it puts back what the undo took, by what is in each
+    // file (below). What its own version has as a link, the undo didn't touch.
+    const isRedo = redo.length > 0
+    const isLink = (from: string, path: string) => at(from, path)?.mode === LINK
+    const without = new Set(recorded.get(way)?.left.paths)
     const nested = await this.nested(
       repo,
       files,
       (file, path) =>
-        linked.has(path) ||
-        [sha, last.sha, ...(sources.get(file) ?? [])].some((from) => at(from, path)?.mode === LINK),
-      // A redo also goes by the last snapshot: `git init` in there since the undo is no obstacle.
+        isRedo
+          ? isLink(sha, path)
+          : (path !== file && without.has(path)) ||
+            [sha, last.sha, way, ...(sources.get(file) ?? [])].some((from) => isLink(from, path)),
       (file, path) =>
-        (redo.length > 0 && opened.get(last.sha)?.has(path)) ||
-        sources.get(file)?.every((from) => opened.get(from)?.has(path)) === true,
+        isRedo || sources.get(file)?.every((from) => opened.get(from)?.has(path)) === true,
     )
-    for (const [file, folder] of nested) leave(file, folder, 'repository')
+    for (const [file, folder] of nested) {
+      if (!isRedo || !isLink(sha, folder)) leave(file, folder, 'repository')
+    }
     const missed = new Set(recorded.get(last.sha)?.left.paths)
     // What the end of a turn had to leave out isn't among what the turn changed, though it may
     // have: say so, unless it's as it was.
@@ -836,6 +845,7 @@ export class Checkpoints {
 
     const needs = new Map<string, string>()
     const folders: string[] = []
+    const behind = new Map<string, string>()
     await inBatches([...wanted], async ([file, { source, entry }]) => {
       const now = disk.get(file)
       if (now?.kind === 'closed') return leave(file, file, 'unrecorded')
@@ -847,9 +857,11 @@ export class Checkpoints {
           : sameEntry(at(last.sha, file), entry)
         if (right) return
         const held = [...recorded.keys()].some((from) => isAt(from, file))
-        const free = held && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
+        const comesBack = undo.length === 0 || saysHow(way, file)
+        const free = held && comesBack && !(IS_WINDOWS && (await inUse(join(repo.root, file))))
         if (!free) return leave(file, file, 'unrecorded')
       }
+      if (now?.kind === 'behind-link') behind.set(file, now.link)
       if (entry) {
         write.set(file, { source, ...entry })
         if (now?.kind === 'folder') folders.push(file)
@@ -859,6 +871,11 @@ export class Checkpoints {
 
     const theirs = await this.theirs(repo.root, [...write.keys(), ...remove.keys()])
     for (const [file, name] of theirs) leave(file, name, 'ignored')
+    // The user moved a folder and left a link: its files aren't here, and the link is theirs. One
+    // that a turn made goes, and then so does what is behind it.
+    for (const [file, link] of behind) {
+      if (!remove.has(link) && !left.has(file)) leave(file, link, 'repository')
+    }
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
     // reverse. Only one of them can be there, and the later one is the user's.
@@ -2345,7 +2362,7 @@ async function onDisk(root: string, file: string, recorded: boolean): Promise<On
   for (const folder of ancestorDirs([file]).reverse()) {
     const info = await lstat(join(root, folder)).catch(errorCode)
     if (typeof info === 'string') return { kind: GONE.includes(info) ? 'nothing' : 'closed' }
-    if (info.isSymbolicLink()) return { kind: 'behind-link' }
+    if (info.isSymbolicLink()) return { kind: 'behind-link', link: folder }
     if (!info.isDirectory()) return { kind: 'taken', file: folder }
   }
   const info = await lstat(join(root, file)).catch(errorCode)

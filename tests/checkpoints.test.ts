@@ -631,24 +631,26 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
 })
 
 describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
-  test('a file the turn added is not removed through a link that replaced its folder', async () => {
+  test('a file the turn added is left alone behind a link that replaced its folder', async () => {
     const root = project('link-remove', { 'keep.ts': 'x\n' })
     const outside = project('link-remove-outside', { 'new.ts': 'theirs\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'gen/new.ts': 'agent\n' })
     rmSync(join(root, 'gen'), { recursive: true })
     linkDirSync(outside, join(root, 'gen'))
-    await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/through link/)
+    expect((await undo(points, [ran])).alone).toEqual(['gen'])
+    expect(lstatSync(join(root, 'gen')).isSymbolicLink()).toBe(true)
     expect(get(outside, 'new.ts')).toBe('theirs\n')
   })
 
-  test('a file the turn added is not removed through an in-project link that replaced its folder', async () => {
+  test('a file the turn added is left alone behind an in-project link that replaced its folder', async () => {
     const root = project('link-remove-in-project', { 'b/x.ts': 'keep\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'a/x.ts': 'agent\n' })
     rmSync(join(root, 'a'), { recursive: true })
     linkDirSync(join(root, 'b'), join(root, 'a'))
-    await expect(points.restore(ran.before, ran.paths)).rejects.toThrow(/through link/)
+    expect((await undo(points, [ran])).alone).toEqual(['a'])
+    expect(lstatSync(join(root, 'a')).isSymbolicLink()).toBe(true)
     expect(get(root, 'b/x.ts')).toBe('keep\n')
   })
 
@@ -667,30 +669,28 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     expect(get(outside, 'x.md')).toBe('after\n')
   })
 
-  test('a file the turn changed is not restored through one: the folder comes back', async () => {
+  test('a file the turn changed is not restored through one, or in its place', async () => {
     const root = project('link-restore', { 'pages/index.html': 'old\n' })
     const outside = project('link-restore-outside', { 'index.html': 'theirs\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'pages/index.html': 'agent\n' })
     rmSync(join(root, 'pages'), { recursive: true })
     linkDirSync(outside, join(root, 'pages'))
-    await points.restore(ran.before, ran.paths)
+    expect((await undo(points, [ran])).alone).toEqual(['pages'])
     expect(get(outside, 'index.html')).toBe('theirs\n')
-    expect(lstatSync(join(root, 'pages')).isDirectory()).toBe(true)
-    expect(get(root, 'pages/index.html')).toBe('old\n')
+    expect(lstatSync(join(root, 'pages')).isSymbolicLink()).toBe(true)
   })
 
-  test('a nested link along a restored path is removed without touching its target', async () => {
+  test('a nested link along a restored path stays, and so does its target', async () => {
     const root = project('link-restore-nested', { 'a/b/index.html': 'old\n' })
     const outside = project('link-restore-nested-outside', { 'index.html': 'theirs\n' })
     const points = new Checkpoints(root, store, env)
     const ran = await turn(points, root, { 'a/b/index.html': 'agent\n' })
     rmSync(join(root, 'a/b'), { recursive: true })
     linkDirSync(outside, join(root, 'a/b'))
-    await points.restore(ran.before, ran.paths)
+    expect((await undo(points, [ran])).alone).toEqual(['a/b'])
     expect(get(outside, 'index.html')).toBe('theirs\n')
-    expect(lstatSync(join(root, 'a/b')).isDirectory()).toBe(true)
-    expect(get(root, 'a/b/index.html')).toBe('old\n')
+    expect(lstatSync(join(root, 'a/b')).isSymbolicLink()).toBe(true)
   })
 
   test('snapshotting after a link replaces a tracked folder succeeds', async () => {
@@ -2487,8 +2487,6 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     paths: string[]
     /** The folder Undo leaves as the turn left it, and names */
     folder: string
-    /** What Redo leaves alone, when that isn't `folder` again */
-    redone?: string[]
   }
   const rows: Row[] = [
     {
@@ -2508,8 +2506,6 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
       turn: (root) => rmSync(join(root, 'vendor/lib'), { recursive: true }),
       paths: ['src/app.ts', 'vendor/lib'],
       folder: 'vendor/lib',
-      // Nothing is there, as when the undo began, and nothing is asked of it.
-      redone: [],
     },
     {
       name: 'committed',
@@ -2557,12 +2553,10 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
       },
       paths: ['src/app.ts', 'vendor/lib'],
       folder: 'vendor/lib',
-      // A plain file by then, which Gui recorded: Redo writes what is already there.
-      redone: [],
     },
   ]
 
-  test.each(rows)('$why', async ({ name, start, turn: change, paths, folder, redone }) => {
+  test.each(rows)('$why', async ({ name, start, turn: change, paths, folder }) => {
     const root = project(`nested-${name}`, { 'src/app.ts': 'old\n' })
     start?.(root)
     const points = new Checkpoints(root, store, env)
@@ -2578,7 +2572,8 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     expect(get(root, 'src/app.ts')).toBe('old\n')
     expect(asIs(root, folder)).toBe(left)
 
-    expect(await undone.redo()).toEqual(redone ?? [folder])
+    // Undo has said so, and took nothing there that Redo could put back.
+    expect(await undone.redo()).toEqual([])
     expect(get(root, 'src/app.ts')).toBe('agent\n')
     expect(asIs(root, folder)).toBe(left)
   })
@@ -3352,7 +3347,7 @@ describe.skipIf(!gitRuns)('the app that’s open, in a folder with a repository 
         renameSync(join(root, from), join(root, to))
         symlinkSync(to, join(root, from))
         const undone = await undo(points, [ran])
-        expect([undone.alone, undone.why]).toEqual([[at], ['repository']])
+        expect([undone.alone, undone.why]).toEqual([[from], ['repository']])
         expect(lstatSync(join(root, from)).isSymbolicLink()).toBe(true)
         expect(state(root, ['main.py', `${at}/page.tsx`, `${at}/new.tsx`])).toEqual({
           'main.py': 'old\n',

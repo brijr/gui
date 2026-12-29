@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { lstatSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from '../../../src/main/process'
-import { check, open } from './setup'
+import { linkDirSync, unlinkDirSync } from '../../symlinks'
+import { check, dialogs, open } from './setup'
 
 const start = { 'app.ts': 'old\n', 'web/page.tsx': 'old\n', 'lib/x.ts': 'old\n' }
 const changed = { 'app.ts': 'turn\n', 'web/page.tsx': 'turn\n' }
@@ -66,25 +67,137 @@ await check('What it says of one the turn deleted', async () => {
   await tab.close()
 })
 
-await check('A Redo that a repository is in the way of can be done later', async () => {
-  const tab = await open('inner-later', start)
-  const id = await tab.turn(changed)
-  await tab.chat.restoreTurn(id)
-  init(join(tab.root, 'web'))
-  // Twice: it has to still be there after the first.
-  for (const _ of [1, 2]) {
+// Gui may have been closed since, and then knows less of the folder than it did.
+for (const by of ['turn', 'user']) {
+  await check(
+    `Redo after a restart and a new repository, the old one deleted by the ${by}`,
+    async () => {
+      const name = `inner-restart-${by}`
+      const before = await open(name, start, null, undefined, 'web')
+      init(join(before.root, 'web'))
+      const work = { ...changed, 'web/new.tsx': 'turn\n' }
+      const id = await before.turn(by === 'turn' ? { ...work, 'web/.git': null } : work)
+      before.put({ 'web/.git': null })
+      await before.chat.restoreTurn(id)
+      before.has({ ...start, 'web/new.tsx': null })
+      const tab = await open(name, {}, await before.close(), undefined, 'web')
+      init(join(tab.root, 'web'))
+      await tab.chat.redo()
+      tab.has({ ...start, ...work })
+      assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+      await tab.close()
+    },
+  )
+}
+
+// A link in the place of a folder: a turn's files are behind it, or were never there.
+for (const [folder, app] of [
+  ['web', 'web'],
+  ['web/a', 'web'],
+  ['web/a', null],
+] as [string, string | null][]) {
+  await check(
+    `${folder} moved by the user, with a link left there, ${app ? '' : 'no '}repository`,
+    async () => {
+      const tab = await open(`linked-${folder.length}-${app}`, start, null, undefined, app)
+      if (app) init(join(tab.root, 'web'))
+      const inside = { [`${folder}/page.tsx`]: 'turn\n', [`${folder}/new.tsx`]: 'turn\n' }
+      const beside = {
+        'app.ts': 'turn\n',
+        ...(folder === 'web' ? {} : { 'web/new.tsx': 'turn\n' }),
+      }
+      const undone = { 'app.ts': 'old\n', ...(folder === 'web' ? {} : { 'web/new.tsx': null }) }
+      tab.put({ [`${folder}/page.tsx`]: 'old\n' })
+      const id = await tab.turn({ ...inside, ...beside })
+      const [from, to] = [join(tab.root, folder), join(tab.root, `${folder}-moved`)]
+      const move = () => {
+        renameSync(from, to)
+        linkDirSync(to, from)
+      }
+      move()
+      await tab.chat.restoreTurn(id)
+      assert.ok(lstatSync(from).isSymbolicLink())
+      tab.has({ ...undone, ...inside })
+      const left = `left ${folder} alone. Gui couldn’t safely change files there.`
+      assert.deepEqual(tab.notes(id), [`Undo ${left}`])
+      await tab.chat.redo()
+      tab.has({ ...beside, ...inside })
+      assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+
+      // Between Undo and Redo: what Undo took is nowhere else, so Redo stays for later.
+      unlinkDirSync(from)
+      renameSync(to, from)
+      await tab.chat.restoreTurn(id)
+      tab.has({ ...undone, [`${folder}/page.tsx`]: 'old\n', [`${folder}/new.tsx`]: null })
+      move()
+      for (const _ of [1, 2]) {
+        await tab.chat.redo()
+        tab.has({ ...beside, [`${folder}/page.tsx`]: 'old\n', [`${folder}/new.tsx`]: null })
+        assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [id])
+        assert.equal(tab.chat.snapshot().turns[0].reverted, true)
+      }
+      assert.deepEqual(tab.notes(id), [`Undo ${left}`, `Redo ${left}`])
+      unlinkDirSync(from)
+      renameSync(to, from)
+      await tab.chat.redo()
+      tab.has({ ...beside, ...inside })
+      assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+      await tab.close()
+    },
+  )
+}
+
+// One Redo brings back every message undone so far, from the version made before the first Undo.
+await check('Undo while that version has nothing of the folder', async () => {
+  for (const commit of [true, false]) {
+    const tab = await open(`inner-merged-${commit}`, start, null, undefined, 'web')
+    init(join(tab.root, 'web'))
+    if (commit) {
+      const who = ['-c', 'user.name=a', '-c', 'user.email=a@a']
+      const args = [...who, 'commit', '--quiet', '--allow-empty', '-m', 'one']
+      execFileSync('git', args, { cwd: join(tab.root, 'web') })
+    }
+    const work = { 'web/page.tsx': 'turn\n', 'web/new.tsx': 'turn\n' }
+    const first = await tab.turn(work)
+    const second = await tab.turn({ 'app.ts': 'second\n' })
+    // Git can't record this, so the folder is a link in that version.
+    const odd = {
+      'web/.gitattributes': '*.txt working-tree-encoding=UTF-16LE-BOM\n',
+      'web/o.txt': 'a',
+    }
+    tab.put(odd)
+    const logged = console.error
+    console.error = () => {}
+    await tab.chat.restoreTurn(second)
+    console.error = logged
+    tab.put({ 'web/.gitattributes': null, 'web/o.txt': null })
+    await tab.chat.restoreTurn(first)
+    tab.has({ ...start, ...work })
+    assert.deepEqual(tab.notes(first), [
+      'Undo left web alone. Gui couldn’t safely change files there.',
+    ])
     await tab.chat.redo()
-    tab.has({ ...start, 'app.ts': 'turn\n' })
-    assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [id])
-    assert.equal(tab.chat.snapshot().turns[0].reverted, true)
+    tab.has({ ...start, ...work, 'app.ts': 'second\n' })
+    assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+    await tab.close()
   }
-  const said = 'Redo left web alone. Gui couldn’t safely change files there.'
-  assert.deepEqual(tab.notes(id), [said])
-  rmSync(join(tab.root, 'web/.git'), { recursive: true })
+})
+
+// Two tabs on one folder: the other's Undo has the project ignore the file again.
+await check('Undo of a file that has come to be ignored since', async () => {
+  const rows = { ...start, 'data.db': 'old\n', '.gitignore': '*.db\n' }
+  const [tab, other] = [await open('inner-ignored', rows), await open('inner-ignored', {})]
+  const theirs = await other.turn({ '.gitignore': '' })
+  const id = await tab.turn({ 'app.ts': 'turn\n', 'data.db': 'turn\n' })
+  await other.chat.restoreTurn(theirs)
+  dialogs.answer = 0
+  await tab.chat.restoreTurn(id)
+  dialogs.asked.length = 0
+  tab.has({ 'app.ts': 'old\n', 'data.db': 'turn\n' })
   await tab.chat.redo()
-  tab.has({ ...start, ...changed })
-  assert.deepEqual(tab.chat.snapshot().meta.redoTurnIds, [])
+  tab.has({ 'app.ts': 'turn\n', 'data.db': 'turn\n' })
   await tab.close()
+  await other.close()
 })
 
 await check('What Undo left alone for a repository is not in the way of Redo', async () => {
