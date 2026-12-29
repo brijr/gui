@@ -251,9 +251,13 @@ test('lines pasted at once wait for Return, after a lot of output and in another
       document.activeElement?.dispatchEvent(event)
     }, text)
 
-  // zsh asks for marks around a paste: it shows the lines, and runs none before Return.
+  // zsh asks for marks around a paste: it shows the lines, and runs none before Return. It asks
+  // with each new prompt, so not yet while a command runs, and the terminal hears of it a moment
+  // after main does.
   await run(session, 'echo ready-$((1+1))')
-  await waitForOutput(session, id, /ready-2/, 'the shell')
+  await waitForOutput(session, id, /ready-2[\s\S]*\?2004h/, 'the next prompt')
+  await expect.poll(() => screenText(panel(session, id))).toMatch(/ready-2\s+\S/)
+  await sleep(500)
   await paste('echo one-$((1+1))\necho two-$((2+2))\necho three-$((3+3))')
   await waitForOutput(session, id, /echo three-/, 'the pasted lines')
   await sleep(500)
