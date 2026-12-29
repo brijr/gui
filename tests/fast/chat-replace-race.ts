@@ -109,6 +109,7 @@ function checkpoints() {
     },
     store: {
       hasCommits: async () => true,
+      turnSlot: () => ({ ready: Promise.resolve(), release: noop }),
       snapshot: async (message: string) => {
         await pause('snapshot')
         return `snapshot: ${message}`

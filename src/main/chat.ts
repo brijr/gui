@@ -1661,6 +1661,26 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.checkpoints.pulling) throw new Error('Wait for the new commits to come in first.')
   }
 
+  /** What lets go of the folder for each undo or redo that holds it (`holdFolder`) */
+  private folderHolds = new Set<() => void>()
+
+  /**
+   * Holds the folder for an undo or a redo, as a turn does (`Checkpoints.turnSlot`), until what it
+   * returns is called. The turn of an agent in another tab would count what they change as its own,
+   * and undoing that turn would bring it back.
+   */
+  private async holdFolder() {
+    const slot = this.checkpoints.turnSlot()
+    const release = () => {
+      this.folderHolds.delete(release)
+      slot.release()
+    }
+    this.folderHolds.add(release)
+    if (await isOpen(slot.ready)) return release
+    release()
+    throw new Error('Wait for the agent in another tab on this folder to finish first.')
+  }
+
   /** An undo, a redo or a text edit is over: a turn the agent began by itself meanwhile takes over. */
   private unlock(holder: object) {
     if (this.lock === holder) this.lock = this.active
@@ -1675,7 +1695,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const token = {}
     const epoch = this.epoch
     this.lock = token
+    let release: (() => void) | undefined
     try {
+      release = await this.holdFolder()
       const undone = this.records.filter(
         (r) => r.turn.index >= record.turn.index && !r.turn.reverted,
       )
@@ -1738,6 +1760,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       // The layout the turns left (their last checkpoint), back to how it was before them.
       await this.restoreLayout(baseline?.sha ?? latest, before)
     } finally {
+      release?.()
       this.unlock(token)
       // Messages sent while it ran waited for the files to settle.
       this.drainQueue()
@@ -1797,7 +1820,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const token = {}
     const epoch = this.epoch
     this.lock = token
+    let release: (() => void) | undefined
     try {
+      release = await this.holdFolder()
       // The undo left each of these paths as it was before the first of its turns to change it.
       const undone = this.records.filter((r) => point.turnIds.includes(r.turn.id))
       const first = undone.at(0)
@@ -1832,6 +1857,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       this.patchMeta({ redoTurnIds: [] })
       this.schedulePersist()
     } finally {
+      release?.()
       this.unlock(token)
       this.drainQueue()
     }
@@ -1841,6 +1867,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.disposed) return this.history.close()
     this.epoch++
     this.disposed = true
+    // An undo's question may still be open, and never be answered.
+    for (const release of this.folderHolds) release()
     this.syncKeepAwake()
     this.lastSent = null
     agentHealth.off('change', this.refreshModels)

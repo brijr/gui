@@ -32,8 +32,8 @@ export const dialogs = {
   answer: 1,
   /** The last such question, word for word */
   last: { message: '', detail: '', buttons: [] as string[] },
-  /** Runs while one is open */
-  whileAsked: () => {},
+  /** Runs while one is open, which stays open as long as this takes */
+  whileAsked: (): unknown => undefined,
 }
 class Stub extends EventEmitter {}
 const noop = () => undefined
@@ -54,7 +54,7 @@ mock.module('electron', () => ({
       const { message, detail, buttons } = options
       dialogs.last = { message, detail, buttons }
       dialogs.asked.push(detail.split('\n').flatMap((line) => /^ {2}(.*)/.exec(line)?.[1] ?? []))
-      dialogs.whileAsked()
+      await dialogs.whileAsked()
       return { response: dialogs.answer }
     },
     showErrorBox: noop,
