@@ -570,7 +570,11 @@ test('closing the window ends its terminals', async ({ launch }) => {
   const shell = await shellPid(session, id, 'shell')
   const job = await startJob(session, id, 'job')
 
-  await session.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close())
+  // Not in the middle of what Gui is doing, where the debugger may run this (pop-ups.spec.ts)
+  await session.app.evaluate(({ BrowserWindow }) => {
+    const [win] = BrowserWindow.getAllWindows()
+    setImmediate(() => win?.close())
+  })
   await waitFor(async () => (await session.windowCount()) === 0, 'the window to close')
   await waitForGone([shell, job], 'the shell and its job to end')
 })

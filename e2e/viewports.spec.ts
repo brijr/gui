@@ -471,9 +471,9 @@ test('a size the user adds is named, shown, kept in the menu, and deleted in Set
   )
   // Closed, so the project's window is the first again for the frame's checks.
   await app.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()
-      .find((win) => win.getTitle() === 'Settings')
-      ?.close()
+    const settings = BrowserWindow.getAllWindows().find((win) => win.getTitle() === 'Settings')
+    // Not in the middle of what Gui is doing, where the debugger may run this (pop-ups.spec.ts)
+    setImmediate(() => settings?.close())
   })
   await expect.poll(() => !!opened()).toBe(false)
   expect((await session.state()).preview.viewport).toBe('1024x700')
