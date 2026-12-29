@@ -1642,6 +1642,7 @@ export class ProjectTab implements ChatPanelOwner {
         ownPermissions: declaresOwnPermissions(this.state.agentId),
         autoNoteSeen: getPrefs().autoNoteSeen,
         toolNotice: null,
+        unsaved: null,
       },
       turns: [],
       float: this.panel.float(),
