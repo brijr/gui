@@ -44,20 +44,23 @@ export function findArea({ focus, inTerminal, previewShown }: FindContext): Find
   return previewShown ? 'preview' : null
 }
 
-/** A match in a terminal's lines: its line, where it starts in it, and how long it is. */
+/** A match in a terminal's lines: which one, where its text starts in it, and how long it is. */
 export interface TextMatch {
   row: number
   col: number
   length: number
 }
 
+/** Lower case, as long as it was: İ alone would become two characters. */
+const lowerCase = (text: string) => text.replaceAll('İ', 'i').toLowerCase()
+
 /** Every match of `query` in `lines`, ignoring case, in reading order, none overlapping. */
 export function findInLines(lines: readonly string[], query: string): TextMatch[] {
-  const needle = query.toLowerCase()
+  const needle = lowerCase(query)
   if (!needle) return []
   const matches: TextMatch[] = []
   lines.forEach((line, row) => {
-    const haystack = line.toLowerCase()
+    const haystack = lowerCase(line)
     for (let col = haystack.indexOf(needle); col !== -1; col = haystack.indexOf(needle, col)) {
       matches.push({ row, col, length: needle.length })
       col += needle.length

@@ -6,6 +6,13 @@ import { isAppKeyInTerminal } from '../../../shared/shortcuts'
 import { reportError } from '../lib/crash-reports'
 import wasmUrl from './ghostty-vt.wasm?url'
 import { guardGhosttyWrites } from './ghostty-write'
+import {
+  allLines,
+  cellsOf,
+  mendGhosttyText,
+  type Selection,
+  type TerminalLine,
+} from './terminal-text'
 
 // Ghostty's terminal, compiled to WebAssembly: loaded once, with the module that draws the
 // drawer's terminals. It measures the mono font as it draws, so that loads first too. The file
@@ -18,6 +25,7 @@ const [wasm] = await Promise.all([
   document.fonts.ready,
 ])
 guardGhosttyWrites()
+mendGhosttyText()
 
 /**
  * Past this, a terminal is made again from main's output (`drawOutput`). Its WebAssembly
@@ -476,47 +484,30 @@ function listenersAdded(targets: EventTarget[], open: () => void) {
   }
 }
 
-/** Every line `term` keeps, scrollback first, as text: what Find searches. */
+/** Every line `term` keeps, scrollback first: what Find searches. */
 export function terminalLines(term: Terminal) {
-  const buffer = term.buffer.active
-  const lines: string[] = []
-  for (let y = 0; y < buffer.length; y++) {
-    lines.push(buffer.getLine(y)?.translateToString(true) ?? '')
-  }
-  return lines
-}
-
-/** The selection Ghostty draws, set directly: its own `select` counts rows from elsewhere. */
-interface Selection {
-  selectionStart: { col: number; absoluteRow: number } | null
-  selectionEnd: { col: number; absoluteRow: number } | null
-  markCurrentSelectionDirty(): void
-  requestRender(): void
-}
-
-function selectionOf(term: Terminal) {
-  return (term as unknown as { selectionManager?: Selection }).selectionManager
+  return term.wasmTerm ? allLines(term.wasmTerm) : []
 }
 
 /**
- * Selects a match Find found in `terminalLines` and scrolls it into view, in the middle when
- * it was out of sight. Selected, ⌘C copies it.
+ * Selects a match Find found in one of `terminalLines` and scrolls it into view, in the middle
+ * when it was out of sight. Selected, ⌘C copies it. Set directly: Ghostty's own `select` counts
+ * rows from elsewhere.
  */
-export function showMatch(term: Terminal, { row, col, length }: TextMatch) {
-  const selection = selectionOf(term)
+export function showMatch(term: Terminal, line: TerminalLine, { col, length }: TextMatch) {
+  const { selectionManager: selection } = term as unknown as { selectionManager?: Selection }
   if (!selection) return
+  const { start, end } = cellsOf(line, col, length)
   const scrollback = term.getScrollbackLength()
-  // A full-screen app's screen (vim, less) has no scrollback of its own: its rows follow it.
-  const absolute = term.buffer.active.type === 'alternate' ? scrollback + row : row
   const top = scrollback - term.getViewportY()
-  if (absolute < top || absolute >= top + term.rows) {
-    const centered = scrollback - absolute + Math.floor(term.rows / 2)
+  if (start.absoluteRow < top || end.absoluteRow >= top + term.rows) {
+    const centered = scrollback - start.absoluteRow + Math.floor(term.rows / 2)
     term.scrollToLine(Math.max(0, Math.min(scrollback, centered)))
   }
   // The old match's rows are drawn again without it.
   selection.markCurrentSelectionDirty()
-  selection.selectionStart = { col, absoluteRow: absolute }
-  selection.selectionEnd = { col: col + length - 1, absoluteRow: absolute }
+  selection.selectionStart = start
+  selection.selectionEnd = end
   selection.requestRender()
 }
 

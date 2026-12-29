@@ -79,11 +79,15 @@ function useTerminalFind(
   const search = (query: string, step: 1 | -1 | null) => {
     const terminal = termRef.current
     if (!terminal) return
-    const matches = findInLines(terminalLines(terminal), query)
+    const lines = terminalLines(terminal)
+    const matches = findInLines(
+      lines.map(({ text }) => text),
+      query,
+    )
     const index = stepMatch(matches, step ? shown.current : null, step ?? 1)
     const match = matches[index] ?? null
     shown.current = match
-    if (match) showMatch(terminal, match)
+    if (match) showMatch(terminal, lines[match.row], match)
     else terminal.clearSelection()
     setResult({ active: index + 1, total: matches.length })
   }

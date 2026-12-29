@@ -76,6 +76,11 @@ describe('finding in a terminal', () => {
     expect(findInLines(lines, '')).toEqual([])
   })
 
+  test('a match is where it is in the line, also after a letter that is longer in lower case', () => {
+    expect(findInLines(['İzmir: ERROR'], 'error')).toEqual([{ row: 0, col: 7, length: 5 }])
+    expect(findInLines(['İzmir: ERROR'], 'izmir')).toEqual([{ row: 0, col: 0, length: 5 }])
+  })
+
   test('matches never overlap', () => {
     expect(findInLines(['aaaa'], 'aa')).toEqual([
       { row: 0, col: 0, length: 2 },

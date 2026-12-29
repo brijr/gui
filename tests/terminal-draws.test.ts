@@ -165,7 +165,7 @@ function restore() {
   Date.now = realNow[1]
 }
 Object.assign(globalThis, { document: stubs.document, getComputedStyle: stubs.getComputedStyle })
-const { mountTerminal, showMatch } = await import('../src/renderer/src/app/terminal')
+const { mountTerminal, showMatch, terminalLines } = await import('../src/renderer/src/app/terminal')
 restore()
 
 /** Parts Ghostty keeps private. */
@@ -325,6 +325,8 @@ test('output while scrolled up goes back to the bottom, and is drawn', async () 
   expectAllDrawn()
 })
 
+const find = (row: number, col = 0, length = 4) =>
+  showMatch(terminal.term, terminalLines(terminal.term)[row], { row, col, length })
 const CHANGES: Record<string, () => void | Promise<void>> = {
   output: () => terminal.write('x'),
   'a cursor that only moves': () => terminal.write('\x1b[3D'),
@@ -333,8 +335,8 @@ const CHANGES: Record<string, () => void | Promise<void>> = {
   'scrolling by lines': () => terminal.term.scrollLines(-3),
   'its scrollbar': () => mouse('mousedown', 632, 20, [page]),
   'Select All': () => terminal.term.selectAll(),
-  'a match Find shows': () => showMatch(terminal.term, { row: 3, col: 0, length: 4 }),
-  'a match already in sight': () => showMatch(terminal.term, { row: 98, col: 0, length: 4 }),
+  'a match Find shows': () => find(3),
+  'a match already in sight': () => find(98),
   'a double click': () => mouse('dblclick', 10, 20),
   'a new size': () => {
     page.clientHeight = 400
@@ -357,6 +359,23 @@ for (const [name, change] of Object.entries(CHANGES)) {
     expect(await drawsIn(3000)).toBeLessThanOrEqual(3)
   })
 }
+
+test('what’s selected in it is the text printed, however it was selected', () => {
+  const { term } = terminal
+  terminal.write(`${'w'.repeat(term.cols + 5)}\r\n日本語 error`)
+  term.selectAll()
+  const all = term.getSelection().split('\n')
+  expect(all[0]).toBe('line 0 link http://c.d/')
+  expect(all.slice(100)).toEqual(['w'.repeat(term.cols + 5), '日本語 error'])
+  find(101, 4, 5)
+  expect(term.getSelection()).toBe('error')
+  expect(term.getSelectionPosition()?.start.x).toBe(7)
+  // The first row in sight, scrolled up.
+  term.scrollToTop()
+  mouse('dblclick', 8 * 9, 1)
+  expect(term.getSelection()).toBe('link')
+  expect(term.getSelectionPosition()?.start).toEqual({ x: 7, y: 0 })
+})
 
 test('it draws what a click outside deselects, and a link the pointer leaves', async () => {
   terminal.term.selectAll()
