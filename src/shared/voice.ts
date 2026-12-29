@@ -17,6 +17,13 @@ export const VOICE_WAIT_MS = 1500
  * ready; then the field closes quietly and the pick stays. The first word takes about 1.4 s.
  */
 export const VOICE_FIRST_MS = 4000
+/**
+ * Someone talking has it wait as long again, up to this in all: on a slow or busy computer their
+ * first words come later. Talk is sound that rises by VOICE_RISE within a tenth of a second (8 dB,
+ * as syllables do several times a second), not a fan's or a street's, however loud.
+ */
+export const VOICE_FIRST_LONGEST_MS = 12_000
+export const VOICE_RISE = 0.2
 
 /** What main hears: 16 kHz mono 16-bit PCM, in about a tenth of a second at a time. */
 export const VOICE_SAMPLE_RATE = 16_000

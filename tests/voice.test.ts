@@ -19,6 +19,7 @@ import {
   pcm16,
   Resampler,
   readHeardLine,
+  VOICE_FIRST_LONGEST_MS,
   VOICE_FIRST_MS,
   VOICE_QUIET_MS,
   VOICE_SAMPLE_RATE,
@@ -400,6 +401,84 @@ describe('a comment said aloud', () => {
     v.last().events.ready()
     v.clock.advance(VOICE_FIRST_MS)
     expect(v.last().cancelled).toBe(true)
+  })
+
+  /** A tenth of a second as loud as `level` (0 to 1) */
+  const sound = (level: number) => {
+    const samples = new Int16Array(1600).fill(level && 32768 * 10 ** (level * 2 - 2.5))
+    return new Uint8Array(samples.buffer)
+  }
+  /** `ms` of sound, its loudness as `level` says for each tenth of a second */
+  function sounds(v: ReturnType<typeof setUp>, ms: number, level: (tenth: number) => number) {
+    const hold = v.captures[0]?.hold ?? -1
+    for (let tenth = 0; tenth < ms / 100; tenth++) {
+      v.mode.audio(hold, sound(level(tenth)))
+      v.clock.advance(100)
+    }
+  }
+  // As `say` was measured to: a syllable, then softer.
+  const talk = (tenth: number) => [0.8, 0.7, 0.55, 0.5][tenth % 4] ?? 0
+
+  test('someone still talking is listened to until a slow computer has their first words', async () => {
+    const v = setUp()
+    await v.pick()
+    v.last().events.ready()
+    sounds(v, 7000, talk)
+    expect(v.field()).toMatchObject({ state: 'listening', settled: '', guess: '' })
+    v.last().heard('Make this heading bigger')
+    sounds(v, 1000, talk)
+    v.last().heard('Make this heading bigger and bolder')
+    expect(v.last().cancelled).toBe(false)
+    v.clock.advance(VOICE_QUIET_MS)
+    v.last().end()
+    v.clock.advance(VOICE_WAIT_MS)
+    expect(v.sent).toEqual(['Make this heading bigger and bolder'])
+  })
+
+  test('one word, then quiet, is waited for 4 s more', async () => {
+    const v = setUp()
+    await v.pick()
+    v.last().events.ready()
+    sounds(v, 500, (tenth) => (tenth > 0 && tenth < 4 ? 0.7 : 0))
+    v.clock.advance(2 * VOICE_FIRST_MS - 501)
+    expect(v.last().cancelled).toBe(false)
+    v.clock.advance(1)
+    expect(v.field()).toEqual({ state: 'closed' })
+  })
+
+  test('talk without a word of it for 12 s closes the field, and nothing is sent', async () => {
+    const v = setUp()
+    await v.pick()
+    v.last().events.ready()
+    sounds(v, VOICE_FIRST_LONGEST_MS - 100, talk)
+    expect(v.last().cancelled).toBe(false)
+    sounds(v, 100, talk)
+    expect(v.last().cancelled).toBe(true)
+    expect(v.captures.at(-1)?.listen).toBe(false)
+    expect(v.field()).toEqual({ state: 'closed' })
+    expect(v.sent).toEqual([])
+  })
+
+  test('a steady noise isn’t talk, however loud', async () => {
+    for (const loud of [0.3, 0.6, 0.95]) {
+      const v = setUp()
+      await v.pick()
+      v.last().events.ready()
+      // Its beginning is a sound like any other, so it's 8 s at most.
+      sounds(v, 2 * VOICE_FIRST_MS, (tenth) => loud + (tenth % 3) * 0.05)
+      expect(v.last().cancelled).toBe(true)
+      expect(v.field()).toEqual({ state: 'closed' })
+    }
+  })
+
+  test('once there are words, sound without new ones doesn’t hold them back', async () => {
+    const v = setUp()
+    await v.pick()
+    v.last().events.ready()
+    sounds(v, 1000, talk)
+    v.last().heard('Bolder')
+    sounds(v, VOICE_QUIET_MS, talk)
+    expect(v.last().finished).toBe(true)
   })
 
   test('at 120 s it stops as if they had gone quiet', async () => {

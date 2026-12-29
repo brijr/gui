@@ -7,8 +7,10 @@ import type { NoteFieldMode } from '../shared/types'
 import {
   Heard,
   HeardLines,
+  VOICE_FIRST_LONGEST_MS,
   VOICE_FIRST_MS,
   VOICE_QUIET_MS,
+  VOICE_RISE,
   VOICE_WAIT_MS,
   type VoiceCapture,
   type VoiceCaptureFailure,
@@ -380,6 +382,9 @@ interface Comment {
   /** The window's page captures the microphone for it. */
   capturing: boolean
   level: number
+  /** Someone talked since the quiet spell began, and how long its first words were waited for */
+  talked: boolean
+  waited: number
   /** The wait after the microphone closed is over: the words go once they're in. */
   due: boolean
   /** Cancels its timers: the quiet spell (first, then between words), the longest, the wait */
@@ -430,6 +435,8 @@ export class VoiceMode {
       listener: null,
       capturing: false,
       level: 0,
+      talked: false,
+      waited: 0,
       due: false,
     }
     this.comment = comment
@@ -467,6 +474,7 @@ export class VoiceMode {
       return false
     comment.listener?.write(pcm)
     const level = Math.round(voiceLevel(samples(pcm)) * 20) / 20
+    if (level >= comment.level + VOICE_RISE) comment.talked = true
     if (level !== comment.level) {
       comment.level = level
       this.showHeard(comment)
@@ -574,14 +582,19 @@ export class VoiceMode {
 
   /**
    * The comment ends after `ms` unless new words come first: before any, the field closes
-   * quietly (the pick stays); after some, the microphone closes and they go.
+   * quietly (the pick stays), or waits on for someone talking whose words are late; after some,
+   * the microphone closes and they go.
    */
   private quietAfter(comment: Comment, ms: number) {
     comment.quiet?.()
     comment.quiet = this.deps.later(ms, () => {
       if (!this.current(comment)) return
-      if (comment.heard.text) this.stopListening(comment)
-      else this.closeQuietly(comment)
+      if (comment.heard.text) return this.stopListening(comment)
+      comment.waited += ms
+      if (!comment.talked || comment.waited >= VOICE_FIRST_LONGEST_MS)
+        return this.closeQuietly(comment)
+      comment.talked = false
+      this.quietAfter(comment, ms)
     })
   }
 
