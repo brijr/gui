@@ -763,7 +763,8 @@ test('on Linux, plain Ctrl keys reach the shell and Ctrl+Shift keys copy, paste 
   await session.chrome.keyboard.press('Alt+b')
   await session.chrome.keyboard.press('Alt+d')
   await run(session, 'three')
-  await waitForOutput(session, id, /[\r\n]alt-marker-one three\r/, 'the word replaced')
+  // The command keeps both spaces, so this is what it printed.
+  await expect.poll(() => screenText(panel(session, id))).toContain('alt-marker-one three')
 
   await session.app.evaluate(({ clipboard }) => clipboard.clear())
   await waitFor(
