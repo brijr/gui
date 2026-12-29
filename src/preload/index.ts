@@ -285,6 +285,7 @@ const api: GuiApi = {
   prepareNarration: () => legacyInvoke(Invoke.prepareNarration),
   discardRecording: (id) => legacyInvoke(Invoke.discardRecording, id),
   onRecordingCursor: (cb) => subscribe(Events.recordingCursor, cb),
+  onRecordingMask: (cb) => subscribe(Events.recordingMask, cb),
   onRecordingAttach: (cb) => subscribe(Events.recordingAttach, cb),
   onRecordingUpdate: (cb) => subscribe(Events.recordingUpdate, cb),
   takeScreenshot: (at) => legacyInvoke(Invoke.takeScreenshot, at),

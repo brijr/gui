@@ -1893,8 +1893,16 @@ export interface RecordingAttachment {
   width: number
   height: number
   frameCount: number
+  /** Website address when recorded from an opened website rather than the user's app */
+  website?: string
   /** The user talked over the clip; absent on silent ones */
   narration?: RecordingNarration
+}
+
+/** Whether a website recording's fields are confirmed covered for the current frames. */
+export interface RecordingMask {
+  id: string
+  safe: boolean
 }
 
 /** Where the pointer is over the preview as it's recorded, for the recorder to draw. */

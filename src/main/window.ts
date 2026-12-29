@@ -482,8 +482,8 @@ export class ProjectWindow implements TabHost {
    * choice made there (with your voice or not); ⌥⌘R starts the one chosen last.
    */
   recordPreview(narrate?: boolean) {
-    const { project, preview } = this.active.getState()
-    if (!project || !this.active.pageShown || !preview.selectable || this.focus) return shell.beep()
+    const { project } = this.active.getState()
+    if (!project || !this.active.canRecord || this.focus) return shell.beep()
     const detail = JSON.stringify(narrate === undefined ? null : { narrate })
     this.win.webContents
       .executeJavaScript(

@@ -180,6 +180,50 @@ describe('once a recording is over', () => {
       expect(left(page)).toEqual({ listeners: 0, frames: 0 })
     })
 
+  test('never logs typed text from textareas, contenteditable elements or textboxes', async () => {
+    const page = openPage()
+    runInContext(
+      `
+        Element.prototype.closest = function (selector) {
+          let node = this
+          while (node) {
+            if (node.matches?.(selector)) return node
+            node = node.parentElement
+          }
+          return null
+        }
+        Element.prototype.matches = function () { return Boolean(this.isField) }
+        Element.prototype.querySelector = function (selector) {
+          for (const child of this.children) {
+            if (child.matches?.(selector) || child.querySelector?.(selector)) return child
+          }
+          return null
+        }
+      `,
+      page,
+    )
+    const trace = await startTrace(page)
+    const start = performance.timeOrigin + performance.now()
+    runInContext(
+      `
+        const editor = new Element('div', 'top-secret-draft')
+        editor.isField = true
+        const nested = new Element('span', 'secret-child')
+        editor.add(nested)
+        const form = new Element('form', 'top-secret-draft')
+        form.add(editor)
+        fire('click', { target: editor })
+        fire('click', { target: nested })
+        fire('click', { target: form })
+      `,
+      page,
+    )
+    const entries = await trace.finish(start, 60_000)
+    const targets = entries.map((entry) => ('target' in entry ? entry.target : ''))
+    expect(targets).toEqual(['form > div', 'form > div > span', 'form'])
+    expect(JSON.stringify(entries)).not.toContain('secret')
+  })
+
   test('the next one on the same page logs as the first did, alone', async () => {
     const page = openPage()
     for (let i = 0; i < 3; i++) {

@@ -80,6 +80,7 @@ const TRACER = String.raw`(() => {
     }
     return name
   }
+  const FIELD = 'input, textarea, select, option, optgroup, datalist, [contenteditable]:not([contenteditable="false" i]), [role="textbox"]'
   const describe = (el, families = new Map()) => {
     if (!(el instanceof Element)) return part(el, families)
     const parts = [part(el, families)]
@@ -90,7 +91,8 @@ const TRACER = String.raw`(() => {
       node = node.parentElement
     }
     let label = parts.join(' > ')
-    const text = el.getAttribute('aria-label') || (el.children.length <= 2 ? el.textContent : '')
+    const inField = el.closest?.(FIELD) || el.querySelector?.(FIELD)
+    const text = el.getAttribute('aria-label') || (!inField && el.children.length <= 2 ? el.textContent : '')
     if (text && clip(text)) label += ' "' + clip(text, 40) + '"'
     return label
   }
