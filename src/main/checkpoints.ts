@@ -2452,7 +2452,7 @@ async function removeFile(
     throw error
   }
   const busy = await pruneEmptyDirs(root, parentDir, keep)
-  return busy && toRepoPath(root, busy)
+  return busy && relative(root, busy).split(sep).join('/')
 }
 
 // Mirrors git: drop directories left empty by a deletion, stopping at the project root (and
