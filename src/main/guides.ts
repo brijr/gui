@@ -16,6 +16,7 @@ import {
   viewportFromView,
 } from '../shared/coords'
 import { Events, type GuidePointerPhase } from '../shared/ipc'
+import { isRulersKey } from '../shared/preview-guides'
 import { ACCENT } from '../shared/theme'
 import type { GuideStrips, Point, Rect, RulerGuide, RulersView } from '../shared/types'
 import type { Inspector } from './inspector'
@@ -382,7 +383,7 @@ export class Guides {
     if (input.type !== 'keyDown' || input.isAutoRepeat || this.drag?.moved) return
     if (input.meta || input.control || input.alt) return
     // The rulers' own key, as in the page.
-    if (input.key === 'R' && input.shift) {
+    if (isRulersKey(input) && input.shift) {
       event.preventDefault()
       setPrefs({ rulers: false })
       return

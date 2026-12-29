@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { NOTHING_PICKED, OUTSIDE_TOOL_NAMES } from '../src/main/outside-mcp'
 import { AGENTS, type BoardState, type SettingsState } from '../src/shared/types'
+import { pressWhileComposing } from './helpers/composing'
 import { waitFor } from './helpers/env'
 import { FIXTURES, lineOf } from './helpers/fixtures'
 import { type GuiSession, standInsFile } from './helpers/session'
@@ -1104,6 +1105,9 @@ test('remote preview Design-mode picks auto-open inline notes, edit cleanly, and
 
     // Type a note and press Enter -> popover closes, pick stays active, note pill shows, gui_selection returns it.
     await noteInput.fill('Make this button larger and blue')
+    // Esc that cancels a word being composed leaves the note open, as it was.
+    await pressWhileComposing(overlay, 'Escape')
+    await expect(noteInput).toHaveValue('Make this button larger and blue')
     await noteInput.press('Enter')
     await expect(noteInput).toBeHidden()
     expect((await session.state()).preview.selecting).toBe(true)

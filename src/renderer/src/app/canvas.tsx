@@ -1319,7 +1319,7 @@ function StartCommandForm({
       // What was wrong may not be any more: it's checked again on saving.
       onChange={save.clear}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !save.pending) onDone()
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !save.pending) onDone()
       }}
     >
       <div className="flex gap-1" role="tablist" aria-label="Dev server mode">
@@ -1830,7 +1830,7 @@ function ProjectForm({
     <form
       className={cn('flex w-full max-w-lg flex-col gap-4', clone && 'min-h-120', className)}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !locked) {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !locked) {
           event.preventDefault()
           cancel(false)
         }

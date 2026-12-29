@@ -219,7 +219,8 @@ function QueuedItem({
     if (text !== item.prompt) gui.editQueued(item.id, text)
   }
   const onEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent.isComposing) return
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
       save()
     } else if (event.key === 'Escape') {

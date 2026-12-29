@@ -479,7 +479,7 @@ export function PickOverlay() {
         if (!keepsRef.current) setAltHeld(true)
         return
       }
-      if (event.key !== 'Escape') return
+      if (event.key !== 'Escape' || event.isComposing) return
       event.preventDefault()
       if (drawingRef.current !== null) {
         setDrawingId(null)

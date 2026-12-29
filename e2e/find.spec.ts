@@ -1,3 +1,4 @@
+import { pressWhileComposing } from './helpers/composing'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
 
@@ -66,6 +67,11 @@ test('Find in the preview counts the matches and steps through them', async ({ l
   await expect(status).toHaveText('No matches')
   expect((await next.boundingBox())?.x).toBe(place?.x)
   await expect(bar.getByRole('button', { name: 'Next match' })).toBeDisabled()
+
+  // Esc that cancels a word being composed leaves it, and what was typed before the word.
+  await pressWhileComposing(session.chrome, 'Escape')
+  await expect(field).toHaveValue('haystack')
+  await expect(field).toBeFocused()
 
   // Esc closes it; ⌘F again brings it back with what was typed, selected to type over.
   await field.press('Escape')

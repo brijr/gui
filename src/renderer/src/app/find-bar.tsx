@@ -67,7 +67,8 @@ function FindControls({
         leading={<Search className="mx-2 size-3.5 shrink-0 text-subtle" aria-hidden="true" />}
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          if (event.nativeEvent.isComposing) return
+          if (event.key === 'Enter') {
             event.preventDefault()
             onStep(event.shiftKey ? -1 : 1)
           } else if (matchesShortcut(event, 'closeFind')) {

@@ -10,6 +10,7 @@ import {
   DEFAULT_AGENT_ID,
   type ModelSettings,
 } from '../src/shared/types'
+import { pressWhileComposing } from './helpers/composing'
 import { electronExecutable, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -597,6 +598,15 @@ test('a short model list is driven from the search field', async ({ launch }) =>
   await expect(list.getByRole('group')).toHaveCount(0)
   expect((await expectPlaced(session, dialog, button)).overFrame).toBe(false)
   await session.shot('model-picker-short')
+
+  // An arrow pressed while a word is being composed chooses among the input method's words.
+  await pressWhileComposing(session.chat, 'ArrowDown', {
+    word: 's',
+    before: async () => {
+      await expect(options).toHaveText(['Swift', 'Sage', 'Atlas'])
+      await expectActive(search, options.first())
+    },
+  })
 
   await session.chat.keyboard.press('ArrowDown')
   await expectActive(search, options.nth(1))

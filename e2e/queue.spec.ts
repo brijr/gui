@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type QueuedMessage } from '../src/shared/types'
+import { pressWhileComposing } from './helpers/composing'
 import { electronExecutable, holdsIdleSleep, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -436,6 +437,14 @@ test('removing queued messages keeps focus in the queue and composer', async ({ 
   await expect(
     list.getByRole('button', { name: 'Edit queued message: Focus second' }),
   ).toBeFocused()
+  // Editing one: Esc that cancels a word being composed keeps the edit, the next Esc drops it.
+  await list.getByRole('button', { name: 'Edit queued message: Focus second' }).click()
+  const edit = list.getByRole('textbox', { name: 'Edit queued message: Focus second' })
+  await edit.fill('Focus second, and more')
+  await pressWhileComposing(session.chat, 'Escape')
+  await expect(edit).toHaveValue('Focus second, and more')
+  await edit.press('Escape')
+  await expect(edit).toHaveCount(0)
   await list.getByRole('button', { name: 'Remove queued message: Focus second' }).click()
   await expect(session.chat.locator('[data-composer]')).toBeFocused()
 })

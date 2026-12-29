@@ -1628,7 +1628,7 @@ function AddressBar({ state }: { state: WindowState }) {
           }}
           onBlur={() => setDraft(null)}
           onKeyDown={(event) => {
-            if (event.key === 'Escape') event.currentTarget.blur()
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur()
           }}
           trailing={
             <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
