@@ -12,6 +12,7 @@ import {
   OBJECT,
   removePieces,
   replaceText,
+  rightToLeftLines,
   serializeDraft,
   setText,
 } from '../src/renderer/src/chat/draft'
@@ -28,6 +29,37 @@ const undone = (state: EditorState) => {
   })
   return next
 }
+
+test('each line of the message box reads by its own first letter, and one with none as the line above', () => {
+  const read = (draft: EditorState) => {
+    const lines: string[] = []
+    const right = rightToLeftLines(draft.doc)
+    draft.doc.forEach((line, from) => {
+      const found = right.find((one) => one.from === from)
+      if (found) expect(found.to).toBe(from + line.nodeSize)
+      lines.push(found ? 'right' : 'left')
+    })
+    return lines
+  }
+  expect(read(createDraft('Hello\n\n123'))).toEqual(['left', 'left', 'left'])
+  expect(read(createDraft('123\nمرحبا (React)\n\n123 …\nThen مرحبا\n\nשלום'))).toEqual([
+    'left',
+    'right',
+    'right',
+    'right',
+    'left',
+    'left',
+    'right',
+  ])
+  // A pick or a file at the start of a line doesn't say how it reads.
+  let draft = createDraft()
+  draft = draft.apply(insertPieces(draft, 'pick', ['a']))
+  expect(read(draft)).toEqual(['left'])
+  draft = typed(draft, 'غيّر')
+  expect(read(draft)).toEqual(['right'])
+  draft = draft.apply(insertPieces(draft, 'pick', ['b']))
+  expect(read(typed(draft, 'please'))).toEqual(['right'])
+})
 
 test('pieces are numbered in the order the message names them', () => {
   let draft = typed(createDraft(), 'Is')
