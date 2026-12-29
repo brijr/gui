@@ -1178,6 +1178,8 @@ export class Inspector extends EventEmitter<InspectorEvents> {
   /** The script that takes notes, while it's in the page's (`takeNotes`) */
   private noting: Promise<string | null> | null = null
   private wantsNotes: string | null = null
+  /** Until the script is in place, or can't be: a page asked for before then may go without. */
+  notesOnTheWay: Promise<unknown> | null = null
 
   /**
    * From the next page on, runs `script` in Gui's own world before the page's scripts, or none
@@ -1210,6 +1212,10 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         ({ identifier }) => identifier,
         () => null,
       )
+      const onTheWay = this.noting.then(() => {
+        if (this.notesOnTheWay === onTheWay) this.notesOnTheWay = null
+      })
+      this.notesOnTheWay = onTheWay
     }
     void before?.then((identifier) => {
       if (identifier)

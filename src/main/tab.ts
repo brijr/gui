@@ -339,7 +339,7 @@ import {
 } from './viewport'
 import { onVoiceAvailability, sendCapture, sendSpoken, VoiceMode, voiceUnavailable } from './voice'
 import { recordTestSound, WaitingNotice } from './waiting-notice'
-import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
+import { isPublicWebsite, LOCAL_ADDRESS, within } from './web-session'
 import { Website, type WebsiteHooks } from './website'
 import { focusWindow, showWindow } from './window-presentation'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
@@ -451,6 +451,8 @@ const CHROME_ESC_FREE = `(() => {
 })()`
 /** What the setup card shows to agree to, before main gives it an id */
 type ShownConsent = Omit<SetupConsent, 'id'>
+/** A plain HTML page is held this long at most for the script that notes its texts (`pageAnswered`) */
+const NOTES_WAIT_MS = 500
 /** The worktree menu opens within this, saying so when the list isn't there (a dead network disk) */
 const WORKTREES_WAIT_MS = 6000
 /** Why the agent working in a folder needs the user's agreement, for what's in it. */
@@ -1411,11 +1413,18 @@ export class ProjectTab implements ChatPanelOwner {
 
   /**
    * The page `webContentsId` asked for at `url` was answered: true when that's this tab's
-   * preview, which takes care of it (`EarlyPage.answered`).
+   * preview, which takes care of it (`EarlyPage.answered`, or it waits for the notes script).
    */
   pageAnswered(webContentsId: number | undefined, url: string, status: number, answer: Answer) {
     if (this.disposed || this.preview.webContents.isDestroyed()) return false
-    return this.preview.webContents.id === webContentsId && this.early.answered(url, status, answer)
+    if (this.preview.webContents.id !== webContentsId) return false
+    if (this.early.answered(url, status, answer)) return true
+    // The first page in a tab just made can be quicker than the script that notes a plain HTML
+    // page's texts. Without it, an edit of one goes to the agent instead of into the file.
+    const notes = this.state.project?.staticSite ? this.inspector.notesOnTheWay : null
+    if (!notes) return false
+    void within(notes, NOTES_WAIT_MS).then(answer.show)
+    return true
   }
 
   /**
