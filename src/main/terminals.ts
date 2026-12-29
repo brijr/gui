@@ -3,6 +3,7 @@ import { app } from 'electron'
 import type { IPty } from 'node-pty'
 import type { TerminalOutput } from '../shared/ipc'
 import type { TerminalId, TerminalInfo } from '../shared/types'
+import { onMappedDrive } from './mapped-drive'
 import { terminalShell } from './os'
 import { Output } from './output'
 import { spawnPty } from './process'
@@ -160,7 +161,7 @@ export class Terminals extends EventEmitter<TerminalsEvents> {
 
   private async start(shell: Shell) {
     const run = ++shell.run
-    const env = await getShellEnv()
+    const [env, cwd] = await Promise.all([getShellEnv(), onMappedDrive(this.cwd)])
     const launch = await terminalShell(env)
     if (this.ended || run !== shell.run || this.shells.get(shell.id) !== shell) return
 
@@ -171,7 +172,7 @@ export class Terminals extends EventEmitter<TerminalsEvents> {
         name: 'xterm-256color',
         cols: shell.size.cols,
         rows: shell.size.rows,
-        cwd: this.cwd,
+        cwd,
         env: terminalEnv(env),
       })
     } catch (error) {

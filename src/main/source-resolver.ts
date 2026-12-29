@@ -4,6 +4,7 @@ import { isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BackgroundWorker } from './background-worker'
+import { mappedName } from './mapped-drive'
 import type { Build, MappedPosition, MapRequest } from './source-map-protocol'
 
 export interface StackFrame {
@@ -471,6 +472,12 @@ const PROJECT_ROOTS_CACHE_MAX = 32
 const projectRootsCache = new Map<string, string[]>()
 
 function projectRoots(projectRoot: string): string[] {
+  const roots = realRoots(projectRoot)
+  const mapped = mappedName(resolve(projectRoot))
+  return mapped ? [...roots, mapped] : roots
+}
+
+function realRoots(projectRoot: string): string[] {
   const abs = resolve(projectRoot)
   const cached = projectRootsCache.get(abs)
   if (cached) {

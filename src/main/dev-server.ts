@@ -28,6 +28,7 @@ import { isOwnContainer } from './containers'
 import { expoEnv, expoServerAt, takeExpoPort } from './expo-server'
 import { isForOtherSystem } from './installed-packages'
 import { isLoopback } from './loopback'
+import { onMappedDrive } from './mapped-drive'
 import { NextBasePath, nextBasePath } from './next-base-path'
 import { commandShell, wslShell } from './os'
 import { Output } from './output'
@@ -331,7 +332,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     }
     this.fixedUrl = url
     const run = ++this.run
-    const env = await getShellEnv()
+    const [env, cwd] = await Promise.all([getShellEnv(), onMappedDrive(this.cwd)])
     const taken = expo?.portArg ? await takeExpoPort().catch(() => null) : null
     const own = expo?.port ?? null
     // The CLI would ask for another port, and nobody answers it.
@@ -381,7 +382,7 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     expectListeners()
     let proc: IPty
     try {
-      proc = this.spawn(command, this.cwd, env, run, false, expo ? expoEnv(env) : {})
+      proc = this.spawn(command, cwd, env, run, false, expo ? expoEnv(env) : {})
     } catch (error) {
       taken?.release()
       const message = error instanceof Error ? error.message : String(error)
@@ -608,14 +609,14 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     )
       return null
     const run = ++this.run
-    const env = await getShellEnv()
+    const [env, dir] = await Promise.all([getShellEnv(), onMappedDrive(cwd)])
     if (run !== this.run) return null
     this.cause = new CauseReader()
     if (this.state.errorLine) this.update({ errorLine: '' })
 
     let proc: IPty
     try {
-      proc = this.spawn(command, cwd, env, run, true)
+      proc = this.spawn(command, dir, env, run, true)
     } catch (error) {
       this.print(`Couldn’t run ${command}: ${error instanceof Error ? error.message : error}`)
       return null
