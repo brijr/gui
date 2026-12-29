@@ -879,7 +879,8 @@ export class Checkpoints {
     // The user moved a folder and left a link: its files aren't here, and the link is theirs. One
     // that a turn made goes, and then so does what is behind it.
     for (const [file, link] of behind) {
-      if (!remove.has(link) && !left.has(file)) leave(file, link, 'repository')
+      const isPlanned = write.has(file) || remove.has(file)
+      if (isPlanned && !remove.has(link)) leave(file, link, 'repository')
     }
 
     // Between two of the turns, the user can have put a folder where the first had a file, or the
@@ -1625,9 +1626,9 @@ export class Checkpoints {
         '--cacheinfo',
         `100644,${empty},${folder}/${SEED}`,
       ])
-      // It takes the place of the folder's link, if there is one.
+      // It takes the place of the folder's link, or of one above it whose repository is gone.
       await this.git(repo, ['update-index', '--add', '--replace', ...entries])
-      for (const folder of seeds) links.delete(folder)
+      for (const link of seeds.flatMap(upTo)) links.delete(link)
       // What `storeEarly` stored is without these.
       stored.delete(this.key)
     }

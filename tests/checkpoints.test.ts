@@ -693,6 +693,18 @@ describe.skipIf(!gitRuns)('undo never writes outside the project', () => {
     expect(lstatSync(join(root, 'a/b')).isSymbolicLink()).toBe(true)
   })
 
+  test('one stays for a file only some of the turns’ checkpoints can speak for, too', async () => {
+    const root = project('link-half-known', { '.gitignore': '*.db\n', 'data/x.db': 'old\n' })
+    const points = new Checkpoints(root, store, env)
+    const first = await turn(points, root, { '.gitignore': '' })
+    const second = await turn(points, root, { 'data/x.db': 'agent\n' })
+    renameSync(join(root, 'data'), join(root, 'moved'))
+    linkDirSync(join(root, 'moved'), join(root, 'data'))
+    expect((await undo(points, [first, second])).alone).toContain('data')
+    expect(lstatSync(join(root, 'data')).isSymbolicLink()).toBe(true)
+    expect(get(root, 'moved/x.db')).toBe('agent\n')
+  })
+
   test('snapshotting after a link replaces a tracked folder succeeds', async () => {
     const root = project('link-replace-snapshot', { 'gen/x.ts': 'tracked\n' })
     const outside = project('link-replace-snapshot-outside', { 'x.ts': 'different\n' })
@@ -3241,6 +3253,21 @@ describe.skipIf(!gitRuns)('the app that’s open, in a folder with a repository 
     await undo(points, [ran])
     for (const file of never) expect(existsSync(join(root, APP, file))).toBe(true)
     expect(fingerprint(join(root, APP, '.git'))).toBe(own)
+  })
+
+  test('one in a folder that had a repository too: what the folder ignores stays out', async () => {
+    const root = shop('never-above', { [`${APP}/.gitignore`]: 'node_modules/\n' })
+    await new Checkpoints(root, store, env).snapshot('as a link')
+    rmSync(join(root, APP, '.git'), { recursive: true })
+    for (const file of ['.env', 'node_modules/x/i.js']) put(root, `${APP}/${file}`, 'mine\n')
+    git(join(root, APP, 'app'), 'init', '--quiet')
+    const ran = await run(
+      opened(root, () => `${APP}/app`),
+      root,
+      work,
+    )
+    expect(recorded(root, ran.before)).toEqual([...Object.keys(start), `${APP}/.gitignore`].sort())
+    expect(ran.paths).toEqual([...files].sort())
   })
 
   test('the user’s own edits there are asked about, and stay in files no turn changed', async () => {
