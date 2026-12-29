@@ -81,6 +81,13 @@ afterAll(() => {
 })
 const { DevServer } = await import('../src/main/dev-server')
 
+/** The port a run's output says is taken: 0 when it doesn't say which, null when none is. */
+function takenIn(output: string) {
+  const reader = new RefusalReader()
+  for (const line of output.split('\n')) if (line.trim()) reader.read(line.trim())
+  return reader.taken
+}
+
 /** What the reader makes of a run's output, as printed (each version was run, or its source read). */
 function read(output: string) {
   const reader = new RefusalReader()
@@ -219,7 +226,7 @@ async function outsideApp(folder: string, stubborn = false) {
     join(folder, 'server.mjs'),
     `import { createServer } from 'node:http'
 ${stubborn ? "process.on('SIGTERM', () => {})" : ''}
-const server = createServer((_, res) => res.end('hi'))
+const server = createServer((_, res) => res.setHeader('content-type', 'text/html').end('hi'))
 server.listen(0, '127.0.0.1', () => console.log(server.address().port))`,
   )
   const child = spawn(process.execPath, [join(folder, 'server.mjs')], {
@@ -519,6 +526,33 @@ describe('an app that runs already, in a project with nothing to start', () => {
 // PowerShell, asked whose app it is, takes seconds the first time.
 const SLOW = process.platform === 'win32' ? 30_000 : 5000
 
+describe('a port that is taken', () => {
+  test('is read from what Node.js, Vite, Next.js, Python and Go print', () => {
+    for (const [line, port] of [
+      ['Error: listen EADDRINUSE: address already in use :::3000', 3000],
+      ['Error: listen EADDRINUSE: address already in use 127.0.0.1:4100', 4100],
+      ['Error: Port 5173 is already in use', 5173],
+      ['[0] Error: listen EADDRINUSE: address already in use ::1:8080', 8080],
+      ['2026/12/29 12:30:45 listen tcp :8080: bind: address already in use', 8080],
+      ['[12:30:45] Error: listen EADDRINUSE: address already in use :::3000', 3000],
+      ['OSError: [Errno 48] Address already in use', 0],
+    ] as const)
+      expect(takenIn(line), line).toBe(port)
+    // The first that says which, whatever comes after.
+    expect(takenIn('code: EADDRINUSE\nPort 3000 is in use\nPort 4000 is in use')).toBe(3000)
+  })
+
+  test('not when it takes another instead, or for another failure', () => {
+    for (const line of [
+      'Port 5173 is in use, trying another one...',
+      '⚠ Port 3000 is in use by process 71, using available port 3001 instead.',
+      'Error: listen EACCES: permission denied 0.0.0.0:80',
+      'Local: http://localhost:3000/',
+    ])
+      expect(takenIn(line), line).toBeNull()
+  })
+})
+
 describe('a start that finds the app running', () => {
   beforeEach(lsofAnswers, LSOF_WAIT_MS)
 
@@ -625,6 +659,56 @@ describe('a start that finds the app running', () => {
       expect(asked).toHaveLength(2)
     },
     SLOW,
+  )
+
+  const taken = (url: string) => {
+    const { port } = new URL(url)
+    return [
+      `Error: listen EADDRINUSE: address already in use :::${port}`,
+      '    at Server.setupListenHandle [as _listen2] (node:net:1908:16)',
+      `  port: ${port}`,
+    ]
+  }
+
+  test.skipIf(process.platform === 'win32')(
+    'a port taken by this folder’s own app: the same offer, never first as a failed start',
+    async () => {
+      const shop = scratch('shop')
+      const { url } = await outsideApp(shop)
+      const { server, states } = await start(shop, taken(url), 1)
+      expect(server.state).toMatchObject({ status: 'exited', exitCode: 1, url: null })
+      expect(server.state.alreadyRunning).toEqual({ url, canStop: true })
+      expect(states.filter((state) => state.status === 'exited' && !state.alreadyRunning)).toEqual(
+        [],
+      )
+      expect(server.failureCause()).toBe('already_running')
+      // One that ended well, or names no port, says as much as it can.
+      expect((await start(shop, taken(url), 0)).server.state.alreadyRunning?.canStop).toBe(false)
+      const unnamed = await start(shop, ['OSError: [Errno 48] Address already in use'], 1)
+      expect(unnamed.server.state.alreadyRunning?.url).toBe(url)
+    },
+    SLOW * 3,
+  )
+
+  test(
+    'a port taken by another project, or by something else of its own: a failed start, as it says',
+    async () => {
+      const shop = scratch('shop')
+      const theirs = await outsideApp(scratch('other'))
+      const failed = { status: 'exited', exitCode: 1, alreadyRunning: null }
+      const { server } = await start(shop, taken(theirs.url), 1)
+      expect(server.state).toMatchObject(failed)
+      expect(server.state.errorLine).toContain('address already in use')
+      expect(server.failureCause()).toBe('port_taken')
+      // Its own app is up, but at another port than the one it couldn't have.
+      await outsideApp(shop)
+      expect((await start(shop, taken(theirs.url), 1)).server.state).toMatchObject(failed)
+      // Nor for a start that failed for another reason, with its own app up.
+      const nothing = () => Promise.resolve(null)
+      const { server: other } = await start(shop, ['Error: no database'], 1, nothing)
+      expect(other.state).toMatchObject(failed)
+    },
+    SLOW * 3,
   )
 
   test('gone again by then, it’s a failed start like any other', async () => {

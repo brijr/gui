@@ -46,7 +46,7 @@ import {
 import { spawnPty } from './process'
 import { endProcessGroups } from './process-groups'
 import { realRelative } from './project'
-import { isOwnApp, RefusalReader } from './running-app'
+import { appRunningIn, isOwnApp, RefusalReader } from './running-app'
 import { getShellEnv, loginShellPath } from './shell-env'
 import { causeOfExit, causeOfLine } from './start-cause'
 import { assertSafeLogPath, validateStartCommandUrl } from './start-commands'
@@ -65,6 +65,8 @@ const MAX_PRINTED = 10
 const OWNERSHIP_GRACE_MS = 20_000
 /** Laravel's Vite plugin prints the app's address 100 ms after Vite's own; more if it's busy. */
 const APP_URL_MS = 500
+/** How long a failed start waits to hear whether its port is taken by the app itself. */
+const IN_THE_WAY_MS = 5000
 /** How often a slower front end's address is tried: a connection, which starts no program. */
 const LATER_TRY_MS = 1000
 /** A line about a page beside the app, not the app's own. */
@@ -418,10 +420,10 @@ export class DevServer extends EventEmitter<DevServerEvents> {
         // Before the app came up, a clean exit is a failed start too: say why.
         errorLine: exitCode || !this.state.cameUp ? this.causeLine() : '',
       }
-      const { url: other } = this.refusal
+      const { url: other, taken: port } = this.refusal
       // Ended by a signal is something outside, and by itself is what its command does.
       const repair = exitCode > 0 && exitCode < 128 ? this.repair : null
-      if (this.state.cameUp || (!other && !repair)) return this.update(ended)
+      if (this.state.cameUp || (!other && port === null && !repair)) return this.update(ended)
       // Still starting as far as anyone sees, for the moment it takes to look at why: the card
       // then says it all at once.
       this.wakeFind()
@@ -436,7 +438,8 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     repair: DevServer['repair'],
   ) {
     const current = () => run === this.run && !this.disposed
-    const { url: other } = this.refusal
+    const other = this.refusal.url ?? (await this.ownAppInTheWay())
+    if (!current()) return
     const alreadyRunning = other ? await this.runningAt(other, exitCode) : null
     if (!current()) return
     const again = alreadyRunning ? null : await repair?.(this.otherSystem).catch(() => null)
@@ -444,6 +447,17 @@ export class DevServer extends EventEmitter<DevServerEvents> {
     if (!again) return this.update({ ...ended, alreadyRunning })
     this.update({ status: 'idle', url: null, exitCode: null })
     again()
+  }
+
+  /**
+   * The port this run wanted was taken: the address of what has it, when that's this folder's own
+   * app. Another project's isn't, and the start failed as it says.
+   */
+  private async ownAppInTheWay() {
+    const { taken } = this.refusal
+    if (taken === null) return null
+    const url = await appRunningIn(this.cwd, IN_THE_WAY_MS).catch(() => null)
+    return url && (!taken || portOf(url) === taken) ? url : null
   }
 
   /** The app that was in this run's way, if it still answers at `url`. */

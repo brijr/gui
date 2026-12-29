@@ -25,6 +25,14 @@ const IN_BACKGROUND =
   /(?:Dev|Preview) server (?:already )?running at (https?:\/\/[^\s"'\\]+) \(pid \d/i
 const LABELLED = /\b(?:Local|URL):\s+(https?:\/\/[^\s"'\\]+)/i
 const ANY_URL = /https?:\/\/[^\s"'\\]+/i
+/**
+ * Any server whose port is fixed: Node.js, Vite with `strictPort`, Python, Go. Not one that says
+ * it takes another port instead.
+ */
+const PORT_TAKEN =
+  /\bEADDRINUSE\b|\baddress already in use\b|\bport \d+ is (?:already )?in use(?!.*\b(?:trying|using)\b)/i
+/** `:::3000`, `127.0.0.1:3000`, `Port 3000` */
+const A_PORT = /(?:\bport |:)(\d{2,5})\b/gi
 /** How many lines after a refusal its address is looked for on. */
 const NEAR = 8
 
@@ -32,10 +40,13 @@ const NEAR = 8
 export class RefusalReader {
   /** The address the other server is at, when one was named that Gui can show */
   url: string | null = null
+  /** The port it couldn't have, as it's taken; 0 when it didn't say which */
+  taken: number | null = null
   private left = 0
 
   read(line: string) {
     if (this.url) return
+    if (!this.taken) this.taken = portTakenIn(line) ?? this.taken
     const refused = REFUSALS.some((pattern) => pattern.test(line))
     if (refused) this.left = NEAR
     const found =
@@ -43,6 +54,16 @@ export class RefusalReader {
       (refused ? ANY_URL.exec(line)?.[0] : this.left-- > 0 ? LABELLED.exec(line)?.[1] : undefined)
     if (found) this.url = shownAt(found)
   }
+}
+
+/** The port `line` says is taken: named after that or, by Go, just before it. A time may come first. */
+function portTakenIn(line: string) {
+  const at = PORT_TAKEN.exec(line)?.index
+  if (at === undefined) return null
+  const [before, after] = [line.slice(0, at), line.slice(at)].map((part) => [
+    ...part.matchAll(A_PORT),
+  ])
+  return Number((after?.[0] ?? before?.at(-1))?.[1] ?? 0)
 }
 
 /** The address as Gui opens it; null when it isn't on this computer. */
