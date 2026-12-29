@@ -64,7 +64,9 @@ interface Mark {
 class FakeElement extends EventTarget {
   /** What a canvas shows, by row: the boxes and the text on it that no later box covers. */
   marks = new Map<number, Mark[]>()
-  style = {}
+  style: Record<string, string> = {}
+  firstChild: FakeElement | null = null
+  breaks: { remove: () => void }[] = []
   width = 0
   height = 0
   clientWidth = 640
@@ -75,6 +77,13 @@ class FakeElement extends EventTarget {
   }
   appendChild(child: FakeElement) {
     child.parentElement = this
+    this.firstChild ??= child
+  }
+  querySelectorAll() {
+    return this.breaks
+  }
+  prepend(child: FakeElement) {
+    this.firstChild = child
   }
   removeChild(child: FakeElement) {
     child.parentElement = null
@@ -146,6 +155,11 @@ const stubs = {
     observe() {}
     disconnect() {}
   },
+  Range: class {
+    selectNodeContents() {}
+  },
+  Highlight: class {},
+  CSS: { highlights: new Map<string, object>() },
   WheelEvent: { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 },
 }
 const real = Object.fromEntries(
@@ -787,4 +801,62 @@ test('control characters in text no key typed never reach the shell as keys', ()
       keyboard.done()
     }
   }
+})
+
+test('a word being composed is shown at the cursor, and the canvas is as it was after it', async () => {
+  const { canvas } = parts
+  const { highlights } = stubs.CSS
+  const placed = () => [canvas.style.display, canvas.style.marginRight, canvas.style.marginBottom]
+  // Row 4, column 11, in cells of 8 by ROW: the canvas, 640 by 240, leaves the rest to the word.
+  terminal.write('\x1b[4;11H')
+  page.dispatchEvent(new Event('compositionstart'))
+  const { width, height } = terminal.term.renderer?.getMetrics() ?? { width: 0, height: 0 }
+  const at = (x: number, y: number) => [
+    'inline-block',
+    `${x * width - 640}px`,
+    `${(y + 1) * height - 240}px`,
+  ]
+  expect(placed()).toEqual(at(10, 3))
+  // The cursor moves on under it; and the word went in before the canvas.
+  terminal.write('\x1b[2;1H')
+  page.firstChild = new FakeElement()
+  page.dispatchEvent(new Event('input'))
+  expect(placed()).toEqual(at(0, 1))
+  expect(page.firstChild === canvas).toBe(true)
+  expect(highlights.size).toBe(1)
+
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '日本' }))
+  expect([canvas.style.display, canvas.style.margin, page.style.font]).toEqual(['block', '', ''])
+  expect(highlights.size).toBe(0)
+  // Scrolled up, it comes back down to it. Output moves the cursor: the word is there in the next
+  // frame. The grid changes: at once.
+  terminal.term.scrollLines(-5)
+  page.dispatchEvent(new Event('compositionstart'))
+  expect(parts.viewportY).toBe(0)
+  await pass(1000)
+  terminal.write('\x1b[6;3H')
+  await pass(20)
+  expect(placed()).toEqual(at(2, 5))
+  canvas.clientHeight = 5 * height
+  terminal.term.resize(terminal.term.cols, 5)
+  // That puts the cursor in the top left corner.
+  expect(placed()).toEqual(['inline-block', '-640px', `${-4 * height}px`])
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '' }))
+  // Any other change is none of its business.
+  page.dispatchEvent(new Event('input'))
+  expect(canvas.style.display).toBe('block')
+  // Given up, the word leaves a line break.
+  const remove = mock(() => {})
+  page.breaks = [{ remove }]
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '' }))
+  expect(remove).toHaveBeenCalledTimes(1)
+  page.breaks = []
+  // Closed with a word half made, and made again: the new canvas goes before the word.
+  page.dispatchEvent(new Event('compositionstart'))
+  terminal.dispose()
+  expect(highlights.size).toBe(0)
+  const word = new FakeElement()
+  page.firstChild = word
+  terminal = mountTerminal(page as unknown as HTMLElement, { interactive: true, onResize() {} })
+  expect(page.firstChild === word).toBe(false)
 })

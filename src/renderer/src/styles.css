@@ -756,6 +756,11 @@ html.transparent body {
   app-region: no-drag;
 }
 
+/* A word being composed in a terminal (`composeAtCursor`), over its canvas. */
+::highlight(composing) {
+  background-color: var(--canvas);
+  color: var(--fg);
+}
 ::selection {
   background: var(--selection);
 }

@@ -161,6 +161,7 @@ export function mountTerminal(
   term.focus = () => {}
   const releaseListeners = listenersAdded([document, el], () => term.open(el))
   term.focus = focus
+  const word = composeAtCursor(el, term)
   // Ghostty exposes these only at runtime. Own the loop so hidden terminals keep
   // parsing output without scheduling canvas work (including indirect restarts).
   const loop = term as unknown as {
@@ -189,6 +190,7 @@ export function mountTerminal(
     // Draws, and asks for Ghostty's next frame, in place of which this asks for its own.
     start()
     cancelFrame()
+    word.follow()
     clearTimeout(glance)
     if (performance.now() < awakeUntil) askForFrame()
     else glance = setTimeout(askForFrame, GLANCE_MS)
@@ -395,12 +397,77 @@ export function mountTerminal(
       observer.disconnect()
       el.removeEventListener('copy', copy)
       el.removeEventListener('beforeinput', inserted)
+      word.dispose()
       el.removeEventListener('paste', paste, { capture: true })
       hosts.delete(el)
       delete (el as { terminalText?: string }).terminalText
       delete (el as { terminalRendering?: boolean }).terminalRendering
       term.dispose()
       releaseListeners()
+    },
+  }
+}
+
+/**
+ * Shows a word being composed (Japanese, Chinese, Korean, a dead key) at the cursor, where the
+ * input method then opens its list too. It's the page's own text and comes after the canvas, in
+ * the bottom left corner: so the two share a line, on which the canvas gives up the room below
+ * the cursor's row and right of its column. `composing` in styles.css covers what the canvas shows there.
+ */
+function composeAtCursor(el: HTMLElement, term: Terminal) {
+  const { canvas, renderer, wasmTerm } = term as unknown as {
+    canvas: HTMLCanvasElement
+    renderer: { getMetrics(): { width: number; height: number } }
+    wasmTerm: { getCursor(): { x: number; y: number } }
+  }
+  // Made again in the middle of a word, the word is there already.
+  el.prepend(canvas)
+  let composing = false
+  const place = () => {
+    if (!composing) return
+    const { width, height } = renderer.getMetrics()
+    const { x, y } = wasmTerm.getCursor()
+    canvas.style.display = 'inline-block'
+    canvas.style.verticalAlign = 'bottom'
+    canvas.style.marginBottom = `${(y + 1) * height - canvas.clientHeight}px`
+    canvas.style.marginRight = `${x * width - canvas.clientWidth}px`
+    el.style.font = `${term.options.fontSize}px/${height}px ${term.options.fontFamily}`
+    el.style.wordBreak = 'break-all'
+    // A click left of the middle puts the caret, and so the word, before the canvas.
+    if (el.firstChild !== canvas) el.prepend(canvas)
+    const range = new Range()
+    range.selectNodeContents(el)
+    CSS.highlights.set('composing', new Highlight(range))
+  }
+  const begin = () => {
+    composing = true
+    // As a key does, once the shell answers it.
+    term.scrollToBottom()
+    place()
+  }
+  const done = () => {
+    composing = false
+    canvas.style.display = 'block'
+    canvas.style.margin = canvas.style.verticalAlign = ''
+    el.style.font = el.style.wordBreak = ''
+    // The page leaves one in the place of a word given up.
+    for (const br of el.querySelectorAll('br')) br.remove()
+    CSS.highlights.delete('composing')
+  }
+  el.addEventListener('compositionstart', begin)
+  // Each change to the word, once it's on the page.
+  el.addEventListener('input', place)
+  el.addEventListener('compositionend', done)
+  // Before the page shows the canvas in its new size.
+  term.onResize(place)
+  return {
+    /** After a draw: output can have moved the cursor. */
+    follow: place,
+    dispose() {
+      el.removeEventListener('compositionstart', begin)
+      el.removeEventListener('input', place)
+      el.removeEventListener('compositionend', done)
+      done()
     },
   }
 }
