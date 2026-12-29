@@ -3,9 +3,10 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import {
   type AddressCandidate,
+  betterNamed,
   findInterval,
   LATE_MS,
-  namedAddress,
+  namedPrint,
   onlyWords,
   ownPath,
   type PageKind,
@@ -399,7 +400,7 @@ describe('an address with a name of its own in the output', () => {
       ],
       ['Your project can be reached at https://my-app.ddev.site.', 'https://my-app.ddev.site/'],
     ])
-      expect(namedAddress(line)).toBe(url)
+      expect(namedPrint(line)?.url).toBe(url)
   })
 
   test('is not any link a command prints, nor one that’s here or another computer’s already', () => {
@@ -412,6 +413,23 @@ describe('an address with a name of its own in the output', () => {
       'MY_APP_URL: https://myapp.test',
       'reached at https://user:secret@myapp.test',
     ])
-      expect(namedAddress(line)).toBeNull()
+      expect(namedPrint(line)).toBeNull()
+  })
+
+  test('APP_URL is the app, Vite’s Local banner on that name only until it arrives', () => {
+    const vite = namedPrint('  \u279c  Local:   https://myapp.test:5173/')
+    const app = namedPrint('  \u279c  APP_URL: https://myapp.test')
+    expect(vite).toEqual({ url: 'https://myapp.test:5173/', kind: 'dev' })
+    expect(app).toEqual({ url: 'https://myapp.test/', kind: 'app' })
+    if (!vite || !app) throw new Error('both lines name an address')
+    expect(betterNamed(vite, app)).toBe(true)
+    expect(betterNamed(app, vite)).toBe(false)
+    // The usual port of the same kind (the site) over a hot-reload port.
+    expect(
+      betterNamed(
+        { url: 'https://myapp.test:5173/', kind: 'dev' },
+        { url: 'https://myapp.test/', kind: 'dev' },
+      ),
+    ).toBe(true)
   })
 })
