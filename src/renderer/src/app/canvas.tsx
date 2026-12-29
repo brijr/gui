@@ -826,6 +826,8 @@ function ConsentCard({
  */
 function NameCard({ question, project }: { question: NameQuestion; project: ProjectInfo }) {
   const { id, name, url, no, seen } = question
+  // The address came with how the app starts, so another can be set there; not one that was typed.
+  const fromStart = no === 'skip' || (isAttachedProject(project) && project.custom.url === url)
   const onScreen = useRef(Number.POSITIVE_INFINITY)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `seen` starts it over
   useEffect(() => {
@@ -873,7 +875,7 @@ function NameCard({ question, project }: { question: NameQuestion; project: Proj
           </Button>
         </>
       }
-      start={project}
+      start={fromStart ? project : undefined}
     />
   )
 }

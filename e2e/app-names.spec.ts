@@ -284,6 +284,8 @@ test('an address typed in Gui is asked about too, and a no opens it as a website
   )
   expect(views).toEqual([])
   await expect(session.chrome.getByRole('button', { name: 'Design mode' })).toBeDisabled()
+  // Nor how the app starts, which has nothing to do with it.
+  await expect(canvas(session).getByRole('button')).toHaveCount(2)
   await session.shot('ask-typed')
 
   await answer(session, 'No, open it as a website')
