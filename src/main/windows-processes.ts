@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { childEnv, execFile, spawnProcess, writeInput } from './process'
 
 /**
@@ -10,6 +11,9 @@ import { childEnv, execFile, spawnProcess, writeInput } from './process'
  * 2.5 s the first time. So the table is read again only when a process starts listening
  * that the last table didn't know, and by a PowerShell that's already running while a dev
  * server starts (`keepReader`): about 40 ms.
+ *
+ * PowerShell can be blocked (a company's rule) or slow (over 15 s on some machines with ARM). Then
+ * the server's console says which processes are its own (`consoleOf`).
  */
 
 export interface WindowsListener {
@@ -102,11 +106,16 @@ let reader: Reader | null = null
 /** One took too long: none is kept again, so whatever holds it up does so only once. */
 let gaveUp = false
 
+/** The processes in the console of each shell asked about since a pid began to listen. */
+const consoles = new Map<number, Promise<Set<number> | null>>()
+
 /**
  * Keeps a PowerShell ready to read the process table, until it hasn't been asked for a while.
  * It ends by itself when Gui does, which closes its input.
  */
 export function keepReader() {
+  // A new shell may have an ended one's pid.
+  consoles.clear()
   if (gaveUp) return
   if (reader) return reader.stay()
   try {
@@ -182,32 +191,91 @@ export async function readParents(): Promise<Map<number, number> | null> {
   return out === null ? null : parseParents(out)
 }
 
+/** How long a look at the ports waits for the table; then it goes by the console (`consoleOf`). */
+const PATIENCE_MS = 4000
+/** How long PowerShell isn't asked again once it couldn't say. */
+const QUIET_MS = 60_000
+
 let table: Map<number, number> | null = null
 let listening = new Set<number>()
-let reading: Promise<void> | null = null
+/** The read under way: whether it told anything, or false once it has been too long. */
+let reading: Promise<boolean> | null = null
+let quietUntil = 0
+
+/** Reads `table` anew. False when PowerShell can't say, or not soon: then it's read all the same. */
+function readTable(): Promise<boolean> {
+  if (Date.now() < quietUntil) return Promise.resolve(false)
+  const done = readParents()
+    .catch(() => null)
+    .then((parents) => {
+      reading = null
+      // It can start and still list nothing, where Windows' own list of processes is broken.
+      table = parents?.size ? parents : null
+      if (!table) quietUntil = Date.now() + QUIET_MS
+      return table !== null
+    })
+  const late = new Promise<boolean>((resolve) => {
+    setTimeout(resolve, PATIENCE_MS, false).unref()
+  })
+  reading = Promise.race([done, late])
+  return reading
+}
 
 /**
  * The process table, read again only when one of `pids` (listening processes) wasn't
  * listening the last time: a new server, or a reused pid, which would have stopped
- * listening (its process exited) before Windows gave the pid out again.
+ * listening (its process exited) before Windows gave the pid out again. Null when PowerShell
+ * can't say who they are, or not soon.
  */
 async function parentsFor(pids: number[]) {
   // Two servers starting look at once: the second waits for the table the first is reading,
   // rather than take the old one, whose numbers may be other processes' now.
-  while (reading) await reading.catch(() => {})
+  while (reading) if (!(await reading)) return null
   const stale = table === null || pids.some((pid) => !listening.has(pid))
   listening = new Set(pids)
-  if (stale) {
-    reading = readParents()
-      .then((parents) => {
-        table = parents ?? table
-      })
-      .finally(() => {
-        reading = null
-      })
-    await reading
-  }
-  return table
+  return !stale || (await readTable()) ? table : null
+}
+
+/** How long that takes at most; mostly 50 ms. */
+const CONSOLE_MS = 5000
+
+/**
+ * What stands in for the table without PowerShell: the processes in the console of `root`, a shell
+ * that Gui started in a terminal of its own. They are all its own, since nobody else's program gets
+ * into that console. Some of its own can be missing (one started without a console), so for those
+ * it's as if nothing were known. It's what node-pty itself asks when it ends a terminal.
+ */
+async function consoleOf(root: number): Promise<Set<number>> {
+  const asked = consoles.get(root) ?? askConsole(root).catch(() => null)
+  consoles.set(root, asked)
+  const members = await asked
+  if (members) return members
+  if (consoles.get(root) === asked) consoles.delete(root)
+  return new Set([root])
+}
+
+function askConsole(root: number) {
+  return new Promise<Set<number> | null>((resolve) => {
+    const script = createRequire(import.meta.url).resolve(
+      'node-pty/lib/conpty_console_list_agent.js',
+    )
+    const child = spawnProcess(process.execPath, [script, String(root)], {
+      env: env(),
+      extra: { ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    const late = setTimeout(() => child.kill(), CONSOLE_MS)
+    child.once('message', (said: { consoleProcessList?: number[] }) => {
+      const members = new Set(said.consoleProcessList)
+      resolve(members.has(root) ? members : null)
+    })
+    const end = () => {
+      clearTimeout(late)
+      resolve(null)
+    }
+    child.once('error', end)
+    child.once('exit', end)
+  })
 }
 
 /** `root` and every process descended from it in `parents`. */
@@ -243,21 +311,36 @@ export function leaderIn(parents: Map<number, number>, pid: number, self: number
   return pid
 }
 
+/** The processes listening at the last look. */
+let lastPids = new Set<number>()
+
 /** Listeners held by `root` or anything descended from it; null when netstat can't run. */
 export async function windowsListenersOf(root: number): Promise<WindowsListener[] | null> {
   const all = await windowsListeners()
   if (all === null) return null
-  const parents = await parentsFor([...new Set(all.map((l) => l.pid))])
-  const tree = parents ? descendantsIn(parents, root) : new Set([root])
+  const pids = new Set(all.map((l) => l.pid))
+  // As with the table (`parentsFor`): a pid that wasn't listening the last time may be reused.
+  if ([...pids].some((pid) => !lastPids.has(pid))) consoles.clear()
+  lastPids = pids
+  const parents = await parentsFor([...pids])
+  const tree = parents ? descendantsIn(parents, root) : await consoleOf(root)
   return all.filter((listener) => tree.has(listener.pid))
 }
 
 /** Each pid's stand-in group (`leaderIn`), as ports.ts `processGroups` gives on a Mac. */
 export async function windowsGroups(pids: number[]): Promise<Map<number, number>> {
-  if (table === null || pids.some((pid) => !table?.has(pid))) table = (await readParents()) ?? table
+  const lacking = () => table === null || pids.some((pid) => !table?.has(pid))
+  while (reading && lacking()) if (!(await reading)) break
+  if (!reading && lacking()) await readTable()
   const parents = table
+  const shells = await Promise.all(
+    [...consoles].map(async ([pid, all]) => ({ pid, all: await all })),
+  )
+  const shellOf = (pid: number) => shells.find(({ all }) => all?.has(pid))?.pid ?? pid
   const groups = new Map<number, number>()
-  for (const pid of pids) groups.set(pid, parents ? leaderIn(parents, pid, process.pid) : pid)
+  for (const pid of pids) {
+    groups.set(pid, parents?.has(pid) ? leaderIn(parents, pid, process.pid) : shellOf(pid))
+  }
   return groups
 }
 

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, expect, jest, mock, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import * as appAddress from '../src/main/app-address'
 import * as containers from '../src/main/containers'
@@ -29,6 +29,13 @@ let paths = new Set<string | undefined>()
 /** What becomes of the PowerShell that's kept */
 let kept: 'answers' | 'silent' | 'empty' | 'blocked' = 'answers'
 let readers: FakeReader[] = []
+/** What becomes of a new one, started for one answer */
+let once: 'answers' | 'silent' | 'empty' | 'blocked' = 'answers'
+/** How often a shell's console was asked who is in it, and who is its shell's but not in there */
+let consoles = 0
+let elsewhere = new Set<number>()
+/** Whether the console can be asked */
+let consoleSays = true
 
 const notePath = ({ env = process.env }: { env?: NodeJS.ProcessEnv } = {}) => {
   for (const [name, value] of Object.entries(env)) {
@@ -65,6 +72,19 @@ class FakeReader extends EventEmitter {
   }
 }
 
+/** Gui's own Electron, saying who is in the console of `shell`. */
+function fakeConsole(shell: number) {
+  consoles++
+  const child = Object.assign(new EventEmitter(), { kill: () => child.emit('exit', 1) })
+  const members = windows.descendantsIn(parents, shell)
+  for (const pid of elsewhere) members.delete(pid)
+  queueMicrotask(() => {
+    if (consoleSays) child.emit('message', { consoleProcessList: [...members] })
+    child.emit('exit', consoleSays ? 0 : 1)
+  })
+  return child
+}
+
 mock.module('../src/main/process', () => ({
   ...real.processes,
   execFile: (...args: unknown[]) => {
@@ -73,16 +93,18 @@ mock.module('../src/main/process', () => ({
       string,
       string[],
       { env?: NodeJS.ProcessEnv },
-      (e: null, o: string) => void,
+      (e: Error | null, o: string) => void,
     ]
     notePath(options)
     if (file.endsWith('netstat.exe')) return done(null, netstat(flags.includes('TCPv6')))
     if (!file.endsWith('powershell.exe')) throw new Error(`unexpected ${file}`)
     started.once++
-    done(null, rows())
+    if (once === 'blocked') done(new Error('spawn UNKNOWN'), '')
+    else if (once !== 'silent') done(null, once === 'empty' ? '' : rows())
   },
   spawnProcess: (...args: Parameters<typeof processes.spawnProcess>) => {
     if (!driven) return real.processes.spawnProcess(...args)
+    if (args[0] === process.execPath) return fakeConsole(Number(args[1][1]))
     if (kept === 'blocked') throw new Error('spawn UNKNOWN')
     notePath(args[2])
     started.kept++
@@ -122,6 +144,10 @@ const { DevServer } = await import('../src/main/dev-server')
 
 const settled = async () => {
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setImmediate(resolve))
+}
+/** The same while the timers are fake. */
+const settledUnder = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve()
 }
 const listen = (pid: number, port: number, host = '127.0.0.1') =>
   listening.push({ pid, host, port })
@@ -166,15 +192,23 @@ async function starting(shell: number) {
   }
 }
 
+let clock = Date.now()
 beforeEach(async () => {
   driven = true
   kept = 'answers'
+  once = 'answers'
+  // Long enough for PowerShell to be asked again after a test in which it couldn't say.
+  clock += 100_000
+  setSystemTime(clock)
   parents = new Map([[4, 0]])
   listening = [{ pid: 4, host: '*', port: 445 }]
   // The last look by whichever test came before is over: every listener now is known.
   await windows.windowsListenersOf(4)
   started = { once: 0, kept: 0 }
   reads = 0
+  consoles = 0
+  elsewhere = new Set()
+  consoleSays = true
   paths = new Set()
   readers = []
 })
@@ -186,6 +220,7 @@ afterEach(async () => {
   driven = false
 })
 afterAll(() => {
+  setSystemTime()
   mock.module('../src/main/process', () => real.processes)
   mock.module('../src/main/app-address', () => real.address)
   mock.module('../src/main/ports', () => real.ports)
@@ -282,16 +317,27 @@ test("the PowerShell ends when it hasn't been asked for a while", async () => {
   }
 })
 
-// Another project's server is never shown, whatever this one's output says.
+// Another project's server is never shown, whatever this one's output says. Nor when PowerShell
+// can't say whose it is: then the server's console does.
 
-test("not a port that another project's server had before, which this one printed", async () => {
+function owned(name: string, run: () => Promise<void>) {
+  test(name, run)
+  test(`${name}, with PowerShell blocked`, async () => {
+    kept = 'blocked'
+    once = 'blocked'
+    await run()
+    expect(reads).toBe(0)
+  })
+}
+
+owned("not a port that another project's server had before, which this one printed", async () => {
   parents.set(900, 1)
   listen(900, 3000)
   const server = await starting(100)
   expect(await server.print('Error: port in use: http://localhost:3000/')).toBeNull()
 })
 
-test("not one that another tab's server took after this one printed it", async () => {
+owned("not one that another tab's server took after this one printed it", async () => {
   const server = await starting(100)
   const other = await starting(300)
   parents.set(101, 100)
@@ -306,17 +352,20 @@ test("not one that another tab's server took after this one printed it", async (
   expect(await server.print('  Local: http://localhost:3001/')).toBe('http://localhost:3001/')
 })
 
-test('not a proxy, database or API that started meanwhile, though it printed their address', async () => {
-  const server = await starting(100)
-  parents.set(950, 1)
-  listen(950, 5432)
-  expect(await server.print('API at http://localhost:5432/')).toBeNull()
-  parents.set(101, 100)
-  listen(101, 5173)
-  expect(await server.print('  Local: http://localhost:5173/')).toBe('http://localhost:5173/')
-})
+owned(
+  'not a proxy, database or API that started meanwhile, though it printed their address',
+  async () => {
+    const server = await starting(100)
+    parents.set(950, 1)
+    listen(950, 5432)
+    expect(await server.print('API at http://localhost:5432/')).toBeNull()
+    parents.set(101, 100)
+    listen(101, 5173)
+    expect(await server.print('  Local: http://localhost:5173/')).toBe('http://localhost:5173/')
+  },
+)
 
-test("another project's on the other address family: its own is named", async () => {
+owned("another project's on the other address family: its own is named", async () => {
   const server = await starting(100)
   parents.set(101, 100)
   parents.set(900, 1)
@@ -325,7 +374,7 @@ test("another project's on the other address family: its own is named", async ()
   expect(await server.print('  Local: http://localhost:3000/')).toBe('http://[::1]:3000/')
 })
 
-test("not a process that was given the number of one of this server's", async () => {
+owned("not a process that was given the number of one of this server's", async () => {
   const server = await starting(100)
   parents.set(101, 100)
   await server.look()
@@ -335,34 +384,37 @@ test("not a process that was given the number of one of this server's", async ()
   expect(await server.print('Starting on http://localhost:3000/')).toBeNull()
 })
 
-test("not another tab's, when both look at once and Windows gave old numbers out again", async () => {
-  // The last table read: 301 was a server of the shell 300.
-  parents = new Map([
-    [4, 0],
-    [300, process.pid],
-    [301, 300],
-  ])
-  listen(301, 3000)
-  await windows.windowsListenersOf(300)
-  listening = listening.filter((l) => l.pid !== 301)
-  await windows.windowsListenersOf(4)
-  // Both ended. 300 is another tab's shell now, and 301 the server of the shell 100.
-  parents = new Map([
-    [4, 0],
-    [100, process.pid],
-    [300, process.pid],
-    [301, 100],
-  ])
-  listen(301, 3000)
-  const [own, other] = await Promise.all([
-    windows.windowsListenersOf(100),
-    windows.windowsListenersOf(300),
-  ])
-  expect(own?.map((l) => l.pid)).toEqual([301])
-  expect(other).toEqual([])
-})
+owned(
+  "not another tab's, when both look at once and Windows gave old numbers out again",
+  async () => {
+    // The last table read: 301 was a server of the shell 300.
+    parents = new Map([
+      [4, 0],
+      [300, process.pid],
+      [301, 300],
+    ])
+    listen(301, 3000)
+    await windows.windowsListenersOf(300)
+    listening = listening.filter((l) => l.pid !== 301)
+    await windows.windowsListenersOf(4)
+    // Both ended. 300 is another tab's shell now, and 301 the server of the shell 100.
+    parents = new Map([
+      [4, 0],
+      [100, process.pid],
+      [300, process.pid],
+      [301, 100],
+    ])
+    listen(301, 3000)
+    const [own, other] = await Promise.all([
+      windows.windowsListenersOf(100),
+      windows.windowsListenersOf(300),
+    ])
+    expect(own?.map((l) => l.pid)).toEqual([301])
+    expect(other).toEqual([])
+  },
+)
 
-test("not the run before's, still going away", async () => {
+owned("not the run before's, still going away", async () => {
   parents.set(90, process.pid)
   parents.set(91, 90)
   listen(91, 3000)
@@ -372,6 +424,90 @@ test("not the run before's, still going away", async () => {
   parents.set(101, 100)
   listen(101, 3000)
   expect(await server.look()).toBe('http://localhost:3000/')
+})
+
+for (const state of ['blocked', 'empty'] as const) {
+  test(`a server is found at once when PowerShell is ${state}, which is asked once a minute`, async () => {
+    kept = 'blocked'
+    once = state
+    const server = await starting(100)
+    parents.set(101, 100)
+    listen(101, 5173)
+    expect(await server.print('  Local: http://localhost:5173/')).toBe('http://localhost:5173/')
+    parents.set(950, 1)
+    listen(950, 5432)
+    for (let i = 0; i < 3; i++) await windows.windowsListenersOf(100)
+    // Each new listener is asked about, and none twice.
+    expect({ once: started.once, consoles }).toEqual({ once: 1, consoles: 2 })
+    once = 'answers'
+    setSystemTime(clock + 61_000)
+    expect((await windows.windowsListenersOf(100))?.map((l) => l.pid)).toEqual([101])
+    expect({ once: started.once, consoles }).toEqual({ once: 2, consoles: 2 })
+  })
+}
+
+test('nor one of its own that isn’t in its console, for as long as nobody can say so', async () => {
+  kept = 'blocked'
+  once = 'blocked'
+  const server = await starting(100)
+  parents.set(101, 100)
+  elsewhere.add(101)
+  listen(101, 5173)
+  expect(await server.print('  Local: http://localhost:5173/')).toBeNull()
+})
+
+test("nor another project's when its console can't say either", async () => {
+  kept = 'blocked'
+  once = 'blocked'
+  consoleSays = false
+  parents.set(900, 1)
+  listen(900, 3000)
+  const server = await starting(100)
+  expect(await server.print('Error: port in use: http://localhost:3000/')).toBeNull()
+})
+
+test('a new shell with an ended one’s number has a console of its own', async () => {
+  kept = 'blocked'
+  once = 'blocked'
+  parents.set(101, 100)
+  listen(101, 3000)
+  expect((await windows.windowsListenersOf(100))?.map((l) => l.pid)).toEqual([101])
+  parents.set(101, 1)
+  await starting(100)
+  expect(await windows.windowsListenersOf(100)).toEqual([])
+})
+
+test('a slow PowerShell is waited for a few seconds, not for as long as it takes', async () => {
+  jest.useFakeTimers()
+  jest.setSystemTime(clock)
+  try {
+    kept = 'blocked'
+    once = 'silent'
+    parents.set(100, process.pid)
+    parents.set(101, 100)
+    listen(101, 5173)
+    let own = 'waits'
+    const look = () =>
+      windows.windowsListenersOf(100).then((listeners) => {
+        own = `${listeners?.map((l) => l.pid)}`
+      })
+    void look()
+    await settledUnder()
+    jest.advanceTimersByTime(3999)
+    await settledUnder()
+    expect(own).toBe('waits')
+    jest.advanceTimersByTime(1)
+    await settledUnder()
+    expect(own).toBe('101')
+    // The next look doesn't wait again.
+    own = 'waits'
+    void look()
+    await settledUnder()
+    expect(own).toBe('101')
+    expect(started.once).toBe(1)
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 // Last: none is kept from here on.
