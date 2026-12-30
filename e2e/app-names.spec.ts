@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { inPage, pickIn } from './helpers/ended-page'
@@ -30,8 +31,8 @@ test.afterEach(async () => {
   for (const close of closers.splice(0)) await close()
 })
 
-async function serve(sites: Parameters<typeof namedSites>[0]) {
-  const served = await namedSites(sites)
+async function serve(...sites: Parameters<typeof namedSites>) {
+  const served = await namedSites(...sites)
   closers.push(served.close)
   return served
 }
@@ -258,6 +259,88 @@ test('an app at a name of its own is asked about once, and then it’s the app',
   await expect(question(session, 'myapp.test')).toBeVisible()
   expect(answers(session)).toEqual({})
   expect((await session.state()).preview).toMatchObject({ visible: false, selectable: false })
+})
+
+/** This computer's own private address, which its own servers can be asked at without a network */
+const ownAddress = Object.values(networkInterfaces())
+  .flatMap((at) => at ?? [])
+  .find(
+    ({ address, family, internal }) =>
+      family === 'IPv4' && !internal && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(address),
+  )?.address
+
+/**
+ * Has Gui take this computer's own address for one on a network that a virtual machine's tool made,
+ * or not any more. No machine is needed then: what the browser looks up, the certificate it gets
+ * and the address each answer comes from are all real.
+ */
+const machines = (session: GuiSession, address: string | null) =>
+  session.app.evaluate((_, at) => {
+    const os = process.getBuiltinModule('node:os')
+    const [name] = { darwin: ['bridge100'], win32: ['vEthernet (WSL)'] }[
+      process.platform as string
+    ] ?? ['virbr0']
+    const network = { address: at, cidr: `${at}/24`, mac: '', family: 'IPv4', internal: false }
+    os.networkInterfaces = () => (at ? { [name]: [network] } : {}) as never
+    process.getBuiltinModule('node:module').syncBuiltinESMExports()
+  }, address)
+
+test('an app in a virtual machine is asked about, by name or number, and opens only while it’s there', async ({
+  launch,
+}) => {
+  test.skip(!ownAddress, 'This computer has no private address')
+  const address = ownAddress ?? ''
+  const here = await serve({ 'myapp.test': { html: '<h1>App</h1>' } })
+  // Its certificate is its own, which nobody trusts, and for the names alone.
+  const machine = await serve(
+    { 'vm.test': { html: '<h1>In a machine</h1>' }, [address]: { html: '<h1>By number</h1>' } },
+    address,
+  )
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    args: siteArgs(here, [machine]),
+  })
+  const { root } = session.fixture
+  await openProject(session)
+  await session.waitForPreview()
+
+  // Any other computer's address is a website's, as ever, and its certificate isn't taken.
+  await machines(session, null)
+  const url = machine.url('vm.test')
+  await type(session, url)
+  const failed = async () => (await session.state()).preview.error
+  expect((await waitFor(failed, 'the website to fail')).detail).toContain('CERT')
+  expect((await session.state()).nameQuestion).toBeNull()
+  expect(machine.asked).toEqual([])
+  await sleep(1_500)
+
+  await machines(session, address)
+  for (const [name, heading] of [
+    ['vm.test', 'In a machine'],
+    [address, 'By number'],
+  ] as const) {
+    await type(session, machine.url(name))
+    await expect(question(session, name)).toBeVisible()
+    await expect(canvas(session).getByText('leads to a virtual machine or container')).toBeVisible()
+    await session.shot(name === address ? 'ask-number' : 'ask-machine')
+    await answer(session, YES)
+    expect(await shown(session, machine.url(name), 'app')).toMatchObject({ error: null })
+    expect(await inPage(session, `document.querySelector('h1').textContent`)).toBe(heading)
+  }
+  expect(answers(session)).toEqual({ [root]: { 'vm.test': 'own-vm', [address]: 'own-vm' } })
+  await session.shot('app-machine')
+
+  // The machine is off, or the user is elsewhere: whoever has the address now isn't even asked.
+  await machines(session, null)
+  await sleep(1_500)
+  machine.asked.length = 0
+  await type(session, url)
+  const off = await waitFor(failed, 'the address to be refused')
+  expect(off.message).toContain('vm.test doesn’t lead to')
+  expect(off.detail).toContain('ERR_BLOCKED_BY_CLIENT')
+  expect(machine.asked).toEqual([])
+  await session.shot('machine-off')
 })
 
 test('an address typed in Gui is asked about too, and a no opens it as a website', async ({
