@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Places } from '../src/renderer/src/chat/aim'
+import { Places, partsInView } from '../src/renderer/src/chat/aim'
 import { ANSWER_AFTER_MS } from '../src/shared/types'
 
 // Which presses on a waiting card were meant for it (src/renderer/src/chat/aim.ts). A card's Allow
@@ -106,4 +106,46 @@ test('what was where long ago isn’t kept, but for what still holds', () => {
   expect(page.meant('build', ...on(400), 20_000)).toBe(true)
   // Half a second before this, nothing is known any more.
   expect(page.meant('build', ...on(400), 10_000)).toBe(false)
+})
+
+describe('the parts of a long list that are in view', () => {
+  const none = () => false
+  /** Parts 500 high, 12 apart, the list scrolled up by `scrolled`; a hidden one has no box. */
+  const list = (count: number, scrolled: number, hidden: (part: number) => boolean = none) => {
+    let measured = 0
+    const inView: unknown[] = []
+    const children = Array.from({ length: count }, (_, part) => {
+      const top = part * 512 - scrolled
+      const child = {
+        getBoundingClientRect: () => {
+          measured++
+          return hidden(part)
+            ? { width: 0, top: 0, bottom: 0 }
+            : { width: 300, top, bottom: top + 500 }
+        },
+      }
+      if (!hidden(part) && top + 500 > 50 && top < 650) inView.push(child)
+      return child
+    })
+    const list = { children } as unknown as Element
+    const parts: unknown[] = partsInView(list, { top: 50, bottom: 650 })
+    return { parts, inView, measured }
+  }
+
+  test('are all found, wherever it’s scrolled to', () => {
+    for (const hidden of [none, (part: number) => part % 7 < 3 || (part > 20 && part < 28)])
+      for (let scrolled = -900; scrolled < 22_000; scrolled += 37) {
+        const { parts, inView } = list(40, scrolled, hidden)
+        expect(parts).toEqual(expect.arrayContaining(inView))
+      }
+  })
+
+  test('are found without a look at every other: a frame has no time for it', () => {
+    for (const hidden of [none, (part: number) => part % 4 > 0]) {
+      const { parts, inView, measured } = list(2000, 500_000, hidden)
+      expect(inView.length).toBeGreaterThan(0)
+      expect(parts.length).toBeLessThan(12)
+      expect(measured).toBeLessThan(50)
+    }
+  })
 })

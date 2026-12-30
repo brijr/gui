@@ -187,7 +187,7 @@ function AgentTurn({ turn, showRedo }: { turn: Turn; showRedo: boolean }) {
           </Row>
         )}
         {/* Undone: dimmed, but still readable; the result's "Undone" badge says why. */}
-        <div className={cn('flex flex-col gap-3', turn.reverted && UNDONE)}>
+        <div data-stacked className={cn('flex flex-col gap-3', turn.reverted && UNDONE)}>
           <h3 className="sr-only">{agent}</h3>
           {blocks.map((block, index) => (
             <Row key={block.id} rowKey={block.id}>
@@ -1581,7 +1581,7 @@ function SubagentGroup({
         )}
       </div>
       {open && (
-        <div className={cn(reveal, 'flex flex-col gap-3 pl-4')}>
+        <div data-stacked className={cn(reveal, 'flex flex-col gap-3 pl-4')}>
           {item.prompt && <SubagentTask id={item.id} text={item.prompt} />}
           {blocks.map((block, index) => (
             <Row key={block.id} rowKey={block.id}>
