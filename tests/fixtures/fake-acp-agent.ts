@@ -45,8 +45,8 @@ export interface FakePlan {
     /** Codex itself crashes when the test ends its work, and its adapter loses sight of it */
     lost?: boolean
   }
-  /** The agent answers a message with an error */
-  fails?: boolean
+  /** The agent answers a message with an error: `It broke`, or this in its data, as Codex does */
+  fails?: boolean | string
   /** It isn't signed in, and says so as the chat starts or once it has a message, after `says` */
   signedOut?: 'start' | 'turn'
   says?: string
@@ -372,7 +372,12 @@ if (import.meta.main) {
         report(params.sessionId, 'helper', subagent?.quiet ? undefined : { state: 'running' })
       if (subagent && !late) start()
       const answer = (stopReason: string) => write({ id, result: { stopReason } })
-      if (plan.fails) write({ id, error: { code: -32603, message: 'It broke' } })
+      if (typeof plan.fails === 'string')
+        write({
+          id,
+          error: { code: -32603, message: 'Internal error', data: { message: plan.fails } },
+        })
+      else if (plan.fails) write({ id, error: { code: -32603, message: 'It broke' } })
       else if (subagent?.busy)
         cancels.set(params.sessionId, () => {
           if (late) start()

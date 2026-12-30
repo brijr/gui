@@ -30,6 +30,7 @@ import {
   errorDetail,
   formQuestions,
   mcpServersFor,
+  messageInBody,
   type PermissionRequest,
   parseModelSettings,
   questionRequest,
@@ -945,7 +946,10 @@ export class AgentSession {
       // failure (busy servers, a rate limit) reads in plain words, the agent's own under them.
       const known = error instanceof DetailedError ? null : knownFailure(error)
       if (known) throw known
-      throw error instanceof acp.RequestError ? new Error(errorDetail(error)) : error
+      if (!(error instanceof acp.RequestError)) throw error
+      const detail = errorDetail(error)
+      const said = messageInBody(detail)
+      throw said ? new DetailedError(said, detail) : new Error(detail)
     })
     if (response.stopReason !== 'cancelled') this.answered = true
     return response

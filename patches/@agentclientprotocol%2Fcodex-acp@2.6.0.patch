@@ -1,0 +1,21 @@
+diff --git a/dist/index.js b/dist/index.js
+index 5f73e89..bb1f810 100755
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -38583,6 +38583,16 @@ ${diff}`, "");
+       this.failure = RequestError.authRequired();
+       return;
+     }
++    // Gui: any other failure ended the prompt as answered. Codex's word on the turn decides, not its
++    // error notices: some of those are about something else, and the turn goes on.
++    if (!this.supportsTypedSessionFailures && turn.status === "failed" && this.failure === null) {
++      const error62 = turn.error ?? (this.terminalTurnError?.turnId === turn.id ? this.terminalTurnError.error : null);
++      this.failure = RequestError.internalError(this.createTurnErrorData({
++        message: readableServiceErrorMessage(error62?.message ?? "Codex turn failed."),
++        codexErrorInfo: error62?.codexErrorInfo ?? null,
++        additionalDetails: error62?.additionalDetails ?? null
++      }));
++    }
+     const activeFailure = this.sessionState.sessionFailure;
+     if (!this.supportsTypedSessionFailures || turn.status !== "failed" || this.failure !== null || this.failureTurnIdById.get(activeFailure?.id ?? "") === turn.id && activeFailure?.severity === "error") {
+       return;

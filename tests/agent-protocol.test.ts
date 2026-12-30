@@ -7,6 +7,7 @@ import {
   errorDetail,
   formQuestions,
   mcpServersFor,
+  messageInBody,
   questionRequest,
   resumeMethods,
 } from '../src/main/agent-protocol'
@@ -357,6 +358,76 @@ describe('agentFailure', () => {
       message: expect.stringMatching(/dropped partway/),
     })
     expect(codex({ httpConnectionFailed: { httpStatusCode: null } })?.failure).toBe('offline')
+  })
+
+  test('what Codex’s servers answered says more than how Codex gave up', () => {
+    // Word for word from Codex 0.180.0.
+    const cases: [unknown, string, AgentFailure, RegExp | null][] = [
+      [
+        { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+        'exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-30 08:48:44 UTC.',
+        'rate_limited',
+        /too many requests/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 529 } },
+        'unexpected status 529 <unknown status code>: Overloaded, url: https://chatgpt.com/',
+        'servers_busy',
+        /servers are busy/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 503 } },
+        'unexpected status 503 Service Unavailable: Service Unavailable, url: https://chatgpt.com/',
+        'server_error',
+        /servers had a problem/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 404 } },
+        'unexpected status 404 Not Found: No such page, url: https://chatgpt.com/',
+        'bad_request',
+        null,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: error sending request',
+        'offline',
+        /couldn’t reach its servers/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: Transport error: network error: error decoding response body',
+        'dropped',
+        /dropped partway/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: stream closed before response.completed',
+        'dropped',
+        /dropped partway/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: idle timeout waiting for SSE',
+        'timeout',
+        /stopped answering/,
+      ],
+    ]
+    for (const [codexErrorInfo, message, failure, words] of cases)
+      expect(
+        agentFailure(new acp.RequestError(-32603, 'Internal error', { message, codexErrorInfo })),
+      ).toEqual({ failure, message: words && expect.stringMatching(words) })
+  })
+
+  test('a server’s raw answer reads as what it says', () => {
+    const body = (error: unknown) => messageInBody(JSON.stringify({ error }))
+    expect(body({ type: 'invalid_request_error', message: 'Unsupported value: image' })).toBe(
+      'Unsupported value: image',
+    )
+    // Without one, or as part of a sentence, the agent's own words stay.
+    expect(body({ message: ' ' })).toBeNull()
+    expect(body('no')).toBeNull()
+    expect(messageInBody('{ broken')).toBeNull()
+    expect(messageInBody('API Error: 400 {"error":{"message":"no"}}')).toBeNull()
   })
 
   test('OpenCode’s errorName and its own fixed texts', () => {

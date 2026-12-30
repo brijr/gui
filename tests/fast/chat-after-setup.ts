@@ -394,11 +394,15 @@ for (const [what, { plan: next, begin, meanwhile }] of Object.entries(kept)) {
 
 /** Another kind of failure is the user's to try again, as ever. */
 {
-  await plan({ fails: true })
-  const { chat, ended, close } = await open()
+  const raw = '{"error":{"type":"invalid_request_error","message":"No such size: 9"}}'
+  await plan({ fails: raw })
+  const { chat, ended, close, turns } = await open()
   const end = ended()
   chat.send('Make it blue')
   await end
+  // In the server's words, with its raw answer under them.
+  assert.equal(turns()[0]?.error, 'No such size: 9')
+  assert.equal(turns()[0]?.errorDetail, raw)
   store.set(FAKE, { status: 'signed-out' })
   await signIn()
   await nothingMore()

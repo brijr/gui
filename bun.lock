@@ -76,6 +76,7 @@
     "node-pty",
   ],
   "patchedDependencies": {
+    "@agentclientprotocol/codex-acp@2.6.0": "patches/@agentclientprotocol%2Fcodex-acp@2.6.0.patch",
     "pi-acp@0.0.34": "patches/pi-acp@0.0.34.patch",
     "electron-updater@6.8.9": "patches/electron-updater@6.8.9.patch",
   },
