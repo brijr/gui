@@ -356,6 +356,60 @@ export const rules: Rule[] = [
       }),
   },
   {
+    name: 'scrolls-its-hidden-words',
+    instead:
+      'Words only a screen reader gets are placed by the nearest positioned element. A scrolling box that isn’t one doesn’t hold them: they lie as far down as its whole content is long, and stretch what’s around it. Add `relative` to the box.',
+    // Came with its fix: the changed lines on a permission card, whose Allow a long edit pushed away.
+    fixed: [],
+    files: RENDERER,
+    bad: [
+      `const a = <ul className="max-h-40 overflow-y-auto"><li><span className="sr-only">Added</span></li></ul>`,
+      `const a = <div className={cn('overflow-auto', wide && 'w-full')}>{rows.map((r) => <b className={r.on ? 'sr-only' : ''} />)}</div>`,
+      `const a = <section className="overflow-y-scroll"><PathText path={path} /></section>`,
+    ],
+    good: [
+      `const a = <ul className="relative max-h-40 overflow-y-auto"><li><span className="sr-only">Added</span></li></ul>`,
+      `const a = <ul className="overflow-y-auto"><li className="relative"><span className="sr-only">Added</span></li></ul>`,
+      `const a = <ul className="overflow-y-auto"><li>Added</li></ul>`,
+      `const a = <div className="overflow-y-auto"><p>Added</p></div>; const b = <p className="sr-only">Added</p>`,
+    ],
+    find: (source) => {
+      const elements = source.nodes.filter((node) => node.type === 'JSXElement')
+      const within = (node: Node, outer: Node) => node.start >= outer.start && node.end <= outer.end
+      const classes = new Map(
+        elements.map((element) => {
+          const attribute = element.openingElement.attributes.find(
+            (each: Node) => each.type === 'JSXAttribute' && each.name.name === 'className',
+          )
+          const strings = attribute
+            ? source.nodes.filter((node) => within(node, attribute) && words(node) !== null)
+            : []
+          return [element, strings] as const
+        }),
+      )
+      const has = (element: Node, name: RegExp) =>
+        classes
+          .get(element)
+          ?.find((node) => (words(node) ?? '').split(/\s+/).some((each) => name.test(each)))
+      const holds = (element: Node) => has(element, /^(relative|absolute|fixed|sticky)$/)
+      return elements.flatMap((hidden) => {
+        // PathText and ChangeMark have such words in them.
+        if (
+          !has(hidden, /^sr-only$/) &&
+          !/^(PathText|ChangeMark)$/.test(source.code(hidden.openingElement.name))
+        )
+          return []
+        for (const outer of source.around(hidden)) {
+          if (outer.type !== 'JSXElement') continue
+          if (holds(outer)) break
+          const scrolls = has(outer, /^overflow-([xy]-)?(auto|scroll)$/)
+          if (scrolls) return [scrolls]
+        }
+        return []
+      })
+    },
+  },
+  {
     name: 'no-spinning-cursor',
     instead:
       'The spinning cursor over a whole area reads as a hang. Show the work on the control that started it: Button’s `pending`.',
