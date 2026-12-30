@@ -1482,6 +1482,13 @@ export type QueuePauseReason =
   /** Left waiting when Gui last closed */
   | 'restored'
 
+/** The agent asks its model again after a failure: why, and which try this is of how many. */
+export interface Retrying {
+  why: string
+  attempt: number
+  of: number
+}
+
 export interface ChatMeta {
   agentId: AgentId
   agentName: string
@@ -1539,6 +1546,11 @@ export interface ChatMeta {
   models: ModelSettings | null
   status: AgentStatus
   error: string | null
+  /**
+   * The model's server failed and the agent asks it again by itself, which the Working line says
+   * until the agent goes on. Only ever told live, never part of the conversation; null otherwise.
+   */
+  retrying: Retrying | null
   /** Technical detail behind `error` (exit code, stderr), shown on request */
   errorDetail: string | null
   /**

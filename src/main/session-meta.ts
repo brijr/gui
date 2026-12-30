@@ -24,13 +24,20 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
       // `status` says when it asks its model, and `init` which Claude Code it is. What it refused
       // without asking says whether its Auto works here at all (agent.ts `NO_CHECK`), and its
       // warnings come with a mark only here (`NO_CHECK_WARNING`).
+      // That its model's server failed and it asks again comes as `api_retry`, for a subagent with
+      // `tool_progress`; its thinking, which isn't shown, says that it goes on (agent-retry.ts).
       emitRawSDKMessages: [
-        'session_state_changed',
-        'status',
-        'init',
-        'permission_denied',
-        'informational',
-      ].map((subtype) => ({ type: 'system', subtype })),
+        ...[
+          'session_state_changed',
+          'status',
+          'init',
+          'permission_denied',
+          'informational',
+          'api_retry',
+          'thinking_tokens',
+        ].map((subtype) => ({ type: 'system', subtype })),
+        { type: 'tool_progress' },
+      ],
       options: {
         allowedTools,
         settings: {

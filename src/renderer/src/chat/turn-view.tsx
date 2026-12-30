@@ -1650,23 +1650,35 @@ function Elapsed({ since, className }: { since: number; className?: string }) {
  * of it with every step. It goes only once a step takes a while: one quick step after another
  * leaves it as it was, rather than blinking. It comes in a little late, when the next step
  * hasn't started already, and the message that starts the turn has flown past.
+ *
+ * While the agent's servers fail and it asks them again, the line says that instead: in its place,
+ * so nothing moves, also beside a step still running (a subagent's servers failed).
  */
 function Working({ since, shown, rowKey }: { since: number; shown: boolean; rowKey: string }) {
   const text = duration(useSeconds(since) * 1000) ?? '0s'
+  const retrying = useChat((s) => s.meta?.retrying)
   const [fresh] = useState(() => isNewRow(rowKey))
   useEffect(() => markSeen([rowKey]), [rowKey])
   return (
     <p
       className={cn(
-        'flex h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] duration-(--motion-fade)',
+        'flex min-h-6 items-center gap-2 text-small text-subtle transition-[opacity,visibility] duration-(--motion-fade)',
         fresh && 'starting:opacity-0',
-        shown ? 'delay-150' : 'invisible opacity-0 delay-500',
+        shown || retrying ? 'delay-150' : 'invisible opacity-0 delay-500',
       )}
     >
       <span className="flex size-3.5 shrink-0 items-center justify-center">
         <Spinner />
       </span>
-      Working <span className="tabular-nums">{text}</span>
+      {retrying ? (
+        <span className="min-w-0 tabular-nums">
+          {retrying.why} Trying again ({retrying.attempt} of {retrying.of}).
+        </span>
+      ) : (
+        <>
+          Working <span className="tabular-nums">{text}</span>
+        </>
+      )}
     </p>
   )
 }

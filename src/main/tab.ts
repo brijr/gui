@@ -1739,6 +1739,7 @@ export class ProjectTab implements ChatPanelOwner {
         autoNoteSeen: getPrefs().autoNoteSeen,
         toolNotice: null,
         unsaved: null,
+        retrying: null,
       },
       turns: [],
       float: this.panel.float(),

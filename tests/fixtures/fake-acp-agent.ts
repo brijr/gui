@@ -74,7 +74,8 @@ export interface FakePlan {
  * rest (or another `state`), that it asks its model (as it does right after `running`) or that its
  * adapter `compacts` the chat, say something, show a step, whole or as it begins and ends, ask to
  * write, write a file, read no more until the test says so (`deaf`; `hear`), or wait for the test (`finish`; `hold`: even when cancelled) or for some
- * milliseconds (`pause`). `answer`:
+ * milliseconds (`pause`). `sends`: any one message, as JSON, about this session unless it names
+ * another, also once it's cancelled. `answer`:
  * its adapter takes the end of this work for the answer to a message sent meanwhile. `gone`:
  * Claude Code itself has ended and only its adapter is left.
  */
@@ -92,6 +93,7 @@ export type Step =
   | 'gone'
   | 'deaf'
   | `say:${string}`
+  | `sends:${string}`
   | `write:${string}`
   | `wait:${string}`
   | `hold:${string}`
@@ -210,6 +212,9 @@ if (import.meta.main) {
         const claude_code_version = plan.claude?.version ?? '2.1.296'
         tell(sessionId, { subtype: 'init', claude_code_version })
         tell(sessionId, { subtype: 'status', status: 'requesting' })
+      } else if (what === 'sends') {
+        const { method, params } = JSON.parse(detail)
+        write({ method, params: { sessionId, ...params } })
       } else if (cancelled) continue
       else if (what === 'asks') tell(sessionId, { subtype: 'status', status: 'requesting' })
       else if (what === 'compacts') {
