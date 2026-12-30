@@ -95,19 +95,11 @@ test('plain HTML folder serves statically, reloads on CSS edit, and switches to 
 
   const preview = await session.previewPage()
   await expect(preview.locator('h1')).toHaveText('Hello plain HTML', { timeout: 30_000 })
-  await expect
-    .poll(() => preview.locator('h1').evaluate((el) => getComputedStyle(el).color), {
-      timeout: 15_000,
-    })
-    .toBe('rgb(200, 0, 0)')
+  await expect(preview.locator('h1')).toHaveCSS('color', 'rgb(200, 0, 0)', { timeout: 15_000 })
 
   // Edit CSS on disk: the static server watches the folder and reloads the preview.
   writeFileSync(join(root, 'styles.css'), 'h1 { color: rgb(0, 128, 0); }\n')
-  await expect
-    .poll(() => preview.locator('h1').evaluate((el) => getComputedStyle(el).color), {
-      timeout: 15_000,
-    })
-    .toBe('rgb(0, 128, 0)')
+  await expect(preview.locator('h1')).toHaveCSS('color', 'rgb(0, 128, 0)', { timeout: 15_000 })
 
   // Add a package.json with a dev script: Gui switches over from the static server to it.
   writeFileSync(
@@ -268,7 +260,9 @@ test('text of a plain HTML page is written to its file at once, the one that was
   // The page is loaded again, from the file, where it was scrolled to.
   await expect(preview.locator('.first')).toHaveText('Open all day')
   await expect(second).toHaveText('Open at night – é')
-  await expect.poll(() => preview.evaluate(() => window.scrollY)).toBe(scrolled)
+  // Asked in the middle of a reload, the page has no answer yet.
+  const scrollY = () => preview.evaluate(() => window.scrollY).catch(() => null)
+  await expect.poll(scrollY).toBe(scrolled)
 
   await session.expandChat()
   const line = session.chat.locator(`[data-direct-edit="${turn.id}"]`)
