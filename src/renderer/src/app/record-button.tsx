@@ -14,7 +14,7 @@ import { InlineError } from '../lib/field'
 import { CircleDot, Mic, Square, X } from '../lib/icons'
 import { menuPoint } from '../lib/menu-point'
 import { Button, filledTo, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
-import { CoveredPicture } from './covered-picture'
+import { CoveredPicture, captureOptions, repeatPicture } from './covered-picture'
 import { PointerOverlay } from './recording-pointer'
 import { captureVoice, type Voice } from './recording-voice'
 import { Unfold } from './tool-toggle'
@@ -163,10 +163,7 @@ export function RecordButton({
       const recordingId = id
       const onWebsite = armed.website
       if (armed.notice) setVoiceNotice(armed.notice)
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { max: 30 }, width: { max: 1920 }, height: { max: 1920 } },
-        audio: false,
-      })
+      stream = await navigator.mediaDevices.getDisplayMedia(captureOptions)
       if (armed.narrated) {
         voice = await captureVoice().catch((cause: unknown) => {
           setVoiceNotice(
@@ -183,7 +180,10 @@ export function RecordButton({
       const video = document.createElement('video')
       video.muted = true
       video.srcObject = stream
+      const [picture] = stream.getVideoTracks()
+      repeatPicture(picture, true)
       await video.play()
+      repeatPicture(picture, false)
       const canvas = document.createElement('canvas')
       // The page's frames with the pointer drawn on top: the clip records this canvas.
       const fit = Math.min(1, VIDEO_SIZE / Math.max(video.videoWidth, video.videoHeight, 1))

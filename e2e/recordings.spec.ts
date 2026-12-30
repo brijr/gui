@@ -335,6 +335,45 @@ test('⌥⌘R starts and stops a recording, as the toolbar button does', async (
   ).toBeVisible({ timeout: 15000 })
 })
 
+// Chromium drops a capture's first pictures when they come too early or too close together (often
+// on Linux), and where nothing moves it sends no other unless it's asked to repeat them.
+test('a page where nothing moves is recorded, also when its first picture is lost', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  // Repeated no longer than that, so the agent gets no pile of the same picture.
+  expect((await record(session)).frameCount).toBeLessThan(5)
+  await session.chat.getByRole('button', { name: 'Remove Preview recording' }).click()
+  await session.chrome.evaluate(() => {
+    // A canvas's own stream would always send its first picture: this one sends none by itself.
+    type Generator = MediaStreamTrack & { writable: WritableStream<VideoFrame> }
+    const { MediaStreamTrackGenerator } = window as unknown as {
+      MediaStreamTrackGenerator: new (options: { kind: 'video' }) => Generator
+    }
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = new OffscreenCanvas(640, 400)
+      canvas.getContext('2d')?.fillRect(0, 0, 640, 400)
+      const track = new MediaStreamTrackGenerator({ kind: 'video' })
+      const pictures = track.writable.getWriter()
+      let repeating: ReturnType<typeof setInterval> | undefined
+      const send = () =>
+        void pictures.write(new VideoFrame(canvas, { timestamp: performance.now() * 1000 }))
+      // As Chromium does: a rate that's left out stays what it was.
+      track.applyConstraints = async (asked) => {
+        const { min } = Object(asked?.frameRate) as { min?: number }
+        if (min === undefined) return
+        clearInterval(repeating)
+        if (min) repeating = setInterval(send, 1000 / min)
+      }
+      return new MediaStream([track])
+    }
+  })
+  const { frameCount } = await record(session)
+  expect(frameCount).toBeGreaterThan(0)
+  expect(frameCount).toBeLessThan(5)
+})
+
 test('switching tabs stops capture and attaches the clip to its original project', async ({
   launch,
 }) => {
