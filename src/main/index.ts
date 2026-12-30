@@ -1436,14 +1436,27 @@ function registerIpc() {
   })
   handleLegacy(Invoke.fixProblems, (event) => tabFor(event)?.fixProblems() ?? false)
   handleLegacy(Invoke.fixStartup, (event) => tabFor(event)?.fixStartup() ?? false)
+  /** For what the user alone decides: the window's own chrome, never the chat or a page. */
+  const requireChrome = (event: IpcMainInvokeEvent) => {
+    if (windowFor(event)?.win.webContents !== event.sender)
+      throw new Error('This action is available only from Gui’s own UI.')
+  }
   handleLegacy(Invoke.setStartCommand, (event, start: unknown) =>
     reportError(async () => {
-      // What runs in the user's shell is set from the window's own chrome only (see `onDrawer`).
-      if (windowFor(event)?.win.webContents !== event.sender)
-        throw new Error('This action is available only from Gui’s own UI.')
+      // What runs in the user's shell is set from there only (see `onDrawer`).
+      requireChrome(event)
       if (start !== null && !isStartCommandInput(start))
         throw new Error('That start command is malformed.')
       await requireTab(event).setStartCommand(start)
+    }),
+  )
+  handleLegacy(Invoke.connectApp, (event, address: unknown, trusting: unknown) =>
+    reportError(async () => {
+      // It trusts the address and the folder, as `agreeToStart` and `answerName` do.
+      requireChrome(event)
+      if (!isString(address) || typeof trusting !== 'boolean')
+        throw new Error('That address is malformed.')
+      await requireTab(event).connectApp(address, trusting)
     }),
   )
   handleLegacy(Invoke.replaceRunningApp, (event) =>

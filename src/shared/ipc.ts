@@ -92,6 +92,7 @@ export const Invoke = {
   fixProblems: 'chat:fix-problems',
   fixStartup: 'chat:fix-startup',
   setStartCommand: 'project:set-start-command',
+  connectApp: 'project:connect-app',
   replaceRunningApp: 'devserver:replace-running',
   copyWslCommand: 'devserver:copy-wsl-command',
   chatSetUpAgent: 'chat:set-up-agent',
@@ -1006,6 +1007,12 @@ export interface GuiApi {
    * again; rejects with what's wrong with it
    */
   setStartCommand(start: StartCommandInput | null): Promise<void>
+  /**
+   * Connects to the app the user says they run at `address`, now and whenever the project opens;
+   * rejects with what's wrong with it. `trusting`: the card said what their agent may then do, so
+   * this trusts the folder too
+   */
+  connectApp(address: string, trusting: boolean): Promise<void>
   /**
    * Sets up the chat's own agent (`ChatMeta.agent`): downloads it, signs in, or checks it
    * again, whichever it needs next. Held messages go out once it's ready.

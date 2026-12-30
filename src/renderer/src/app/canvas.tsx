@@ -397,6 +397,8 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
     return (
       <AddressCard
         project={project}
+        // Nobody agreed to the folder yet, or Gui hasn't looked, as with several apps in it.
+        trusting={Boolean(setup?.consent || setup?.apps)}
         onDone={() => setEntering(null)}
         onBack={() => {
           setEntering(null)
@@ -868,7 +870,7 @@ function ConsentCard({
 /**
  * An address on this computer, or in a virtual machine on it, by a name of its own such as
  * myapp.test (or by the machine's number): only the user knows whether it's their app, and this
- * card is the only place to say so (main/project-names.ts).
+ * card is the place to say so (main/project-names.ts), unless they typed it as theirs (AddressCard).
  * What's sent back is the question it showed, and it counts only once the card has been on screen
  * for a moment: a click meant for what was there before isn't an answer. Main sees to that; so does
  * the card, by when the click was made, as main may be too busy to hear of it before that's over.
@@ -1528,14 +1530,18 @@ const LOCAL_ADDRESS = 'http://localhost:3000'
 
 /**
  * Where an app the user starts themselves is running (ENTER_ADDRESS): Gui connects to it, and from
- * then on does so by itself. Only the example comes from the project, never what's in the field.
+ * then on does so by itself. Connecting says it's their own app and, with the words here for that
+ * (`trusting`), that their agent may work in the project: main asks neither again (tab.ts
+ * `connectApp`). Only the example comes from the project, never what's in the field.
  */
 function AddressCard({
   project,
+  trusting,
   onDone,
   onBack,
 }: {
   project: ProjectInfo
+  trusting: boolean
   onDone: () => void
   onBack: () => void
 }) {
@@ -1551,7 +1557,19 @@ function AddressCard({
     <SetupCard
       icon={Globe}
       heading={`Where is ${project.name} running?`}
-      detail="Gui shows your app there, and never starts or stops it."
+      detail={
+        <>
+          <p>
+            Gui shows your app there, and never starts or stops it. Your agent can see and use it.
+          </p>
+          {trusting && (
+            <p>
+              Your agent loads the project’s own settings, which can run commands on {YOUR_COMPUTER}
+              . Only connect projects you trust.
+            </p>
+          )}
+        </>
+      }
     >
       <form
         className="flex flex-col gap-3"
@@ -1559,7 +1577,7 @@ function AddressCard({
           event.preventDefault()
           if (!address.trim() || connect.pending) return
           void connect.run(async () => {
-            await gui.setStartCommand({ mode: 'attach', url: address })
+            await gui.connectApp(address, trusting)
             onDone()
           })
         }}

@@ -3305,9 +3305,7 @@ export class ProjectTab implements ChatPanelOwner {
     const key = JSON.stringify([consent, scripts])
     const shown = this.consent?.key === key ? this.consent : null
     if (agreed !== null && shown?.id === agreed) {
-      const { chat } = this.resources
-      await agreeTo(project.root, scripts)
-      chat?.agreed()
+      await this.agreeTo(project.root, scripts)
       return this.agreed()
     }
     const fromAgent = this.agentStarting > 0
@@ -3342,6 +3340,13 @@ export class ProjectTab implements ChatPanelOwner {
       this.patchSetup({ consent: { ...consent, id: this.consent.id } })
     }
     return false
+  }
+
+  /** The user agreed on a card: kept, and a message that waited for it goes out. */
+  private async agreeTo(root: string, scripts: TrustedScripts) {
+    const { chat } = this.resources
+    await agreeTo(root, scripts)
+    chat?.agreed()
   }
 
   /** Nothing (more) to agree to: the card goes. */
@@ -7837,6 +7842,33 @@ export class ProjectTab implements ChatPanelOwner {
     if (start && !isAttachStartCommand(start)) await this.trustCommand(root)
     // Not waited on: installing can take minutes, and the canvas follows it.
     if (this.state.project?.root === root) void this.retryStartup()
+  }
+
+  /**
+   * Connect on the canvas's card for an app the user starts themselves: they typed where it runs.
+   * That says what two cards would ask next, so neither comes: the address is their own app
+   * (`answerName`), and, where the card said what a project's own settings can do (`trusting`),
+   * their agent may work in the folder (`confirmFolder`). No more than those give: none of the
+   * project's scripts is agreed to. Throws what's wrong with the address, to show under the field,
+   * before anything is kept or trusted.
+   */
+  async connectApp(address: string, trusting: boolean) {
+    const { resources } = this
+    const { generation } = resources
+    const root = this.state.project?.root
+    if (this.state.remote || !root) return
+    const current = () => this.resources === resources && resources.stillCurrent(generation)
+    const input = { mode: 'attach', url: address } as const
+    const start = await validateStartCommand(root, input, (url) => nameGuard.leads(url))
+    if (!current()) return
+    const said = await resources.names?.enter(start.url ?? '')
+    if (said && typeof said === 'object') throw new Error(said.refused)
+    if (!current()) return
+    await saveStartCommand(root, start)
+    if (trusting && !(await isTrusted(root)))
+      await this.agreeTo(root, (await trustedScripts(root)) ?? NOTHING_AGREED)
+    // Waited on, as it installs nothing: the card stays until what comes next is on screen.
+    if (current()) await this.retryStartup()
   }
 
   /** The user's own start command: the project is trusted to run it. */

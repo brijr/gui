@@ -433,6 +433,66 @@ describe('what the user said is kept for one project', () => {
   })
 })
 
+describe('an address the user typed as where their app runs', () => {
+  test('is a yes to exactly that name, for what it leads to, without a question', async () => {
+    const root = scratch()
+    const { guard } = guarded()
+    const { names, cards } = await opened(root, guard)
+    for (const [address, vm] of [
+      ['https://myapp.test/admin', false],
+      ['https://vm.test/', true],
+      ['http://192.168.64.3:3000/', true],
+    ] as const) {
+      if (vm) leads['vm.test'] = ['192.168.64.3']
+      expect(await names.enter(address)).toBe('own')
+      expect(names.own(address)).toBe(true)
+      expect(await names.ask(address, 'start')).toBe('own')
+      expect((await listNames()).at(-1)).toMatchObject({ root, own: true, vm })
+    }
+    expect(cards).toEqual([])
+    for (const url of ['https://admin.myapp.test/', 'https://other.test/', 'http://192.168.64.4/'])
+      expect(names.own(url)).toBe(false)
+    const other = await opened(scratch(), guard)
+    expect(other.names.own('https://myapp.test')).toBe(false)
+  })
+
+  test('counts for nothing if it leads elsewhere, or does by the time it’s kept', async () => {
+    const root = scratch()
+    const { guard } = guarded()
+    const { names } = await opened(root, guard)
+    leads['away.test'] = ['203.0.113.9']
+    leads['nas.test'] = ['192.168.1.20']
+    proxies['proxied.test'] = 'PROXY proxy.test:8080'
+    leads['proxied.test'] = ['127.0.0.1']
+    for (const name of ['away.test', 'nas.test', 'proxied.test', 'gone.test'])
+      expect(await names.enter(`https://${name}/`)).toEqual({ refused: expect.any(String) })
+    // Taken as a machine's, then it leads to this computer itself: held to what it was.
+    leads['vm.test'] = ['192.168.64.3']
+    expect(await names.enter('https://vm.test/')).toBe('own')
+    setSystemTime(Date.now() + 5_000)
+    leads['vm.test'] = ['127.0.0.1']
+    expect((await guard.leads('https://vm.test/')).to).toBe('moved')
+    expect(await listNames()).toEqual([{ root, name: 'vm.test', own: true, vm: true }])
+    for (const name of ['away.test', 'nas.test', 'proxied.test', 'gone.test'])
+      expect(guard.has(name)).toBe(false)
+    // This computer's own has no name to say anything of.
+    expect(await names.enter('http://localhost:3000/')).toBeNull()
+  })
+
+  test('takes the place of a no said before, and of nothing once the project is closed', async () => {
+    const root = scratch()
+    const { names, answer } = await opened(root)
+    const asked = names.ask('https://myapp.test', 'typed')
+    await settled()
+    await answer(false)
+    expect(await asked).toBe('website')
+    expect(await names.enter('https://myapp.test/')).toBe('own')
+    names.close()
+    expect(await names.enter('https://other.test/')).toBeNull()
+    expect(await listNames()).toEqual([{ root, name: 'myapp.test', own: true, vm: false }])
+  })
+})
+
 describe('the question', () => {
   test('a yes makes exactly that name the app, by http and https, and is asked once', async () => {
     const root = scratch()

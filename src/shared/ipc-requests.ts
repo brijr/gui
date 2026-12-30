@@ -38,6 +38,7 @@ export interface AllIpcRequests {
   [Invoke.fixProblems]: Contract<'fixProblems'>
   [Invoke.fixStartup]: Contract<'fixStartup'>
   [Invoke.setStartCommand]: Contract<'setStartCommand'>
+  [Invoke.connectApp]: Contract<'connectApp'>
   [Invoke.replaceRunningApp]: Contract<'replaceRunningApp'>
   [Invoke.copyWslCommand]: Contract<'copyWslCommand'>
   [Invoke.chatSetUpAgent]: Contract<'setUpChatAgent'>
@@ -141,6 +142,7 @@ export type LegacyErrorChannel =
   | typeof Invoke.cloneProject
   | typeof Invoke.newProject
   | typeof Invoke.setStartCommand
+  | typeof Invoke.connectApp
   | typeof Invoke.replaceRunningApp
   | typeof Invoke.saveCustomAgent
   | typeof Invoke.deleteCustomAgent
