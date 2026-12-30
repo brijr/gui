@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
+import * as fs from 'node:fs'
 import type { WebContents } from 'electron'
 import * as childProcess from '../../src/main/process'
 import * as platform from '../../src/shared/platform'
 
 // Isolated process, run by tests/dead-page.test.ts once for each SYSTEM: how one of Gui's own
-// pages that froze is ended and brought back. No process is really ended here.
+// pages that stopped answering is ended and brought back. No process is really ended here.
 
 const system = process.env.SYSTEM
 mock.module('../../src/shared/platform', () => ({
@@ -25,6 +26,17 @@ mock.module('../../src/main/process', () => ({
   ...childProcess,
   execFile: (_file: string, _args: string[], _options: object, done: () => void) => done(),
 }))
+/** What Linux says of the page's process: its dump being saved, or not */
+let dumping = '0'
+const files = { ...fs }
+mock.module('node:fs', () => ({
+  ...files,
+  readFileSync: (path: string, ...rest: []) => {
+    if (!String(path).startsWith('/proc/')) return files.readFileSync(path, ...rest)
+    if (path !== `/proc/${PID}/status`) throw new Error(`ENOENT ${path}`)
+    return `Name:\tgui\nState:\tS (sleeping)\nCoreDumping:\t${dumping}\nThreads:\t9\n`
+  },
+}))
 const { app, powerMonitor } = await import('electron')
 Object.assign(app, { on: () => app, getAppMetrics: () => [] })
 Object.assign(powerMonitor, { on: () => powerMonitor })
@@ -42,6 +54,7 @@ beforeEach(() => {
   spyOn(console, 'error').mockImplementation(() => {})
   done = []
   reports.length = 0
+  dumping = '0'
   quitting = false
   kill.mockClear()
 })
@@ -103,6 +116,20 @@ describe.if(system === 'linux')('on Linux', () => {
     expect(reports[1]).toBe('chat.html renderer gone (killed, exit code 9)')
   })
 
+  test('a page that crashed is ended after one wait, while its dump is being saved', async () => {
+    dumping = '1'
+    const { wc, gone } = frozen()
+    wc.emit('before-input-event', {}, { type: 'keyDown', key: 'a', code: 'KeyA' })
+    await pass(2)
+    expect(done).toEqual([])
+    await pass(1)
+    expect(done).toEqual([`kill ${PID} SIGKILL`, 'asked to crash'])
+    gone('killed', 9)
+    expect(reports[0]).toStartWith(
+      'chat.html renderer gone (stopped responding to a key: crashed 2 s',
+    )
+  })
+
   test('without a process, nothing is killed: 0 would be all of Gui', async () => {
     const { wc } = frozen(0)
     wc.emit('focus')
@@ -111,17 +138,18 @@ describe.if(system === 'linux')('on Linux', () => {
   })
 
   test('the fourth time in a minute it’s left as it is, and tried again after', async () => {
+    dumping = '1'
     const { wc, gone } = frozen()
     for (let time = 1; time <= 4; time++) {
       wc.emit('focus')
-      await pass(12)
+      await pass(4)
       if (time < 4) gone('killed', 9)
     }
     expect(done.filter((it) => it === 'loaded again')).toHaveLength(3)
     expect(done.filter((it) => it.startsWith('kill'))).toHaveLength(3)
     await pass(60)
     wc.emit('focus')
-    await pass(12)
+    await pass(4)
     expect(done.filter((it) => it.startsWith('kill'))).toHaveLength(4)
   })
 
@@ -147,6 +175,7 @@ describe.if(system === 'linux')('on Linux', () => {
 
 // There Electron ends the process itself, after a report of the hang for the system.
 test.if(system !== 'linux')('elsewhere a frozen page is left to Chromium', async () => {
+  dumping = '1'
   const { wc } = frozen()
   wc.emit('focus')
   await pass(3)

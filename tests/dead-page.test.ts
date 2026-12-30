@@ -7,11 +7,11 @@ import { promisify } from 'node:util'
 // keeps that for good, so it has a process of its own. To read them one by one:
 // `SYSTEM=linux bun test ./tests/fast/dead-page.ts`.
 test.each([
-  ['linux', 6],
+  ['linux', 7],
   ['mac', 1],
   ['windows', 1],
 ])(
-  'a page of Gui’s that froze on %s is ended, with isolated stubs',
+  'a page of Gui’s that froze or crashed on %s is ended, with isolated stubs',
   async (system, passed) => {
     const file = join(import.meta.dirname, 'fast', 'dead-page.ts')
     const result = await promisify(execFile)(process.execPath, ['test', file], {

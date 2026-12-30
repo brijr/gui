@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { cpus, freemem } from 'node:os'
 import { join } from 'node:path'
 import { app, powerMonitor, type WebContents } from 'electron'
@@ -130,6 +131,7 @@ function keepAlive(wc: WebContents) {
       sendCrashReport({ kind: 'renderer', message })
     },
     read: readUse,
+    crashed: savingDump,
     disturbance: () => disturbed,
   })
 }
@@ -156,6 +158,20 @@ function readUse(): Reading {
     cores.idle += times.idle
   }
   return { processes: appProcesses(), cores, free: freemem() / 1024 }
+}
+
+/**
+ * Whether Linux is saving a dump of this process, which has crashed. Chromium hears of the crash
+ * only once that's done: with systemd's dumps (Fedora, Arch), minutes later.
+ */
+function savingDump(pid: number) {
+  if (!IS_LINUX) return false
+  try {
+    return /^CoreDumping:\s*1$/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))
+  } catch {
+    // gone, or a system that hides it
+    return false
+  }
 }
 
 /** When the machine last woke or its screen was unlocked, or Gui's GPU process went away. */
