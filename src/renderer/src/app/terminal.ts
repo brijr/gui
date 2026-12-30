@@ -170,6 +170,7 @@ export function mountTerminal(
   const releaseListeners = listenersAdded([document, el], () => term.open(el))
   term.focus = focus
   const word = composeAtCursor(el, term)
+  const held = holdParts(el, term)
   // Ghostty exposes these only at runtime. Own the loop so hidden terminals keep
   // parsing output without scheduling canvas work (including indirect restarts).
   const loop = term as unknown as {
@@ -405,6 +406,7 @@ export function mountTerminal(
       observer.disconnect()
       el.removeEventListener('copy', copy)
       el.removeEventListener('beforeinput', inserted)
+      held.disconnect()
       word.dispose()
       el.removeEventListener('paste', paste, { capture: true })
       hosts.delete(el)
@@ -478,6 +480,23 @@ function composeAtCursor(el: HTMLElement, term: Terminal) {
       done()
     },
   }
+}
+
+/**
+ * Keeps Ghostty's own elements in `el`, which is a text field to other programs: dictation or a
+ * screen reader that sets its text replaces all that's in it, and the terminal would stay blank.
+ * That text goes no further. It's what the whole field should read, which for a shell is nothing
+ * to type: dictation sets it again, longer, with every word.
+ */
+function holdParts(el: HTMLElement, term: Terminal) {
+  const { canvas, textarea } = term as unknown as Record<'canvas' | 'textarea', HTMLElement>
+  const observer = new MutationObserver(() => {
+    // A word being composed (`composeAtCursor`) is there beside it.
+    if (canvas.parentNode === el) return
+    el.replaceChildren(canvas, textarea)
+  })
+  observer.observe(el, { childList: true })
+  return observer
 }
 
 /**
