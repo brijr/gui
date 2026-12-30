@@ -14,6 +14,7 @@ import {
 import { agentHomes, agentPath } from './agent-homes'
 import { electronExecutable, REPO_ROOT, sleep, waitFor } from './env'
 import type { FixtureCopy, FixtureName } from './fixtures'
+import { evaluateInTurn } from './in-turn'
 
 const TRUSTED_FILE = 'trusted-projects.json'
 const RECENT_FILE = 'recent-projects.json'
@@ -723,6 +724,7 @@ export async function launchGui(
     colorScheme: options.colorScheme ?? 'light',
     timeout: 60_000,
   })
+  evaluateInTurn(app)
   const output: string[] = []
   const collect = (chunk: Buffer) => {
     output.push(chunk.toString())

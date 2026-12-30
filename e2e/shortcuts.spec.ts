@@ -86,6 +86,11 @@ function clickMenu(session: GuiSession, label: string) {
   }, label)
 }
 
+interface HalfwayStore {
+  guiHalfway?: boolean
+  guiHalfwayTimer?: NodeJS.Timeout
+}
+
 interface MenuEntry {
   id: string
   label: string
@@ -463,6 +468,24 @@ test('every shortcut in the registry is in the app menu, and ⌘/ lists them all
   // The Help menu is macOS's (with its search field), and has the sheet.
   expect(entries.find((entry) => entry.label === 'Help' && entry.menu === '')?.role).toBe('help')
   expect(entries.find((entry) => entry.label === 'Keyboard Shortcuts')?.menu).toBe('Help')
+
+  // What a test does in main waits until Gui's own code is done (helpers/in-turn.ts). Asked in the
+  // middle of some, as Playwright does by itself, it would answer true.
+  await session.app.evaluate(() => {
+    const store = globalThis as HalfwayStore
+    store.guiHalfway = false
+    store.guiHalfwayTimer = setInterval(() => {
+      store.guiHalfway = true
+      const until = performance.now() + 20
+      while (performance.now() < until);
+      store.guiHalfway = false
+    }, 25)
+  })
+  for (let i = 0; i < 20; i++) {
+    await sleep(10)
+    expect(await session.app.evaluate(() => (globalThis as HalfwayStore).guiHalfway)).toBe(false)
+  }
+  await session.app.evaluate(() => clearInterval((globalThis as HalfwayStore).guiHalfwayTimer))
 
   // Help → Keyboard Shortcuts: a modal sheet over the window, with every shortcut by group.
   await clickMenu(session, 'Keyboard Shortcuts')
