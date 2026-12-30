@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test as base, expect } from '@playwright/test'
@@ -167,12 +167,15 @@ test('a page with another name shows once it is written, and stays the page over
   const page = await session.previewPage()
   await expect(page.locator('h1')).toHaveText('Harbor Coffee')
 
-  // A second page beside it isn't guessed at: the one on screen stays.
+  // A second page beside it isn't guessed at. Deleted, both leave the card that was there before.
   writeFileSync(join(root, 'about.html'), '<!doctype html><h1>About</h1>\n')
   await installToolAgent(session)
   await ask(session, [{ name: 'dev_server_restart' }])
   await session.waitForPreview()
   await expect((await session.previewPage()).locator('h1')).toHaveText('Harbor Coffee')
+  rmSync(join(root, 'about.html'))
+  rmSync(join(root, 'landing.html'))
+  await expect(canvas.getByText('Start building your app', { exact: true })).toBeVisible()
 })
 
 test('a page with another name gives way to the app once there is one', async ({ openStatic }) => {
@@ -182,6 +185,10 @@ test('a page with another name gives way to the app once there is one', async ({
   await session.waitForPreview()
   await expect((await session.previewPage()).locator('h1')).toHaveText('Harbor Coffee')
 
+  // Broken at first: the card says so, not the page.
+  writeFileSync(join(root, 'package.json'), '{ "scripts": ')
+  const unreadable = session.chrome.getByText('Gui couldn’t read package.json', { exact: true })
+  await expect(unreadable).toBeVisible()
   writeFileSync(
     join(root, 'server.js'),
     `const server = Bun.serve({

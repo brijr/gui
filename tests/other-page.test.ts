@@ -192,6 +192,11 @@ async function tabOn(root: string) {
   })
   return {
     tab,
+    async restart() {
+      did.length = 0
+      await tab.restartFromTop()
+      return did
+    },
     async look(change: string | null = null) {
       did.length = 0
       await tab.checkForApp(change)
@@ -216,6 +221,34 @@ test('a page shows, and Gui goes on watching for the app', async () => {
   expect(await look()).toEqual(['landing.html', null, undefined])
   add(root, 'index.html')
   expect(await look()).toEqual(['index.html', null, undefined, 'watched no more'])
+})
+
+// The page stayed over the card that says why nothing starts: a stale one, its server stopped, or
+// the server's "Not found".
+test('a page that is no longer it leaves the screen to the card that says why', async () => {
+  const broken = folder('landing.html')
+  const { tab, look } = await tabOn(broken)
+  writeFileSync(join(broken, 'package.json'), '{ "scripts": ')
+  expect(await look()).toEqual([null, null, undefined, 'stopped', 'cleared'])
+  expect(tab.state.project.unreadablePackageJson).toBe(true)
+
+  const gone = folder('landing.html')
+  const deleted = await tabOn(gone)
+  rmSync(join(gone, 'landing.html'))
+  expect(await deleted.look()).toEqual([null, null, undefined, 'stopped', 'cleared'])
+
+  // Restart, by the user or because package.json changed.
+  const production = folder('landing.html')
+  const restarted = await tabOn(production)
+  writeFileSync(join(production, 'package.json'), '{ "scripts": { "start": "next start" } }')
+  expect(await restarted.restart()).toEqual(['stopped', 'cleared', 'started'])
+  expect(restarted.tab.state.project.productionScript).toBe('start')
+  // Nothing is cleared for the page itself, nor for an app: it takes the page's place.
+  expect(await (await tabOn(folder('landing.html'))).restart()).toEqual(['stopped', 'started'])
+  const app = folder('landing.html')
+  const started = await tabOn(app)
+  writeFileSync(join(app, 'package.json'), '{ "scripts": { "dev": "vite" } }')
+  expect(await started.restart()).toEqual(['stopped', 'watched no more', 'started'])
 })
 
 test('public/index.html shows at once from a terminal too: nothing is installed for it', async () => {

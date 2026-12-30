@@ -3350,8 +3350,9 @@ export class ProjectTab implements ChatPanelOwner {
       // Still nothing, but maybe for another reason (its package.json was mended, or broke): the
       // card and the agent hear the one that's true now.
       const now = await this.withOffer(project)
-      if (devServer !== this.resources.devServer || !this.appWatcher) return
-      if (page && !now.offer) return
+      const stays =
+        page && !now.offer && !now.unreadablePackageJson && (await exists(join(root, page)))
+      if (devServer !== this.resources.devServer || !this.appWatcher || stays) return
       if (page && !(await this.leavePage(devServer))) return
       this.patch({ project: now })
       return
@@ -7565,6 +7566,10 @@ export class ProjectTab implements ChatPanelOwner {
     )
     const setup = await detectSetup(project, choosing ? apps : null, defaultPm)
     if (devServer !== this.resources.devServer) return
+    // The page that stood in for the app isn't it any more, and its server has stopped: left on
+    // screen, it would cover the card that says what's next.
+    if (this.state.project?.staticPage && !project.staticSite && !project.devCommand)
+      this.clearPage()
     this.apps = apps
     devServer.setCwd(appRoot(project))
     // Gui's own Node.js download goes on whatever the project says now, and the card asking
