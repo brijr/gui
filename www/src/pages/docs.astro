@@ -219,7 +219,14 @@ const shortcuts = [
       own hosts file) works too: enter the address the same way, or type it in the address bar. Gui
       asks once whether it’s your own app; change your answer in{' '}
       <strong>Settings&nbsp;→ Projects&nbsp;→ App addresses</strong>. The address has to lead to
-      your own computer, and an https one needs a certificate your computer trusts.
+      your own computer or to a virtual machine on it. On your computer itself, an https one needs a
+      certificate your computer trusts.
+    </li>
+    <li>
+      An app in a virtual machine or container on your computer (Parallels, VMware, VirtualBox, UTM,
+      Multipass, Lima, OrbStack) opens the same way, by name or by number, such as{' '}
+      <code>http://192.168.64.3:3000</code>. Start the machine first, and set its network to{' '}
+      <strong>Shared</strong> or <strong>NAT</strong>, not <strong>Bridged</strong>.
     </li>
     <li>
       An app served over https on <code>localhost</code> opens like any other, even with a

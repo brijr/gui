@@ -26,7 +26,7 @@ One word per concept across every user-facing string. Internal code names can di
 | website | site, external page, off-site page | address bar, agent prompt, tool results | A public site opened in the preview in a separate signed-out session (`**Back to your app**` returns) |
 | dev server | server, start command, `"Start app"` | drawer, View menu, setup cards | User-facing state says `"your app"` (`"Your app stopped"`). Input: `"Dev server command"`; button: `"Start dev server"` (`"Start Dev Server"` in menus/dialogs) |
 | Trust project / Trusted projects | Allow, approve | setup card (one OK for dev server and agent), a canvas's first message, Settings → Projects | Removing trust in Settings stops the app and shows the setup card again; a canvas asks again at the next message |
-| App addresses | Trusted domains, hosts, allowlist | Settings → Projects; the card asks `"Is myapp.test your own app?"` | Names such as `myapp.test` the user was asked about, for one project |
+| App addresses | Trusted domains, hosts, allowlist | Settings → Projects; the card asks `"Is myapp.test your own app?"` | Names such as `myapp.test`, or a virtual machine's number, the user was asked about, for one project |
 | dependencies | packages | setup cards, address bar status | `"Installing dependencies…"`, `"Gui will install its dependencies and start it"` |
 | Design mode | Select element, selection mode, picking | toolbar tooltip, View menu (`"Design Mode"`), chat bubble, empty chat, agent prompt | The `⌘D` mode. Internal names (`selectElement`, `selecting`) stay |
 | select | pick, picked | composer and message lists (`"Selected"`, `"2 selected"`) | Internal names (`Picked`, `pick/`) stay |
