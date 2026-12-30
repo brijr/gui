@@ -443,8 +443,9 @@ export function describeTarget(
 }
 
 /**
- * The name in `url` when it's one such as myapp.test, which only the user can say is their app
- * (own-names.ts): nothing `parseRemotePreviewUrl` takes, a Tailscale name above all.
+ * The name in `url` when it's one such as myapp.test, or a virtual machine's number, which only the
+ * user can say is their app (own-names.ts): nothing `parseRemotePreviewUrl` takes, a Tailscale name
+ * above all.
  */
 function nameOnThisComputer(url: string, tailscaleHost: string | null | undefined): string | null {
   try {
@@ -717,7 +718,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           .min(1)
           .max(2048)
           .describe(
-            'Tailscale or loopback http(s) URL of the dev server, or a local name with `root`',
+            'Tailscale or loopback http(s) URL of the dev server, or with `root` a local name or a virtual machine on this computer',
           ),
         title: z
           .string()
@@ -731,7 +732,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
           .max(4096)
           .optional()
           .describe(
-            'Optional remote folder path metadata (not read locally); for a local name, the full path of the project it serves',
+            'Optional remote folder path metadata (not read locally); for a local name or a virtual machine, the full path of the project it serves',
           ),
         feedbackUrl: FEEDBACK_URL_SCHEMA,
         feedbackToken: FEEDBACK_TOKEN_SCHEMA,
@@ -761,7 +762,7 @@ export function buildOutsideServer({ McpServer }: Sdk, context: OutsideBuildCont
             )
           if (!root)
             throw new Error(
-              `${named} is neither localhost nor a Tailscale address. If it's a name on this computer for a local project's app (Laravel Herd, Valet, DDEV), pass that project's full path as \`root\`: Gui then asks the user once whether it's their own.`,
+              `${named} is neither localhost nor a Tailscale address. If it's a local project's app at a name on this computer (Laravel Herd, Valet, DDEV) or in a virtual machine on it, pass that project's full path as \`root\`: Gui then asks the user once whether it's their own.`,
             )
           const feedbackCallback = parseOptionalFeedbackCallback(feedbackUrl, feedbackToken)
           const opened = await context.opener.open({

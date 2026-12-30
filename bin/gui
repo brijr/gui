@@ -63,7 +63,7 @@ Gui opens a folder as a project, starts its dev server itself, and shows the pre
    gui --url http://127.0.0.1:4006
    gui --url http://127.0.0.1:4006/marketplace/funds --log-file log/dev.log
    ```
-   A local name from Laravel Herd, Valet or DDEV (such as `https://myapp.test`) works too. Gui asks the user once whether it's their own app; only they can answer.
+   A local name from Laravel Herd, Valet or DDEV (such as `https://myapp.test`) or a virtual machine on this computer works too. Gui asks the user once whether it's their own app; only they can answer.
    With `--url`, omitting the folder automatically resolves the current checkout or linked worktree root via `git rev-parse --show-toplevel`.
 4. **Report back in one line:** which folder you opened and which branch it's on (`git branch --show-current`). If the folder is already open in Gui, its tab is brought forward. The command returns right away and can't confirm the app finished loading, so don't claim it did.
 
@@ -318,11 +318,16 @@ is_local_url() {
     *.localhost) return 0 ;;
     .* | *. | *..* | *.ts.net | *[!a-z0-9._-]*) return 1 ;;
   esac
-  # A name's last part has a letter; a number is another computer's address.
+  # A name's last part has a letter.
   case "${host##*.}" in
     *[a-z]*) return 0 ;;
-    *) return 1 ;;
   esac
+  # A private number may be a virtual machine's here: Gui finds out. Any other is another computer's.
+  case "$host" in
+    *[!0-9.]* | *.*.*.*.*) return 1 ;;
+    10.*.*.* | 172.1[6-9].*.* | 172.2[0-9].*.* | 172.3[01].*.* | 192.168.*.* | 198.19.*.*) return 0 ;;
+  esac
+  return 1
 }
 
 attach_url=""
@@ -399,7 +404,7 @@ if [ -n "$log_file" ] && [ -z "$attach_url" ]; then
 fi
 
 if [ -n "$attach_url" ] && ! is_local_url "$attach_url"; then
-  echo "gui: --url must be on this computer (like http://localhost:4006 or https://myapp.test). For a remote server, run 'gui mcp' and call gui_open_url." >&2
+  echo "gui: --url must be on this computer or in a virtual machine on it (like http://localhost:4006 or https://myapp.test). For a remote server, run 'gui mcp' and call gui_open_url." >&2
   exit 1
 fi
 

@@ -43,7 +43,7 @@ export function ProjectsSection({ settings }: { settings: SettingsState }) {
       {ownNames.length > 0 && (
         <SettingsGroup
           heading="App addresses"
-          description={`Addresses on ${THIS_COMPUTER} that Gui asked you about.`}
+          description={`Addresses on ${THIS_COMPUTER}, or in a virtual machine on it, that Gui asked you about.`}
         >
           <List>
             {ownNames.map((said) => (

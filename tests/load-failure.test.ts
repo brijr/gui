@@ -23,6 +23,12 @@ describe('preview load failures', () => {
       )
   })
 
+  test('one Gui kept from opening says where the address must lead, and what to do', () => {
+    const { message } = loadFailure('ERR_BLOCKED_BY_CLIENT', 'https://vm.test/')
+    expect(message).toMatch(/^vm\.test doesn’t lead to .* or a virtual machine on it right now/)
+    expect(message).toContain('Start what’s behind it, then try again.')
+  })
+
   test('an unknown code still reads plainly', () => {
     expect(loadFailure('ERR_SOMETHING_NEW', 'https://example.com/a').message).toBe(
       'Couldn’t load example.com.',

@@ -50,7 +50,9 @@ export function loadFailure(code: string, url: string, named = false): PreviewEr
   }
   // Only name-guard.ts blocks anything in the preview.
   if (code === 'ERR_BLOCKED_BY_CLIENT')
-    return say(`${host} doesn’t lead to ${THIS_COMPUTER} right now, so Gui didn’t open it.`)
+    return say(
+      `${host} doesn’t lead to ${THIS_COMPUTER} or a virtual machine on it right now, so Gui didn’t open it. Start what’s behind it, then try again.`,
+    )
   if (named && code === 'ERR_CERT_AUTHORITY_INVALID')
     return say(
       `${THIS_COMPUTER_SENTENCE} doesn’t trust the certificate of ${host}. The tool that made it (such as Herd, Valet or DDEV) can add it to the ones ${THIS_COMPUTER} trusts.`,

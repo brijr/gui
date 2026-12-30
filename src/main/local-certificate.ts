@@ -28,19 +28,26 @@ export function isSecureHere(url: string | null | undefined): boolean {
  * the system doesn't trust, as dev servers make for themselves (Vite's basic-ssl, Next.js's
  * --experimental-https, Angular, ASP.NET). A certificate says who answers at the other end, and
  * nobody but this computer can there. Any other host, and any certificate Chromium trusts, stay
- * Chromium's to judge.
+ * Chromium's to judge, but for `vouches`.
  *
  * Asked once for each certificate and host, not for each request; Chromium keeps the answer.
  * It's the session's check rather than Electron's `certificate-error` event, which isn't asked
  * about service workers and has the page count as unsafe, so the app couldn't start one.
+ *
+ * `vouches`: a virtual machine on this computer that the user said has their app shows this very
+ * certificate for that name (name-guard.ts); in the preview's session only.
  */
 export function trustThisComputer(
   session: Pick<Session, 'setCertificateVerifyProc' | 'resolveProxy'>,
+  vouches: (name: string, pem: string) => Promise<boolean> = async () => false,
 ) {
-  session.setCertificateVerifyProc(({ hostname, errorCode }, callback) => {
-    if (!isCertificateError(errorCode) || !isAlwaysHere(hostname)) return callback(AS_CHROMIUM_SAYS)
-    goesStraight(session, hostname).then(
-      (straight) => callback(straight ? GOOD : AS_CHROMIUM_SAYS),
+  session.setCertificateVerifyProc(({ hostname, errorCode, certificate }, callback) => {
+    if (!isCertificateError(errorCode)) return callback(AS_CHROMIUM_SAYS)
+    const good = isAlwaysHere(hostname)
+      ? goesStraight(session, hostname)
+      : vouches(hostname, certificate.data)
+    good.then(
+      (yes) => callback(yes ? GOOD : AS_CHROMIUM_SAYS),
       () => callback(AS_CHROMIUM_SAYS),
     )
   })

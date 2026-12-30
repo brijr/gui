@@ -2145,7 +2145,10 @@ function lockDownSessions() {
       event.preventDefault()
       callback()
     })
-    trustThisComputer(sess)
+    trustThisComputer(
+      sess,
+      partition === PREVIEW_PARTITION ? (name, pem) => nameGuard.vouches(name, pem) : undefined,
+    )
     if (blockDownloads) {
       sess.on('will-download', (event) => event.preventDefault())
     }
@@ -2157,8 +2160,8 @@ function lockDownSessions() {
       isLoopback(url) ||
       (wc !== null && allTabs().some((tab) => tab.ownsPreview(wc) && tab.isOwnName(url))),
   )
-  // Names such as myapp.test, held to this computer. A session has one listener for each of these
-  // events, so the guard has the preview's own with it.
+  // Names such as myapp.test, held to this computer and its virtual machines. A session has one
+  // listener for each of these events, so the guard has the preview's own with it.
   nameGuard.watch(session.fromPartition(PREVIEW_PARTITION), {
     // The app's page, held back while Gui finds out whether it's the app's (early-page.ts).
     onPage: ({ webContentsId, url, statusCode }, callback) => {

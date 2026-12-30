@@ -1,4 +1,4 @@
-import type { NameAnswer } from './own-names'
+import { isOwn, type NameAnswer } from './own-names'
 import { canonical, isStrings, rootStore } from './root-store'
 
 /**
@@ -9,7 +9,7 @@ import { canonical, isStrings, rootStore } from './root-store'
 type Answers = Record<string, NameAnswer>
 
 const isAnswers = (value: unknown): value is Answers =>
-  isStrings(value) && Object.values(value).every((said) => said === 'own' || said === 'website')
+  isStrings(value) && Object.values(value).every((said) => isOwn(said) || said === 'website')
 
 /** By project root, in Gui's data: a project can't bring answers of its own. */
 const { load, update } = rootStore('own-names.json', isAnswers)
@@ -20,10 +20,17 @@ export async function nameAnswers(root: string): Promise<ReadonlyMap<string, Nam
   return new Map(Object.hasOwn(saved, path) ? Object.entries(saved[path] ?? {}) : [])
 }
 
-/** Every answer kept, for Settings. */
-export async function listNames(): Promise<{ root: string; name: string; own: boolean }[]> {
+/** Every answer kept, for Settings, and whether the name led to a virtual machine then (`vm`). */
+export async function listNames(): Promise<
+  { root: string; name: string; own: boolean; vm: boolean }[]
+> {
   return Object.entries(await load()).flatMap(([root, answers]) =>
-    Object.entries(answers).map(([name, said]) => ({ root, name, own: said === 'own' })),
+    Object.entries(answers).map(([name, said]) => ({
+      root,
+      name,
+      own: isOwn(said),
+      vm: said === 'own-vm',
+    })),
   )
 }
 

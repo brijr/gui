@@ -905,8 +905,9 @@ export interface RemotePreviewState {
 }
 
 /**
- * An address with a name of its own, such as https://myapp.test, leads to this computer, and Gui
- * asks once whether it's the user's app (main/project-names.ts). On the canvas, never in a page.
+ * An address with a name of its own, such as https://myapp.test, leads to this computer or to a
+ * virtual machine on it, and Gui asks once whether it's the user's app (main/project-names.ts). On
+ * the canvas, never in a page.
  */
 export interface NameQuestion {
   /** Sent back with the answer, so it answers exactly what the card showed */
@@ -914,6 +915,8 @@ export interface NameQuestion {
   name: string
   /** The address it came up for */
   url: string
+  /** It leads to a virtual machine on this computer, not to the computer itself */
+  vm: boolean
   /** What a no does: opens it as an outside website, or goes on without the address */
   no: 'website' | 'skip'
   /** Goes up as its window comes forward, when the card is new to the user again */

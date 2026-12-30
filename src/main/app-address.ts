@@ -1,5 +1,6 @@
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { isIP } from 'node:net'
 import { nameIn } from './own-names'
 
 /**
@@ -238,7 +239,9 @@ export type NamedPrint = { url: string; kind: 'app' | 'dev' }
 
 function namedUrl(raw: string | undefined): string | null {
   const found = raw?.replace(/[).,;\]]+$/, '')
-  return found && nameIn(found) ? new URL(found).toString() : null
+  const name = nameIn(found)
+  // A number there is this computer's own on the network (Vite's `Network:`), not a name.
+  return found && name && !isIP(name) ? new URL(found).toString() : null
 }
 
 /**

@@ -818,14 +818,15 @@ function ConsentCard({
 }
 
 /**
- * An address on this computer by a name of its own, such as myapp.test: only the user knows
- * whether it's their app, and this card is the only place to say so (main/project-names.ts).
+ * An address on this computer, or in a virtual machine on it, by a name of its own such as
+ * myapp.test (or by the machine's number): only the user knows whether it's their app, and this
+ * card is the only place to say so (main/project-names.ts).
  * What's sent back is the question it showed, and it counts only once the card has been on screen
  * for a moment: a click meant for what was there before isn't an answer. Main sees to that; so does
  * the card, by when the click was made, as main may be too busy to hear of it before that's over.
  */
 function NameCard({ question, project }: { question: NameQuestion; project: ProjectInfo }) {
-  const { id, name, url, no, seen } = question
+  const { id, name, url, vm, no, seen } = question
   // The address came with how the app starts, so another can be set there; not one that was typed.
   const fromStart = no === 'skip' || (isAttachedProject(project) && project.custom.url === url)
   const onScreen = useRef(Number.POSITIVE_INFINITY)
@@ -860,9 +861,10 @@ function NameCard({ question, project }: { question: NameQuestion; project: Proj
       heading={`Is ${name} your own app?`}
       detail={
         <span>
-          <span className={ADDRESS}>{url}</span> leads to {THIS_COMPUTER}. If it’s your app, you can
-          use Design mode on it, and your agent can see and use it. Gui remembers your answer for{' '}
-          {project.name}.
+          <span className={ADDRESS}>{url}</span> leads to{' '}
+          {vm && 'a virtual machine or container on '}
+          {THIS_COMPUTER}. If it’s your app, you can use Design mode on it, and your agent can see
+          and use it. Gui remembers your answer for {project.name}.
         </span>
       }
       actions={
@@ -1374,7 +1376,7 @@ function StartCommandForm({
           <Field
             label="Address"
             htmlFor={START_FIELDS.attachUrl}
-            hint={`An address on ${THIS_COMPUTER}, like http://localhost:3000 or https://myapp.test.`}
+            hint={`An address on ${THIS_COMPUTER} or in a virtual machine on it, like http://localhost:3000 or https://myapp.test.`}
             error={save.error?.includes('address') ? save.error : undefined}
           >
             <Input
