@@ -148,6 +148,10 @@ describe('Recordings', () => {
     await expect(recordings.start(false, 'file:///etc/passwd')).rejects.toThrow(
       'This page can’t be recorded.',
     )
+    await expect(recordings.start(false, '')).rejects.toThrow('This page can’t be recorded.')
+    await expect(recordings.start(false, 'not-a-url')).rejects.toThrow(
+      'This page can’t be recorded.',
+    )
     const id = await recordings.start(
       false,
       'https://anna:pass-secret@example.com/demo?q=typed-secret#key-secret',
@@ -456,5 +460,23 @@ describe('Recordings.sweep', () => {
     await sweep(() => null)
     expect(reads()).toBe(1)
     expect(has(id)).toBe(true)
+  })
+
+  test('keeps a clip held by another path filed under the same project key', async () => {
+    const { saveKnownFolders } = await import('../src/main/filed-under')
+    const { root, clip, sweep, reads, has } = project()
+    const alias = `${root}-renamed`
+    await saveKnownFolders({ [alias]: { ids: [], filed: root } })
+    const renamed = new Recordings(alias)
+    try {
+      const id = await clip(2 * HOUR)
+      renamed.retain([id])
+      await sweep(() => new Set())
+      expect(reads()).toBe(0)
+      expect(has(id)).toBe(true)
+    } finally {
+      renamed.dispose()
+      await saveKnownFolders({})
+    }
   })
 })

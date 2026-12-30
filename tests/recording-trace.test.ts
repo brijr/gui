@@ -254,6 +254,30 @@ describe('once a recording is over', () => {
     expect(JSON.stringify(entries)).not.toContain('secret')
   })
 
+  test('treats AltGr characters and emoji as typing instead of logging them', async () => {
+    const page = openPage()
+    const trace = await startTrace(page)
+    const start = performance.timeOrigin + performance.now()
+    runInContext(
+      `
+        fire('keydown', { key: '@', ctrlKey: true, altKey: true, metaKey: false, shiftKey: false, target: document.body })
+        fire('keydown', { key: '€', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, getModifierState: (m) => m === 'AltGraph', target: document.body })
+        fire('keydown', { key: '😀', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, target: document.body })
+        fire('keydown', { key: 'c', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, target: document.body })
+      `,
+      page,
+    )
+    const entries = await trace.finish(start, 60_000)
+    expect(entries).toMatchObject([
+      { kind: 'input', event: 'type', detail: '3 keys' },
+      { kind: 'input', event: 'key', detail: 'Ctrl+c' },
+    ])
+    const serialized = JSON.stringify(entries)
+    expect(serialized).not.toContain('@')
+    expect(serialized).not.toContain('€')
+    expect(serialized).not.toContain('😀')
+  })
+
   test('the next one on the same page logs as the first did, alone', async () => {
     const page = openPage()
     for (let i = 0; i < 3; i++) {

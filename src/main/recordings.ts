@@ -166,7 +166,7 @@ export class Recordings {
     const removable = async (id: string) => {
       const info = await stat(join(folder, id)).catch(() => null)
       if (!info || Date.now() - info.mtimeMs < SWEEP_GRACE_MS) return false
-      return ![...open].some((other) => other.root === this.root && other.holds(id))
+      return ![...open].some((other) => recordingProjectKey(other.root) === key && other.holds(id))
     }
     const clips: string[] = []
     for (const id of await readdir(folder).catch(() => [] as string[])) {
@@ -189,8 +189,9 @@ export class Recordings {
 
   async start(narrated = false, website: string | null = null) {
     if (this.disposed || this.draft) throw new Error('A recording is already active.')
-    const address = website && recordedAddress(website)
-    if (address && !/^https?:/.test(address)) throw new Error('This page can’t be recorded.')
+    const address = website === null ? null : recordedAddress(website)
+    if (address !== null && !/^https?:/.test(address))
+      throw new Error('This page can’t be recorded.')
     const id = randomUUID()
     const draft: Draft = {
       id,

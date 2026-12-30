@@ -1,5 +1,22 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { SENSITIVE_AUTOCOMPLETE, SENSITIVE_NAME } from '../src/main/preview-interactions'
+
+mock.module('electron', () => ({
+  app: { getPath: () => '/tmp', isPackaged: false, getAppPath: () => '/tmp' },
+  nativeTheme: { on: () => {}, off: () => {}, shouldUseDarkColors: false },
+  WebContentsView: class {},
+  session: { fromPartition: () => ({}) },
+}))
+const { VALUE_ATTRIBUTE } = await import('../src/main/website')
+
+test('value attribute masking strips both closed and truncated values', () => {
+  expect('<input type="text" value="secret">'.replace(VALUE_ATTRIBUTE, '$1value="…"')).toBe(
+    '<input type="text" value="…">',
+  )
+  expect('<input type="text" value="eyJhbGci…'.replace(VALUE_ATTRIBUTE, '$1value="…"')).toBe(
+    '<input type="text" value="…"',
+  )
+})
 
 test('password, one-time code and payment fields are told apart by their autocomplete token', () => {
   for (const token of [

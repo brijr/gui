@@ -112,7 +112,8 @@ const TRACER = String.raw`(() => {
   }, listening)
   let typing = null
   addEventListener('keydown', (event) => {
-    if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
+    const altGr = event.getModifierState?.('AltGraph') || (event.ctrlKey && event.altKey)
+    if ([...event.key].length === 1 && !event.metaKey && (altGr || !event.ctrlKey)) {
       if (typing && typing.target === event.target) { typing.entry.detail = ++typing.count + ' keys'; return }
       if (typing) delete typing.entry.open
       const entry = { kind: 'input', at: now(), event: 'type', target: describe(event.target), detail: '1 key', open: true }

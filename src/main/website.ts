@@ -54,8 +54,11 @@ const DIALOG_ANSWERS: Record<string, string> = {
   beforeunload: 'Leave',
 }
 
-/** A form field's `value` attribute in serialized HTML, which always quotes with `"`. */
-const VALUE_ATTRIBUTE = /(\s)value="[^"]*"/gi
+/**
+ * A form field's `value` attribute in serialized HTML, which always quotes with `"`.
+ * The closing quote is optional so values cut off at `MAX_HTML` are stripped too.
+ */
+export const VALUE_ATTRIBUTE = /(\s)value="[^"]*"?/gi
 
 /**
  * On a website, inspect never shows what's in a field: a controlled field's `value`
