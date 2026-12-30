@@ -74,9 +74,16 @@ const tracked: { event: string; props: unknown }[] = []
 const installs: AgentId[] = []
 /** The user's own Codex is below Gui's floor, until they update it */
 let codexTooOld = false
+/** Neither Claude Code nor a copy of Gui's is there, until the user installs their own */
+let noClaude = false
+/** How Gui's download goes; it works at once unless a test says otherwise */
+let download: () => Promise<void> = async () => undefined
 /** What `agentBinary` found, until `forgetBinaries` (as in agent-binaries.ts) */
 const binaries = new Map<AgentId, unknown>()
 function findBinary(id: AgentId) {
+  if (id === 'claude' && noClaude) {
+    return { kind: 'missing', found: null, mismatch: null, needed: '2.1.296' }
+  }
   return id === 'codex' && codexTooOld
     ? {
         kind: 'missing',
@@ -213,6 +220,7 @@ mock.module('../../src/main/agent-binaries', () => ({
   forgetBinaries: (id?: AgentId) => (id ? binaries.delete(id) : binaries.clear()),
   installAgentBinary: async (id: AgentId) => {
     installs.push(id)
+    await download()
   },
   missingMessage: () => '',
   pinnedAgent: (id: AgentId) => (id === 'claude' || id === 'codex' ? id : null),
@@ -276,6 +284,8 @@ beforeEach(() => {
   checks.most = 0
   scanning = Promise.resolve()
   codexTooOld = false
+  noClaude = false
+  download = async () => undefined
   binaries.clear()
   slow = null
   report = null
@@ -986,4 +996,98 @@ test('missing agents in use have the PATH read again, the others don’t', async
   await store.onAppFocus()
   await pause(AGAIN)
   expect(reads.length).toBe(2)
+})
+
+// Gui's download of an agent failed, so the user installed or updated it in a terminal. Only ones
+// that read "not installed" were looked for: the failed download stayed, Try again went on
+// downloading, and the message that waited for the agent never went out.
+
+const healthOf = (id: AgentId) => store.list().find((agent) => agent.id === id)
+const offline = async () => {
+  throw new Error('No connection.')
+}
+/** Claude Code isn't there and Codex is too old, and Gui could download neither. */
+async function failedDownloads() {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  noClaude = true
+  codexTooOld = true
+  download = offline
+  store = back()
+  await store.checkOnLaunch('claude')
+  await Promise.all([store.connect('claude'), store.connect('codex')])
+  expect(healthOf('claude')).toMatchObject({ status: 'error', install: 'install' })
+  expect(healthOf('codex')).toMatchObject({ status: 'error', install: 'update' })
+  expect(started).toEqual([])
+}
+
+for (const id of ['claude', 'codex'] as const) {
+  test(`a failed download of ${id}, then their own from a terminal: used on their return`, async () => {
+    await failedDownloads()
+    const seen = watch(id)
+    const before = JSON.stringify(store.list())
+    // Back without it: why the download failed stays, and nothing flickers.
+    for (let i = 0; i < 5; i++) await store.onAppFocus()
+    expect(JSON.stringify(store.list())).toBe(before)
+    expect(seen).toEqual([])
+
+    if (id === 'claude') noClaude = false
+    else codexTooOld = false
+    // Two windows come forward, one after the other.
+    await Promise.all([store.onAppFocus(), store.onAppFocus()])
+    expect(seen).toEqual(['checking', 'ready'])
+    expect(healthOf(id)).toMatchObject({ message: null, install: null })
+    expect(started).toEqual([id])
+    expect(installs.length).toBe(2)
+  })
+}
+
+test('back while the download is tried again: it goes on, and nothing else starts', async () => {
+  await failedDownloads()
+  let fail = () => {}
+  download = () =>
+    new Promise((_resolve, reject) => {
+      fail = () => reject(new Error('Still no connection.'))
+    })
+  const again = store.connect('claude')
+  await until(() => statusOf('claude') === 'installing')
+  noClaude = false
+  const seen = watch('claude')
+  await store.onAppFocus()
+  await pause(10)
+  expect(seen).toEqual([])
+  expect(started).toEqual([])
+  expect(reads).toEqual([])
+  fail()
+  await again
+  expect(messageOf('claude')).toBe('Still no connection.')
+  // It failed once more: theirs is found at the next return.
+  await store.onAppFocus()
+  expect(statusOf('claude')).toBe('ready')
+  expect(started).toEqual(['claude'])
+})
+
+test('an agent that is there and fails for another reason isn’t started on every return', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  failing.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  expect(healthOf('claude')).toMatchObject({ status: 'error', install: null })
+  const before = JSON.stringify(store.list())
+  started.length = 0
+  await store.onAppFocus()
+  await pause(AGAIN * 2)
+  expect(started).toEqual([])
+  expect(reads).toEqual([])
+  expect(JSON.stringify(store.list())).toBe(before)
+})
+
+test('after a failed download the PATH is read again too, for an installer’s new folder', async () => {
+  await failedDownloads()
+  await store.onAppFocus()
+  await until(() => reads.length === 1)
+  nextPath = userData
+  writeFileSync(join(userData, IS_WINDOWS ? 'claude.exe' : 'claude'), '', { mode: 0o755 })
+  await store.onAppFocus()
+  await until(() => reads.length === 2)
+  expect(reads).toEqual([false, true])
 })
