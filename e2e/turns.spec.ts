@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { MAX_TOOL_LOCATIONS, MAX_TOOL_TITLE } from '../src/shared/bounded'
+import { clickAnswer } from './helpers/answer'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -87,6 +88,19 @@ const prompt = async ({ sessionId, prompt }) => {
     await ask('session/request_permission', { sessionId, toolCall, options })
     done('build-1')
     say('The build passes.')
+  } else if (text.includes('THREE')) {
+    const request = (toolCallId, title) => {
+      const toolCall = { toolCallId, title, kind: 'execute', status: 'pending' }
+      notify(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
+      const options = [
+        { optionId: 'once', name: 'Allow', kind: 'allow_once' },
+        { optionId: 'no', name: 'Reject', kind: 'reject_once' },
+      ]
+      return ask('session/request_permission', { sessionId, toolCall, options })
+    }
+    const first = request('three-1', 'npm run build')
+    await sleep(700)
+    await Promise.all([first, request('three-2', 'rm -rf dist'), request('three-3', 'npm test')])
   } else if (text.includes('OWN WORDS')) {
     const toolCall = { toolCallId: 'search-1', title: 'Search the web', kind: 'fetch', status: 'pending' }
     notify(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
@@ -332,7 +346,7 @@ test('a turn reads as steps, permission cards ask in macOS order, effort levels 
   ])
   await expect(edit.locator('img')).toHaveCount(0)
   await session.shot('permission-diff')
-  await edit.getByRole('button', { name: 'Don’t allow' }).click()
+  await clickAnswer(edit.getByRole('button', { name: 'Don’t allow' }))
   expect((await session.waitForTurn(4)).turn.status).toBe('done')
 
   // A plan with every item done folds to one line, which opens to the list.
@@ -381,6 +395,66 @@ test('a turn reads as steps, permission cards ask in macOS order, effort levels 
   ).toBeVisible()
 })
 
+test('a click on a card that has only just come up is for what was there before', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session)
+  const { chat } = session
+  await chat.evaluate(() => window.gui.setAutoApprove(false))
+  await waitFor(async () => !(await session.chatSnapshot()).meta.autoApprove, 'Ask mode')
+  const answers = async () =>
+    (await session.chatSnapshot()).turns
+      .flatMap((turn) => turn.items)
+      .flatMap((item) => (item.kind === 'permission' ? [item.resolved] : []))
+
+  // Pressed the moment the second card is there: by the page itself, as nothing else is as quick
+  // on a slow computer.
+  const pressed = chat.evaluate(
+    () =>
+      new Promise<boolean>((resolve) => {
+        new MutationObserver((_, observer) => {
+          const card = document.querySelectorAll('section[data-permission]')[1]
+          const allow = [...(card?.querySelectorAll('button') ?? [])].at(-1)
+          if (!allow) return
+          observer.disconnect()
+          const box = allow.getBoundingClientRect()
+          const at = {
+            bubbles: true,
+            cancelable: true,
+            clientX: box.x + box.width / 2,
+            clientY: box.y + box.height / 2,
+            pointerId: 1,
+          }
+          allow.dispatchEvent(new PointerEvent('pointerdown', at))
+          const keptFocus = !allow.dispatchEvent(new MouseEvent('mousedown', at))
+          allow.dispatchEvent(new PointerEvent('pointerup', at))
+          allow.dispatchEvent(new PointerEvent('click', at))
+          resolve(keptFocus)
+        }).observe(document.body, { childList: true, subtree: true })
+      }),
+  )
+  expect(await send(chat, 'THREE commands.')).toBe(true)
+  expect(await pressed).toBe(true)
+  await sleep(300)
+  expect(await answers()).toEqual([null, null, null])
+
+  // Its keys always count, after such a press too, and so do those of the card that shows them.
+  const allows = chat.getByRole('button', { name: 'Allow', exact: true })
+  await expect(allows).toHaveCount(3)
+  await allows.nth(1).focus()
+  await chat.keyboard.press('Enter')
+  await expect.poll(answers).toEqual([null, 'once', null])
+  await chat.keyboard.press('ControlOrMeta+Enter')
+  await expect.poll(answers).toEqual(['once', 'once', null])
+  // The last has come to where the first was. Once they've had a moment to see it, a click there
+  // is for it.
+  await clickAnswer(allows)
+  expect((await session.waitForTurn(0)).turn.status).toBe('done')
+  expect(await answers()).toEqual(['once', 'once', 'once'])
+})
+
 test('a permission card’s options in the agent’s own long words wrap inside their buttons', async ({
   launch,
 }) => {
@@ -415,7 +489,7 @@ test('a permission card’s options in the agent’s own long words wrap inside 
   // Each on a line of its own.
   const [first, second] = boxes
   expect(second?.button.top).toBeGreaterThanOrEqual(first?.button.bottom ?? Number.NaN)
-  await options.first().click()
+  await clickAnswer(options.first())
   expect((await session.waitForTurn(0)).turn.status).toBe('done')
 })
 

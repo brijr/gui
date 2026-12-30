@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
@@ -69,6 +70,7 @@ import { Card, GroupLabel, Thumbnail } from '../lib/surface'
 import { type Direction, messageDirection, proseDir } from '../lib/text-direction'
 import { duration } from '../lib/time'
 import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode } from '../lib/ui'
+import { useAim } from './aim'
 import { shortName } from './images'
 import { Markdown } from './markdown'
 import { fileNames, permissionQuestion } from './permission-labels'
@@ -1255,7 +1257,10 @@ function Permission({
   const locations = item.locations ?? []
   const diff = item.diff ?? []
   const subject = permissionSubject(toolKind, item.title, locations)
-  if (item.resolved !== null || !live) return <PermissionOutcome item={item} subject={subject} />
+  const waiting = item.resolved === null && live
+  const card = useRef<HTMLDivElement>(null)
+  const aim = useAim(card, waiting)
+  if (!waiting) return <PermissionOutcome item={item} subject={subject} />
 
   // Agents' own questions (see `answerForm` in agent.ts) come with their wording.
   const asked = toolKind === 'question'
@@ -1277,6 +1282,8 @@ function Permission({
       as="section"
       aria-label={question}
       data-permission={item.id}
+      ref={card}
+      {...aim}
       className="flex flex-col gap-3"
     >
       <div className="flex min-w-0 items-start gap-2">
