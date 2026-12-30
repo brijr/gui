@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import * as acp from '@agentclientprotocol/sdk'
+import { USAGE_LIMIT_ERROR_PREFIXES } from '@anthropic-ai/claude-agent-sdk/core'
 
 import {
   agentFailure,
+  CLAUDE_PLAN_LIMITS,
   displayedModes,
   errorDetail,
   formQuestions,
@@ -341,6 +343,38 @@ describe('agentFailure', () => {
     expect(claude('overloaded', 'Overloaded')?.failure).toBe('servers_busy')
     // A kind Gui doesn't name falls back to the text.
     expect(claude('unknown', 'Something broke')).toBeNull()
+  })
+
+  test('Claude’s plan limit comes as a rate limit, but isn’t over in a minute', () => {
+    const limited = (text: string) =>
+      agentFailure(
+        new acp.RequestError(-32603, `Internal error: ${text}`, { errorKind: 'rate_limit' }),
+      )
+    for (const text of [
+      "You've hit your 5-hour limit · resets 3:23am (America/Denver)",
+      "You've hit your weekly limit · resets Jan 3 at 9am (America/Denver)",
+      "You've hit your Opus limit · resets Jan 3 at 9am (America/Denver)",
+      ...USAGE_LIMIT_ERROR_PREFIXES,
+    ])
+      expect(limited(text)).toEqual({
+        failure: 'no_credit',
+        message: expect.stringMatching(/at its usage limit/),
+      })
+    // Too many requests at once, from an API key or a plan, is over in a minute. So is one whose
+    // text only mentions a limit further in.
+    for (const text of [
+      'API Error: Request rejected (429) · This request would exceed your account’s rate limit. Please try again later.',
+      'API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited',
+      "API Error: 429 You've hit your 5-hour limit",
+    ])
+      expect(limited(text)).toEqual({
+        failure: 'rate_limited',
+        message: expect.stringMatching(/Wait a minute/),
+      })
+  })
+
+  test('the plan limits’ words are the ones of the Claude Agent SDK Gui ships', () => {
+    expect(CLAUDE_PLAN_LIMITS).toEqual([...USAGE_LIMIT_ERROR_PREFIXES])
   })
 
   test('Codex’s codexErrorInfo (codex-acp), as a name or keyed object', () => {

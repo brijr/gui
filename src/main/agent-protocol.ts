@@ -202,6 +202,27 @@ const OPENCODE_ERROR_NAMES: Record<string, AgentFailure> = {
   'tool.execution': 'tool_failed',
 }
 
+/**
+ * How Claude Code's own lines begin when the account's plan is at its limit (the 5-hour or weekly
+ * one, a model's) or has no usage left: they come as `rate_limit` too, like too many requests at
+ * once, though the wait is hours. A copy of the Claude Agent SDK's USAGE_LIMIT_ERROR_PREFIXES,
+ * which would load the whole SDK; the test compares the two.
+ */
+export const CLAUDE_PLAN_LIMITS = [
+  "You've hit your",
+  "You've reached your",
+  "You're out of usage credits",
+  'Your org is out of usage · add funds to continue',
+  'Your org is out of usage · contact your admin',
+  "Your seat type doesn't include usage credits",
+  "Your seat type doesn't include usage",
+  'Your usage allocation has been disabled by your admin',
+  "Your group's usage limit is set to $0",
+  'Fable 5 requires usage credits',
+  "You're out of extra usage",
+  "Your seat type doesn't include extra usage",
+]
+
 const named = (table: Record<string, AgentFailure>, name: unknown) =>
   typeof name === 'string' && Object.hasOwn(table, name) ? table[name] : null
 
@@ -211,6 +232,10 @@ function codedFailure(error: unknown): AgentFailure | null {
   const { data } = error
   // OpenCode's ACPInvalidModelError: -32602 with the model it couldn't find.
   if (error.code === -32602 && typeof data.modelId === 'string') return 'no_model'
+  if (data.errorKind === 'rate_limit') {
+    const text = errorDetail(error).replace(/^Internal error: /, '')
+    if (CLAUDE_PLAN_LIMITS.some((start) => text.startsWith(start))) return 'no_credit'
+  }
   const info = data.codexErrorInfo
   const codex = isRecord(info) ? Object.keys(info)[0] : info
   return (
