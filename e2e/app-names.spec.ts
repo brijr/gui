@@ -315,7 +315,8 @@ test('an app in a virtual machine is asked about, by name or number, and opens o
   await openProject(session)
   await session.waitForPreview()
 
-  // Any other computer's address is a website's, as ever, and its certificate isn't taken.
+  // Any other computer's address is a website's, as ever, and its certificate isn't taken. Chromium
+  // keeps that refusal, so the yes further on finds it there (local-certificate.ts).
   await machines(session, null)
   const url = machine.url('vm.test')
   await type(session, url)
@@ -347,7 +348,9 @@ test('an app in a virtual machine is asked about, by name or number, and opens o
   machine.asked.length = 0
   await type(session, url)
   const off = await waitFor(failed, 'the address to be refused')
-  expect(off.message).toContain('vm.test doesn’t lead to')
+  expect(off.message).toMatch(
+    /^vm\.test:\d+ doesn’t lead to what it did when you said it’s your app/,
+  )
   expect(off.detail).toContain('ERR_BLOCKED_BY_CLIENT')
   expect(machine.asked).toEqual([])
   await session.shot('machine-off')
