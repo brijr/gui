@@ -290,7 +290,7 @@ for (const status of [
   assert.equal(await chat.count('start'), 1)
   await chat.close()
 }
-assert.deepEqual(AGENTS.map(({ id }) => id).filter(agents.startsEarly), ['claude', 'codex'])
+assert.deepEqual(AGENTS.map(({ id }) => id).filter(agents.startsEarly), ['claude', 'codex', 'pi'])
 
 /** An agent that can't start fails quietly, once; the message tries again and says why. */
 {
