@@ -7071,7 +7071,7 @@ export class ProjectTab implements ChatPanelOwner {
         if (devServer !== this.resources.devServer) return
         const watching = this.watchStartFiles(project)
         if (!(await this.startsFrom(project, devServer, read, watching))) return
-        await devServer.startStatic(appRoot(project), project.staticPage)
+        await devServer.startStatic(appRoot(project), project.staticPage, project.root)
         return
       }
       let address = project.expo ? null : (project.custom?.url ?? null)

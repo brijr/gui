@@ -168,6 +168,19 @@ test('a page with another name shows once it is written, and stays the page over
   rmSync(join(root, 'about.html'))
   rmSync(join(root, 'landing.html'))
   await expect(canvas.getByText('Start building your app', { exact: true })).toBeVisible()
+
+  // One in public/ shows as well, and text typed over in it goes into that file.
+  const file = join(root, 'public/index.html')
+  mkdirSync(join(root, 'public'))
+  writeFileSync(file, '<!doctype html><h1>Harbor Coffee</h1>\n')
+  await session.waitForPreview()
+  const inPublic = await session.previewPage()
+  await expect(inPublic.locator('h1')).toHaveText('Harbor Coffee')
+  await session.editText('h1')
+  await inPublic.keyboard.type('Harbor Tea')
+  await inPublic.keyboard.press('Enter')
+  const written = async () => readFileSync(file, 'utf8') === '<!doctype html><h1>Harbor Tea</h1>\n'
+  await waitFor(written, 'the file in public/ to be rewritten')
 })
 
 test('a page with another name gives way to the app once there is one', async ({ openStatic }) => {
