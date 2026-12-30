@@ -49,6 +49,7 @@ import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
 import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
 import { sentAsset, transferredFiles } from './images'
+import { useLateStop } from './late-stop'
 import { ModelButton } from './model-picker'
 import { NewChatQuestion } from './new-chat-question'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
@@ -222,6 +223,8 @@ export function Composer({
   // Between a reply and the queued message that goes next, it's still at work: what says so
   // stays rather than blink.
   const working = running || (meta.queue.length > 0 && !meta.queuePaused)
+  const stop = useRef<HTMLSpanElement>(null)
+  const lateStop = useLateStop(stop, working)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
@@ -594,8 +597,10 @@ export function Composer({
               }
               icon={ArrowUp}
               disabled={!canSend}
+              {...lateStop}
             />
             <StopButton
+              ref={stop}
               working={working}
               onStop={() => {
                 // Stop goes once the agent has stopped: the keyboard stays in the message box.
@@ -615,12 +620,28 @@ export function Composer({
  * off it, out as Send comes back over it. Every reply starts and ends with this, so nothing
  * jumps under the pointer.
  */
-function StopButton({ working, onStop }: { working: boolean; onStop: () => void }) {
+function StopButton({
+  working,
+  ...props
+}: {
+  ref: Ref<HTMLSpanElement>
+  working: boolean
+  onStop: () => void
+}) {
   const present = usePresence(working, motionMs('--motion-panel'))
-  return present && <Stop leaving={!working} onStop={onStop} />
+  return present && <Stop leaving={!working} {...props} />
 }
 
-function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
+function Stop({
+  ref,
+  leaving,
+  onStop,
+}: {
+  /** Around the button, as large as it */
+  ref: Ref<HTMLSpanElement>
+  leaving: boolean
+  onStop: () => void
+}) {
   const arrives = useArrives()
   return (
     // Out, its margin takes back the room it adds (28px and the gap), and that's what moves
@@ -634,6 +655,7 @@ function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
       )}
     >
       <span
+        ref={ref}
         className={cn(
           'block transition-opacity',
           leaving

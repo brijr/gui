@@ -462,10 +462,46 @@ test('the transcript stays at its newest line as the queue appears; a re-logged 
   await expect(queued).toHaveCount(2)
   await expect.poll(atBottom, { timeout: 2000 }).toBe(true)
 
+  // Send comes to stand where Stop was. A click made there as it does was for Stop: pressed by
+  // the page itself, as nothing else is as quick on a slow computer.
+  const composer = chat.locator('[data-composer]')
+  await composer.fill('Half a thought')
+  const late = chat.evaluate(
+    () =>
+      new Promise<boolean>((resolve) => {
+        const button = (name: string) =>
+          document.querySelector<HTMLElement>(`form button[aria-label="${name}"]`)
+        const box = button('Stop')?.getBoundingClientRect()
+        if (!box) throw new Error('No Stop')
+        new MutationObserver((_, observer) => {
+          const send = button('Send')
+          if (!send) return
+          observer.disconnect()
+          const at = {
+            bubbles: true,
+            cancelable: true,
+            clientX: box.x + box.width / 2,
+            clientY: box.y + box.height / 2,
+            pointerId: 1,
+          }
+          send.dispatchEvent(new PointerEvent('pointerdown', at))
+          const keptFocus = !send.dispatchEvent(new MouseEvent('mousedown', at))
+          send.dispatchEvent(new PointerEvent('click', at))
+          resolve(keptFocus)
+        }).observe(document.body, { attributes: true, childList: true, subtree: true })
+      }),
+  )
+
   // Stop from the keyboard leaves the keyboard in the message box, not on the page.
   await chat.getByRole('button', { name: 'Stop', exact: true }).focus()
   await chat.keyboard.press('Enter')
   const { turn } = await session.waitForTurn(0)
   expect(turn.status).toBe('cancelled')
-  await expect(chat.locator('[data-composer]')).toBeFocused()
+  await expect(composer).toBeFocused()
+  expect(await late).toBe(true)
+  await sleep(700)
+  await expect(composer).toHaveText('Half a thought')
+  // Later, it's for Send.
+  await chat.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(composer).toHaveText('')
 })
