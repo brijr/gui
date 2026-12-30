@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
@@ -27,6 +28,7 @@ import {
 } from './agent-binaries'
 import {
   agentFailure,
+  brokenSettings,
   displayedModes,
   errorDetail,
   formQuestions,
@@ -85,6 +87,8 @@ interface SpawnSpec {
   command: string
   args: string[]
   env: Record<string, string>
+  /** The version of the Claude Code or Codex it runs on, which Gui picked; null for any other */
+  cliVersion: string | null
 }
 
 function packageDir(name: string) {
@@ -197,7 +201,7 @@ async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promis
   if (launch.kind === 'command') {
     const command = await requireExecutable(agent, launch.command, env, launch.fallback)
     if (launch.minVersion) await requireVersion(agent, command, launch.minVersion, env)
-    return { command, args: launch.args, env: launch.env }
+    return { command, args: launch.args, env: launch.env, cliVersion: null }
   }
   const cliPath = launch.requires ? await requireExecutable(agent, launch.requires, env) : null
   const entry = pathToFileURL(join(packageDir(launch.package), 'dist/index.js')).href
@@ -205,8 +209,14 @@ async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promis
   const adapterEnv: Record<string, string> = { ELECTRON_RUN_AS_NODE: '1', ...launch.env?.() }
   if (cliPath && launch.cliPathEnv) adapterEnv[launch.cliPathEnv] = await ampProgram(cliPath)
   const pinned = pinnedAgent(agent.id)
-  if (pinned) adapterEnv[CLI_PATH_ENV[pinned]] = (await requireAgentBinary(pinned)).path
-  return { command: process.execPath, args: ['-e', bootstrap], env: adapterEnv }
+  const cli = pinned && (await requireAgentBinary(pinned))
+  if (cli) adapterEnv[CLI_PATH_ENV[pinned]] = cli.path
+  return {
+    command: process.execPath,
+    args: ['-e', bootstrap],
+    env: adapterEnv,
+    cliVersion: cli?.version ?? null,
+  }
 }
 
 export type PermissionResolver = (optionId: string | null) => void
@@ -547,8 +557,8 @@ export class AgentSession {
     }
     this.startedWith = permissions
     this.withoutCheck = withoutCheck
-    const meta = sessionMeta(definition, permissions)
     const spec = await spawnSpec(definition, shellEnv)
+    const meta = sessionMeta(definition, permissions, spec.cliVersion)
     if (this.disposed) throw new Error('Agent was stopped')
     // The user sees the app in Gui's preview, so dev servers and tools the agent starts
     // (`vite --open`, Create React App, Python's webbrowser) shouldn't open their browser.
@@ -779,6 +789,9 @@ export class AgentSession {
         _meta: meta,
       }),
     ).catch((error: unknown) => {
+      // First: the others go by words, which a file's path may have.
+      const broken = brokenSettings(error, homedir())
+      if (broken) throw new DetailedError(broken.message, broken.detail)
       if (isAuthError(error)) throw this.signInError?.(error) ?? error
       if (refusesWindowsFolder(error, this.cwd)) {
         throw new AgentInWslError(definition.name, errorDetail(error))

@@ -36,7 +36,7 @@ function gone(...events: (Heard | SessionUpdate)[]) {
 }
 
 test('Claude is asked to say which parts of its answer are finished', () => {
-  const meta = sessionMeta({ id: 'claude' } as AgentDefinition, 'auto') as {
+  const meta = sessionMeta({ id: 'claude' } as AgentDefinition, 'auto', null) as {
     claudeCode: { emitRawSDKMessages: unknown[] }
   }
   expect(meta.claudeCode.emitRawSDKMessages).toContainEqual({ type: 'assistant' })

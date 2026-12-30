@@ -251,8 +251,12 @@ if (import.meta.main) {
       heard = emitRawSDKMessages
       checksPlans = settings.useAutoModeDuringPlan !== false
       write({ id, result: { sessionId, configOptions: configOptions() } })
-    } else if (method === 'session/prompt') void converse(id)
-    else if (method === 'session/set_config_option') void change(id, params.value)
+    } else if (method === 'session/prompt') {
+      const command = /^\/(?:clear|reset|new)(?!\S)/.exec(params.prompt.at(-1).text)?.[0]
+      const message = `Invalid request: ${command} would start a new conversation`
+      if (command) write({ id, error: { code: -32600, message } })
+      else void converse(id)
+    } else if (method === 'session/set_config_option') void change(id, params.value)
     else if (method === 'session/cancel') {
       log('cancel')
       cancelled = true

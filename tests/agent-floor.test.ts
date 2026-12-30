@@ -66,6 +66,7 @@ test('too old: says both versions, that they can update theirs, and that Gui can
       found: found('2.1.290'),
       mismatch: 'older',
       needed: '2.1.296',
+      outdated: false,
     }),
   ).toBe(
     'Claude Code 2.1.290 is too old for Gui. Update it to 2.1.296, or let Gui install its own copy.',
@@ -76,6 +77,7 @@ test('too old: says both versions, that they can update theirs, and that Gui can
       found: found('0.160.0'),
       mismatch: 'older',
       needed: '0.164.0',
+      outdated: false,
     }),
   ).toBe('Codex 0.160.0 is too old for Gui. Update it to 0.164.0, or let Gui install its own copy.')
   expect(
@@ -84,6 +86,7 @@ test('too old: says both versions, that they can update theirs, and that Gui can
       found: found('2.2.0'),
       mismatch: 'newer',
       needed: '2.1.296',
+      outdated: false,
     }),
   ).toBe(
     'Gui needs its own copy of Claude Code: yours (2.2.0) is newer than it supports. Yours stays as it is.',

@@ -42,6 +42,7 @@ import {
   normalizePickNote,
 } from '../shared/bounded'
 import { wheelZoomFactor, ZOOM_STEP } from '../shared/camera'
+import { startsNewChat } from '../shared/commands'
 import {
   type DevicePoint,
   type DeviceRect,
@@ -6766,6 +6767,11 @@ export class ProjectTab implements ChatPanelOwner {
     const recordings = this.recordings
     const chat = this.resources.chat
     if (!chat || !recordings) return false
+    if (startsNewChat(text, chat.meta.agentId, chat.meta.commands)) {
+      this.newChat()
+      this.unsentSent(draft)
+      return true
+    }
     const generation = this.resources.generation
     const board = this.resources.board
     let images: ImageAttachment[] = []

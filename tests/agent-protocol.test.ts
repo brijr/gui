@@ -4,6 +4,7 @@ import { USAGE_LIMIT_ERROR_PREFIXES } from '@anthropic-ai/claude-agent-sdk/core'
 
 import {
   agentFailure,
+  brokenSettings,
   CLAUDE_PLAN_LIMITS,
   displayedModes,
   errorDetail,
@@ -304,6 +305,39 @@ describe('agentFailure', () => {
     for (const [raw, message, failure] of cases) {
       expect(plain(raw)?.message).toMatch(message)
       expect(plain(raw)?.failure).toBe(failure)
+    }
+  })
+
+  // As claude-agent-acp 0.120 sends it: before, it left the file out and said nothing.
+  test('a broken Claude settings file is named, with what to do, in plain words', () => {
+    const refusal = (...settingsErrors: unknown[]) =>
+      new acp.RequestError(
+        -32603,
+        'Internal error: Claude Code skipped the invalid settings file /home/ada/billing/.claude/settings.json (Invalid or malformed JSON), so its permission rules, sandbox settings and hooks would not apply. Fix the file and start the session again.',
+        { settingsErrors },
+      )
+    const comma = { file: '/home/ada/.claude/settings.json', path: '', message: 'Malformed JSON' }
+    const kind = { file: '/work/app/.claude/settings.json', path: 'permissions', message: 'No.' }
+    expect(brokenSettings(refusal(comma), '/home/ada')).toEqual({
+      message:
+        'Claude Code found a mistake in its settings file ~/.claude/settings.json, and won’t start without the rules and hooks in it. Fix the file, then try again.',
+      detail: '/home/ada/.claude/settings.json: Malformed JSON',
+    })
+    // Two mistakes in one file, and one in another; a folder that only starts like home.
+    expect(brokenSettings(refusal(kind, kind, comma), '/wor')).toEqual({
+      message:
+        'Claude Code found mistakes in its settings files /work/app/.claude/settings.json and /home/ada/.claude/settings.json, and won’t start without the rules and hooks in them. Fix the files, then try again.',
+      detail: `${'/work/app/.claude/settings.json: permissions: No.\n'.repeat(2)}/home/ada/.claude/settings.json: Malformed JSON`,
+    })
+    const windows = { ...comma, file: 'C:\\Users\\Ada\\.claude\\settings.json' }
+    expect(brokenSettings(refusal(windows), 'C:\\Users\\Ada')?.message).toContain(
+      'file ~\\.claude\\settings.json,',
+    )
+    expect(brokenSettings(refusal({ path: '', message: 'No.' }), '/home/ada')?.message).toContain(
+      'in one of its settings files, and',
+    )
+    for (const other of [refusal(), new acp.RequestError(-32603, 'No.'), new Error('No.')]) {
+      expect(brokenSettings(other, '/home/ada')).toBeNull()
     }
   })
 

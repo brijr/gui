@@ -13,7 +13,7 @@ const BUSY = 'The agent’s servers are busy.'
 const PROBLEM = 'The agent’s servers failed.'
 
 test('Claude is asked to tell of its retries, and of what says that it goes on', () => {
-  const meta = sessionMeta({ id: 'claude' } as AgentDefinition, 'auto') as {
+  const meta = sessionMeta({ id: 'claude' } as AgentDefinition, 'auto', null) as {
     claudeCode: { emitRawSDKMessages: unknown[] }
   }
   const asked = meta.claudeCode.emitRawSDKMessages

@@ -3063,8 +3063,12 @@ if (!app.requestSingleInstanceLock()) {
     if (connect.error || connect.attach) void connectFromArgs(win, connect)
     else if (path) openSafely(win, path)
     afterFirstWindow(win.win, () => {
-      // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
-      if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())
+      // Then every other enabled agent, for the picker's search (see AGENT_SWEEP), and after an
+      // update of Gui, the Claude Code or Codex it's built for.
+      if (AGENT_SWEEP)
+        void launchChecks
+          .then(() => agentHealth.checkInBackground())
+          .then(() => agentHealth.keepCurrent())
       offerMoveToApplications()
       startUpdates({ outsideAgentsBusy })
       startAnalytics()

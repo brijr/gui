@@ -1,5 +1,9 @@
+import { meetsVersion } from './agent-binaries'
 import type { AgentDefinition, PermissionPolicy } from './agents'
 import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES, MCP_SERVER_NAME } from './mcp-server'
+
+/** The first Claude Code that reads a session's settings (and, from 2.1.326, its tools) from stdin */
+const READS_FROM_STDIN = '2.1.327'
 
 /**
  * `_meta` for session/new and session/load. Claude asks before calling MCP tools; Gui's
@@ -8,9 +12,14 @@ import { ASK_FIRST_TOOLS, GUI_TOOL_NAMES, MCP_SERVER_NAME } from './mcp-server'
  * rule keeps asking about in Claude's own Auto mode too (a page's address can carry data
  * out), so Ask leaves them to the user. Other agents ask Gui as they do for any tool (chat.ts
  * `autoAnswer`); Codex goes by the tools' marks (mcp-server.ts, PAGE_ACTIONS). Agents that take
- * Ask or Auto only as a session starts (Grok) get it here.
+ * Ask or Auto only as a session starts (Grok) get it here. `cliVersion` is that of the Claude Code
+ * it runs on; null when Gui doesn't know it.
  */
-export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | undefined) {
+export function sessionMeta(
+  agent: AgentDefinition,
+  policy: PermissionPolicy | undefined,
+  cliVersion: string | null,
+) {
   const permissions = policy ? agent.permissions?.sessionMeta?.[policy] : undefined
   if (agent.id !== 'claude') return permissions
   const named = (tool: string) => `mcp__${MCP_SERVER_NAME}__${tool}`
@@ -51,6 +60,17 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
         // Claude Code's adapter asks for a guess at the user's next message after every turn. The
         // model reads the whole conversation again for it, and Gui doesn't show it.
         promptSuggestions: false,
+        // Where its safety check doesn't run, Claude would ask instead of refusing. Auto says yes to
+        // what it asks, so everything would run unchecked. Refused, the chat goes over to Ask
+        // (agent.ts `NO_CHECK`).
+        askWhenAutoModeCannotCheck: false,
+        // The adapter hands both over on stdin, which an older Claude Code of the user's can't take:
+        // it wouldn't start. It gets them on its command line, as it always did.
+        ...(cliVersion !== null &&
+          !meetsVersion(cliVersion, READS_FROM_STDIN) && {
+            settingsDelivery: 'argv',
+            mcpServersDelivery: 'argv',
+          }),
       },
     },
   }

@@ -19,7 +19,13 @@ import {
   normalizePickNote,
 } from '../shared/bounded'
 import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
-import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
+import {
+  asWords,
+  invokedCommand,
+  parseCommands,
+  sendsContext,
+  takesContext,
+} from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
 import { pickRef, wordlessPrompt } from '../shared/image-refs'
 import { replyText, turnName } from '../shared/reply-text'
@@ -1530,7 +1536,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       ? this.records.find((other) => other.turn.id === followUp.turnId)?.turn
       : null
     const blocks = buildPrompt({
-      text: item.prompt,
+      text: asWords(item.prompt, agent.agentId),
       selection: payload.selection,
       viewport: payload.viewport,
       guides: this.options.guides?.() ?? null,
@@ -2329,7 +2335,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           ? []
           : buildPrompt({
               // A command is placed once everything else is in (placeCommand).
-              text: record.command ? null : record.turn.prompt,
+              text: record.command ? null : asWords(record.turn.prompt, agent.agentId),
               selection,
               viewport,
               guides: this.options.guides?.() ?? null,
@@ -3243,7 +3249,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         return true
       }
       case 'tool_call': {
-        const preview = previewTool(this.meta.agentId, update.title, update.kind)
+        const preview = previewTool(this.meta.agentId, update)
         const status = update.status ?? 'pending'
         const now = Date.now()
         items.push({

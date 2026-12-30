@@ -28,7 +28,7 @@ const toolCall = (toolCallId: string): Update => ({
   kind: 'read',
   status: 'in_progress',
 })
-// As claude-agent-acp 0.101.1 announces a child (announceNativeSubagent).
+// As claude-agent-acp 0.120.1 announces a child (announceNativeSubagent).
 const announce = (sessionId: string, title = 'Explore'): SubagentUpdate => ({
   sessionUpdate: 'subagent_update',
   sessionId,

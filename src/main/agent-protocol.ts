@@ -66,6 +66,39 @@ export function errorDetail(error: unknown): string {
 }
 
 /**
+ * claude-agent-acp doesn't start on a settings file of the user's that Claude Code can't use (a
+ * comma too many, a setting of the wrong kind): `data.settingsErrors` has each mistake. Names the
+ * files, from `~` when they're in `home`, with what's wrong in them as the detail; null for
+ * any other error.
+ */
+export function brokenSettings(
+  error: unknown,
+  home: string,
+): { message: string; detail: string } | null {
+  if (!(error instanceof acp.RequestError) || !isRecord(error.data)) return null
+  const { settingsErrors } = error.data
+  if (!Array.isArray(settingsErrors)) return null
+  const mistakes = settingsErrors.filter(isRecord)
+  if (mistakes.length === 0) return null
+  const text = (value: unknown) => (typeof value === 'string' ? value : '')
+  const short = (file: string) =>
+    /^[\\/]/.test(file.slice(home.length)) && file.startsWith(home)
+      ? `~${file.slice(home.length)}`
+      : file
+  const files = [...new Set(mistakes.map(({ file }) => short(text(file))).filter(Boolean))]
+  const named = files[0] ? `its settings file ${files[0]}` : 'one of its settings files'
+  return {
+    message:
+      files.length > 1
+        ? `Claude Code found mistakes in its settings files ${files.join(' and ')}, and won’t start without the rules and hooks in them. Fix the files, then try again.`
+        : `Claude Code found a mistake in ${named}, and won’t start without the rules and hooks in it. Fix the file, then try again.`,
+    detail: mistakes
+      .map(({ file, path, message }) => [file, path, message].map(text).filter(Boolean).join(': '))
+      .join('\n'),
+  }
+}
+
+/**
  * An agent that takes `C:\\Users\\…` for no full path at all is a Linux one, reached through WSL:
  * OpenCode 2 there says so as a session starts. Its other errors say nothing about where it runs.
  */

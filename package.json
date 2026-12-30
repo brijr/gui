@@ -38,7 +38,7 @@
     "node-pty"
   ],
   "dependencies": {
-    "@agentclientprotocol/claude-agent-acp": "^0.101.1",
+    "@agentclientprotocol/claude-agent-acp": "^0.120.1",
     "@agentclientprotocol/codex-acp": "^2.6.0",
     "@agentclientprotocol/sdk": "^1.7.0",
     "@modelcontextprotocol/sdk": "^1.32.0",

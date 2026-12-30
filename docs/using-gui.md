@@ -33,7 +33,7 @@ Gui speaks the [Agent Client Protocol](https://agentclientprotocol.com) and runs
 
 On the start screen, Gui shows your current agent and its next step:
 
-- **Install** downloads Claude Code or Codex for Gui, or opens the install page for other agents.
+- **Install** downloads Claude Code or Codex for Gui, or opens the install page for other agents. After an update of Gui that needs a newer one, Gui fetches it by itself, and the one you have works meanwhile.
 - **Sign in** signs you in directly for Claude Code and Codex, or runs the login command in a terminal for other agents.
 - **Update** runs the update command in a terminal for an agent that is too old for Gui. On Windows, copy the command and run it yourself.
 - **Change** opens **Settings → Agents** (⌘,), where you can switch off agents you do not use or add custom ones.

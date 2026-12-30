@@ -78,6 +78,12 @@ let codexTooOld = false
 let noClaude = false
 /** How Gui's download goes; it works at once unless a test says otherwise */
 let download: () => Promise<void> = async () => undefined
+/** The version of an agent's CLI there is, '1' unless a test says otherwise */
+const versions = new Map<AgentId, string>()
+/** Agents Gui looked for a newer copy of by itself (`fetchNewer`), and how that goes */
+const fetches: AgentId[] = []
+let fetchNewer: (id: AgentId, signal: AbortSignal) => Promise<'fetched' | 'again' | null> =
+  async () => null
 /** What `agentBinary` found, until `forgetBinaries` (as in agent-binaries.ts) */
 const binaries = new Map<AgentId, unknown>()
 function findBinary(id: AgentId) {
@@ -91,7 +97,7 @@ function findBinary(id: AgentId) {
         mismatch: 'older',
         needed: '0.164.0',
       }
-    : { kind: 'ready', binary: { path: '', version: '1', source: 'own' } }
+    : { kind: 'ready', binary: { path: '', version: versions.get(id) ?? '1', source: 'gui' } }
 }
 /** Holds the scan for installed agents open, to act while launch is still getting to the checks. */
 let scanning: Promise<void> = Promise.resolve()
@@ -218,6 +224,10 @@ mock.module('../../src/main/agent-binaries', () => ({
     return binaries.get(id)
   },
   forgetBinaries: (id?: AgentId) => (id ? binaries.delete(id) : binaries.clear()),
+  fetchNewer: (id: AgentId, signal: AbortSignal) => {
+    fetches.push(id)
+    return fetchNewer(id, signal)
+  },
   installAgentBinary: async (id: AgentId) => {
     installs.push(id)
     await download()
@@ -286,6 +296,9 @@ beforeEach(() => {
   codexTooOld = false
   noClaude = false
   download = async () => undefined
+  versions.clear()
+  fetches.length = 0
+  fetchNewer = async () => null
   binaries.clear()
   slow = null
   report = null
@@ -1090,4 +1103,130 @@ test('after a failed download the PATH is read again too, for an installer’s n
   await store.onAppFocus()
   await until(() => reads.length === 2)
   expect(reads).toEqual([false, true])
+})
+
+// After an update of Gui, whoever runs on a Claude Code or Codex that Gui installed goes on with
+// it, and Gui fetches the one it's built for by itself: nothing asks, and nothing shows.
+
+const FIRST = 30
+const LATER = 60
+const updated = () => new AgentHealthStore(Date.now, true, AGAIN, { first: FIRST, again: LATER })
+const offering = (...names: string[]): ModelSettings => ({
+  model: {
+    id: 'model',
+    value: names[0] ?? '',
+    options: names.map((name) => ({ value: name, name, group: null })),
+  },
+  effort: null,
+  provider: null,
+  fast: null,
+})
+
+test('the newer one is fetched once Gui has settled, one after the other, without a word', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  versions.set('claude', '2.1.319')
+  lists.set('claude', offering('opus-5'))
+  store = updated()
+  await store.checkOnLaunch('claude')
+  expect(healthOf('claude')?.binary?.version).toBe('2.1.319')
+  started.length = 0
+  const shown = { claude: watch('claude'), codex: watch('codex') }
+  let arrive = () => {}
+  const arrived = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  fetchNewer = async (id) => {
+    if (id !== 'claude') return null
+    await arrived
+    versions.set('claude', '2.1.355')
+    binaries.delete('claude')
+    lists.set('claude', offering('opus-5-6', 'sonnet-5-6'))
+    return 'fetched'
+  }
+  const current = store.keepCurrent()
+  await pause(FIRST / 3)
+  expect(fetches).toEqual([])
+  await until(() => fetches.length > 0)
+  await pause(20)
+  // Codex waits its turn, and what Settings says of Claude Code is still so.
+  expect(fetches).toEqual(['claude'])
+  expect(healthOf('claude')?.binary?.version).toBe('2.1.319')
+  arrive()
+  await current
+  expect(fetches).toEqual(['claude', 'codex'])
+  // New chats run on it: its version, and the models it has.
+  expect(healthOf('claude')?.binary).toEqual({ source: 'gui', version: '2.1.355' })
+  expect(store.listedModels('claude')).toEqual(offering('opus-5-6', 'sonnet-5-6'))
+  expect(started).toEqual(['claude'])
+  expect(shown).toEqual({ claude: ['ready'], codex: ['ready'] })
+  // Nobody pressed Install.
+  expect(installs).toEqual([])
+  expect(tracked).toEqual([])
+})
+
+test('what doesn’t work out is tried again after a pause, not at once, and changes nothing', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  const before = JSON.stringify(store.list())
+  const at: number[] = []
+  fetchNewer = async (id) => {
+    if (id === 'codex') return null
+    at.push(performance.now())
+    return at.length < 3 ? 'again' : null
+  }
+  await store.keepCurrent()
+  expect(at.length).toBe(3)
+  for (const i of [1, 2]) expect((at[i] ?? 0) - (at[i - 1] ?? 0)).toBeGreaterThan(LATER - 5)
+  expect(JSON.stringify(store.list())).toBe(before)
+})
+
+test('not for an agent that’s switched off', async () => {
+  setPrefs({ disabledAgents: ['claude'], agentId: 'codex' })
+  store = updated()
+  await store.checkOnLaunch('codex')
+  await store.keepCurrent()
+  expect(fetches).toEqual(['codex'])
+})
+
+test('quitting Gui stops the download, and none begins after that', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  let stopped = false
+  fetchNewer = (_id, signal) =>
+    new Promise((resolve) => {
+      signal.addEventListener('abort', () => {
+        stopped = true
+        resolve('again')
+      })
+    })
+  const current = store.keepCurrent()
+  await until(() => fetches.length === 1)
+  store.dispose()
+  await current
+  expect(stopped).toBe(true)
+  await pause(LATER * 1.5)
+  expect(fetches).toEqual(['claude'])
+})
+
+test('Check again pressed while the newer one’s models are read goes ahead at once', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  started.length = 0
+  fetchNewer = async (id) => (id === 'claude' ? 'fetched' : null)
+  let answer = () => {}
+  slow = new Promise((resolve) => {
+    answer = resolve
+  })
+  const current = store.keepCurrent()
+  await until(() => started.length === 1)
+  const seen = watch('claude')
+  const check = store.checkAgain('claude')
+  await until(() => started.length === 2)
+  expect(givenUp).toBe(1)
+  answer()
+  await Promise.all([check, current])
+  expect(seen).toEqual(['checking', 'ready'])
 })

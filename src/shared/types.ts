@@ -1915,7 +1915,10 @@ export interface RecordingAttachment {
   width: number
   height: number
   frameCount: number
-  /** The address it began at, cut short (`recordedAddress`), when it's of an opened website */
+  /**
+   * The address it began at, cut short (`recordedAddress`), when it's of an opened website;
+   * about:blank before that has a page
+   */
   website?: string
   /** The user talked over the clip; absent on silent ones */
   narration?: RecordingNarration

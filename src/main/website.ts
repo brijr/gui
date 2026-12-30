@@ -54,20 +54,35 @@ const DIALOG_ANSWERS: Record<string, string> = {
   beforeunload: 'Leave',
 }
 
-/** A form field's `value` attribute in serialized HTML, which always quotes with `"`. */
-const VALUE_ATTRIBUTE = /(\s)value="[^"]*"/gi
+/** An attribute that holds what's in a field, or a copy: `value`, `data-value`, `aria-valuetext` */
+const HOLDS_VALUE = /value/i
+/** Each opening tag, to its own `>`; a comment, script or style whole, for the quotes in it. */
+const TAGS = /<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1>|<[a-z](?:"[^"]*"|'[^']*'|[^"'>])*>/gi
+const ATTRIBUTES = /(\s[^\s"'<>/=]+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/g
+const TEXTAREA_TEXT = /(<textarea\b(?:"[^"]*"|'[^']*'|[^"'>])*>)[^<]+/gi
+
+/** Whole HTML without what's in its fields: once it's cut short, where a value ends is lost. */
+const withoutValues = (html: string) =>
+  html
+    .replace(TAGS, (tag) =>
+      tag.replace(ATTRIBUTES, (attribute, name) =>
+        HOLDS_VALUE.test(name) ? `${name}="…"` : attribute,
+      ),
+    )
+    .replace(TEXTAREA_TEXT, '$1…')
 
 /**
  * On a website, inspect never shows what's in a field: a controlled field's `value`
- * attribute follows what was typed, the user's sign-in included.
+ * attribute follows what was typed, the user's sign-in included. Its styles and markup only:
+ * a website's source isn't the user's to look up.
  */
-function withoutValues(element: ElementContext): ElementContext {
-  const { value: _value, ...attributes } = element.attributes
-  return {
-    ...element,
-    attributes,
-    outerHTML: element.outerHTML.replace(VALUE_ATTRIBUTE, '$1value="…"'),
-  }
+export async function inspectWebsite(inspector: Inspector, node: number): Promise<ElementContext> {
+  const element = await inspector.inspect(node, null, null, {
+    screenshot: false,
+    redact: withoutValues,
+  })
+  const shown = Object.entries(element.attributes).filter(([name]) => !HOLDS_VALUE.test(name))
+  return { ...element, attributes: Object.fromEntries(shown) }
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -155,9 +170,7 @@ export class Website {
       kind: 'website',
       wc,
       inspector: this.inspector,
-      // Styles and markup only: a website's source isn't the user's to look up.
-      inspectNode: async (node) =>
-        withoutValues(await this.inspector.inspect(node, null, null, { screenshot: false })),
+      inspectNode: (node) => inspectWebsite(this.inspector, node),
       viewScale: () => this.emulation.scale,
       restoreViewport: () => this.emulation.restore(),
       guide: (node, caption) => hooks.guide(this.picker, node, caption),

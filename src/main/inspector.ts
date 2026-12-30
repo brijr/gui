@@ -1028,6 +1028,8 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       repoRoot?: string
       /** false: not by asking the app's server (`resolveServed`) */
       served?: boolean
+      /** Takes out of its HTML what mustn't show, before any of it is cut short */
+      redact?: (html: string) => string
       /** The words the element had before they were edited in the page */
       said?: string
     } = {},
@@ -1064,7 +1066,7 @@ export class Inspector extends EventEmitter<InspectorEvents> {
       if (attrs[i].toLowerCase() === 'data-phx-loc') continue
       attributes[attrs[i]] = attrs[i + 1].slice(0, 300)
     }
-    const rawHtml = outer.outerHTML
+    const rawHtml = options.redact?.(outer.outerHTML) ?? outer.outerHTML
     const html = cleanPickedHtml(rawHtml)
     const remote = options.remote === true
     const resolveSources = projectRoot !== null || remote

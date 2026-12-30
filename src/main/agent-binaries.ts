@@ -1,6 +1,16 @@
-import { randomBytes } from 'node:crypto'
-import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants, createReadStream } from 'node:fs'
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  statfs,
+  writeFile,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath, sep } from 'node:path'
 import { app } from 'electron'
@@ -8,7 +18,7 @@ import type { AgentBinaries, AgentBinary } from '../../scripts/agent-binaries'
 import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import { type AgentBinarySource, type AgentId, agentName } from '../shared/types'
 import { replaceFile } from './atomic-file'
-import { askForTheRest, type DownloadProgress, download } from './download'
+import { askForTheRest, type DownloadProgress, download, downloading } from './download'
 import { DetailedError } from './errors'
 import { folderFor } from './node-paths'
 import { folders, isExecutableFile } from './path-folders'
@@ -49,6 +59,8 @@ export interface ResolvedBinary {
   path: string
   version: string
   source: AgentBinarySource
+  /** Gui installed it before it was updated itself: the pinned one isn't in yet (`fetchNewer`) */
+  earlier?: true
 }
 
 export type BinaryStatus =
@@ -61,6 +73,8 @@ export type BinaryStatus =
       mismatch: 'older' | 'newer' | null
       /** The oldest version Gui accepts */
       needed: string
+      /** Gui installed a copy before it was updated itself, and that's too old for it now */
+      outdated: boolean
     }
 
 /** The agent's CLI isn't on this Mac (any longer): it reads as Not installed, never as an error. */
@@ -91,6 +105,8 @@ function registry() {
 }
 
 const agentsDir = () => join(app.getPath('userData'), 'agents')
+/** How the folder of a copy that's being removed begins */
+const ASIDE = '.old-'
 const installDir = (id: PinnedAgentId, spec: AgentBinary) =>
   join(agentsDir(), id, folderFor(spec.version))
 
@@ -315,6 +331,7 @@ async function resolve(id: PinnedAgentId): Promise<BinaryStatus> {
   // An exact copy Gui installed always matches its adapter.
   const own = join(installDir(id, spec), 'package', spec.bin)
   if (await isExecutable(own)) {
+    void removeEarlier(id, spec)
     return { kind: 'ready', binary: { path: own, version: spec.cliVersion, source: 'gui' } }
   }
   const found = await findInstalled(id, spec)
@@ -327,13 +344,74 @@ async function resolve(id: PinnedAgentId): Promise<BinaryStatus> {
       return { kind: 'ready', binary: { path: dev, version: spec.cliVersion, source: 'bundled' } }
     }
   }
+  const earlier = await findEarlier(id, spec)
+  if (earlier && compatible(id, earlier.version, spec)) {
+    ranEarlier.add(id)
+    return { kind: 'ready', binary: { ...earlier, source: 'gui', earlier: true } }
+  }
   return {
     kind: 'missing',
     found,
     mismatch: found ? mismatch(found.version, spec) : null,
     needed: spec.minCliVersion,
+    outdated: earlier !== null && mismatch(earlier.version, spec) === 'older',
   }
 }
+
+/**
+ * The newest copy Gui installed before it was updated itself: it keeps the agent working until the
+ * pinned one is in, also offline, by the same rule as a CLI of the user's own. Each is asked for
+ * its version, so a damaged one is passed over. When Gui can run none of them, the newest.
+ */
+async function findEarlier(id: PinnedAgentId, spec: AgentBinary) {
+  const env = await getShellEnv()
+  const copies = (await earlierCopies(id, spec))
+    // Not the x64 Gui's on Windows for ARM (`folderFor`).
+    .filter((folder) => parseVersion(folder) && folderFor(folder) === folder)
+    .sort((a, b) => (meetsVersion(a, b) ? -1 : 1))
+  let first: { path: string; version: string } | null = null
+  for (const folder of copies) {
+    const path = join(agentsDir(), id, folder, 'package', spec.bin)
+    if (!(await isExecutable(path))) continue
+    // On Windows, a file that isn't a program throws rather than fails.
+    const version = await cliVersion(path, env).catch(() => null)
+    if (!version) continue
+    if (compatible(id, version, spec)) return { path, version }
+    first ??= { path, version }
+  }
+  return first
+}
+
+/** The folders of the copies Gui installed other than the pinned one */
+async function earlierCopies(id: PinnedAgentId, spec: AgentBinary) {
+  const entries = await readdir(join(agentsDir(), id)).catch(() => [])
+  return entries.filter((entry) => !entry.startsWith('.') && entry !== folderFor(spec.version))
+}
+
+/** Agents Gui ran on an earlier copy since it was opened: a session may still be using it. */
+const ranEarlier = new Set<PinnedAgentId>()
+
+/**
+ * Once the pinned copy is in, those before it go, but never from under a session: Claude Code
+ * starts itself again for some of its work, and Windows won't delete a program that's running.
+ * After one was used, that's the next time Gui is opened.
+ */
+async function removeEarlier(id: PinnedAgentId, spec: AgentBinary) {
+  if (ranEarlier.has(id)) return
+  const root = join(agentsDir(), id)
+  for (const folder of await earlierCopies(id, spec)) {
+    // Out of the way first: half a copy, left by quitting here, must not pass for a whole one.
+    const aside = join(root, `${ASIDE}${randomBytes(6).toString('hex')}`)
+    await replaceFile(join(root, folder), aside).catch(() => undefined)
+  }
+  for (const entry of await readdir(root).catch(() => [])) {
+    if (entry.startsWith(ASIDE)) await removeLeftover(join(root, entry))
+  }
+}
+
+/** What can't be deleted now (on Windows, something has it open) is tried again another time. */
+const removeLeftover = (path: string) =>
+  rm(path, { recursive: true, force: true }).catch(() => undefined)
 
 const resolutions = new Map<PinnedAgentId, Promise<BinaryStatus>>()
 
@@ -370,6 +448,7 @@ export function missingMessage(
   status: Extract<BinaryStatus, { kind: 'missing' }>,
 ) {
   const name = agentName(id)
+  if (status.outdated) return `This version of Gui needs a newer ${name}. Install it to keep going.`
   if (!status.found) return `${name} isn’t installed yet. Gui can set it up for you.`
   const yours = status.found.version
   if (status.mismatch === 'newer') {
@@ -381,60 +460,160 @@ export function missingMessage(
 
 export type InstallProgress = DownloadProgress
 
+/** All of it came, and it's no copy Gui can use: another download would bring the same. */
+class UselessCopy extends Error {}
+
+interface Install {
+  done: Promise<void>
+  progress: InstallProgress | null
+  /** Who's told how far it is */
+  told: Set<(progress: InstallProgress) => void>
+}
+const installs = new Map<PinnedAgentId, Install>()
+
 /**
  * Downloads the exact CLI Gui's adapter was built against from npm, checks it against
  * the hash pinned from bun.lock, and unpacks it into Gui's data folder. Nothing outside
- * that folder changes; a user's own install is left alone.
+ * that folder changes; a user's own install is left alone. Asked for again while it runs, it's
+ * the same download, which the first one's `signal` stops. `tried`: it has to start, too.
  */
-export async function installAgentBinary(
+export function installAgentBinary(
   id: PinnedAgentId,
   onProgress: (progress: InstallProgress) => void,
   signal: AbortSignal,
+  tried = false,
+): Promise<void> {
+  const running = installs.get(id)
+  if (running) {
+    running.told.add(onProgress)
+    if (running.progress) onProgress(running.progress)
+    return running.done
+  }
+  const told = new Set([onProgress])
+  const tell = (progress: InstallProgress) => {
+    install.progress = progress
+    for (const each of told) each(progress)
+  }
+  const done = installPinned(id, tell, signal, tried).finally(() => {
+    installs.delete(id)
+    forgetBinaries(id)
+  })
+  const install: Install = { done, progress: null, told }
+  installs.set(id, install)
+  return done
+}
+
+async function installPinned(
+  id: PinnedAgentId,
+  onProgress: (progress: InstallProgress) => void,
+  signal: AbortSignal,
+  tried: boolean,
 ) {
   const spec = await pinned(id)
   const root = join(agentsDir(), id)
   await mkdir(root, { recursive: true })
-  // Leftovers from an install interrupted by a quit or crash.
+  const archive = join(root, `.download-${folderFor(spec.version)}.tgz`)
+  // Leftovers from an install interrupted by a quit or crash. What came of this one is gone on with.
   for (const entry of await readdir(root)) {
-    if (entry.startsWith('.')) await rm(join(root, entry), { recursive: true, force: true })
+    if (entry.startsWith('.') && entry !== basename(archive))
+      await removeLeftover(join(root, entry))
   }
-  const tag = randomBytes(6).toString('hex')
-  const archive = join(root, `.download-${tag}.tgz`)
-  const staging = join(root, `.unpack-${tag}`)
+  const staging = join(root, `.unpack-${randomBytes(6).toString('hex')}`)
   try {
-    const name = spec.package.split('/').at(-1) ?? spec.package
-    const url = `${registry()}/${spec.package}/-/${name}-${spec.version}.tgz`
-    const digest = await download(url, archive, {
-      what: agentName(id),
-      algorithm: 'sha512',
-      encoding: 'base64',
-      ask: askForTheRest(),
-      onProgress,
-      signal,
-    })
-    if (`sha512-${digest}` !== spec.integrity) {
-      throw new Error(
-        `The ${agentName(id)} download didn’t match its expected checksum, so Gui didn’t install it.`,
-      )
+    if ((await integrityOf(archive)) !== spec.integrity) {
+      const name = spec.package.split('/').at(-1) ?? spec.package
+      const url = `${registry()}/${spec.package}/-/${name}-${spec.version}.tgz`
+      const digest = await download(url, archive, {
+        what: agentName(id),
+        algorithm: 'sha512',
+        encoding: 'base64',
+        ask: askForTheRest(),
+        resume: true,
+        onProgress,
+        signal,
+      })
+      if (`sha512-${digest}` !== spec.integrity) {
+        throw new UselessCopy(
+          `The ${agentName(id)} download didn’t match its expected checksum, so Gui didn’t install it.`,
+        )
+      }
     }
 
     await mkdir(staging)
     await unpack(archive, staging, agentName(id), ['-xzf'])
-    if (!(await isExecutable(join(staging, 'package', spec.bin)))) {
-      throw new Error(`The ${agentName(id)} package doesn’t contain ${spec.bin}.`)
+    const program = join(staging, 'package', spec.bin)
+    if (!(await isExecutable(program))) {
+      throw new UselessCopy(`The ${agentName(id)} package doesn’t contain ${spec.bin}.`)
+    }
+    if (tried && !(await cliVersion(program, await getShellEnv()).catch(() => null))) {
+      throw new UselessCopy(`${agentName(id)} ${spec.cliVersion} doesn’t start on this computer.`)
     }
     const target = installDir(id, spec)
     await rm(target, { recursive: true, force: true })
     await replaceFile(staging, target)
-    // Older versions Gui installed are no longer used.
-    for (const entry of await readdir(root)) {
-      if (entry !== basename(target) && !entry.startsWith('.')) {
-        await rm(join(root, entry), { recursive: true, force: true })
-      }
-    }
-  } finally {
     await rm(archive, { force: true })
+    await removeEarlier(id, spec)
+  } catch (error) {
+    // What came so far stays, for the next time, unless it's no good or the disk is full.
+    const { code } = error as NodeJS.ErrnoException
+    if (error instanceof UselessCopy || code === 'ENOSPC' || code === 'EDQUOT')
+      await rm(archive, { force: true })
+    throw error
+  } finally {
     await rm(staging, { recursive: true, force: true })
-    forgetBinaries(id)
   }
 }
+
+/** The hash of `file` as bun.lock writes it, or null when there's none. */
+async function integrityOf(file: string) {
+  const hash = createHash('sha512')
+  try {
+    for await (const chunk of createReadStream(file)) hash.update(chunk)
+  } catch {
+    return null
+  }
+  return `sha512-${hash.digest('base64')}`
+}
+
+/** The archive and what's in it take half a gigabyte; the user keeps at least one more. */
+const ROOM_BYTES = 1.5e9
+/** How long Gui doesn't fetch a copy by itself again that came whole and was no good */
+const USELESS_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * After an update of Gui: downloads the pinned copy for whoever runs on one that Gui installed
+ * before, and goes on with that meanwhile. For nobody else: not beside a CLI of the user's own,
+ * and never as a first install. The new one has to start on this computer, or the one that works
+ * stays. Says whether it's in, or whether to try `again` later; null when there's nothing to do.
+ */
+export async function fetchNewer(
+  id: PinnedAgentId,
+  signal: AbortSignal,
+): Promise<'fetched' | 'again' | null> {
+  const status = await agentBinary(id).catch(() => null)
+  if (status?.kind !== 'ready' || !status.binary.earlier) return null
+  const { version } = await pinned(id)
+  const root = join(agentsDir(), id)
+  const useless = join(root, `.useless-${version}`)
+  const since = await stat(useless).then(
+    ({ mtimeMs }) => Math.abs(Date.now() - mtimeMs),
+    () => Number.POSITIVE_INFINITY,
+  )
+  if (since < USELESS_MS) return null
+  if (downloading() || (await freeBytes(root)) < ROOM_BYTES) return 'again'
+  try {
+    await installAgentBinary(id, () => undefined, signal, true)
+    return 'fetched'
+  } catch (error) {
+    if (!(error instanceof UselessCopy)) return 'again'
+    await writeFile(useless, '').catch(() => undefined)
+    return null
+  }
+}
+
+/** What's free on the disk `folder` is on; no limit when the system doesn't say. */
+const freeBytes = (folder: string) =>
+  statfs(folder).then(
+    ({ bavail, bsize }) => bavail * bsize,
+    () => Number.POSITIVE_INFINITY,
+  )

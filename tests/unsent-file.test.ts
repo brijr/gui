@@ -278,7 +278,7 @@ function tabWith(kept: UnsentFile, taken: boolean) {
   const tab: Tab = Object.assign(Object.create(ProjectTab.prototype), {
     unsent: {},
     resources: {
-      chat: { send: () => taken },
+      chat: { send: () => taken, meta: { agentId: 'claude', commands: [] } },
       recordings: { attachments: async () => [], retain: () => {} },
       unsent: kept,
       generation: 0,
@@ -316,6 +316,33 @@ test('sending clears the box’s message on disk, and only that one', async () =
   expect(existsSync(unsentFile(file))).toBe(false)
   // Nor does a chat page that has to load again get it.
   expect(Reflect.get(tab, 'unsent')).toEqual({})
+})
+
+// Claude Code's adapter refuses /clear. It's what New chat does, which asks before it stops a reply.
+test('/clear starts a new chat instead of going to Claude, and clears the box', async () => {
+  const file = await chatFile()
+  const kept = unsent(file)
+  const tab = tabWith(kept, false)
+  const { chat } = Reflect.get(tab, 'resources') as unknown as { chat: object }
+  const did: string[] = []
+  const meta = { agentId: 'claude', commands: [], status: 'idle', queue: [] }
+  Object.assign(chat, { meta, send: () => did.push('sent') > 0, reset: () => did.push('new chat') })
+  Object.assign(tab, {
+    sendChat: (_event: unknown, command: string) => did.push(`asks ${command}`),
+  })
+  const type = async (text: string) => {
+    tab.keepUnsent('draft', json(text))
+    expect(await tab.sendChatMessage(text, [], [], null, false, true)).toBe(true)
+    kept.flushSync()
+    expect(existsSync(unsentFile(file))).toBe(false)
+    return did.splice(0)
+  }
+  expect(await type('/clear')).toEqual(['new chat'])
+  expect(await type('/clear the hero')).toEqual(['sent'])
+  meta.status = 'working'
+  expect(await type('/clear')).toEqual(['asks newChat'])
+  meta.agentId = 'codex'
+  expect(await type('/new')).toEqual(['sent'])
 })
 
 test('a box written in while the project opens keeps those words, and an empty one gets the old', async () => {
