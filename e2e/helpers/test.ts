@@ -88,7 +88,8 @@ export const test = base.extend<Fixtures>({
     const failed = testInfo.status !== testInfo.expectedStatus
     const problems: string[] = []
     for (const session of sessions) {
-      if (failed) await session.captureDiagnostics()
+      if (failed)
+        await session.captureDiagnostics().catch((error: Error) => problems.push(error.message))
       await session.close().catch((error: Error) => problems.push(error.message))
     }
 
