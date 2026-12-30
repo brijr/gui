@@ -5,7 +5,12 @@ test.skip(process.platform !== 'linux', 'Linux frameless title bar only')
 test('Linux frameless title bar renders controls across start, project, tabs, focus, right-docked chat, popped-out chat, and Settings', async ({
   launch,
 }) => {
-  const session = await launch({ fixture: 'vite', open: 'recent' })
+  // sway never minimizes a window: Gui, resting as if it had, would be dead on the screen.
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    env: { XDG_CURRENT_DESKTOP: 'sway' },
+  })
 
   // 1. Start screen: Menu + Settings on left, WindowControls on right
   const menuBtn = session.chrome.getByRole('button', { name: 'Menu', exact: true })
@@ -33,6 +38,27 @@ test('Linux frameless title bar renders controls across start, project, tabs, fo
     )
     .toBe(false)
   await expect(controls.getByRole('button', { name: 'Maximize', exact: true })).toBeVisible()
+
+  // Minimize, by the button or the menu, asks nothing of the window on sway.
+  await session.app.evaluate(({ BrowserWindow }) => {
+    Object.defineProperty(BrowserWindow.prototype, 'minimize', {
+      configurable: true,
+      writable: true,
+      value: () => Object.assign(globalThis, { minimized: true }),
+    })
+  })
+  const minimized = () => session.app.evaluate(() => 'minimized' in globalThis)
+  await controls.getByRole('button', { name: 'Minimize', exact: true }).click()
+  // Asked after the click, so answered once main has heard of that.
+  await session.state()
+  expect(await minimized()).toBe(false)
+  await session.app.evaluate(({ BrowserWindow, Menu }) => {
+    const items = Menu.getApplicationMenu()?.items.flatMap(({ submenu }) => submenu?.items ?? [])
+    const item = items?.find(({ role }) => role === 'minimize')
+    if (!item) throw new Error('No Minimize in the menu')
+    item.click({}, BrowserWindow.getAllWindows()[0], undefined)
+  })
+  expect(await minimized()).toBe(false)
 
   // 2. Open project: Toolbar hosts Menu + Settings + WindowControls (exactly once)
   await session.chrome.evaluate((path) => window.gui.openRecent(path), session.fixture.root)

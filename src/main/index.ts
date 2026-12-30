@@ -246,6 +246,7 @@ import {
   focusedWindow,
   focusWindow,
   keepInBackground,
+  keepOnScreen,
   lastFocusedWindow,
   ProjectWindow,
   shareBoards,
@@ -257,6 +258,7 @@ import {
 if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
 app.setName('Gui')
 keepInBackground()
+keepOnScreen()
 followPointer((wc) => allTabs().some((tab) => tab.agentInput && tab.ownsPreview(wc)))
 
 /** What a data folder holds once it's been used; a fresh one only has Chromium's files. */
