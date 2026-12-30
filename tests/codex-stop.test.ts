@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
 
 // Stopping a turn only interrupts it in Codex: a loop, an install or a dev server that it had
 // started ran on, and wrote over what Undo put back. patches/@agentclientprotocol%2Fcodex-acp@*.patch
@@ -19,9 +20,11 @@ afterEach(async () => {
 
 /**
  * Codex's app-server, as far as a turn needs it. A message is the commands its turn starts; "and
- * leave" ends the turn with them running. What it's asked about them goes in `log`.
+ * leave" ends the turn with them running. What it's asked about them goes in `log`. Asked to end
+ * them, it `ends` them, `refuses`, or is `silent`; a "stuck" one it can't end.
  */
-const fakeCodex = (log: string, broken: boolean) => `
+type Ending = 'ends' | 'refuses' | 'silent'
+const fakeCodex = (log: string, ending: Ending) => `
 const { appendFileSync } = require('node:fs')
 const send = (message) => console.log(JSON.stringify({ jsonrpc: '2.0', ...message }))
 const model = { id: 'one', model: 'one', displayName: 'One', description: '', hidden: false, isDefault: true,
@@ -40,6 +43,7 @@ const answers = {
   'account/read': () => ({ account: { type: 'apiKey' }, requiresOpenaiAuth: false }),
   'thread/backgroundTerminals/list': () => ({ data: running, nextCursor: null }),
   'thread/backgroundTerminals/terminate': ({ processId }) => {
+    if (running.some((each) => each.processId === processId && each.itemId === 'stuck')) throw new Error('stuck')
     const [ended] = running.splice(running.findIndex((each) => each.processId === processId), 1)
     appendFileSync(${JSON.stringify(log)}, 'end ' + ended.itemId + '\\n')
     return { terminated: true }
@@ -69,21 +73,27 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (id === undefined || !method) return
   // The adapter's own second thread, which names the chat, isn't what this is about.
   const commands = method.startsWith('thread/background')
-  if (method === 'thread/start' ? threads++ : ${broken} && commands) {
-    return send({ id, error: { code: -32601, message: 'no such method' } })
+  if (${ending === 'silent'} && commands) return
+  const refuse = (message) => send({ id, error: { code: -32600, message } })
+  if (method === 'thread/start' ? threads++ : ${ending === 'refuses'} && commands) return refuse('unknown')
+  const answer = () => {
+    try {
+      send({ id, result: answers[method]?.(params) ?? { data: [], nextCursor: null } })
+    } catch (error) {
+      refuse(error.message)
+    }
   }
-  const answer = () => send({ id, result: answers[method]?.(params) ?? { data: [], nextCursor: null } })
   // A moment, so an adapter that doesn't wait for it is found out.
   setTimeout(answer, commands ? 30 : 0)
 })
 `
 
 /** A chat with Codex through the adapter: what a turn starts, and Stop. */
-async function open(broken = false) {
+async function open(ending: Ending = 'ends') {
   folder = await mkdtemp(join(tmpdir(), 'gui-codex-stop-'))
   const log = join(folder, 'log')
   await writeFile(log, '')
-  await writeFile(join(folder, 'codex.cjs'), fakeCodex(log, broken))
+  await writeFile(join(folder, 'codex.cjs'), fakeCodex(log, ending))
   const codex = join(folder, 'codex')
   await writeFile(codex, `#!/bin/sh\nexec '${process.execPath}' '${join(folder, 'codex.cjs')}'\n`)
   await chmod(codex, 0o755)
@@ -150,11 +160,34 @@ notOnWindows('Stop ends the commands of the turn it stops, and no others', async
   expect(await chat.log()).toEqual(['over turn-1', 'over turn-2', 'end install', 'end loop'])
 })
 
-notOnWindows('a Codex that can’t end its commands still stops', async () => {
-  const chat = await open(true)
-  const turn = chat.turn('loop')
+notOnWindows('one command that can’t be ended doesn’t keep the others', async () => {
+  const chat = await open()
+  const turn = chat.turn('stuck loop')
   await chat.running('loop')
   chat.stop()
   expect(await turn).toMatchObject({ stopReason: 'cancelled' })
-  expect(await chat.log()).toEqual(['over turn-1'])
+  expect(await chat.log()).toEqual(['over turn-1', 'end loop'])
 })
+
+// Gui ends a Codex that takes 10 seconds to stop, and with it what earlier turns left running. One
+// that's silent is waited for once, for a second, not at every turn: each subagent has one.
+for (const [ending, name] of [
+  ['refuses', 'a Codex that can’t end its commands still stops, and goes on'],
+  ['silent', 'so does one that doesn’t answer'],
+] as const) {
+  notOnWindows(
+    name,
+    async () => {
+      const chat = await open(ending)
+      const late = sleep(5000)
+      for (const command of ['one', 'two', 'three', 'four', 'five', 'six']) {
+        const turn = chat.turn(command)
+        await chat.running(command)
+        chat.stop()
+        expect(await Promise.race([turn, late])).toMatchObject({ stopReason: 'cancelled' })
+      }
+      expect(await chat.turn('hello and leave')).toMatchObject({ stopReason: 'end_turn' })
+    },
+    10_000,
+  )
+}
