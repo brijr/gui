@@ -58,6 +58,7 @@ function ipv6Private(ip: string) {
   const zeros = (count: number) => groups.slice(0, count).every((group) => group === 0)
   if (zeros(8) || (zeros(7) && g7 === 1)) return true // unspecified, loopback
   if (zeros(5) && g5 === 0xffff) return ipv4Private(v4) // IPv4-mapped
+  if (zeros(4) && groups[4] === 0xffff && g5 === 0) return ipv4Private(v4) // IPv4-translated
   if (zeros(6)) return ipv4Private(v4) // IPv4-compatible
   if (g0 === 0x2002)
     return ipv4Private(`${g1 >> 8}.${g1 & 255}.${(groups[2] ?? 0) >> 8}.${(groups[2] ?? 0) & 255}`) // 6to4

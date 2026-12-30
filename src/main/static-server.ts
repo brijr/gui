@@ -100,12 +100,17 @@ function isAllowedHost(host: string | undefined, port: number): boolean {
  * passing through any hidden file or folder (`.git`, `.env`, etc.). Returns the real file
  * path and its stats when it's a regular file, or null otherwise.
  */
+function withinRoot(rootReal: string, candidate: string) {
+  const prefix = rootReal.endsWith(sep) ? rootReal : rootReal + sep
+  return candidate === rootReal || candidate.startsWith(prefix)
+}
+
 async function resolveContainedFile(
   rootReal: string,
   candidate: string,
 ): Promise<{ path: string; info: Stats } | null> {
   const real = await realpath(candidate).catch(() => null)
-  if (!real || (real !== rootReal && !real.startsWith(rootReal + sep))) return null
+  if (!real || !withinRoot(rootReal, real)) return null
   const rel = relative(rootReal, real)
   if (!rel || isAbsolute(rel) || rel.startsWith('..')) return null
   if (rel.split(sep).some((part) => part.startsWith('.'))) return null
@@ -242,15 +247,12 @@ export class StaticServer {
     if (hasHiddenOrTraversalSegment(segments)) return textReply(404, 'Not found')
 
     const target = resolve(this.rootReal, ...segments)
-    if (target !== this.rootReal && !target.startsWith(this.rootReal + sep)) {
+    if (!withinRoot(this.rootReal, target)) {
       return textReply(404, 'Not found')
     }
 
     const realTarget = await realpath(target).catch(() => null)
-    if (
-      !realTarget ||
-      (realTarget !== this.rootReal && !realTarget.startsWith(this.rootReal + sep))
-    ) {
+    if (!realTarget || !withinRoot(this.rootReal, realTarget)) {
       return textReply(404, 'Not found')
     }
     const relTarget = relative(this.rootReal, realTarget)
@@ -273,7 +275,9 @@ export class StaticServer {
       const indexFile = (await find('index.html')) ?? (own && (await find(own)))
       if (!indexFile) return textReply(404, 'Not found')
       if (!rawPath.endsWith('/')) {
-        const location = `/${segments.map(encodeURIComponent).join('/')}/${query}`
+        const location = segments.length
+          ? `/${segments.map(encodeURIComponent).join('/')}/${query}`
+          : `/${query}`
         return {
           kind: 'simple',
           status: 301,

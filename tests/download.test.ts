@@ -489,4 +489,20 @@ describe('a download on a company’s or school’s network', () => {
     const { digest } = await get(way('direct', changed), way('system', part))
     expect(digest).not.toBe(sha512)
   })
+
+  test('refuses an unrequested 206 when nothing has been downloaded yet', async () => {
+    const path = join(dir, 'file')
+    await rm(path, { force: true })
+    const unexpected = () =>
+      new Response(file.subarray(0, 100), {
+        status: 206,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-range': `bytes 0-99/${file.length}`,
+        },
+      })
+    await expect(get(way('direct', unexpected), way('system', unreachable))).rejects.toThrow(
+      'that isn’t the rest of it',
+    )
+  })
 })

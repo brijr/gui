@@ -286,7 +286,7 @@ async function downloadFile(
   })
   // A server may send all of it again.
   const rest = response.status === 206
-  if (rest && !response.headers.get('content-range')?.startsWith(`bytes ${had}-`)) {
+  if (rest && (had === 0 || !response.headers.get('content-range')?.startsWith(`bytes ${had}-`))) {
     await response.body?.cancel()
     throw new Error(`Couldn’t download ${what}: that isn’t the rest of it.`)
   }

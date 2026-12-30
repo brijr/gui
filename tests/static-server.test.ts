@@ -255,6 +255,20 @@ describe('StaticServer', () => {
     expect(emptyRange.status).toBe(416)
     expect(emptyRange.headers['content-range']).toBe('bytes */0')
   })
+
+  test('redirects /%2f to / without producing a protocol-relative // Location', async () => {
+    const { root } = await makeSite({ 'index.html': '<h1>Home</h1>' })
+    const server = await StaticServer.start(root)
+    servers.push(server)
+
+    const rootEncoded = await rawGet(server.port, '/%2f')
+    expect(rootEncoded.status).toBe(301)
+    expect(rootEncoded.headers.location).toBe('/')
+
+    const withQuery = await rawGet(server.port, '/%2f?foo=bar')
+    expect(withQuery.status).toBe(301)
+    expect(withQuery.headers.location).toBe('/?foo=bar')
+  })
 })
 
 describe('DevServer.startStatic', () => {
