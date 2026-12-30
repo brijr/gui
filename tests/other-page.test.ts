@@ -81,6 +81,8 @@ describe('a page that is not the root index.html', () => {
     ...['package.json', 'package-lock.json', 'bun.lock', 'main.ts', 'App.tsx', 'App.vue'],
     ...['templates/base.html', 'views/x.ejs', 'src/main.js', 'backend/main.py', 'docs/a.html'],
     ...['node_modules/x/a.js', 'dist/a.js', 'coverage/index.html', 'emails/a.html', 'notes.docx'],
+    // A saved page, a theme with its documentation, an email's source, a notebook's export, a key
+    ...['Article_files/a.css', 'template/index.html', 'welcome.mjml', 'data.csv', 'id_rsa'],
   ]
   test.each(OTHERS)('is not taken for the app beside %s', async (file) => {
     for (const page of ['landing.html', 'public/index.html']) {

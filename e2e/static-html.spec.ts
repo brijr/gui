@@ -154,6 +154,61 @@ console.log('Local: ' + server.url)
   await expect(upgraded.locator('h1')).toHaveText('From dev script', { timeout: 30_000 })
 })
 
+test('a page with another name shows once it is written, and stays the page over a restart', async ({
+  openStatic,
+}) => {
+  const { session, root } = await openStatic({ 'README.md': '# Harbor Coffee\n' })
+  const canvas = session.chrome.getByRole('main')
+  await expect(canvas.getByText('Start building your app', { exact: true })).toBeVisible()
+
+  writeFileSync(join(root, 'landing.html'), '<!doctype html><h1>Harbor Coffee</h1>\n')
+  const state = await session.waitForPreview()
+  expect(state.project).toMatchObject({ staticSite: true, staticPage: 'landing.html' })
+  const page = await session.previewPage()
+  await expect(page.locator('h1')).toHaveText('Harbor Coffee')
+
+  // A second page beside it isn't guessed at: the one on screen stays.
+  writeFileSync(join(root, 'about.html'), '<!doctype html><h1>About</h1>\n')
+  await installToolAgent(session)
+  await ask(session, [{ name: 'dev_server_restart' }])
+  await session.waitForPreview()
+  await expect((await session.previewPage()).locator('h1')).toHaveText('Harbor Coffee')
+})
+
+test('a page with another name gives way to the app once there is one', async ({ openStatic }) => {
+  const { session, root } = await openStatic({
+    'landing.html': '<!doctype html><h1>Harbor Coffee</h1>\n',
+  })
+  await session.waitForPreview()
+  await expect((await session.previewPage()).locator('h1')).toHaveText('Harbor Coffee')
+
+  writeFileSync(
+    join(root, 'server.js'),
+    `const server = Bun.serve({
+  port: 0,
+  fetch: () =>
+    new Response('<!doctype html><h1>From dev script</h1>', {
+      headers: { 'content-type': 'text/html' },
+    }),
+})
+console.log('Local: ' + server.url)
+`,
+  )
+  writeFileSync(
+    join(root, 'package.json'),
+    JSON.stringify({ packageManager: 'bun@1.2.0', scripts: { dev: 'bun server.js' } }),
+  )
+  const started = async () => {
+    const { project, devServer, preview } = await session.state()
+    return (
+      project?.devCommand === 'bun run dev' && devServer.status === 'running' && preview.visible
+    )
+  }
+  await waitFor(started, 'the app in the page’s place', { timeout: 60_000 })
+  await expect((await session.previewPage()).locator('h1')).toHaveText('From dev script')
+  expect((await session.state()).project?.staticSite).toBeUndefined()
+})
+
 test('text of a plain HTML page is written to its file at once, the one that was clicked, with Undo', async ({
   openStatic,
 }) => {
