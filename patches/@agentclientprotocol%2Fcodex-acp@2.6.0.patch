@@ -1,0 +1,47 @@
+diff --git a/dist/index.js b/dist/index.js
+index 5f73e89..e75fbd7 100755
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -43519,7 +43519,10 @@ var CodexAcpClient = class _CodexAcpClient {
+   }
+   async subscribeToSessionEvents(sessionId, eventHandler, approvalHandler, elicitationHandler, supportsSubagents, observeInteraction, waitForChildSession, withUserAction, observeWorkEnd) {
+     const dispatch = (event) => {
+-      this.enqueueSessionNotification(sessionId, () => eventHandler(event));
++      this.enqueueSessionNotification(sessionId, async () => {
++        await this.endStoppedCommands(event);
++        await eventHandler(event);
++      });
+     };
+     this.subagents.subscribe({
+       rootSessionId: sessionId,
+@@ -43699,7 +43702,30 @@ var CodexAcpClient = class _CodexAcpClient {
+       nextCursor: listResponse.nextCursor ?? null
+     };
+   }
++  // Gui: Codex leaves a stopped turn's commands running. End those, and only those, before the turn
++  // reads as over. What an earlier turn left running, a dev server say, goes on.
++  commandTurns = /* @__PURE__ */ new Map();
++  stoppedTurns = /* @__PURE__ */ new Set();
++  async endStoppedCommands({ method, params }) {
++    const { threadId, turnId, turn, item } = params;
++    if (item?.type === "commandExecution") {
++      if (method === "item/completed") this.commandTurns.delete(item.id);
++      else if (!this.commandTurns.has(item.id)) this.commandTurns.set(item.id, turnId);
++    }
++    if (method !== "turn/completed" || !this.stoppedTurns.delete(turn.id)) return;
++    try {
++      const running = [];
++      for await (const page of this.codexClient.backgroundTerminalPages(threadId)) running.push(...page);
++      for (const { itemId, processId } of running) {
++        if (this.commandTurns.get(itemId) !== turn.id) continue;
++        await this.codexClient.threadBackgroundTerminalsTerminate({ threadId, processId });
++      }
++    } catch (error62) {
++      logger.error(`Failed to end the commands of stopped turn ${turn.id}`, error62);
++    }
++  }
+   async turnInterrupt(params) {
++    this.stoppedTurns.add(params.turnId);
+     await this.codexClient.turnInterrupt({
+       threadId: params.threadId,
+       turnId: params.turnId
