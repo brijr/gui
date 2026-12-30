@@ -4632,8 +4632,6 @@ export class ProjectTab implements ChatPanelOwner {
   /** The keyboard to the page (focus mode, where Esc on it ends focus mode). */
   focusPreview() {
     if (this.host.sheetHasKeyboard) return
-    // A phone is drawn by the window's own page.
-    if (this.showsPhone) return this.host.win.webContents.focus()
     this.pageKeyboard().focus()
   }
 
@@ -4644,24 +4642,21 @@ export class ProjectTab implements ChatPanelOwner {
       this.picker.focus()
       return
     }
-    if (this.showsPhone) {
-      this.host.win.webContents.focus()
-      return
-    }
-    const page = this.website?.view ?? this.preview
-    if (page.getVisible()) {
-      this.pageKeyboard().focus()
-      return
-    }
-    this.host.win.webContents.focus()
+    this.pageKeyboard().focus()
   }
 
-  /** What takes the keyboard for the page: a website's overlay while the agent's turn holds it. */
+  /**
+   * What takes the keyboard for the page: a website's overlay while the agent's turn holds it, and
+   * with no page on screen (its app stopped, a phone in its place) the window's own page. A page
+   * nobody sees gets no keys. `preview.getVisible()` doesn't say: what hides is the clip around it.
+   */
   private pageKeyboard() {
-    const website = this.website
-    const overlay = website?.picker.contents
+    const { website } = this
+    const chrome = this.host.win.webContents
+    if (!website) return this.previewShown ? this.preview.webContents : chrome
+    const overlay = website.picker.contents
     if (overlay && website.picker.holding && website.picker.view.getVisible()) return overlay
-    return (website?.view ?? this.preview).webContents
+    return website.view.getVisible() ? website.view.webContents : chrome
   }
 
   /**
@@ -4673,9 +4668,8 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.host.sheetHasKeyboard) return
     const chrome = this.host.win.webContents
     const panes = [{ contents: chrome, focus: () => chrome.focus() }]
-    const page = this.website?.view ?? this.preview
-    if (page.getVisible())
-      panes.push({ contents: this.pageKeyboard(), focus: () => this.focusPreview() })
+    const page = this.pageKeyboard()
+    if (page !== chrome) panes.push({ contents: page, focus: () => this.focusPreview() })
     if (this.chatView.getVisible() && !this.panel.popoutWindow)
       panes.push({ contents: this.chatView.webContents, focus: () => this.panel.focusChat() })
     const at = panes.findIndex((pane) => pane.contents.isFocused())
@@ -8577,6 +8571,8 @@ export class ProjectTab implements ChatPanelOwner {
     const covered = this.host.sheetShown || this.state.nameQuestion !== null
     // A phone shows in the page's place.
     const visibleShown = this.pageShown && area.width > 0 && !covered
+    // Even one that wasn't drawn yet since it came up: it may have the keyboard already.
+    if (this.previewShown && !visibleShown) this.leaveKeyboard()
     this.previewShown = visibleShown
     // Nothing on screen to morph into: the new layout is simply there. Hide synchronously so
     // sheets, phone mode, or empty states never wait behind an async CDP emulation roundtrip.
@@ -8584,7 +8580,6 @@ export class ProjectTab implements ChatPanelOwner {
       this.morph.finish(false)
       if (this.appliedClipVisible !== false) {
         this.appliedClipVisible = false
-        this.leaveKeyboard()
         this.previewClip.setVisible(false)
         setPageShown(this.preview, false)
       }
