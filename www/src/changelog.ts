@@ -11,6 +11,24 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.60',
+    date: '2026-12-30',
+    changes: [
+      'Record a website your agent opened, and your agent gets the clip. Until you stop, form fields are black and embedded pages hidden, for you too, so you can’t see what you type. Text the site repeats outside a field still shows. Thanks to ishansing.',
+      'A message you haven’t sent is still there after you quit Gui, update it or close the project (its text and files, not pictures, picks or recordings). One you send before you agree to run a new project goes out if you agree within ten minutes. Voice mode keeps your first words when your Mac is slow to write them down.',
+      'Rename or move a project’s folder, and it keeps its chats, Undo and Ask setting. Open it once in this version first, and keep it on the same disk. Gui asks again before it runs anything there.',
+      'Settings, trusted and recent projects, and chats survive a full disk, or another program holding their file. If a chat can’t be saved, Gui says so and keeps trying. Typing over text on the page never leaves your source file empty or cut off.',
+      'With two tabs on one folder, a change you undid no longer comes back later. Undo and Redo ask you to wait while the other tab’s agent works, even on other files. Switching branches or pulling with a canvas open keeps the layout that came in.',
+      'When your app can’t start because it already runs in a terminal, Gui offers to show it. On Mac and Linux, that now works beyond Next.js, Astro and Vite, for apps started in the project’s own folder, also on a slow computer.',
+      'A folder with a single page shows in the preview whatever the page is called, and so does one with public/index.html, if nothing else there looks like an app. This leaves out your home folder, Desktop, Documents and Downloads. Laravel projects open the site itself, not Vite’s address.',
+      'Arabic, Hebrew and Persian read from right to left in the chat. In Chinese, Japanese and Korean, links and bold text work in replies, and a word you’re still typing in the terminal shows at the cursor. Ranges like 5~10px are no longer crossed out.',
+      'Gui’s terminal types every character your keyboard can make, such as ł, € and emoji. It opens and copies long addresses whole, and Select All, Find and double-click take the right text. Resizing Gui no longer freezes it when a terminal shows accented names, links or many colors.',
+      'Your page stays on screen when you switch tabs, and every ruler guide shows its line. You can go on typing after you leave Design mode without a pick, and Esc always closes a panel such as Keyboard Shortcuts. If you closed the browser while signing in to an agent, press the button again.',
+      'On Windows, projects on a network drive start if it has a letter, such as Z:. Your app appears at once where PowerShell is blocked or slow. Undo takes back all it can when another program has a file open, and names the file it left.',
+      'On Linux, the toolbar and sidebar keep working while the page is zoomed in, and a yes to an address like myapp.test works right away. On Linux and Windows, shortcuts work right after New Tab and after your app stops, without a click.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.59',
     date: '2026-12-29',
     changes: [

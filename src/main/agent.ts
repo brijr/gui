@@ -13,6 +13,7 @@ import {
   type AgentSetting,
   agentName,
   type ModelSettings,
+  type Retrying,
 } from '../shared/types'
 import {
   AgentMissingError,
@@ -38,6 +39,7 @@ import {
   resumeMethods,
   selectSetting,
 } from './agent-protocol'
+import { claudeRetry, claudeSubagentRetry, codexRetry } from './agent-retry'
 import {
   type AgentDefinition,
   type PermissionControls,
@@ -218,6 +220,8 @@ export interface AgentHandlers {
   onExit(error: DetailedError): void
   /** The agent asks its model: it works on something, also between messages (`AgentSession.working`) */
   onAsking?(): void
+  /** Its model's server failed, and it asks again by itself; null once it goes on without showing it */
+  onRetry?(retry: Retrying | null, from: string | null): void
   /**
    * Claude refused something because the safety check its Auto needs doesn't run here (`NO_CHECK`).
    * True when the chat asks from now on and says why, so that Claude's own warning isn't shown.
@@ -472,6 +476,8 @@ export class AgentSession {
    * would show of it: held back until the refusal that follows says whether it's wanted.
    */
   private warning: { text: string; held?: acp.SessionUpdate; unwanted?: boolean } | null = null
+  /** The subagent that asks its model again, and the call Claude started it with */
+  private retried: { call: string; subagent: string } | null = null
   /** A greeting the agent sends unprompted once the session starts (see sessionGreeting) */
   private greeting: string | null = null
   /** The session's settings and modes, as the agent last reported them */
@@ -585,6 +591,9 @@ export class AgentSession {
       })
       .onNotification(acp.methods.client.session.update, (ctx) => {
         const { update } = ctx.params
+        const retry = codexRetry(update)
+        const asks = this.subagents.owner(ctx.params.sessionId)
+        if (retry && asks !== undefined) this.handlers.onRetry?.(retry, asks)
         // Agents send their commands just after answering session/new or session/load,
         // which can beat sessionId being set; `start` reports what arrived by then.
         if (update.sessionUpdate === 'available_commands_update' && this.sessionId === null) {
@@ -1092,6 +1101,16 @@ export class AgentSession {
 
   private hearClaude(message: Record<string, unknown>) {
     const { subtype, state, status, claude_code_version, decision_reason_code } = message
+    const retry = claudeRetry(message)
+    if (retry || subtype === 'thinking_tokens') this.handlers.onRetry?.(retry, null)
+    const below = claudeSubagentRetry(message)
+    if (below?.retry && this.subagents.isChild(below.subagent)) {
+      this.retried = { call: below.call, subagent: below.subagent }
+      this.handlers.onRetry?.(below.retry, below.subagent)
+    } else if (below && below.call === this.retried?.call) {
+      this.handlers.onRetry?.(null, this.retried.subagent)
+      this.retried = null
+    }
     if (subtype === 'init') this.version = String(claude_code_version)
     if (subtype === 'informational' && message.tag === NO_CHECK_WARNING)
       this.warning = { text: String(message.content) }

@@ -1,7 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { cpus, freemem } from 'node:os'
 import { join } from 'node:path'
 import { app, powerMonitor, type WebContents } from 'electron'
-import { IS_MAC } from '../shared/platform'
+import { IS_LINUX, IS_MAC } from '../shared/platform'
 import { appEnding, sendCrashReport } from './crash-reports'
 import { openExternal } from './desktop-open'
 import {
@@ -11,7 +12,7 @@ import {
   stoppedResponding,
   watchForFreeze,
 } from './frozen-page'
-import { execFile } from './process'
+import { endOwnProcess, execFile } from './process'
 import { RendererExits } from './renderer-exits'
 
 export type RendererPage = 'index' | 'chat' | 'settings' | 'pick' | 'guides'
@@ -114,6 +115,11 @@ function keepAlive(wc: WebContents) {
     revive: (unanswered) => {
       if (!mayReload()) return
       froze = stoppedResponding(unanswered)
+      // Asked by Chromium, a page on Linux crashes itself, and is there, blank, until the system has
+      // saved a dump of it: minutes, with systemd's (Fedora, Arch). So the system ends it first.
+      // The number is still the page's: Chromium lets go of it as it hears that the process is
+      // gone, and says 0 from then.
+      if (IS_LINUX) endOwnProcess(wc.getOSProcessId())
       wc.forcefullyCrashRenderer()
     },
     cameBack: (unanswered) => {
@@ -125,6 +131,7 @@ function keepAlive(wc: WebContents) {
       sendCrashReport({ kind: 'renderer', message })
     },
     read: readUse,
+    crashed: savingDump,
     disturbance: () => disturbed,
   })
 }
@@ -151,6 +158,20 @@ function readUse(): Reading {
     cores.idle += times.idle
   }
   return { processes: appProcesses(), cores, free: freemem() / 1024 }
+}
+
+/**
+ * Whether Linux is saving a dump of this process, which has crashed. Chromium hears of the crash
+ * only once that's done: with systemd's dumps (Fedora, Arch), minutes later.
+ */
+function savingDump(pid: number) {
+  if (!IS_LINUX) return false
+  try {
+    return /^CoreDumping:\s*1$/m.test(readFileSync(`/proc/${pid}/status`, 'utf8'))
+  } catch {
+    // gone, or a system that hides it
+    return false
+  }
 }
 
 /** When the machine last woke or its screen was unlocked, or Gui's GPU process went away. */

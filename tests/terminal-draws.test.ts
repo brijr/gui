@@ -85,6 +85,10 @@ class FakeElement extends EventTarget {
   prepend(child: FakeElement) {
     this.firstChild = child
   }
+  replaceChildren(...children: FakeElement[]) {
+    this.firstChild = children[0] ?? null
+    for (const child of children) child.parentElement = this
+  }
   removeChild(child: FakeElement) {
     child.parentElement = null
   }
@@ -128,6 +132,11 @@ class FakeElement extends EventTarget {
 
 let page: FakeElement
 let resized = () => {}
+/** Who hears of what's put into an element or taken out. */
+const watching = new Map<object, { el: FakeElement; heard: () => void }>()
+const childrenChanged = () => {
+  for (const { el, heard } of [...watching.values()]) if (el === page) heard()
+}
 const getComputedStyle = () => ({
   getPropertyValue: (name: string) =>
     name === '--text-small'
@@ -154,6 +163,15 @@ const stubs = {
     }
     observe() {}
     disconnect() {}
+  },
+  MutationObserver: class {
+    constructor(private readonly heard: () => void) {}
+    observe(el: FakeElement, { childList }: MutationObserverInit) {
+      if (childList) watching.set(this, { el, heard: this.heard })
+    }
+    disconnect() {
+      watching.delete(this)
+    }
   },
   Range: class {
     selectNodeContents() {}
@@ -185,6 +203,7 @@ restore()
 /** Parts Ghostty keeps private. */
 interface Parts {
   canvas: FakeElement
+  textarea: FakeElement
   renderer: { render: (...args: unknown[]) => void }
   wasmTerm: { resize: (cols: number, rows: number) => void }
   viewportY: number
@@ -878,4 +897,33 @@ test('a word being composed is shown at the cursor, and the canvas is as it was 
   page.firstChild = word
   terminal = mountTerminal(page as unknown as HTMLElement, { interactive: true, onResize() {} })
   expect(page.firstChild === word).toBe(false)
+})
+
+test('another program that sets the terminal’s text leaves it as it was, and types nothing', () => {
+  const { canvas, textarea } = parts
+  const typed = mock(() => {})
+  terminal.term.onData(typed)
+  const replaceChildren = mock(page.replaceChildren.bind(page))
+  page.replaceChildren = replaceChildren
+  for (const text of ['rm -r x\n', 'rm -r x\ny\n']) {
+    // All that's in it goes, for the text.
+    for (const part of [canvas, textarea]) part.parentElement = null
+    page.firstChild = Object.assign(new FakeElement(), { textContent: text, parentElement: page })
+    childrenChanged()
+    expect([canvas.parentNode, textarea.parentNode]).toEqual([page, page])
+    expect(page.firstChild === canvas).toBe(true)
+  }
+  expect(replaceChildren.mock.calls).toEqual([
+    [canvas, textarea],
+    [canvas, textarea],
+  ])
+  // Its own change is no news, nor is a word being composed, which is there beside them.
+  childrenChanged()
+  expect(replaceChildren).toHaveBeenCalledTimes(2)
+  expect(typed).not.toHaveBeenCalled()
+  // Closed, it stays away: another may be drawn there.
+  terminal.dispose()
+  childrenChanged()
+  expect(replaceChildren).toHaveBeenCalledTimes(2)
+  expect(watching.size).toBe(0)
 })

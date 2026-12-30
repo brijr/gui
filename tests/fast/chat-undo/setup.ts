@@ -18,7 +18,7 @@ import { dirname, join } from 'node:path'
 // edits from the preview, which are recorded like an agent's but need none.
 //
 // Every other file in this folder is a process of its own (the Electron stub must not replace
-// modules used by other tests), and tests/chat-undo.test.ts runs them all beside each other. A new
+// modules used by other tests), and tests/chat-undo.test.ts runs a few of them at a time. A new
 // case is a `check` in one of them, or a file of its own. Each message sent is about 14 git
 // processes and an undo with its redo 25, of 40 ms each on Windows: what a case is like for its
 // files alone goes in a table of histories (`checkHistories`), which share theirs.

@@ -44,6 +44,7 @@ import {
   type QueuedMessage,
   type QueuePauseReason,
   type RecordingAttachment,
+  type Retrying,
   type SubagentItem,
   type TextEdit,
   type ToolStatus,
@@ -298,6 +299,13 @@ const PERSIST_DELAY_MS = 400
 /** How often, and how far apart, a steer asks an agent that hasn't started the turn yet. */
 const STEER_ATTEMPTS = 8
 const STEER_RETRY_MS = 250
+/**
+ * How long an agent whose first request failed has said nothing before the chat tells. A second
+ * try that works has mostly begun its answer by then: Claude Code sends it after 0.6 s, Codex 0.2 s.
+ */
+const RETRY_TOLD_MS = 3000
+/** What an agent sends of new work: its model has answered. */
+const GOES_ON = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
 /** While a turn streams: often enough that a crash loses little, without rewriting the file constantly. */
 const PERSIST_RUNNING_MS = 1500
 const RESET_SETTLE_MS = 5000
@@ -400,6 +408,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private hadSession = false
   private active: TurnRecord | null = null
   private waitingForSlot: TurnRecord | null = null
+  /** When the agent was last heard from, and who asks again (`asksAgain`): a subagent, or null for the agent */
+  private heardAt = 0
+  private retryFrom: string | null | undefined
+  private retryTimer: NodeJS.Timeout | undefined
   /**
    * Turns, restores, redos, and resets are mutually exclusive. The holder is the
    * operation's own token, so a superseded operation can't release someone else's lock.
@@ -530,6 +542,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       ...this.agentFields(agentId),
       status: 'idle',
       error: null,
+      retrying: null,
       errorDetail: null,
       modeName: null,
       modeIsUsual: false,
@@ -1582,6 +1595,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (!record) return
     record.cancelRequested = true
     record.turn.stoppedByUser = true
+    this.goesOn()
     // A stopping reply takes no more messages: one sent now is queued (`steerable`).
     this.endPrompting(record)
     this.resolvePendingPermissions(record)
@@ -1898,6 +1912,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     for (const record of this.records) this.resolvePendingPermissions(record)
     for (const resolve of this.permissions.values()) resolve(null)
     this.permissions.clear()
+    clearTimeout(this.retryTimer)
     for (const timer of this.emitTimers.values()) clearTimeout(timer)
     this.emitTimers.clear()
     if (this.persistTimer) clearTimeout(this.persistTimer)
@@ -2162,6 +2177,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private setActive(record: TurnRecord | null) {
     this.active = record
+    this.goesOn()
     this.syncKeepAwake()
   }
 
@@ -2356,6 +2372,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         ? placeCommand(record.turn.prompt, blocks, agent.agentId)
         : blocks
       prompted = true
+      this.heardAt = performance.now()
       const pending = agent.prompt(sending)
       // From now until the agent answers, a message can go into this reply.
       this.prompting = { record, agent, info }
@@ -2769,6 +2786,11 @@ export class ChatController extends EventEmitter<ChatEvents> {
         else resolve(null)
       },
       onExit: (error) => this.onAgentExit(agent, error),
+      onRetry: (retry, from) => {
+        if (this.agent !== agent || !this.live(epoch)) return
+        if (retry) this.asksAgain(retry, from)
+        else this.goesOn(from)
+      },
       onAsking: () => {
         if (this.agent === agent && this.live(epoch) && !this.active) this.startOwnTurn(agent)
       },
@@ -3116,6 +3138,29 @@ export class ChatController extends EventEmitter<ChatEvents> {
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 
+  /**
+   * The agent's server failed and it asks again by itself, which the Working line says until it
+   * goes on. Most often the next try works, and a line that comes and goes with it would only
+   * worry: the first is told once nothing has come for RETRY_TOLD_MS, the second at once.
+   */
+  private asksAgain(retry: Retrying, from: string | null) {
+    if (!this.active || this.active.cancelRequested) return
+    this.retryFrom = from
+    const tell = () => this.patchMeta({ retrying: retry })
+    clearTimeout(this.retryTimer)
+    const wait = this.heardAt + RETRY_TOLD_MS - performance.now()
+    if (retry.attempt > 1 || this.meta.retrying || wait <= 0) tell()
+    else this.retryTimer = setTimeout(tell, wait)
+  }
+
+  /** The agent, or the subagent that asked again, is heard from; undefined once nobody asks any more. */
+  private goesOn(from?: string | null) {
+    this.heardAt = performance.now()
+    if (from !== undefined && from !== this.retryFrom) return
+    clearTimeout(this.retryTimer)
+    if (this.meta.retrying) this.patchMeta({ retrying: null })
+  }
+
   /** `from`: the subagent it comes from (see AgentHandlers), or null for the agent's own. */
   private onUpdate(update: SessionUpdate, from: string | null) {
     if (from !== null) return this.onSubagentUpdate(update, from)
@@ -3151,6 +3196,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private applyItem(record: TurnRecord, update: SessionUpdate, owner: string | null): boolean {
     const items = record.turn.items
     const owned = owner === null ? {} : { subagent: owner }
+    if (GOES_ON.has(update.sessionUpdate)) this.goesOn(owner)
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
@@ -3287,7 +3333,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (patch.status) {
       const lost = record.atWork.has(item.id) && update.state?.state === 'unknown'
       if (isWorking(item)) record.atWork.add(item.id)
-      else record.atWork.delete(item.id)
+      else {
+        record.atWork.delete(item.id)
+        this.goesOn(item.id)
+      }
       if (record.atWork.size === 0) record.allDone?.(lost)
     }
     // It started as Stop went out, which only reached the ones there were: it would go on by itself.

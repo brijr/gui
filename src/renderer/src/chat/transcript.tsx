@@ -452,21 +452,23 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
 
 /**
  * What a screen reader hears while the agent works, which the screen shows elsewhere: a
- * question it's waiting on, and its turn ending. Not the reply as it streams, and not an
- * error, which reads itself out (Note's alert). Keyed by the turn or card it's about, so each
- * is read once.
+ * question it's waiting on, that its servers fail (once, not each try), and its turn ending. Not
+ * the reply as it streams, and not an error, which reads itself out (Note's alert). Keyed by the
+ * turn or card it's about, so each is read once.
  */
-function announcement(turns: Turn[], agent = 'The agent'): string {
+function announcement(turns: Turn[], meta: ChatMeta | null): string {
+  const agent = meta?.agentName ?? 'The agent'
   const waiting = waitingCard(turns)
   if (waiting) return `${waiting.item.id}\0Permission needed: ${waiting.item.title}`
   const last = turns.at(-1)
+  if (last && meta?.retrying) return `${last.id}:retry\0${meta.retrying.why} Trying again.`
   if (last?.status === 'done') return `${last.id}\0${agent} finished`
   if (last?.status === 'cancelled') return `${last.id}\0${agent} stopped`
   return ''
 }
 
 function Announcer() {
-  const latest = useChat((s) => announcement(s.turns, s.meta?.agentName))
+  const latest = useChat((s) => announcement(s.turns, s.meta))
   // What was so when the transcript appeared is history, not news.
   const [history] = useState(latest)
   return (

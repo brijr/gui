@@ -32,6 +32,7 @@ import { Flight, prefersReducedMotion } from './panel-flight'
 import { type ChatSize, getPrefs, setPrefs } from './prefs'
 import type { PreviewMorph } from './preview-morph'
 import type { ProjectResources } from './project-resources'
+import { ResizedKeyboard } from './resized-keyboard'
 import { clamp, inCanvas } from './tab-helpers'
 import type { TabHost, TabState } from './tab-host'
 import { followSurface, surfaceColor } from './theme'
@@ -151,6 +152,11 @@ export class ChatPanel {
   /** The message box has something to send: the panel stays open for it */
   private drafted = false
   private popout: BrowserWindow | null = null
+  private readonly resizedKeyboard = new ResizedKeyboard(
+    () => this.tab.chatView,
+    () => this.tab.host.win,
+    () => !this.tab.disposed && !this.popout && this.tab.host.isActive(this.tab),
+  )
   /**
    * The pointer holds the floating chat: where it is in the window, and where the panel's
    * anchored corner is from it. The panel follows it there, free of the canvas, which can change
@@ -492,6 +498,12 @@ export class ChatPanel {
     if (this.tab.disposed || !this.conversationShown || this.docked || this.popout) return
     this.collapseDue = { byPage: byPage || !!this.collapseDue?.byPage }
     this.scheduleCollapse()
+  }
+
+  /** The keyboard left the chat: for something else, or the window shrank away from under it. */
+  keyboardLeft() {
+    this.resizedKeyboard.left()
+    this.leftChat(false)
   }
 
   private scheduleCollapse() {
@@ -1032,6 +1044,7 @@ export class ChatPanel {
   layoutChat() {
     if (this.tab.disposed || !this.tab.host.isActive(this.tab)) return
     this.placeChat()
+    this.resizedKeyboard.placed()
     this.syncSeen()
   }
 
@@ -1668,6 +1681,7 @@ export class ChatPanel {
     this.clearCatchClickSuppress()
     this.endDrag()
     this.cancelCollapse()
+    this.resizedKeyboard.stop()
     if (this.collapsing) clearTimeout(this.collapsing.timer)
     this.closePopout()
     this.flight?.stop()

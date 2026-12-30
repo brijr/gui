@@ -74,7 +74,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 
 - For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`. It also installs when packages are missing from `node_modules` or were installed on another system, and in a folder your start script goes into (`cd client && npm run dev`).
 - What Gui installs and starts can't wait for a typed answer, so Gui answers these questions for it: no usage data for Nuxt or Angular, yes to Corepack downloading your package manager, and yes to another port when the usual one is taken (Create React App, Angular, Storybook, Docusaurus, Gatsby). If you set `NUXT_TELEMETRY_DISABLED`, `NG_CLI_ANALYTICS`, or `COREPACK_ENABLE_DOWNLOAD_PROMPT` yourself, your value stays. Your own terminals still ask.
-- Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js.
+- Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js. Without an `index.html`, Gui shows `public/index.html` or the folder's only page, when nothing else there looks like an app; not in your home folder, Desktop, Documents, or Downloads.
 - If your app needs a newer Node.js than yours (its framework, `engines`, `.nvmrc`, or `.node-version` says so), Gui runs that app on its own copy of Node.js and leaves yours as it is.
 - If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your computer has Bun and no Node.js.
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
@@ -84,7 +84,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - Apps without a `package.json` don't start by themselves. Where Gui is sure of the command (Django, Flask, FastAPI, Streamlit, Gradio, Laravel, Hugo, or an ASP.NET app at the root of the folder; Rails and Jekyll on macOS and Linux), it shows it and **Start dev server** runs it. Gui installs nothing for these. For anything else, click **Set** and type the command.
 - Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
 - If your app has an address of its own, such as `https://myapp.test` from Laravel Herd, Valet, or DDEV, enter that the same way, or type it in the address bar. The first time, Gui asks **Is myapp.test your own app?** After **Yes, it's mine** it works like any local app: design mode, screenshots, and your agent. Gui remembers the answer for that project; change it in **Settings → Projects → App addresses**. The address has to lead to your own computer, so OrbStack's `*.orb.local` and virtual machines don't work yet.
-- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice, and an app that only runs on one port finds it taken), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder. In a project Gui has nothing to start for, **Show it** is offered on macOS and Linux for the one web page a program started in that folder serves.
+- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice, and on macOS and Linux also when an app that only runs on one port finds it taken), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder. In a project Gui has nothing to start for, **Show it** is offered on macOS and Linux for the one web page a program started in that folder serves.
 - On Windows, Gui can open a project inside WSL, but can't start it there yet. Run the command Gui shows in your WSL terminal, then click **Connect** and enter the address it prints. Install your agent on Windows.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React, Next.js, Svelte, SvelteKit, Preact, Astro, and Expo, Gui also maps each element back to its source file and line. For Vue and Nuxt it finds the file, and the line when that's certain.
@@ -166,6 +166,7 @@ Each finished turn folds the agent's steps into a single summary line (`6 steps 
 - **Undo** restores the files from that change.
 - **Undo to here** on an older message reverts that change and every change after it (Gui asks first).
 - ⌘Z undoes the latest change while the chat is showing, and **Redo** brings it back until you send a new message.
+- While an agent works in another tab on the same folder, Undo and Redo ask you to wait for it.
 
 Undo relies on local copies inside Gui's app data folder. Undo never commits, pushes, or touches your project's `.git` directory.
 
@@ -243,7 +244,7 @@ Click the camera button (or press ⇧⌘S) to copy or save a full-resolution scr
 
 Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
 
-- **Record** captures up to 60 seconds at up to 30 fps.
+- **Record** captures up to 60 seconds at up to 30 fps. On a website your agent opened, form fields turn black and pages embedded in it are hidden until you stop, for you too.
 - **Record with Voice** (macOS 26+ and Windows) lets you talk and point for up to 3 minutes at up to 10 fps. What you say is turned into text on your own computer and paired with your pointer position.
 
 On Windows, Gui asks the first time you pick **Record with Voice** whether to download a speech model: 672 MB, once. If you say no, **Record** still works. The model understands English and 24 other European languages, and needs about 2 GB of free memory while it turns a clip into text. Delete it in **Settings → Storage**. It is [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA (CC BY 4.0), run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); see [NOTICE](../NOTICE).

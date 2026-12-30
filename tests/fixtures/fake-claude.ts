@@ -31,7 +31,8 @@ export interface ClaudePlan {
  * `says`: a bit of its answer. `warns`: a warning of Claude Code's own, about something else or,
  * with no refusal after it, the missing check. `run`: something that needs its check, or a yes. `denied`: something else is in the way, a deny
  * rule, the check's own no, an outage, or a Claude Code that has no code for its missing check.
- * `plan` starts planning, which `approve` asks to end. `wait`: for the test (`finish`).
+ * `plan` starts planning, which `approve` asks to end. `wait`: for the test (`finish`). `tells`:
+ * one more message of Claude Code's own, as JSON.
  */
 export type Act =
   | `says:${string}`
@@ -41,6 +42,7 @@ export type Act =
   | 'plan'
   | 'approve'
   | `wait:${string}`
+  | `tells:${string}`
 
 const NO_CHECK =
   'Auto mode is unavailable: its safety check does not run for this session, so Bash was not run.'
@@ -86,7 +88,7 @@ if (import.meta.main) {
   let refusals = 0
   let cancelled = false
   let warned = false
-  let heard: string[] = []
+  let heard: { type: string; subtype?: string }[] = []
   const answers = new Map<unknown, (option: string | null) => void>()
   const configOptions = () => [
     {
@@ -106,12 +108,13 @@ if (import.meta.main) {
     log(`mode:${mode}`)
   }
   /** Claude Code's own messages, of which the adapter passes on those it was asked for. */
-  const says = (message: { subtype: string; [more: string]: unknown }) => {
-    if (!heard.includes(message.subtype)) return
-    write({
-      method: '_claude/sdkMessage',
-      params: { sessionId, message: { type: 'system', ...message } },
-    })
+  const says = (told: { type?: string; subtype?: string; [more: string]: unknown }) => {
+    const message = { type: 'system', ...told }
+    const wanted = heard.some(
+      ({ type, subtype }) =>
+        type === message.type && (subtype === undefined || subtype === message.subtype),
+    )
+    if (wanted) write({ method: '_claude/sdkMessage', params: { sessionId, message } })
   }
   const writes = (text: string, more: object = {}) => {
     const content = { type: 'text', text }
@@ -193,7 +196,10 @@ if (import.meta.main) {
       else if (what === 'run') await run(detail, check)
       else if (what === 'denied') denied(DENIALS[detail as keyof typeof DENIALS])
       else if (what === 'wait') await waitFor(detail)
-      else {
+      else if (what === 'tells') {
+        says(JSON.parse(detail))
+        log('told')
+      } else {
         const options: [string, string][] = [['exit-plan-default', 'allow_once']]
         if (read().auto !== 'none') options.push(['exit-plan-auto', 'allow_always'])
         const answer = what === 'plan' ? null : await ask('switch_mode', 'Plan', options)
@@ -238,7 +244,7 @@ if (import.meta.main) {
       }
       const { options, emitRawSDKMessages } = params._meta.claudeCode
       const { settings } = options
-      heard = emitRawSDKMessages.map((message: { subtype: string }) => message.subtype)
+      heard = emitRawSDKMessages
       checksPlans = settings.useAutoModeDuringPlan !== false
       write({ id, result: { sessionId, configOptions: configOptions() } })
     } else if (method === 'session/prompt') void converse(id)

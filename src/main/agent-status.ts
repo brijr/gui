@@ -115,6 +115,13 @@ function killGroup(child: ChildProcess) {
   killProcessGroup(child.pid, 'SIGTERM', true)
 }
 
+/**
+ * No CLI Gui can run was found: missing, or Gui's download of it failed (`install` stays set until
+ * one is found, so any other error has none).
+ */
+const notThere = ({ status, install }: AgentHealth) =>
+  status === 'not-installed' || (status === 'error' && install !== null)
+
 const unchecked = (
   agent: Pick<AgentHealth, 'id' | 'name' | 'command' | 'installUrl'>,
   installed: boolean,
@@ -470,7 +477,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
         this.cameBack = false
         const signedOut = this.list().filter(({ id }) => this.mayAskAgain(id))
         const missing = this.list().filter(
-          ({ id, enabled, status }) => enabled && status === 'not-installed' && this.inUse(id),
+          (agent) => agent.enabled && notThere(agent) && this.inUse(agent.id),
         )
         if (signedOut.length === 0 && missing.length === 0) return
         for (const { id } of signedOut) {
@@ -528,15 +535,15 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   }
 
   /**
-   * Claude Code or Codex shown as missing that the user has since installed (or updated)
-   * themselves. Only looks for the CLI, without a visible "Checking", so focusing Gui
-   * doesn't flicker every missing agent.
+   * Claude Code or Codex shown as missing, or whose download failed, that the user has since
+   * installed (or updated) themselves. Only looks for the CLI, without a visible "Checking", so
+   * focusing Gui doesn't flicker every missing agent, or take away why a download failed.
    */
   private async newlyInstalled() {
     const found: AgentId[] = []
     for (const agent of this.list()) {
       const pinned = pinnedAgent(agent.id)
-      if (!pinned || !agent.enabled || agent.status !== 'not-installed') continue
+      if (!pinned || !agent.enabled || !notThere(agent)) continue
       if (this.running.has(agent.id)) continue
       forgetBinaries(pinned)
       const binary = await agentBinary(pinned).catch(() => null)
