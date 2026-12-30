@@ -28,14 +28,15 @@ export interface ClaudePlan {
 }
 
 /**
- * `says`: a bit of its answer. `warns`: a warning of Claude Code's own, about something else or,
- * with no refusal after it, the missing check. `run`: something that needs its check, or a yes. `denied`: something else is in the way, a deny
+ * `says`: a bit of its answer, and `writes`: of the message named before the `=`. `warns`: a
+ * warning of Claude Code's own, about something else or, with no refusal after it, the missing check. `run`: something that needs its check, or a yes. `denied`: something else is in the way, a deny
  * rule, the check's own no, an outage, or a Claude Code that has no code for its missing check.
  * `plan` starts planning, which `approve` asks to end. `wait`: for the test (`finish`). `tells`:
  * one more message of Claude Code's own, as JSON.
  */
 export type Act =
   | `says:${string}`
+  | `writes:${string}=${string}`
   | `warns:${keyof typeof WARNINGS}`
   | `run:${string}`
   | `denied:${keyof typeof DENIALS}`
@@ -192,7 +193,10 @@ if (import.meta.main) {
       const [what] = act.split(':', 1)
       const detail = act.slice(what.length + 1)
       if (what === 'says') writes(detail, { messageId: 'answer' })
-      else if (what === 'warns') warns(detail as keyof typeof WARNINGS)()
+      else if (what === 'writes') {
+        const [messageId, text] = detail.split('=')
+        writes(text, { messageId })
+      } else if (what === 'warns') warns(detail as keyof typeof WARNINGS)()
       else if (what === 'run') await run(detail, check)
       else if (what === 'denied') denied(DENIALS[detail as keyof typeof DENIALS])
       else if (what === 'wait') await waitFor(detail)

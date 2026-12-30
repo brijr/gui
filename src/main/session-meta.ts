@@ -26,6 +26,7 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
       // warnings come with a mark only here (`NO_CHECK_WARNING`).
       // That its model's server failed and it asks again comes as `api_retry`, for a subagent with
       // `tool_progress`; its thinking, which isn't shown, says that it goes on (agent-retry.ts).
+      // `assistant` is a finished part of its answer (broken-answer.ts).
       emitRawSDKMessages: [
         ...[
           'session_state_changed',
@@ -37,6 +38,7 @@ export function sessionMeta(agent: AgentDefinition, policy: PermissionPolicy | u
           'thinking_tokens',
         ].map((subtype) => ({ type: 'system', subtype })),
         { type: 'tool_progress' },
+        { type: 'assistant' },
       ],
       options: {
         allowedTools,

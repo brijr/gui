@@ -45,6 +45,7 @@ import {
   type PermissionPolicy,
   resolveAgent,
 } from './agents'
+import { BrokenAnswer } from './broken-answer'
 import {
   AgentError,
   AgentInWslError,
@@ -215,6 +216,8 @@ export type PermissionResolver = (optionId: string | null) => void
  */
 export interface AgentHandlers {
   onUpdate(update: acp.SessionNotification['update'], from: string | null): void
+  /** What the agent said in this message goes: it broke off, and is written again (BrokenAnswer) */
+  onBroken?(messageId: string): void
   onPermission(request: PermissionRequest, resolve: PermissionResolver, from: string | null): void
   onExit(error: DetailedError): void
   /** The agent asks its model: it works on something, also between messages (`AgentSession.working`) */
@@ -475,6 +478,7 @@ export class AgentSession {
    * would show of it: held back until the refusal that follows says whether it's wanted.
    */
   private warning: { text: string; held?: acp.SessionUpdate; unwanted?: boolean } | null = null
+  private answer = new BrokenAnswer()
   /** The subagent that asks its model again, and the call Claude started it with */
   private retried: { call: string; subagent: string } | null = null
   /** A greeting the agent sends unprompted once the session starts (see sessionGreeting) */
@@ -613,7 +617,11 @@ export class AgentSession {
             this.rememberMode(shown.currentModeId)
           }
           if (this.isGreeting(shown) || this.holdsBack(shown)) continue
-          if (from === null) this.showWarning()
+          if (from === null) {
+            this.showWarning()
+            const broken = this.answer.before(shown)
+            if (broken !== null) this.handlers.onBroken?.(broken)
+          }
           this.handlers.onUpdate(shown, from)
         }
       })
@@ -1097,6 +1105,7 @@ export class AgentSession {
 
   private hearClaude(message: Record<string, unknown>) {
     const { subtype, state, status, claude_code_version, decision_reason_code } = message
+    this.answer.hear(message)
     const retry = claudeRetry(message)
     if (retry || subtype === 'thinking_tokens') this.handlers.onRetry?.(retry, null)
     const below = claudeSubagentRetry(message)

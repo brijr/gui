@@ -250,6 +250,8 @@ interface TurnRecord {
   own?: AgentSession
   /** The agent's message its latest words belong to, as it names it */
   saying?: string
+  /** Where that message's words are (`noteSaid`): `item`'s last ones, from `from` to `end` */
+  said?: { id: string; item: TurnItem; from: number; end: number }
   /** Its hold on the folder (`Checkpoints.turnSlot`) */
   slot?: ReturnType<Checkpoints['turnSlot']>
   /** The turn that ended for this one while the agent was at work by itself (`passOn`) */
@@ -356,6 +358,16 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Whether `ready` has resolved already. */
 const isOpen = (ready: Promise<void>) =>
   Promise.race([ready.then(() => true), sleep(0).then(() => false)])
+
+/** Notes where the message being said stands: `text`, the end of `item`, is its latest piece. */
+function noteSaid(record: TurnRecord, item: TurnItem & { kind: 'text' }, text: string) {
+  const { said, saying: id } = record
+  const end = item.text.length
+  const from = end - text.length
+  if (said?.id !== id) record.said = id === undefined ? undefined : { id, item, from, end }
+  // One that isn't in one piece is left alone from then on.
+  else if (said) said.end = said.item === item && said.end === from ? end : -1
+}
 
 const isFinished = (status: ToolStatus) => status === 'completed' || status === 'failed'
 
@@ -2791,6 +2803,9 @@ export class ChatController extends EventEmitter<ChatEvents> {
         if (retry) this.asksAgain(retry, from)
         else this.goesOn(from)
       },
+      onBroken: (messageId) => {
+        if (this.agent === agent && this.live(epoch)) this.dropBroken(messageId)
+      },
       onAsking: () => {
         if (this.agent === agent && this.live(epoch) && !this.active) this.startOwnTurn(agent)
       },
@@ -3161,6 +3176,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.meta.retrying) this.patchMeta({ retrying: null })
   }
 
+  /** Takes away the start of an answer that's about to be written again, and nothing else. */
+  private dropBroken(messageId: string) {
+    const { said, turn } = this.active ?? {}
+    if (!said || !turn || said.id !== messageId) return
+    const { item, from, end } = said
+    const index = turn.items.indexOf(item)
+    if (index === -1 || item.kind !== 'text' || item.text.length !== end) return
+    if (from === 0) turn.items.splice(index, 1)
+    else item.text = item.text.slice(0, from)
+  }
+
   /** `from`: the subagent it comes from (see AgentHandlers), or null for the agent's own. */
   private onUpdate(update: SessionUpdate, from: string | null) {
     if (from !== null) return this.onSubagentUpdate(update, from)
@@ -3212,7 +3238,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
         }
         // Words and thinking streamed together each stay one item, and the steps of subagents
         // running alongside don't split them.
-        appendChunk(items, kind, update.content.text, owner)
+        const item = appendChunk(items, kind, update.content.text, owner)
+        if (item.kind === 'text' && owner === null) noteSaid(record, item, update.content.text)
         return true
       }
       case 'tool_call': {
