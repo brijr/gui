@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
-import { app, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { keepOnScreen, PICTURE_MS, whenPictured } from '../src/main/window-presentation'
+import { ELECTRON_EXPORTS } from './electron-stand-in'
 
 /** A window that isn't shown yet, whose page and pictures come when the test says so. */
 class StandIn extends EventEmitter {
@@ -117,16 +118,16 @@ test('no window waits for its first picture on its own', () => {
 })
 
 describe('Minimize', () => {
+  afterAll(() => void mock.module('electron', () => ELECTRON_EXPORTS))
+
   /** Whether a window that opens on this desktop is still minimized when asked to. */
   const minimizes = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = 'linux') => {
-    const events = new EventEmitter()
-    const on = spyOn(app, 'on').mockImplementation(((name: string, heard: () => void) =>
-      events.on(name, heard)) as unknown as typeof app.on)
+    const app = new EventEmitter()
+    mock.module('electron', () => ({ ...ELECTRON_EXPORTS, app }))
     let asked = 0
     const win = { minimize: () => asked++ }
     keepOnScreen(platform, env)
-    events.emit('browser-window-created', {}, win)
-    on.mockRestore()
+    app.emit('browser-window-created', {}, win)
     win.minimize()
     return asked === 1
   }
