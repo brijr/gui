@@ -1265,7 +1265,7 @@ export class ProjectTab implements ChatPanelOwner {
     })
     // The keyboard leaving the floating panel is the user going back to their app: once the
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
-    this.chatView.webContents.on('blur', () => this.panel.leftChat(false))
+    this.chatView.webContents.on('blur', () => this.panel.keyboardLeft())
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
     this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
