@@ -1210,9 +1210,10 @@ function registerIpc() {
       capture.tab?.recordings !== capture.store
     )
       return false
-    // A website closing while stopping still flushes the final video chunk: drop the late still
-    // instead of failing the clip.
-    if (!capture.tab.canRecord || capture.tab.recordingWebsite !== capture.website) return true
+    // The preview went to a page that isn't the app's: that's no still of it. A website's are kept
+    // after it closed as well: each was checked as it was drawn (covered-picture.ts), and a clip
+    // that ends right after it began has no other.
+    if (!capture.website && (!capture.tab.canRecord || capture.tab.recordingWebsite)) return true
     return capture.store.frame(capture.id, at, jpeg)
   })
   handleLegacy(Invoke.recordingVideo, (event, id: unknown, chunk: unknown) => {
