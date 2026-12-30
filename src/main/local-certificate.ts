@@ -1,4 +1,4 @@
-import type { Session } from 'electron'
+import type { App, Session } from 'electron'
 import { isLoopbackAddress } from './own-names'
 
 /** What Electron takes as an answer about a certificate: Chromium's own, or that it's good. */
@@ -50,6 +50,24 @@ export function trustThisComputer(
       (yes) => callback(yes ? GOOD : AS_CHROMIUM_SAYS),
       () => callback(AS_CHROMIUM_SAYS),
     )
+  })
+}
+
+/**
+ * Looks again at a certificate that `session` was told no about before. Chromium keeps an answer for
+ * up to half an hour, and nothing makes it ask anew: a machine's page opened as a website, say, and
+ * then called the user's own app. Only Electron's event is left then, with the very same question
+ * (`vouches`). Such a page works but for its service workers, until Gui is opened again.
+ */
+export function trustAfterRefusal(
+  app: Pick<App, 'on'>,
+  session: Session,
+  vouches: (name: string, pem: string) => Promise<boolean>,
+) {
+  app.on('certificate-error', (event, contents, url, _error, certificate, callback) => {
+    if (contents.session !== session || !URL.canParse(url)) return
+    event.preventDefault()
+    vouches(new URL(url).hostname, certificate.data).then(callback, () => callback(false))
   })
 }
 

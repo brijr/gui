@@ -143,7 +143,7 @@ import {
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
 import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
-import { trustThisComputer } from './local-certificate'
+import { trustAfterRefusal, trustThisComputer } from './local-certificate'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -2120,6 +2120,7 @@ function isApprovedRemoteOriginUrl(url: string | undefined): boolean {
  * the user's app plus whatever third-party scripts it loads, so deny by default.
  */
 function lockDownSessions() {
+  const vouches = (name: string, pem: string) => nameGuard.vouches(name, pem)
   const lockPreviewPartition = (
     partition: string,
     allowOrigin: (url: string | undefined, wc: WebContents | null) => boolean,
@@ -2145,10 +2146,7 @@ function lockDownSessions() {
       event.preventDefault()
       callback()
     })
-    trustThisComputer(
-      sess,
-      partition === PREVIEW_PARTITION ? (name, pem) => nameGuard.vouches(name, pem) : undefined,
-    )
+    trustThisComputer(sess, partition === PREVIEW_PARTITION ? vouches : undefined)
     if (blockDownloads) {
       sess.on('will-download', (event) => event.preventDefault())
     }
@@ -2160,6 +2158,7 @@ function lockDownSessions() {
       isLoopback(url) ||
       (wc !== null && allTabs().some((tab) => tab.ownsPreview(wc) && tab.isOwnName(url))),
   )
+  trustAfterRefusal(app, session.fromPartition(PREVIEW_PARTITION), vouches)
   // Names such as myapp.test, held to this computer and its virtual machines. A session has one
   // listener for each of these events, so the guard has the preview's own with it.
   nameGuard.watch(session.fromPartition(PREVIEW_PARTITION), {

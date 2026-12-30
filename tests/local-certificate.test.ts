@@ -1,6 +1,12 @@
-import { describe, expect, test } from 'bun:test'
-import type { Session } from 'electron'
-import { isAlwaysHere, isSecureHere, trustThisComputer } from '../src/main/local-certificate'
+import { describe, expect, mock, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
+import type { App, Session } from 'electron'
+import {
+  isAlwaysHere,
+  isSecureHere,
+  trustAfterRefusal,
+  trustThisComputer,
+} from '../src/main/local-certificate'
 
 type Verify = NonNullable<Parameters<Session['setCertificateVerifyProc']>[0]>
 
@@ -142,4 +148,32 @@ test('scripts are read through the page’s session only over https, and only he
     expect(isSecureHere(url), url).toBe(false)
   for (const nothing of [null, undefined, '']) expect(isSecureHere(nothing)).toBe(false)
   expect(isAlwaysHere('LOCALHOST.example.com')).toBe(false)
+})
+
+// Chromium keeps a refusal, and asks nobody again: e2e/app-names.spec.ts has it do so.
+test('a certificate refused before the yes is looked at again, in the preview alone', async () => {
+  const [preview, other] = [{}, {}] as Session[]
+  const seen: string[] = []
+  const app = new EventEmitter()
+  trustAfterRefusal(app as unknown as App, preview as Session, async (name, pem) => {
+    seen.push(`${name} ${pem}`)
+    if (name === 'gone.test') throw new Error('gone')
+    return name === 'vm.test'
+  })
+  /** What the page is told: `null` when it's left to Chromium, which refuses */
+  const answer = (url: string, session?: Session) =>
+    new Promise<boolean | null>((resolve) => {
+      const event = { preventDefault: mock() }
+      const about = [url, 'net::ERR_CERT_AUTHORITY_INVALID', { data: 'pem' }, resolve]
+      app.emit('certificate-error', event, { session }, ...about)
+      if (event.preventDefault.mock.calls.length === 0) resolve(null)
+    })
+  expect(await answer('https://vm.test:8443/app', preview)).toBe(true)
+  expect(await answer('wss://vm.test/hmr', preview)).toBe(true)
+  expect(await answer('https://example.com/', preview)).toBe(false)
+  expect(await answer('https://gone.test/', preview)).toBe(false)
+  expect(seen).toEqual(['vm.test pem', 'vm.test pem', 'example.com pem', 'gone.test pem'])
+  expect(await answer('https://vm.test/', other)).toBeNull()
+  expect(await answer('https://a%20b.example/', preview)).toBeNull()
+  expect(seen).toHaveLength(4)
 })
