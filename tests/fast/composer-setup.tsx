@@ -1,6 +1,8 @@
-import { afterAll, expect, test } from 'bun:test'
+// The message box while its agent is set up. Run by tests/composer-setup.test.ts in a process of its
+// own: the renderer's modules keep the stand-in page they were loaded with.
+import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { AgentHealth, ChatMeta } from '../src/shared/types'
+import type { AgentHealth, ChatMeta } from '../../src/shared/types'
 
 // The renderer's modules look at the page as they load; provide a minimal stand-in.
 const matchMedia = () => ({ matches: false, addEventListener: () => undefined })
@@ -11,17 +13,9 @@ const page = {
   matchMedia,
   getComputedStyle: () => ({ getPropertyValue: () => '' }),
 }
-const names = Object.keys(page) as (keyof typeof page)[]
-const real = names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const)
 Object.assign(globalThis, page)
-afterAll(() => {
-  for (const [name, was] of real) {
-    if (was) Object.defineProperty(globalThis, name, was)
-    else Reflect.deleteProperty(globalThis, name)
-  }
-})
 
-const { Composer } = await import('../src/renderer/src/chat/composer')
+const { Composer } = await import('../../src/renderer/src/chat/composer')
 
 /** The message box of a first chat, with its agent as `health` says. */
 function box(health: Partial<AgentHealth>, more: Partial<ChatMeta> = {}) {
