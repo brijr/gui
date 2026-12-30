@@ -1,0 +1,77 @@
+diff --git a/dist/index.js b/dist/index.js
+index 5f73e89..101c99e 100755
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -38583,6 +38583,16 @@ ${diff}`, "");
+       this.failure = RequestError.authRequired();
+       return;
+     }
++    // Gui: any other failure ended the prompt as answered. Codex's word on the turn decides, not its
++    // error notices: some of those are about something else, and the turn goes on.
++    if (!this.supportsTypedSessionFailures && turn.status === "failed" && this.failure === null) {
++      const error62 = turn.error ?? (this.terminalTurnError?.turnId === turn.id ? this.terminalTurnError.error : null);
++      this.failure = RequestError.internalError(this.createTurnErrorData({
++        message: readableServiceErrorMessage(error62?.message ?? "Codex turn failed."),
++        codexErrorInfo: error62?.codexErrorInfo ?? null,
++        additionalDetails: error62?.additionalDetails ?? null
++      }));
++    }
+     const activeFailure = this.sessionState.sessionFailure;
+     if (!this.supportsTypedSessionFailures || turn.status !== "failed" || this.failure !== null || this.failureTurnIdById.get(activeFailure?.id ?? "") === turn.id && activeFailure?.severity === "error") {
+       return;
+@@ -43519,7 +43529,10 @@ var CodexAcpClient = class _CodexAcpClient {
+   }
+   async subscribeToSessionEvents(sessionId, eventHandler, approvalHandler, elicitationHandler, supportsSubagents, observeInteraction, waitForChildSession, withUserAction, observeWorkEnd) {
+     const dispatch = (event) => {
+-      this.enqueueSessionNotification(sessionId, () => eventHandler(event));
++      this.enqueueSessionNotification(sessionId, async () => {
++        await this.endStoppedCommands(event);
++        await eventHandler(event);
++      });
+     };
+     this.subagents.subscribe({
+       rootSessionId: sessionId,
+@@ -43699,7 +43712,43 @@ var CodexAcpClient = class _CodexAcpClient {
+       nextCursor: listResponse.nextCursor ?? null
+     };
+   }
++  // Gui: Codex leaves a stopped turn's commands running. End those, and only those, before the turn
++  // reads as over. What an earlier turn left running, a dev server say, goes on.
++  commandTurns = /* @__PURE__ */ new Map();
++  stoppedTurns = /* @__PURE__ */ new Set();
++  /** Codex didn't answer in time: not waited for again, by a subagent's turn say, until it does. */
++  endingLate = false;
++  async endStoppedCommands({ method, params }) {
++    const { threadId, turnId, turn, item } = params;
++    if (item?.type === "commandExecution") {
++      if (method === "item/completed") this.commandTurns.delete(item.id);
++      else if (!this.commandTurns.has(item.id)) this.commandTurns.set(item.id, turnId);
++    }
++    if (method !== "turn/completed" || !this.stoppedTurns.delete(turn.id)) return;
++    const ending = this.endCommands(threadId, turn.id).finally(() => {
++      this.endingLate = false;
++    });
++    if (this.endingLate) return;
++    let timer;
++    const late = new Promise((resolve) => {
++      timer = setTimeout(() => resolve(this.endingLate = true), 1e3);
++    });
++    await Promise.race([ending, late]);
++    clearTimeout(timer);
++  }
++  async endCommands(threadId, turnId) {
++    const failed = (error62) => logger.error(`Failed to end the commands of stopped turn ${turnId}`, error62);
++    try {
++      const running = [];
++      for await (const page of this.codexClient.backgroundTerminalPages(threadId)) running.push(...page);
++      const own = running.filter(({ itemId }) => this.commandTurns.get(itemId) === turnId);
++      await Promise.all(own.map(({ processId }) => this.codexClient.threadBackgroundTerminalsTerminate({ threadId, processId }).catch(failed)));
++    } catch (error62) {
++      failed(error62);
++    }
++  }
+   async turnInterrupt(params) {
++    this.stoppedTurns.add(params.turnId);
+     await this.codexClient.turnInterrupt({
+       threadId: params.threadId,
+       turnId: params.turnId

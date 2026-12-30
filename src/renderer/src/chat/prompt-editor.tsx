@@ -17,7 +17,15 @@ import { cn } from '../lib/cn'
 import { FileText, Folder } from '../lib/icons'
 import { hasLongWord } from '../lib/long-text'
 import { ComposerSettled } from './arrive'
-import { draftText, isPiece, type PieceKind, pieceIds, rightToLeftLines, schema } from './draft'
+import {
+  draftText,
+  isPiece,
+  type PieceKind,
+  pieceIds,
+  rewritten,
+  rightToLeftLines,
+  schema,
+} from './draft'
 import { fileSize, shortName } from './images'
 import { pickLabel, pickName } from './picks'
 import { pickById, pieceAttached, typeDraft, useChat } from './store'
@@ -243,11 +251,21 @@ function remember(view: EditorView) {
   return false
 }
 
-/** `text` pasted into `state`: what was cut or copied here, as it was; anything else plain. */
+/**
+ * `text` pasted into `state`: what was cut or copied here, as it was; what replaces just what was
+ * copied, as that rewritten (a program that corrects writing copies it, and pastes it back
+ * corrected); anything else plain.
+ */
 function pastedSlice(state: EditorState, text: string) {
-  if (!copied || copied.text !== text) return plainSlice(text)
+  if (!copied) return plainSlice(text)
+  if (copied.text !== text) {
+    const replaced = state.selection.content()
+    const same = sliceText(replaced) === copied.text
+    return (same && rewritten(replaced, text, pieceText)) || plainSlice(text)
+  }
+  // A piece this paste replaces isn't in the message any more.
   const present = new Set<string>()
-  state.doc.descendants((node) => {
+  state.tr.deleteSelection().doc.descendants((node) => {
     if (isPiece(node)) present.add(`${node.attrs.kind}:${node.attrs.id}`)
   })
   const { slice } = copied

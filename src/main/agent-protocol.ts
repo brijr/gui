@@ -74,6 +74,18 @@ export function refusesWindowsFolder(error: unknown, cwd: string, windows = IS_W
   return !posix.isAbsolute(cwd) && /\bcwd must be an absolute path\b/i.test(error.message)
 }
 
+/** What a server's raw answer says (`{"error":{"message":"…"}}`), as Codex passes a refused request on. */
+export function messageInBody(detail: string): string | null {
+  if (!detail.startsWith('{')) return null
+  try {
+    const body: unknown = JSON.parse(detail)
+    const message = isRecord(body) && isRecord(body.error) ? body.error.message : null
+    return typeof message === 'string' && message.trim() ? message.trim() : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * What the user reads for each failure Gui names, in plain words. A failure without one
  * keeps the agent's own words: they say more than Gui could (which request, which tool).
@@ -114,8 +126,12 @@ const PLAIN_ERRORS: [RegExp, AgentFailure][] = [
     /(?:api error|status(?: code)?|http)[:\s]+5\d\d\b|internal server error|bad gateway|service unavailable|gateway time-?out|"api_error"/i,
     'server_error',
   ],
+  // Codex's words once it gave up on an answer that kept breaking off, or going silent. It says the
+  // same before "error sending request", when it never got through.
+  [/^stream disconnected before completion: (?:Transport error|stream closed before)/, 'dropped'],
+  [/^stream disconnected before completion: idle timeout/, 'timeout'],
   [
-    /\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH)\b|socket hang up|network error|fetch failed|connection (?:error|refused|reset)|timed? ?out\b/i,
+    /\b(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ENETUNREACH)\b|socket hang up|network error|error sending request|fetch failed|connection (?:error|refused|reset)|timed? ?out\b/i,
     'offline',
   ],
 ]
@@ -178,6 +194,17 @@ const CODEX_ERROR_INFO: Record<string, AgentFailure> = {
 }
 
 /**
+ * What Codex's servers answered with (`httpStatusCode`), when they did: Codex names a 429 or a 503
+ * after its own giving up (`responseTooManyFailedAttempts`, `httpConnectionFailed`). As with any
+ * `bad_request`, the text says which one it was: a 429 can be about requests or a quota.
+ */
+function answeredFailure(status: unknown): AgentFailure | null {
+  if (typeof status !== 'number' || status < 400) return null
+  if (status === 529) return 'servers_busy'
+  return status >= 500 ? 'server_error' : 'bad_request'
+}
+
+/**
  * OpenCode 2.x's `data.errorName` on a failed prompt (its ACPServiceFailureError carries the
  * turn's step error type). `provider.auth` comes as ACP's auth_required instead.
  */
@@ -202,6 +229,27 @@ const OPENCODE_ERROR_NAMES: Record<string, AgentFailure> = {
   'tool.execution': 'tool_failed',
 }
 
+/**
+ * How Claude Code's own lines begin when the account's plan is at its limit (the 5-hour or weekly
+ * one, a model's) or has no usage left: they come as `rate_limit` too, like too many requests at
+ * once, though the wait is hours. A copy of the Claude Agent SDK's USAGE_LIMIT_ERROR_PREFIXES,
+ * which would load the whole SDK; the test compares the two.
+ */
+export const CLAUDE_PLAN_LIMITS = [
+  "You've hit your",
+  "You've reached your",
+  "You're out of usage credits",
+  'Your org is out of usage · add funds to continue',
+  'Your org is out of usage · contact your admin',
+  "Your seat type doesn't include usage credits",
+  "Your seat type doesn't include usage",
+  'Your usage allocation has been disabled by your admin',
+  "Your group's usage limit is set to $0",
+  'Fable 5 requires usage credits',
+  "You're out of extra usage",
+  "Your seat type doesn't include extra usage",
+]
+
 const named = (table: Record<string, AgentFailure>, name: unknown) =>
   typeof name === 'string' && Object.hasOwn(table, name) ? table[name] : null
 
@@ -211,10 +259,15 @@ function codedFailure(error: unknown): AgentFailure | null {
   const { data } = error
   // OpenCode's ACPInvalidModelError: -32602 with the model it couldn't find.
   if (error.code === -32602 && typeof data.modelId === 'string') return 'no_model'
+  if (data.errorKind === 'rate_limit') {
+    const text = errorDetail(error).replace(/^Internal error: /, '')
+    if (CLAUDE_PLAN_LIMITS.some((start) => text.startsWith(start))) return 'no_credit'
+  }
   const info = data.codexErrorInfo
-  const codex = isRecord(info) ? Object.keys(info)[0] : info
+  const [codex, about] = isRecord(info) ? (Object.entries(info)[0] ?? []) : [info]
   return (
     named(CLAUDE_ERROR_KINDS, data.errorKind) ??
+    answeredFailure(isRecord(about) ? about.httpStatusCode : null) ??
     named(CODEX_ERROR_INFO, codex) ??
     named(OPENCODE_ERROR_NAMES, data.errorName)
   )

@@ -36,11 +36,6 @@ const PACKAGES = {
 /** Amp comes in the second package, which the first brings along; `amp` is either's. */
 const AMP_PACKAGES = ['@sourcegraph/amp', '@ampcode/cli']
 const AMP_PROGRAM = '@ampcode/cli/bin/amp.exe'
-/**
- * How the user updates their own CLI. `codex update` finds how Codex was installed (npm, bun,
- * Homebrew or the standalone installer) and runs that one's update.
- */
-const UPDATE_COMMANDS = { claude: 'claude update', codex: 'codex update' } as const
 
 /** The agents whose CLI Gui pins (and can download); other agents bring their own. */
 export type PinnedAgentId = keyof typeof COMMANDS
@@ -380,7 +375,8 @@ export function missingMessage(
   if (status.mismatch === 'newer') {
     return `Gui needs its own copy of ${name}: yours (${yours}) is newer than it supports. Yours stays as it is.`
   }
-  return `Gui needs ${name} ${status.needed} or newer (yours is ${yours}). Run \`${UPDATE_COMMANDS[id]}\` in a terminal, then check again, or let Gui install its own copy.`
+  // Two lines on the chat's setup card. A third pushes Send out of a floating chat.
+  return `${name} ${yours} is too old for Gui. Update it to ${status.needed}, or let Gui install its own copy.`
 }
 
 export type InstallProgress = DownloadProgress

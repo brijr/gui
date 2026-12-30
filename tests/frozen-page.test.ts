@@ -82,6 +82,8 @@ function page(delay = 0, patience = 2) {
     busy: false,
     mainBusy: false,
     full: false,
+    /** It crashed, and the system is still saving a dump of it */
+    crashed: false,
     /** CPU times can't be read */
     blind: false,
     jump: 0,
@@ -145,6 +147,7 @@ function page(delay = 0, patience = 2) {
         state.pid++
         state.delay = 0
         state.busy = false
+        state.crashed = false
       },
       cameBack: (unanswered) => {
         log.push('came back')
@@ -162,6 +165,7 @@ function page(delay = 0, patience = 2) {
         ]
         return reading(processes, at, idle, 312 * 1024)
       },
+      crashed: (pid) => state.crashed && pid === state.pid,
       disturbance: () => state.disturbance,
       now,
     },
@@ -223,6 +227,25 @@ test.each([2, 5])('an idle page is ended once it missed %i waits in a row', asyn
   expect(log).toEqual(['trace 1', 'revive'])
   expect(state.read).toBe(patience)
   expect(ended).toEqual([expect.objectContaining({ state: 'idle' })])
+})
+
+test.each([
+  ['a key', CTRL],
+  ['a paste', CTRL_V],
+])('a page that crashed is ended after the wait %s went unanswered', async (_what, input) => {
+  const { wc, state, log, ended, now, stop } = page(Infinity, 5)
+  state.crashed = true
+  // Neither makes a crashed page any slower to answer.
+  state.mainBusy = true
+  state.disturbance = { at: now(), by: 'wake' }
+  wc.emit('before-input-event', {}, input)
+  await settled()
+  stop()
+  expect(log).toEqual(['trace 1', 'revive'])
+  expect(state.read).toBe(1)
+  expect(ended).toEqual([expect.objectContaining({ state: 'crashed' })])
+  expect(stoppedResponding(ended[0])).toStartWith('stopped responding to a ')
+  expect(stoppedResponding(ended[0])).toContain(': crashed 0 s')
 })
 
 test('waits a page spent computing are not ones it sat idle', async () => {

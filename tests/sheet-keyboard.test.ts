@@ -24,6 +24,8 @@ function opening(sheet: 'open' | 'fading' | null) {
     },
     state: { nameQuestion: null, remote: null, preview: { selecting: false } },
     preview: { webContents: contents('page'), getVisible: () => true },
+    // As a sheet fades out, the page isn't back yet.
+    previewShown: sheet === null,
     chatView: { webContents: contents('chat'), getVisible: () => true },
     website: null,
     panel: { popoutWindow: null, focusChat: does('chat'), untuck: () => undefined },
@@ -59,7 +61,8 @@ test('as a sheet fades out, and with none, they do their work', () => {
     tab.focusPane(1)
     tab.focusPane(-1)
     tab.chooseModel()
-    expect(took).toEqual(['page', 'page', 'chat', 'chat', 'model picker'])
+    const page = sheet === 'fading' ? ['chrome', 'chat'] : ['page', 'page']
+    expect(took).toEqual([...page, 'chat', 'chat', 'model picker'])
   }
 })
 

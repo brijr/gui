@@ -181,6 +181,29 @@ export const rules: Rule[] = [
       }),
   },
   {
+    name: 'ends-pages-itself',
+    instead:
+      'Asked by Chromium, a page on Linux crashes itself, and is there until the system has saved a dump of it: minutes, with systemd’s. End its process first, with endOwnProcess(wc.getOSProcessId()) (src/main/process.ts).',
+    fixed: ['0e8a2667'],
+    files: MAIN,
+    bad: [
+      `function end(wc) { wc.forcefullyCrashRenderer() }`,
+      `function end(wc) { wc.forcefullyCrashRenderer(); endOwnProcess(wc.getOSProcessId()) }`,
+      `function other(wc) { endOwnProcess(wc.getOSProcessId()) }\nfunction end(wc) { wc.forcefullyCrashRenderer() }`,
+    ],
+    good: [
+      `function end(wc) { endOwnProcess(wc.getOSProcessId()); wc.forcefullyCrashRenderer() }`,
+      `watch({ revive: () => { if (IS_LINUX) endOwnProcess(wc.getOSProcessId())\nwc.forcefullyCrashRenderer() } })`,
+    ],
+    find: (source) =>
+      calls(source, /^forcefullyCrashRenderer$/).filter((node) => {
+        const inside = source.around(node).find(isFunction)
+        return !calls(source, /^endOwnProcess$/).some(
+          (end) => end.start < node.start && within(end, inside),
+        )
+      }),
+  },
+  {
     name: 'no-waiting-on-programs',
     instead:
       'This stops every window until the program ends. Use execFile (src/main/process.ts); keep the Sync kind for quitting, in a function named …Sync.',

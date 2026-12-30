@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import * as acp from '@agentclientprotocol/sdk'
+import { USAGE_LIMIT_ERROR_PREFIXES } from '@anthropic-ai/claude-agent-sdk/core'
 
 import {
   agentFailure,
+  CLAUDE_PLAN_LIMITS,
   displayedModes,
   errorDetail,
   formQuestions,
   mcpServersFor,
+  messageInBody,
   questionRequest,
   resumeMethods,
 } from '../src/main/agent-protocol'
@@ -343,6 +346,38 @@ describe('agentFailure', () => {
     expect(claude('unknown', 'Something broke')).toBeNull()
   })
 
+  test('Claude’s plan limit comes as a rate limit, but isn’t over in a minute', () => {
+    const limited = (text: string) =>
+      agentFailure(
+        new acp.RequestError(-32603, `Internal error: ${text}`, { errorKind: 'rate_limit' }),
+      )
+    for (const text of [
+      "You've hit your 5-hour limit · resets 3:23am (America/Denver)",
+      "You've hit your weekly limit · resets Jan 3 at 9am (America/Denver)",
+      "You've hit your Opus limit · resets Jan 3 at 9am (America/Denver)",
+      ...USAGE_LIMIT_ERROR_PREFIXES,
+    ])
+      expect(limited(text)).toEqual({
+        failure: 'no_credit',
+        message: expect.stringMatching(/at its usage limit/),
+      })
+    // Too many requests at once, from an API key or a plan, is over in a minute. So is one whose
+    // text only mentions a limit further in.
+    for (const text of [
+      'API Error: Request rejected (429) · This request would exceed your account’s rate limit. Please try again later.',
+      'API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited',
+      "API Error: 429 You've hit your 5-hour limit",
+    ])
+      expect(limited(text)).toEqual({
+        failure: 'rate_limited',
+        message: expect.stringMatching(/Wait a minute/),
+      })
+  })
+
+  test('the plan limits’ words are the ones of the Claude Agent SDK Gui ships', () => {
+    expect(CLAUDE_PLAN_LIMITS).toEqual([...USAGE_LIMIT_ERROR_PREFIXES])
+  })
+
   test('Codex’s codexErrorInfo (codex-acp), as a name or keyed object', () => {
     const codex = (codexErrorInfo: unknown) =>
       agentFailure(
@@ -357,6 +392,76 @@ describe('agentFailure', () => {
       message: expect.stringMatching(/dropped partway/),
     })
     expect(codex({ httpConnectionFailed: { httpStatusCode: null } })?.failure).toBe('offline')
+  })
+
+  test('what Codex’s servers answered says more than how Codex gave up', () => {
+    // Word for word from Codex 0.180.0.
+    const cases: [unknown, string, AgentFailure, RegExp | null][] = [
+      [
+        { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+        'exceeded retry limit, last status: 429 Too Many Requests. Try again at 2026-12-30 08:48:44 UTC.',
+        'rate_limited',
+        /too many requests/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 529 } },
+        'unexpected status 529 <unknown status code>: Overloaded, url: https://chatgpt.com/',
+        'servers_busy',
+        /servers are busy/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 503 } },
+        'unexpected status 503 Service Unavailable: Service Unavailable, url: https://chatgpt.com/',
+        'server_error',
+        /servers had a problem/,
+      ],
+      [
+        { httpConnectionFailed: { httpStatusCode: 404 } },
+        'unexpected status 404 Not Found: No such page, url: https://chatgpt.com/',
+        'bad_request',
+        null,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: error sending request',
+        'offline',
+        /couldn’t reach its servers/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: Transport error: network error: error decoding response body',
+        'dropped',
+        /dropped partway/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: stream closed before response.completed',
+        'dropped',
+        /dropped partway/,
+      ],
+      [
+        'other',
+        'stream disconnected before completion: idle timeout waiting for SSE',
+        'timeout',
+        /stopped answering/,
+      ],
+    ]
+    for (const [codexErrorInfo, message, failure, words] of cases)
+      expect(
+        agentFailure(new acp.RequestError(-32603, 'Internal error', { message, codexErrorInfo })),
+      ).toEqual({ failure, message: words && expect.stringMatching(words) })
+  })
+
+  test('a server’s raw answer reads as what it says', () => {
+    const body = (error: unknown) => messageInBody(JSON.stringify({ error }))
+    expect(body({ type: 'invalid_request_error', message: 'Unsupported value: image' })).toBe(
+      'Unsupported value: image',
+    )
+    // Without one, or as part of a sentence, the agent's own words stay.
+    expect(body({ message: ' ' })).toBeNull()
+    expect(body('no')).toBeNull()
+    expect(messageInBody('{ broken')).toBeNull()
+    expect(messageInBody('API Error: 400 {"error":{"message":"no"}}')).toBeNull()
   })
 
   test('OpenCode’s errorName and its own fixed texts', () => {

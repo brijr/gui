@@ -65,9 +65,9 @@ export interface Unanswered {
   /**
    * busy: it kept computing. waiting: it sat idle while Gui's main or GPU process worked, or
    * the machine had no core to spare, which it may have been waiting on. idle: it sat idle, and
-   * neither was so. unknown: its CPU time couldn't be read.
+   * neither was so. unknown: its CPU time couldn't be read. crashed: only its process was left
    */
-  state: 'busy' | 'waiting' | 'idle' | 'unknown'
+  state: 'busy' | 'waiting' | 'idle' | 'unknown' | 'crashed'
   /** How long it had to answer, or took to, without the waits main or the machine held up */
   ms: number
   /** Shares of one core the page, and Gui's main and GPU processes, used over its last wait */
@@ -94,6 +94,8 @@ export interface PageWatch {
   /** It sat idle for two waits or more, and then answered: nothing else says what held it */
   cameBack(unanswered: Unanswered): void
   read(): Reading
+  /** It crashed, though its process is still there: the system is saving a dump of it (Linux) */
+  crashed(pid: number): boolean
   /** The last time the machine woke or Gui's GPU process went away, if it has */
   disturbance(): Disturbance | null
   now?(): number
@@ -189,7 +191,8 @@ export function isPaste({ type, key, code, control, meta, shift, alt }: Input) {
  * ended at once. One that keeps computing, or waits while Gui works or the machine is full, is
  * given until `MOST_WAITS`. So is one asked just after the machine
  * wakes, or Gui's GPU process goes away, as a page comes back from those slowly, and one just
- * pasted into, which waits for the app the text was copied from.
+ * pasted into, which waits for the app the text was copied from. One that crashed, and whose
+ * process Linux keeps while it saves a dump, is ended after its first wait: nobody else says so.
  */
 export function watchForFreeze(wc: WebContents, watch: PageWatch, wait = ANSWER_MS) {
   const now = watch.now ?? Date.now
@@ -252,6 +255,8 @@ export function watchForFreeze(wc: WebContents, watch: PageWatch, wait = ANSWER_
       const latest = watch.read()
       seen = look(pid, before, latest, took)
       before = latest
+      const crashed = watch.crashed(pid)
+      if (crashed) seen = { ...seen, state: 'crashed' }
       if (long) {
         since += took
         if (++heldUp >= MOST_WAITS) return
@@ -262,7 +267,7 @@ export function watchForFreeze(wc: WebContents, watch: PageWatch, wait = ANSWER_
       waited += took
       const disturbed = watch.disturbance()
       const calm = !disturbed || now() - disturbed.at > MOST_WAITS * wait
-      const stuck = idle >= watch.patience && calm && !pasted
+      const stuck = crashed || (idle >= watch.patience && calm && !pasted)
       if (!stuck && fair < MOST_WAITS) continue
       // A moment for an answer behind the last wait: on Windows and Linux, nothing is traced.
       await Promise.all([watch.trace(pid), Promise.race([answer, sleep(wait / 8)])])

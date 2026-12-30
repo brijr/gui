@@ -174,8 +174,9 @@ const shortcuts = [
       Gui offers to create <code>.env.local</code>.
     </li>
     <li>
-      A plain folder with an <code>index.html</code> works too, with no <code>package.json</code> or
-      Node.js. The preview reloads when a file changes.
+      A plain folder with an <code>index.html</code>, a <code>public/index.html</code>, or a single
+      page of another name works too, with no <code>package.json</code> or Node.js. The preview
+      reloads when a file changes.
     </li>
     <li>
       If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your
@@ -231,8 +232,9 @@ const shortcuts = [
     </li>
     <li>
       If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it
-      twice), Gui says so. <strong>Show it</strong> connects to it. <strong>Stop it and start
-      here</strong> ends it and starts your app in Gui.
+      twice; on Mac and Linux, other apps can find their port taken), Gui says so.{' '}
+      <strong>Show it</strong> connects to it. <strong>Stop it and start here</strong> ends it and
+      starts your app in Gui.
     </li>
     <li>
       To start fresh, click <strong>New project…</strong> (⇧⌘N) and choose Website, Dashboard,
@@ -559,8 +561,8 @@ const shortcuts = [
       <strong>Record</strong> (⌥⌘R) captures up to 60 seconds of the preview pane only, never your
       other windows. When you stop, the clip attaches to your next message with frames and a
       timeline of page events (clicks, scrolls, animations, layout shifts, slow frames). On a
-      website your agent opened, what you type stays out of the clip: form fields turn black and
-      pages embedded in it are hidden until you stop, for you too.
+      website your agent opened, form fields turn black and pages embedded in it are hidden until
+      you stop, for you too. Text the site repeats outside a field still shows.
     </li>
     <li>
       <strong>Record with Voice</strong> (macOS 26+ and Windows, in the Record menu) lets you talk

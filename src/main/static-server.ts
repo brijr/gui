@@ -62,7 +62,7 @@ type StaticReply =
   | {
       kind: 'file'
       path: string
-      size: number
+      info: Stats
       type: string
       rangeHeader: string | null
       /** A page's: which file it is, for the edits made in it (served-text.ts) */
@@ -172,7 +172,8 @@ export class StaticServer {
       return
     }
 
-    const { path, size, type, page } = reply
+    const { path, info, type, page } = reply
+    const { size } = info
     const baseHeaders: Record<string, string | number> = {
       'Content-Type': type,
       'Cache-Control': 'no-store',
@@ -198,9 +199,12 @@ export class StaticServer {
       res.end()
       return
     }
+    const name = relative(this.rootReal, path)
+    this.watch?.serves(name, info)
     const stream = createReadStream(path, { start, end })
     res.on('close', () => stream.destroy())
     stream.on('error', () => {
+      this.watch?.failed(name)
       if (!res.writableEnded) res.destroy()
     })
     stream.pipe(res)
@@ -294,7 +298,7 @@ export class StaticServer {
     const type = CONTENT_TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream'
     const name = relative(this.rootReal, file.path).split(sep).join('/')
     const page = type.startsWith('text/html') ? servedAs(name, file.info) : {}
-    return { kind: 'file', path: file.path, size: file.info.size, type, rangeHeader, page }
+    return { kind: 'file', path: file.path, info: file.info, type, rangeHeader, page }
   }
 
   close(): Promise<void> {

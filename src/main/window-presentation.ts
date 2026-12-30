@@ -37,6 +37,34 @@ export function keepInBackground() {
     )
 }
 
+/** Desktops on Wayland that have no minimizing: a window that asks for it stays where it is. */
+const NEVER_MINIMIZE = new Set(['sway', 'hyprland', 'niri'])
+
+/**
+ * Whether the desktop Gui runs on is one of those. They go by name, as nothing else tells: Chromium
+ * takes a window it asked to minimize for minimized, everything looks the same to Gui from then
+ * on, and what a desktop says it can do (`wm_capabilities`) isn't passed on, nor said by older ones.
+ */
+function neverMinimizes(env: Readonly<Record<string, string | undefined>>) {
+  const names = env.XDG_CURRENT_DESKTOP
+  if (names) return names.split(':').some((name) => NEVER_MINIMIZE.has(name.trim().toLowerCase()))
+  // sway started from a console has no name, but what it starts gets its socket. In a desktop
+  // with a name, one may be left over from an earlier session.
+  return Boolean(env.SWAYSOCK && env.WAYLAND_DISPLAY)
+}
+
+/**
+ * Where nothing is ever minimized, Minimize (its button, the menu, a shortcut) does nothing. The
+ * window would stay on screen, but Chromium and Gui would let it rest, and it would hear no click
+ * and no key until the desktop happened to resize it.
+ */
+export function keepOnScreen(platform = process.platform, env = process.env) {
+  if (platform !== 'linux' || !neverMinimizes(env)) return
+  app.on('browser-window-created', (_event, win) => {
+    win.minimize = () => {}
+  })
+}
+
 /**
  * How long a loaded window waits for its first picture on Linux before it shows anyway. Where
  * the picture is coming it nearly always has by then, and Settings on Wayland waits this long

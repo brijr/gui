@@ -638,6 +638,19 @@ test('terminal render loops pause while hidden and resume with queued output', a
   console.log(
     '[terminal] pending render loops: visible 1, closed 0, reopened 1; paused output recovered',
   )
+
+  // To dictation or a screen reader it's a text field, and setting its text replaces all that's
+  // in it: the terminal stays, still takes typing, and runs nothing.
+  const host = panel(session, id).locator('[data-terminal]')
+  await host.evaluate((el: HTMLElement) => {
+    el.focus()
+    el.innerText = 'echo never-$((1+1))\n'
+  })
+  await expect(host.locator('canvas')).toBeVisible()
+  await session.chrome.keyboard.insertText('echo still-$((3+4))')
+  await session.chrome.keyboard.press('Enter')
+  await waitForOutput(session, id, /still-7/, 'a command typed after it')
+  expect(await output(session, id)).not.toContain('never')
 })
 
 test('a terminal made again lets go of the old one', async ({ launch }) => {
