@@ -1,4 +1,9 @@
-import type { AgentId, AgentModelList, AgentSetting } from '../../../shared/types'
+import {
+  type AgentId,
+  type AgentModelList,
+  type AgentSetting,
+  alsoKnownAs,
+} from '../../../shared/types'
 
 /** Spaces, dashes, dots, slashes and the like: model names and ids spell them differently. */
 const SEPARATORS = /[\s\-_./:]+/g
@@ -91,9 +96,39 @@ export function modelEntries(
   }))
 }
 
+/** What an agent is found by: its own name, and the one people know it by ("gemini"). */
+const agentNames = (id: AgentId, name: string) => [name, alsoKnownAs(id) ?? '']
+
 /** Every typed word appears somewhere in the name, value, group or agent (see matchesWords). */
 export function matchesEntry(entry: ModelEntry, words: string[]) {
-  return matchesWords([entry.name, entry.value, entry.group ?? '', entry.agentName], words)
+  const { name, value, group, agentId, agentName } = entry
+  return matchesWords([name, value, group ?? '', ...agentNames(agentId, agentName)], words)
+}
+
+/** Every typed word begins a word of these names ("open code" begins "OpenCode" as well). */
+function beginsNames(names: string[], query: string) {
+  const typed = query.toLowerCase()
+  const known = names.map((name) => name.toLowerCase())
+  const parts = known.flatMap((name) => name.split(SEPARATORS))
+  return (
+    searchWords(query).every((word) => parts.some((part) => part.startsWith(word))) ||
+    known.some((name) => compact(name).startsWith(compact(typed)))
+  )
+}
+
+/**
+ * The agents `query` finds by name, for those with no models to find them by: from where a word
+ * begins, as they come after models. One the user switched off only when it found no `models`.
+ */
+export function searchAgents<T extends { id: AgentId; name: string; note: string | null }>(
+  agents: T[],
+  query: string,
+  models: number,
+) {
+  return agents.filter(
+    ({ id, name, note }) =>
+      beginsNames(agentNames(id, name), query) && (models === 0 || note !== 'Off'),
+  )
 }
 
 export interface Section {

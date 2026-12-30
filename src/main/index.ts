@@ -129,6 +129,7 @@ import { applyDevFlags } from './dev-flags'
 import { developerTools } from './developer-tools'
 import { deviceUnavailable, lookForDevices } from './device/registry'
 import { askAgain } from './early-page'
+import { pickInstalledAgent } from './first-agent'
 import { diskOf, driveSilent, lookAtFolder, shared } from './folder-lookup'
 import { cloneGitHub } from './github'
 import { endHalfCopies, FolderStays, orStopped } from './half-copy'
@@ -142,8 +143,9 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
+import { flushLastUsedSync } from './last-used'
 import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
-import { trustThisComputer } from './local-certificate'
+import { trustAfterRefusal, trustThisComputer } from './local-certificate'
 import { isLoopback, nextDevOrigin } from './loopback'
 import { preloadMcpSdk } from './mcp-server'
 import { chatWillHide, terminalWillHide } from './menu-toggles'
@@ -184,7 +186,7 @@ import {
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { isInside } from './project-canvases'
-import { loadRecent, onRecentMoved, withChats } from './recent'
+import { loadRecent, onRecentMoved, tidyPictures, withChats } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
@@ -246,6 +248,7 @@ import {
   focusedWindow,
   focusWindow,
   keepInBackground,
+  keepOnScreen,
   lastFocusedWindow,
   ProjectWindow,
   shareBoards,
@@ -257,6 +260,7 @@ import {
 if (IS_WINDOWS) process.env.NoDefaultCurrentDirectoryInExePath = '1'
 app.setName('Gui')
 keepInBackground()
+keepOnScreen()
 followPointer((wc) => allTabs().some((tab) => tab.agentInput && tab.ownsPreview(wc)))
 
 /** What a data folder holds once it's been used; a fresh one only has Chromium's files. */
@@ -608,7 +612,7 @@ async function newProject(
   if (folder) openSafely(target, await createProject(name, folder, template))
 }
 
-/** A canvas by its id, as Recent canvases and the start screen name it. */
+/** A canvas by its id, as the start screen names it. */
 async function openBoardIn(target: ProjectWindow | undefined, id: string, into?: ProjectTab) {
   const root = await canvasRoot(id)
   if (root) await openCanvasAt(target, root, into)
@@ -689,7 +693,7 @@ async function openExistingCanvas(target: ProjectWindow) {
   await openCanvasAt(target, root)
 }
 
-/** A canvas in a folder of the user's isn't there any more; it can leave Recent canvases. */
+/** A canvas in a folder of the user's isn't there any more; it can leave Recent. */
 async function canvasGone(target: ProjectWindow | undefined, id: string, root: string) {
   const options = {
     type: 'warning' as const,
@@ -829,6 +833,35 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
       },
     ],
     { window: win.win, ...pos },
+  )
+}
+
+/**
+ * The start screen's menu for a project: open it, show its folder, put its chat in its archive, or
+ * take it off the list. The folder and its chats stay as they are.
+ */
+async function showRecentProjectMenu(
+  win: ProjectWindow,
+  root: string,
+  at?: { x: number; y: number },
+) {
+  // As in openRecent: only what's on the list.
+  const recent = await withChats(await loadRecent())
+  const project = recent.find((each) => each.root === root)
+  if (!project) return
+  const said = (title: string) => (error: unknown) =>
+    dialog.showErrorBox(title, error instanceof Error ? error.message : String(error))
+  const archive = () => void archiveRecentChat(root).catch(said('Couldn’t archive the chat'))
+  const remove = () => void removeRecent(root).catch(said('Couldn’t remove it from Recents'))
+  popupMenu(
+    [
+      { label: 'Open', click: () => openSafely(win, root) },
+      { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(root) },
+      { type: 'separator' },
+      ...(project.chat ? [{ label: 'Archive Chat', click: archive }] : []),
+      { label: 'Remove from Recents', click: remove },
+    ],
+    { window: win.win, ...(at && { x: Math.round(at.x), y: Math.round(at.y) }) },
   )
 }
 
@@ -1434,14 +1467,27 @@ function registerIpc() {
   })
   handleLegacy(Invoke.fixProblems, (event) => tabFor(event)?.fixProblems() ?? false)
   handleLegacy(Invoke.fixStartup, (event) => tabFor(event)?.fixStartup() ?? false)
+  /** For what the user alone decides: the window's own chrome, never the chat or a page. */
+  const requireChrome = (event: IpcMainInvokeEvent) => {
+    if (windowFor(event)?.win.webContents !== event.sender)
+      throw new Error('This action is available only from Gui’s own UI.')
+  }
   handleLegacy(Invoke.setStartCommand, (event, start: unknown) =>
     reportError(async () => {
-      // What runs in the user's shell is set from the window's own chrome only (see `onDrawer`).
-      if (windowFor(event)?.win.webContents !== event.sender)
-        throw new Error('This action is available only from Gui’s own UI.')
+      // What runs in the user's shell is set from there only (see `onDrawer`).
+      requireChrome(event)
       if (start !== null && !isStartCommandInput(start))
         throw new Error('That start command is malformed.')
       await requireTab(event).setStartCommand(start)
+    }),
+  )
+  handleLegacy(Invoke.connectApp, (event, address: unknown, trusting: unknown) =>
+    reportError(async () => {
+      // It trusts the address and the folder, as `agreeToStart` and `answerName` do.
+      requireChrome(event)
+      if (!isString(address) || typeof trusting !== 'boolean')
+        throw new Error('That address is malformed.')
+      await requireTab(event).connectApp(address, trusting)
     }),
   )
   handleLegacy(Invoke.replaceRunningApp, (event) =>
@@ -1560,6 +1606,11 @@ function registerIpc() {
     if (isPoint(at)) void win.activeTab.showWorktreeMenu((root) => void openOrShow(root, win), at)
   })
   on(Send.pullBranch, (tab) => void tab.pullBranch(allTabs))
+  onWindow(
+    Send.showRecentProjectMenu,
+    (win, root, at) =>
+      isString(root) && void showRecentProjectMenu(win, root, isPoint(at) ? at : undefined),
+  )
   on(Send.setAgent, (tab, agentId) => isAgentId(agentId) && tab.setAgent(agentId))
   registerBoardIpc(onWindow, {
     create: newBoard,
@@ -1667,14 +1718,6 @@ function registerIpc() {
     isString(root) ? resetStartCommand(root) : undefined,
   )
   handleSettings(Invoke.clearRecent, () => clearRecent())
-  handleLegacy(Invoke.removeRecent, (event, root: unknown) =>
-    fromAppUi(event) && isString(root) ? removeRecent(root) : undefined,
-  )
-  handleLegacy(Invoke.archiveRecentChat, (event, root: unknown) =>
-    reportError(async () => {
-      if (fromAppUi(event) && isString(root)) await archiveRecentChat(root)
-    }),
-  )
   handleSettings(Invoke.clearStorage, (_event, kind) =>
     STORAGE_KINDS.includes(kind as StorageKind) ? confirmAndClear(kind as StorageKind) : false,
   )
@@ -2118,6 +2161,7 @@ function isApprovedRemoteOriginUrl(url: string | undefined): boolean {
  * the user's app plus whatever third-party scripts it loads, so deny by default.
  */
 function lockDownSessions() {
+  const vouches = (name: string, pem: string) => nameGuard.vouches(name, pem)
   const lockPreviewPartition = (
     partition: string,
     allowOrigin: (url: string | undefined, wc: WebContents | null) => boolean,
@@ -2143,7 +2187,7 @@ function lockDownSessions() {
       event.preventDefault()
       callback()
     })
-    trustThisComputer(sess)
+    trustThisComputer(sess, partition === PREVIEW_PARTITION ? vouches : undefined)
     if (blockDownloads) {
       sess.on('will-download', (event) => event.preventDefault())
     }
@@ -2155,8 +2199,9 @@ function lockDownSessions() {
       isLoopback(url) ||
       (wc !== null && allTabs().some((tab) => tab.ownsPreview(wc) && tab.isOwnName(url))),
   )
-  // Names such as myapp.test, held to this computer. A session has one listener for each of these
-  // events, so the guard has the preview's own with it.
+  trustAfterRefusal(app, session.fromPartition(PREVIEW_PARTITION), vouches)
+  // Names such as myapp.test, held to this computer and its virtual machines. A session has one
+  // listener for each of these events, so the guard has the preview's own with it.
   nameGuard.watch(session.fromPartition(PREVIEW_PARTITION), {
     // The app's page, held back while Gui finds out whether it's the app's (early-page.ts).
     onPage: ({ webContentsId, url, statusCode }, callback) => {
@@ -2911,6 +2956,8 @@ function shutdown() {
   for (const win of allWindows()) win.destroy()
   // Terminals and dev servers stop in the background; nothing runs after this to finish it.
   finishEndingSync()
+  // Its tabs were just left.
+  flushLastUsedSync()
   // A copy from GitHub not done yet is stopped, and its folder removed.
   endHalfCopies()
   flushHistorySync()
@@ -2982,6 +3029,8 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu()
     // Restart to Update shows in the app menu once a new version is downloaded.
     updateOffer.on('change', () => buildMenu())
+    // Before the windows hear of it: on a first start, they show the agent it picks.
+    agentHealth.on('change', pickInstalledAgent)
     // The Agent menu lists what's installed and signed in.
     agentHealth.on('change', onAgentHealth)
     // Pick up agents installed (or added to agents.json) while Gui was in the background.
@@ -3046,12 +3095,17 @@ if (!app.requestSingleInstanceLock()) {
     if (connect.error || connect.attach) void connectFromArgs(win, connect)
     else if (path) openSafely(win, path)
     afterFirstWindow(win.win, () => {
-      // Then every other enabled agent, for the picker's search (see AGENT_SWEEP).
-      if (AGENT_SWEEP) void launchChecks.then(() => agentHealth.checkInBackground())
+      // Then every other enabled agent, for the picker's search (see AGENT_SWEEP), and after an
+      // update of Gui, the Claude Code or Codex it's built for.
+      if (AGENT_SWEEP)
+        void launchChecks
+          .then(() => agentHealth.checkInBackground())
+          .then(() => agentHealth.keepCurrent())
       offerMoveToApplications()
       startUpdates({ outsideAgentsBusy })
       startAnalytics()
       preloadMcpSdk()
+      void tidyPictures()
     })
   })
 

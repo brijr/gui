@@ -189,8 +189,9 @@ export class Recordings {
 
   async start(narrated = false, website: string | null = null) {
     if (this.disposed || this.draft) throw new Error('A recording is already active.')
-    const address = website && recordedAddress(website)
-    if (address && !/^https?:/.test(address)) throw new Error('This page can’t be recorded.')
+    // A website whose first address had no page, a download say, is empty and has no address yet.
+    const address = website === '' ? 'about:blank' : website && recordedAddress(website)
+    if (website && !/^https?:/.test(address ?? '')) throw new Error('This page can’t be recorded.')
     const id = randomUUID()
     const draft: Draft = {
       id,

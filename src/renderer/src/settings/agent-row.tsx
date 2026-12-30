@@ -2,6 +2,7 @@ import { type ReactNode, useId, useState } from 'react'
 import type { AgentHealth, AgentId } from '../../../shared/types'
 import { UpdateButton } from '../agents/agent-card'
 import { AgentIcon } from '../agents/agent-icon'
+import { AlsoKnown } from '../agents/also-known'
 import { Button } from '../components/ui/button'
 import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
@@ -71,9 +72,12 @@ export function AgentRow({ agentId, name, health, detail, actions, error }: Agen
       leading={<AgentIcon agentId={agentId} small />}
       quiet={!enabled}
       heading={
-        <label htmlFor={switchId} className="truncate" title={name}>
-          {name}
-        </label>
+        <>
+          <label htmlFor={switchId} className="truncate" title={name}>
+            {name}
+          </label>
+          <AlsoKnown agentId={agentId} />
+        </>
       }
       detail={
         <span className="flex min-w-0 items-center gap-2">

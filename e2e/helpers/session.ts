@@ -41,9 +41,10 @@ export interface LaunchOptions {
   trusted?: boolean
   /**
    * 'project' opens the fixture at launch (GUI_OPEN). 'recent' seeds recent-projects.json
-   * and starts with an empty window, for tests that open the project themselves.
+   * and starts with an empty window, for tests that open the project themselves. 'nothing' has no
+   * recent project either: with `prefs: null`, Gui's first start.
    */
-  open?: 'project' | 'recent'
+  open?: 'project' | 'recent' | 'nothing'
   /** Playwright emulates light on attached pages; this is how a test asks for dark. */
   colorScheme?: 'light' | 'dark'
   /** More environment for the app, e.g. the `SHELL` its terminals start */
@@ -717,7 +718,7 @@ export async function launchGui(
       PATH: agentPath(copy.base),
       GUI_AGENT_STAND_INS: standInsFile(copy),
       ...options.env,
-      GUI_OPEN: options.open === 'recent' ? '' : copy.root,
+      GUI_OPEN: (options.open ?? 'project') === 'project' ? copy.root : '',
       GUI_E2E_REDUCED_MOTION: reducedMotion === 'reduce' ? '1' : '0',
     }),
     colorScheme: options.colorScheme ?? 'light',

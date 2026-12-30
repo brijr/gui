@@ -66,8 +66,6 @@ export const Invoke = {
   getChat: 'chat:get',
   openProject: 'project:open',
   openRecent: 'project:open-recent',
-  removeRecent: 'project:remove-recent',
-  archiveRecentChat: 'project:archive-chat',
   cloneProject: 'project:clone',
   accountState: 'account:state',
   accountProfile: 'account:profile',
@@ -92,6 +90,7 @@ export const Invoke = {
   fixProblems: 'chat:fix-problems',
   fixStartup: 'chat:fix-startup',
   setStartCommand: 'project:set-start-command',
+  connectApp: 'project:connect-app',
   replaceRunningApp: 'devserver:replace-running',
   copyWslCommand: 'devserver:copy-wsl-command',
   chatSetUpAgent: 'chat:set-up-agent',
@@ -295,6 +294,7 @@ export const Send = {
   newBoard: 'board:new',
   openBoard: 'board:open',
   showRecentBoardMenu: 'board:recent-menu',
+  showRecentProjectMenu: 'project:recent-menu',
   showBoardMenu: 'board:menu',
   showFrameMenu: 'board:frame-menu',
   showAddFrameMenu: 'board:add-frame-menu',
@@ -462,10 +462,8 @@ export interface GuiApi {
 
   openProject(): Promise<void>
   openRecent(root: string): Promise<void>
-  /** Removes a startup history entry, keeping project files and saved chats. */
-  removeRecent(root: string): Promise<void>
-  /** Archives a recent chat, so its project shows under recent projects; it can be reopened. */
-  archiveRecentChat(root: string): Promise<void>
+  /** The start screen's menu for a project: open, reveal, archive its chat, take it off the list */
+  showRecentProjectMenu(root: string, at?: Point): void
   /**
    * Clones a GitHub repo (`owner/repo`, its address, or an SSH remote) into a folder the user
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.
@@ -1006,6 +1004,12 @@ export interface GuiApi {
    * again; rejects with what's wrong with it
    */
   setStartCommand(start: StartCommandInput | null): Promise<void>
+  /**
+   * Connects to the app the user says they run at `address`, now and whenever the project opens;
+   * rejects with what's wrong with it. `trusting`: the card said what their agent may then do, so
+   * this trusts the folder too
+   */
+  connectApp(address: string, trusting: boolean): Promise<void>
   /**
    * Sets up the chat's own agent (`ChatMeta.agent`): downloads it, signs in, or checks it
    * again, whichever it needs next. Held messages go out once it's ready.

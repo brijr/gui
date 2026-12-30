@@ -6,6 +6,7 @@ import { Button } from '../lib/ui'
 import { AgentOffLabel, AgentStatusLabel } from '../settings/agent-status'
 import { AgentNextStep, binaryLabel } from './agent-card'
 import { AgentIcon } from './agent-icon'
+import { AlsoKnown } from './also-known'
 
 /**
  * The agent in use, last on the start screen, as one row like the recents': its icon, name and
@@ -30,6 +31,7 @@ export function AgentList({ agents, agentId }: { agents: AgentHealth[]; agentId:
         >
           <AgentIcon agentId={health.id} small />
           <span className="min-w-0 truncate">{health.name}</span>
+          <AlsoKnown agentId={health.id} />
           {health.enabled ? <AgentStatusLabel health={health} /> : <AgentOffLabel />}
           <Button
             variant="ghost"

@@ -1,4 +1,4 @@
-import type { AgentCommand } from './types'
+import type { AgentCommand, AgentId } from './types'
 
 /** More than any agent offers; keeps a malformed list from flooding the menu and history. */
 const MAX_COMMANDS = 500
@@ -48,6 +48,27 @@ export function invokedCommand(text: string, commands: AgentCommand[]): AgentCom
     commands.find((command) => command.name === word && commandKind(command) === 'slash') ?? null
   )
 }
+
+/**
+ * Claude Code's `/clear` and its other names. It starts another conversation, which the chat
+ * can't find again once it's reopened, so its adapter refuses all three, whatever comes after.
+ */
+const STARTS_OVER = /^\/(?:clear|reset|new)(?!\S)/
+
+/**
+ * Whether a message is that command and nothing else. Gui starts a new chat then: what it does in a
+ * terminal, where the conversation before it can be opened again too.
+ */
+export function startsNewChat(text: string, agentId: AgentId, commands: AgentCommand[]) {
+  const said = text.trim()
+  if (agentId !== 'claude' || !STARTS_OVER.test(said) || /\s/.test(said)) return false
+  // The user's own command of that name runs, as any does.
+  return !invokedCommand(said, commands)
+}
+
+/** An ordinary message as Claude Code takes it for one: `/clear the hero` is a request. */
+export const asWords = (text: string, agentId: AgentId) =>
+  agentId === 'claude' && STARTS_OVER.test(text) ? ` ${text}` : text
 
 /**
  * How a command is written into the message: `/name` at its start, a `$name` mention where

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { ANSWER_AFTER_MS, type NameQuestion } from '../shared/types'
 import { keepAnswer, nameAnswers } from './name-answers'
 import type { NameGuard, NameHolder } from './name-guard'
-import { isOwnName, type NameAnswer, nameIn, nameRefusal, type OwnNames } from './own-names'
+import { isOwn, isOwnName, type NameAnswer, nameIn, nameRefusal, type OwnNames } from './own-names'
 
 /**
  * Where a question came up, which says what a no does and when it's no longer asked:
@@ -16,7 +16,7 @@ import { isOwnName, type NameAnswer, nameIn, nameRefusal, type OwnNames } from '
 export type AskedFor = 'start' | 'command' | 'printed' | 'given' | 'typed'
 
 /** The user's answer; why it can't be asked; or null once nobody waits for it any more. */
-export type Asked = NameAnswer | { refused: string } | null
+export type Asked = 'own' | 'website' | { refused: string } | null
 
 interface ProjectNamesDeps {
   /** Holds the names to this computer */
@@ -38,9 +38,10 @@ interface Question extends NameQuestion {
 /**
  * The names that are one open project's own app (own-names.ts), and the question about one that
  * isn't settled. Each opening of a project has its own; a canvas and a remote preview have none,
- * so no answer counts there. `answer` is the only way to a yes, and only the window's own card
- * sends one (index.ts `onWindow`), with the id of the question it shows: a page, an agent, the
- * project's files and what its command prints can lead to the question at most.
+ * so no answer counts there. There are two ways to a yes, and only the window's own cards send one
+ * (index.ts `onWindow`, `requireChrome`): `answer`, with the id of the question it shows, and
+ * `enter`, with the address the user typed as where their app runs. A page, an agent, the project's
+ * files and what its command prints can lead to the question at most.
  */
 export class ProjectNames implements NameHolder {
   private question: Question | null = null
@@ -65,15 +66,15 @@ export class ProjectNames implements NameHolder {
     const names = new ProjectNames(root, deps)
     const [answers] = await Promise.all([nameAnswers(root), deps.guard.ready()])
     // Held to this computer before any of them counts, also one kept since Gui started.
-    const own = [...answers].filter(([, said]) => said === 'own')
-    await Promise.all(own.map(([name]) => deps.guard.add(name)))
+    const own = [...answers].filter(([, said]) => isOwn(said))
+    await Promise.all(own.map(([name, said]) => deps.guard.add(name, { vm: said === 'own-vm' })))
     names.answers = answers
     return names
   }
 
   /** Only while the guard holds a name: one taken back just as the project opened isn't its app. */
   readonly names: OwnNames = {
-    has: (name) => !this.closed && this.answers.get(name) === 'own' && this.deps.guard.has(name),
+    has: (name) => !this.closed && isOwn(this.answers.get(name)) && this.deps.guard.has(name),
   }
 
   /** For the guard: the name is this project's, or is about to be. */
@@ -106,12 +107,15 @@ export class ProjectNames implements NameHolder {
     if (!name || this.closed) return null
     const id = randomUUID()
     this.asked.set(from, id)
+    let vm = false
     for (;;) {
       const kept = this.answers.get(name)
-      if (kept) return kept
-      const refused = nameRefusal(url, await this.deps.guard.leads(url))
+      if (kept) return isOwn(kept) ? 'own' : kept
+      const leads = await this.deps.guard.leads(url)
+      const refused = nameRefusal(url, leads)
       if (this.closed || this.asked.get(from) !== id) return null
       if (refused) return { refused }
+      vm = leads.to === 'here' && leads.vm === true
       if (!this.question || from === 'typed') break
       if (from === 'printed') return null
       await this.question.over
@@ -119,7 +123,7 @@ export class ProjectNames implements NameHolder {
     }
     this.finish(null)
     const no = from === 'printed' || from === 'command' ? 'skip' : 'website'
-    const shown: NameQuestion = { id, name, url, no, seen: 0 }
+    const shown: NameQuestion = { id, name, url, vm, no, seen: 0 }
     let settle: Question['settle'] = () => undefined
     const over = new Promise<Asked>((resolve) => {
       settle = resolve
@@ -139,37 +143,63 @@ export class ProjectNames implements NameHolder {
     question.shownAt = this.now()
     if (id !== undefined) return
     question.seen++
-    const { name, url, no, seen } = question
-    this.deps.show({ id: question.id, name, url, no, seen })
+    const { name, url, vm, no, seen } = question
+    this.deps.show({ id: question.id, name, url, vm, no, seen })
   }
 
   /**
    * The user's answer on the card, to exactly the question it showed (`id`), about the name it
-   * showed. A yes counts only if the name still leads here, and once whatever came from it before
-   * is gone.
+   * showed. A yes counts only if the name still leads here, once whatever came from it before is
+   * gone, and only for what the card said it leads to: this computer itself, or a virtual machine.
    */
   async answer(id: string, name: string, own: boolean) {
     const { question } = this
     if (!question || question.id !== id || question.name !== name || this.answering) return
     if (question.shownAt === null || this.now() - question.shownAt < ANSWER_AFTER_MS) return
-    const { url } = question
+    const said = !own ? 'website' : question.vm ? 'own-vm' : 'own'
+    const asked = await this.take(name, question.url, said, () => this.question === question)
+    if (asked && this.question === question) this.finish(asked)
+  }
+
+  /**
+   * The user typed `url` on the window's own card as where their app runs, and connected: that's
+   * their yes to its name, for what it leads to now. Or why it can't be their app, with nothing
+   * kept; null when it has no name to ask about, or can't be settled now, so it's asked as ever.
+   */
+  async enter(url: string): Promise<Asked> {
+    const name = nameIn(url)
+    if (!name) return null
+    if (this.own(url)) return 'own'
+    const leads = await this.deps.guard.leads(url)
+    if (this.closed || this.answering) return null
+    const said = leads.to === 'here' && leads.vm ? 'own-vm' : 'own'
+    return this.take(name, url, said, () => !this.closed)
+  }
+
+  /** Checks and keeps what the user `said` of a name; null once it isn't `wanted` any more. */
+  private async take(
+    name: string,
+    url: string,
+    said: NameAnswer,
+    wanted: () => boolean,
+  ): Promise<Asked> {
     const { guard } = this.deps
+    const own = isOwn(said)
     this.answering = name
     try {
       if (own) {
         const refused = nameRefusal(url, await guard.leads(url))
-        if (this.question !== question) return
-        if (refused) return this.finish({ refused })
-        await guard.add(name, { url, by: this })
-        if (this.question !== question) return
+        if (!wanted()) return null
+        if (refused) return { refused }
+        await guard.add(name, { url, by: this, vm: said === 'own-vm' })
+        if (!wanted()) return null
       }
-      const said = own ? 'own' : 'website'
       this.answers = new Map([...this.answers, [name, said]])
       // If it can't be kept, it counts for this opening and the next one asks again.
       await keepAnswer(this.root, name, said).catch((error: unknown) =>
         console.error('[gui] couldn’t keep the answer about an address', error),
       )
-      if (this.question === question) this.finish(said)
+      return own ? 'own' : 'website'
     } finally {
       this.answering = null
       // Not theirs after all: nothing holds it for them.

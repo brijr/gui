@@ -2,12 +2,14 @@ import { useEffect, useId, useRef, useState } from 'react'
 import {
   type AgentHealth,
   type AgentId,
+  alsoKnownAs,
   CUSTOM_AGENT_PREFIX,
   type CustomAgentEntry,
   type SettingsState,
 } from '../../../shared/types'
 import { InstallProgress } from '../agents/agent-card'
 import { AgentIcon } from '../agents/agent-icon'
+import { AlsoKnown } from '../agents/also-known'
 import { Button } from '../components/ui/button'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -105,6 +107,12 @@ export function AgentsSection({ settings }: { settings: SettingsState }) {
   )
 }
 
+/** With the name people know it by, where there's only text: "Antigravity CLI (Gemini)". */
+function fullName({ id, name }: AgentHealth) {
+  const also = alsoKnownAs(id)
+  return also ? `${name} (${also})` : name
+}
+
 /**
  * The agent new windows start with, chosen from the ones switched on, and the current one
  * whatever its state. A block of its own, named by its row.
@@ -135,7 +143,7 @@ function DefaultAgent({ settings }: { settings: SettingsState }) {
           >
             {choices.map((agent) => (
               <option key={agent.id} value={agent.id}>
-                {agent.name}
+                {fullName(agent)}
               </option>
             ))}
           </Select>
@@ -238,9 +246,12 @@ function NotInstalledRow({ agent, onInstall }: { agent: AgentHealth; onInstall: 
     <ListItem
       leading={<AgentIcon agentId={agent.id} small />}
       heading={
-        <span className="truncate" title={agent.name}>
-          {agent.name}
-        </span>
+        <>
+          <span className="truncate" title={agent.name}>
+            {agent.name}
+          </span>
+          <AlsoKnown agentId={agent.id} />
+        </>
       }
       trailing={trailing}
     >

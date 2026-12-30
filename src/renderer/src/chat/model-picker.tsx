@@ -21,6 +21,7 @@ import {
   FAST_MODE,
 } from '../../../shared/types'
 import { AgentIcon } from '../agents/agent-icon'
+import { AlsoKnown } from '../agents/also-known'
 import { Switch } from '../components/ui/switch'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -41,6 +42,7 @@ import {
   modelEntries,
   rowKey,
   type Section,
+  searchAgents,
   searchSections,
   sections,
   segmentsFit,
@@ -305,6 +307,9 @@ interface AgentSwitch {
   provider: string | null
 }
 
+/** A found agent's own row, beside the models' (rowKey). */
+const agentKey = (id: AgentId) => `agent:${id}`
+
 /** What a not-ready agent's tab says in place of its models. */
 function stateText(choice: AgentChoice, hasModels: boolean) {
   switch (choice.status) {
@@ -326,7 +331,8 @@ function stateText(choice: AgentChoice, hasModels: boolean) {
  * What the chat runs on, in one place. A strip of tabs across the top: Recent (the models used
  * last, from any agent), then each agent, then Agent settings. An agent's tab lists its
  * models under their provider; the chat's own agent also has its Provider row (fx), effort
- * levels and Fast mode (Codex). Typing searches every agent's models at once. A model of the chat's agent applies on
+ * levels and Fast mode (Codex). Typing searches every agent's models at once, and finds an agent
+ * with none to show by its name, even one that isn't installed. A model of the chat's agent applies on
  * pick; another agent's takes this chat while nothing has been said in it, and starts a new
  * chat on it after that. While the chat works or has messages queued, that asks first: yes
  * stops it, archives it, and starts the other agent.
@@ -438,12 +444,16 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
     shown = sections(entriesOf(tabChoice))
   }
   const rows = asking ? [] : shown.flatMap((section) => section.rows)
-  const activeIndex = Math.max(
-    0,
-    rows.findIndex((row) => row.entry.key === active),
-  )
+  // After the models: the agents the search finds that have none to show.
+  const noted = agents
+    .filter((agent) => !listOf(agent))
+    .map((agent) => ({ id: agent.id, name: agent.name, note: stateText(agent, false) }))
+  const found =
+    searching && !asking ? searchAgents([...noted, ...meta.unlistedAgents], query, rows.length) : []
+  const keys = [...rows.map((row) => row.entry.key), ...found.map((agent) => agentKey(agent.id))]
+  const activeIndex = Math.max(0, active === null ? 0 : keys.indexOf(active))
   const optionId = (index: number) => `${id}-option-${index}`
-  const activeId = rows[activeIndex] ? optionId(activeIndex) : undefined
+  const activeId = keys.length > 0 ? optionId(activeIndex) : undefined
   // The chat's own model's effort, beside the chat's own models.
   const ownRows = searching
     ? rows.length > 0 && rows.every((row) => row.entry.agentId === agentId)
@@ -538,6 +548,17 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
     onClose(true)
   }
 
+  /** An agent the search found: its tab says how to use it, or Settings does for one without. */
+  const showAgent = (agent: AgentId) => {
+    if (agents.some((choice) => choice.id === agent)) {
+      selectTab(agent)
+      searchField.current?.focus()
+      return
+    }
+    gui.openAgentSettings()
+    onClose(false)
+  }
+
   const onSearch = (text: string) => {
     setQuery(text)
     setAsking(null)
@@ -551,12 +572,14 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       const step = event.key === 'ArrowDown' ? 1 : -1
-      const next = rows[Math.min(Math.max(activeIndex + step, 0), rows.length - 1)]
-      if (next) setActive(next.entry.key)
+      const next = keys[Math.min(Math.max(activeIndex + step, 0), keys.length - 1)]
+      if (next !== undefined) setActive(next)
     } else if (event.key === 'Enter') {
       event.preventDefault()
       const row = rows[activeIndex]
+      const agent = found[activeIndex - rows.length]
       if (row) pick(row)
+      else if (agent) showAgent(agent.id)
     }
   }
 
@@ -813,7 +836,7 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
         tabIndex={-1}
         hidden={!!asking}
         // Its group labels stick to the top, so only the bottom edge fades.
-        className={cn(POPOVER_LIST, 'scroll-fade-bottom outline-none', rows.length === 0 && 'p-0')}
+        className={cn(POPOVER_LIST, 'scroll-fade-bottom outline-none', keys.length === 0 && 'p-0')}
       >
         {shown.map((section, number) =>
           section.label === null ? (
@@ -849,8 +872,30 @@ function ModelPicker({ id, instant, open, meta, placement, button, onClose }: Mo
             </div>
           ),
         )}
+        {found.map(({ id: agent, name, note }, at) => {
+          const index = rows.length + at
+          return (
+            <MenuRow
+              key={agentKey(agent)}
+              id={optionId(index)}
+              role="option"
+              aria-selected={false}
+              title={name}
+              highlighted={index === activeIndex || undefined}
+              selected={false}
+              onClick={() => showAgent(agent)}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <AgentIcon agentId={agent} small />
+                <span className="truncate">{name}</span>
+                <AlsoKnown agentId={agent} />
+                {note && <span className="ml-auto shrink-0 text-subtle">{note}</span>}
+              </span>
+            </MenuRow>
+          )
+        })}
       </div>
-      {!asking && searching && rows.length === 0 && <PopoverNote>No models match</PopoverNote>}
+      {!asking && searching && keys.length === 0 && <PopoverNote>No models match</PopoverNote>}
       {!asking && !searching && shownTab === null && rows.length === 0 && (
         <PopoverNote>No recent models</PopoverNote>
       )}

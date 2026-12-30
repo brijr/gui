@@ -1,0 +1,43 @@
+{
+  "agentId": "claude",
+  "chatSidebar": false,
+  "chatSidebarSide": "left",
+  "chatSize": {
+    "width": 360,
+    "height": 520
+  },
+  "chatSidebarWidth": 380,
+  "drawerHeight": 224,
+  "chatCorner": {
+    "x": "left",
+    "y": "bottom"
+  },
+  "apps": {},
+  "disabledAgents": [],
+  "agentSettings": {},
+  "recentModels": [],
+  "askRoots": [],
+  "autoRoots": [],
+  "autoNoteSeen": false,
+  "crashReports": true,
+  "shareUsage": true,
+  "whileWorking": "queue",
+  "keepAwakeMode": "off",
+  "rulers": false,
+  "viewportPresets": [],
+  "guides": {},
+  "previewTargets": {},
+  "outsideAgents": false,
+  "outsideAgentsTailscale": false,
+  "outsideAgentsTailscaleTrustSelf": false,
+  "trustedRemoteOrigins": [],
+  "canvasFolder": null,
+  "projectCanvases": {},
+  "commitAfterTurn": [],
+  "notifyWhenWaiting": true,
+  "notifyWhenDone": true,
+  "soundEffects": true,
+  "idleQuitFor": null,
+  "moveDeclined": false,
+  "withoutAccount": true
+}

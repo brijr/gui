@@ -13,6 +13,8 @@ afterAll(() => {
 
 const { AgentNextStep } = await import('../src/renderer/src/agents/agent-card')
 const { AgentList } = await import('../src/renderer/src/agents/agent-list')
+const { AgentQuestion } = await import('../src/renderer/src/agents/agent-question')
+const { ConnectAgent, checkingAgents } = await import('../src/renderer/src/agents/connect-agent')
 const { AgentRow } = await import('../src/renderer/src/settings/agent-row')
 const { AgentSetup, shouldShowAgentSetup } = await import('../src/renderer/src/chat/agent-setup')
 
@@ -49,7 +51,7 @@ test('with their own Claude Code too old, the button installs it for Gui, beside
     claude({
       install: 'update',
       message:
-        'Gui needs Claude Code 2.1.296 or newer (yours is 2.1.200). Run `claude update` in a terminal, then check again, or let Gui install its own copy.',
+        'Claude Code 2.1.200 is too old for Gui. Update it to 2.1.296, or let Gui install its own copy.',
     }),
   )
   expect(html).toContain('Install Claude Code for Gui')
@@ -176,4 +178,69 @@ test('while a sign-in waits in the browser, its button is there to press again',
     expect(button).not.toMatch(/ disabled=|aria-disabled="true"|aria-busy/)
   }
   expect(row({ ...waiting, status: 'checking' })).toMatch(/<button[^>]* disabled=/)
+})
+
+// Gui's first start: which agent, among those installed and the three most people have a plan for.
+
+const google = (overrides: Partial<AgentHealth> = {}) =>
+  claude({
+    id: 'antigravity',
+    name: 'Antigravity CLI',
+    command: 'agy',
+    installUrl: 'https://antigravity.google/docs',
+    install: null,
+    ...overrides,
+  })
+const text = (html: string) =>
+  html
+    .replace(/<[^>]+>/g, '\n')
+    .replace(/\n+/g, '\n')
+    .trim()
+
+test('the question lists what’s installed and the three known ones, with one picked', () => {
+  const agents = [
+    claude({ status: 'signed-out', install: null, signIn: { methodId: 'x', label: 'Sign in' } }),
+    claude({ id: 'codex', name: 'Codex', status: 'checking', install: null }),
+    claude({ id: 'grok', name: 'Grok Build', install: null }),
+    opencode({ status: 'unknown', message: null, update: null }),
+    google(),
+  ]
+  const html = renderToStaticMarkup(<AgentQuestion agents={agents} agentId="claude" />)
+  // Only a word where something's missing: nothing opens before an agent is pressed.
+  expect(text(html).split('\n')).toEqual([
+    'Which agent do you use?',
+    'Claude Code',
+    'Not signed in',
+    'Codex',
+    'OpenCode',
+    'Antigravity CLI',
+    'Gemini',
+    'Not installed',
+    'Use another agent',
+  ])
+  expect(html.match(/aria-current="true"/g)).toHaveLength(1)
+  expect(html).toMatch(/aria-current="true".*?Claude Code/)
+})
+
+test('Connect your AI has Gemini, which it says is installed from Google’s page', () => {
+  const missing = [claude({}), claude({ id: 'codex', name: 'Codex' }), google()]
+  const connect = (agents: AgentHealth[]) =>
+    renderToStaticMarkup(<ConnectAgent agents={agents} onOtherAgents={() => undefined} />)
+  const html = connect(missing)
+  expect(html).toContain('Continue with Gemini')
+  expect(html).toContain('For Gemini, Gui opens Google’s page, where you install it.')
+  // It's there already: Gui only signs in.
+  const there = connect([...missing.slice(0, 2), google({ status: 'signed-out' })])
+  expect(there).toContain('Continue with Gemini')
+  expect(there).not.toContain('Google’s page')
+  // An installed one that isn't checked on launch doesn't hold the card back for good.
+  expect(checkingAgents([...missing.slice(0, 2), google({ status: 'unknown' })], 'claude')).toBe(
+    false,
+  )
+})
+
+test('Settings and the start screen say Gemini beside Google’s agent, and nothing beside others', () => {
+  const start = renderToStaticMarkup(<AgentList agents={[google()]} agentId="antigravity" />)
+  for (const html of [row(google()), start]) expect(html).toContain('>Gemini<')
+  expect(row(opencode())).not.toContain('Gemini')
 })

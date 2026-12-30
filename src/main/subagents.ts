@@ -231,6 +231,8 @@ function subagentStatus(state: Record<string, unknown>): SubagentStatus | null {
 /** Whether an item belongs to `owner`'s level of the transcript: a subagent's, or the agent's own (null). */
 export const ownedBy = (item: TurnItem, owner: string | null) => (item.subagent ?? null) === owner
 
+type TextItem = Extract<TurnItem, { kind: 'text' | 'thought' }>
+
 /**
  * Adds a streamed chunk of the reply (`text`) or of thinking (`thought`) from `owner` (a
  * subagent, or null for the agent's own). It continues the owner's latest item of that kind
@@ -241,7 +243,7 @@ export const ownedBy = (item: TurnItem, owner: string | null) => (item.subagent 
  *
  * Only what streams together joins: an item last added to more than STREAMED_TOGETHER_MS ago
  * is finished, so an agent that writes, thinks for a while, then writes again (Claude Code,
- * Codex) keeps its two paragraphs apart, in the order they came.
+ * Codex) keeps its two paragraphs apart, in the order they came. Returns the item it's in.
  */
 export function appendChunk(
   items: TurnItem[],
@@ -250,7 +252,7 @@ export function appendChunk(
   owner: string | null,
   newId: () => string = randomUUID,
   now: number = Date.now(),
-) {
+): TextItem {
   let latest = true
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]
@@ -260,14 +262,15 @@ export function appendChunk(
       if (!latest && now - (addedTo.get(item) ?? 0) > STREAMED_TOGETHER_MS) break
       item.text += text
       addedTo.set(item, now)
-      return
+      return item
     }
     if (item.kind !== 'text' && item.kind !== 'thought') break
     latest = false
   }
-  const item: TurnItem = { kind, id: newId(), text, ...(owner === null ? {} : { subagent: owner }) }
+  const item: TextItem = { kind, id: newId(), text, ...(owner === null ? {} : { subagent: owner }) }
   addedTo.set(item, now)
   items.push(item)
+  return item
 }
 
 /** How long after its last chunk a reply or thinking still counts as streaming. */

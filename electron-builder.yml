@@ -156,6 +156,10 @@ mac:
     # this Mac (native/transcribe) for the agent.
     NSMicrophoneUsageDescription: Gui hears your voice when you narrate a recording or talk in Voice mode.
     NSSpeechRecognitionUsageDescription: Gui turns your narration and Voice mode comments into text on this Mac for your coding agent.
+    # macOS asks the user once about the local network, with this sentence, whoever in Gui is first
+    # to need it: the preview, for an app in a virtual machine (src/main/vm-network.ts), or a dev
+    # server, agent or terminal command, as it holds an app responsible for what it starts (TN3179).
+    NSLocalNetworkUsageDescription: Gui and what you run in it may connect to virtual machines on this Mac and devices on your network.
     # Folders open in Gui (the `gui` command, a folder dropped on the Dock icon) without
     # Gui becoming the default app for folders. Nor for JSON: a canvas's canvas.json dropped
     # there opens, and every other .json stays with the user's editor. Windows and Linux take

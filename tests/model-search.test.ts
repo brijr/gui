@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   matchesWords,
   modelEntries,
+  searchAgents,
   searchSections,
   searchWords,
   sections,
@@ -118,6 +119,28 @@ test('search matches the agent’s name too, and every word somewhere', () => {
     JSON.stringify(['cursor', null, 'kimi-k3']),
   ])
   expect(searchSections([opencode, fx, cursor], 'nothing like it')).toEqual([])
+})
+
+// "gemini" found nothing: Google's agent is called Antigravity CLI.
+test('search finds Google’s agent as Gemini: its models, or the agent when it has none', () => {
+  const google = { id: 'antigravity', name: 'Antigravity CLI' }
+  const flash = list([{ value: 'flash', name: 'Flash 3' }])
+  const found = searchSections(
+    [{ ...google, entries: modelEntries(google, flash) }, cursor],
+    'gemini',
+  )
+  expect(found.flatMap(({ rows }) => rows.map(({ entry }) => entry.label))).toEqual(['Flash 3'])
+
+  const missing = { ...google, note: 'Not installed' }
+  const off = { id: 'grok', name: 'Grok Build', note: 'Off' }
+  for (const query of ['gemini', 'Gem', 'antigravity', 'cli', 'Gemini CLI', 'anti-gravity'])
+    for (const models of [0, 4])
+      expect(searchAgents([missing, off], query, models)).toEqual([missing])
+  // Not for a letter or two inside its name, as models are.
+  for (const query of ['opus', 'i', 'vity']) expect(searchAgents([missing], query, 0)).toEqual([])
+  // One the user switched off doesn't come after models that do match.
+  expect(searchAgents([missing, off], 'grok', 0)).toEqual([off])
+  expect(searchAgents([missing, off], 'grok', 4)).toEqual([])
 })
 
 test('one agent’s models group by provider, with no header when there are none', () => {

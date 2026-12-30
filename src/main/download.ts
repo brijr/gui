@@ -148,14 +148,17 @@ export const askForTheRest = ({
   ways.map((ask) => async (url, options) => {
     const answer = await ask(url, options)
     const { status, headers, body } = answer
-    const total = Number(headers.get('content-length'))
+    // Asked for the rest of a file from the start (`resume`), it begins where that does.
+    const part = headers.get('content-range')?.match(/^bytes (\d+)-\d+\/(\d+)$/)
+    const from = status === 206 && part ? Number(part[1]) : 0
+    const total = from ? Number(part?.[2]) : Number(headers.get('content-length'))
     const inParts = headers.get('accept-ranges') === 'bytes' && !headers.has('content-encoding')
-    if (status !== 200 || !body || !total || !inParts) return answer
+    if ((status !== 200 && !from) || !body || !total || !inParts) return answer
 
     const over = new AbortController()
     const signal = AbortSignal.any([options.signal, over.signal])
     let reader = body.getReader()
-    let at = 0
+    let at = from
 
     const read = async () => {
       // Cancelled, a read ends with nothing.
@@ -215,6 +218,9 @@ export const askForTheRest = ({
     return new Response(whole as unknown as BodyInit, { status, headers })
   })
 
+/** What the file has isn't the beginning of the one that's there. */
+class NotTheRest extends Error {}
+
 /** Downloads under way */
 let downloads = 0
 
@@ -227,12 +233,17 @@ export function downloading() {
  * Downloads `url` to `file` (readable only by the user), reporting progress, and returns
  * the file's `algorithm` digest in `encoding` for the caller to check against its pin.
  * Gives up when no bytes arrive for a minute. `what` names it in errors ("Node.js"). With
- * `resume`, what `file` has already is kept, and only the rest is asked for.
+ * `resume`, what `file` has already is kept, and only the rest is asked for: where the server has
+ * no such rest, all of it.
  */
 export async function download(...args: Parameters<typeof downloadFile>): Promise<string> {
+  const [url, file, options] = args
   downloads++
   try {
-    return await downloadFile(...args)
+    return await downloadFile(...args).catch((error: unknown) => {
+      if (!(error instanceof NotTheRest)) throw error
+      return downloadFile(url, file, { ...options, resume: false })
+    })
   } finally {
     downloads--
   }
@@ -274,6 +285,7 @@ async function downloadFile(
   const headers = had ? { Range: `bytes=${had}-` } : undefined
   const response = await firstOf([ask].flat(), signal, async (ask, signal) => {
     const answer = await follow(new URL(url), what, mayFetch, signal, ask, headers)
+    if (had && answer.status === 416) throw new NotTheRest(`Couldn’t download ${what} (416).`)
     if (!answer.ok || !answer.body) {
       throw new Error(`Couldn’t download ${what} (${answer.status}).`)
     }
@@ -286,9 +298,9 @@ async function downloadFile(
   })
   // A server may send all of it again.
   const rest = response.status === 206
-  if (rest && !response.headers.get('content-range')?.startsWith(`bytes ${had}-`)) {
+  if (rest && (had === 0 || !response.headers.get('content-range')?.startsWith(`bytes ${had}-`))) {
     await response.body?.cancel()
-    throw new Error(`Couldn’t download ${what}: that isn’t the rest of it.`)
+    throw new NotTheRest(`Couldn’t download ${what}: that isn’t the rest of it.`)
   }
   const length = Number(response.headers.get('content-length'))
   const total = Number.isFinite(length) && length > 0 ? length + (rest ? had : 0) : null

@@ -23,6 +23,7 @@ mock.module('electron', () => ({
   }),
 }))
 
+const { flushLastUsedSync } = await import('../../src/main/last-used')
 const { nodeRuntime } = await import('../../src/main/node-runtime')
 const { flushPrefsSync } = await import('../../src/main/prefs')
 const { ProjectTab } = await import('../../src/main/tab')
@@ -156,7 +157,9 @@ try {
     await tab.close()
     console.log('Opening while the recent projects can’t be read passed.')
   }
+  // As quitting does: nothing is still being written as the folder goes.
   flushPrefsSync()
+  flushLastUsedSync()
 } finally {
   await rm(folder, { recursive: true, force: true })
 }

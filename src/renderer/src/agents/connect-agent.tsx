@@ -3,20 +3,31 @@ import type { AgentHealth, AgentId } from '../../../shared/types'
 import { gui } from '../lib/api'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
-import { ChevronRight } from '../lib/icons'
+import { ChevronRight, ExternalLink } from '../lib/icons'
 import { List, ListRow } from '../lib/surface'
 import { Button, Spinner } from '../lib/ui'
 import { AgentNextStep } from './agent-card'
 import { AgentIcon } from './agent-icon'
 
 /**
- * The two agents Gui can set up with no Terminal: it downloads them, and they sign in in the
- * browser with a plan most people already pay for.
+ * The agents of the plans most people already pay for. Google's is the user's to install, from
+ * Google's page.
  */
 const CHOICES: readonly { id: AgentId; title: string; detail: string }[] = [
   { id: 'claude', title: 'Continue with Claude', detail: 'Uses your Claude Pro or Max plan' },
   { id: 'codex', title: 'Continue with ChatGPT', detail: 'Uses your ChatGPT plan, through Codex' },
+  {
+    id: 'antigravity',
+    title: 'Continue with Gemini',
+    detail: 'Uses your Google account, through Antigravity CLI',
+  },
 ]
+
+/**
+ * The two agents Gui sets up with no Terminal, and checks on every launch: it downloads them, and
+ * they sign in in the browser.
+ */
+export const setsUp = (id: AgentId) => id === 'claude' || id === 'codex'
 
 /**
  * Whether the start screen is still finding out if an agent works (Gui checks Claude Code,
@@ -27,25 +38,27 @@ export function checkingAgents(agents: AgentHealth[], agentId: AgentId) {
     (agent) =>
       agent.enabled &&
       (agent.status === 'checking' ||
-        (agent.status === 'unknown' &&
-          (agent.id === agentId || CHOICES.some((choice) => choice.id === agent.id)))),
+        (agent.status === 'unknown' && (agent.id === agentId || setsUp(agent.id)))),
   )
 }
+
+/** Not here, and only the user can get it, from its own website. */
+const fromWebsite = (health: AgentHealth | null) =>
+  health?.status === 'not-installed' && !health.install
 
 const BUSY = new Set<AgentHealth['status']>(['checking', 'installing', 'signing-in'])
 
 /**
  * No agent works yet: pick Claude or ChatGPT, and Gui downloads its agent and opens the
- * browser to sign in, as one step. Its progress shows under the choice. Everyone else picks
- * from the full list ("Use another agent").
+ * browser to sign in, as one step. Its progress shows under the choice. For Gemini it opens
+ * Google's page to install it, and signs in once it's there. Everyone else picks from the full
+ * list ("Use another agent").
  */
 export function ConnectAgent({
   agents,
-  agentId,
   onOtherAgents,
 }: {
   agents: AgentHealth[]
-  agentId: AgentId
   onOtherAgents: () => void
 }) {
   const root = useRef<HTMLElement>(null)
@@ -68,7 +81,7 @@ export function ConnectAgent({
     setError(null)
     try {
       if (healthOf(id)?.enabled === false) gui.setAgentEnabled(id, true)
-      if (id !== agentId) gui.setAgent(id)
+      gui.setAgent(id)
       await gui.connectAgent(id)
     } catch (err) {
       setError(readableError(err))
@@ -84,6 +97,8 @@ export function ConnectAgent({
         <p className="text-pretty text-small text-muted">
           Gui works with the AI plan you already have. Select one: Gui sets it up, then you sign in
           with your browser.
+          {fromWebsite(healthOf('antigravity')) &&
+            ' For Gemini, Gui opens Google’s page, where you install it.'}
         </p>
       </div>
       {/* Out by the rows' inset, so their text lines up with the words over them */}
@@ -107,6 +122,8 @@ export function ConnectAgent({
                 trailing={
                   busy ? (
                     <Spinner />
+                  ) : fromWebsite(health) ? (
+                    <ExternalLink className="size-3 shrink-0 text-subtle" aria-hidden="true" />
                   ) : (
                     <ChevronRight className="size-3 shrink-0 text-subtle" aria-hidden="true" />
                   )

@@ -19,7 +19,13 @@ import {
   normalizePickNote,
 } from '../shared/bounded'
 import { type ChatTurnUpdate, TurnPublisher } from '../shared/chat-transport'
-import { invokedCommand, parseCommands, sendsContext, takesContext } from '../shared/commands'
+import {
+  asWords,
+  invokedCommand,
+  parseCommands,
+  sendsContext,
+  takesContext,
+} from '../shared/commands'
 import { editDiffs } from '../shared/edit-diff'
 import { pickRef, wordlessPrompt } from '../shared/image-refs'
 import { replyText, turnName } from '../shared/reply-text'
@@ -44,6 +50,7 @@ import {
   type QueuedMessage,
   type QueuePauseReason,
   type RecordingAttachment,
+  type Retrying,
   type SubagentItem,
   type TextEdit,
   type ToolStatus,
@@ -249,6 +256,8 @@ interface TurnRecord {
   own?: AgentSession
   /** The agent's message its latest words belong to, as it names it */
   saying?: string
+  /** Where that message's words are (`noteSaid`): `item`'s last ones, from `from` to `end` */
+  said?: { id: string; item: TurnItem; from: number; end: number }
   /** Its hold on the folder (`Checkpoints.turnSlot`) */
   slot?: ReturnType<Checkpoints['turnSlot']>
   /** The turn that ended for this one while the agent was at work by itself (`passOn`) */
@@ -298,6 +307,13 @@ const PERSIST_DELAY_MS = 400
 /** How often, and how far apart, a steer asks an agent that hasn't started the turn yet. */
 const STEER_ATTEMPTS = 8
 const STEER_RETRY_MS = 250
+/**
+ * How long an agent whose first request failed has said nothing before the chat tells. A second
+ * try that works has mostly begun its answer by then: Claude Code sends it after 0.6 s, Codex 0.2 s.
+ */
+const RETRY_TOLD_MS = 3000
+/** What an agent sends of new work: its model has answered. */
+const GOES_ON = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
 /** While a turn streams: often enough that a crash loses little, without rewriting the file constantly. */
 const PERSIST_RUNNING_MS = 1500
 const RESET_SETTLE_MS = 5000
@@ -348,6 +364,16 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** Whether `ready` has resolved already. */
 const isOpen = (ready: Promise<void>) =>
   Promise.race([ready.then(() => true), sleep(0).then(() => false)])
+
+/** Notes where the message being said stands: `text`, the end of `item`, is its latest piece. */
+function noteSaid(record: TurnRecord, item: TurnItem & { kind: 'text' }, text: string) {
+  const { said, saying: id } = record
+  const end = item.text.length
+  const from = end - text.length
+  if (said?.id !== id) record.said = id === undefined ? undefined : { id, item, from, end }
+  // One that isn't in one piece is left alone from then on.
+  else if (said) said.end = said.item === item && said.end === from ? end : -1
+}
 
 const isFinished = (status: ToolStatus) => status === 'completed' || status === 'failed'
 
@@ -400,6 +426,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private hadSession = false
   private active: TurnRecord | null = null
   private waitingForSlot: TurnRecord | null = null
+  /** When the agent was last heard from, and who asks again (`asksAgain`): a subagent, or null for the agent */
+  private heardAt = 0
+  private retryFrom: string | null | undefined
+  private retryTimer: NodeJS.Timeout | undefined
   /**
    * Turns, restores, redos, and resets are mutually exclusive. The holder is the
    * operation's own token, so a superseded operation can't release someone else's lock.
@@ -530,6 +560,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       ...this.agentFields(agentId),
       status: 'idle',
       error: null,
+      retrying: null,
       errorDetail: null,
       modeName: null,
       modeIsUsual: false,
@@ -1505,7 +1536,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       ? this.records.find((other) => other.turn.id === followUp.turnId)?.turn
       : null
     const blocks = buildPrompt({
-      text: item.prompt,
+      text: asWords(item.prompt, agent.agentId),
       selection: payload.selection,
       viewport: payload.viewport,
       guides: this.options.guides?.() ?? null,
@@ -1582,6 +1613,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (!record) return
     record.cancelRequested = true
     record.turn.stoppedByUser = true
+    this.goesOn()
     // A stopping reply takes no more messages: one sent now is queued (`steerable`).
     this.endPrompting(record)
     this.resolvePendingPermissions(record)
@@ -1898,6 +1930,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
     for (const record of this.records) this.resolvePendingPermissions(record)
     for (const resolve of this.permissions.values()) resolve(null)
     this.permissions.clear()
+    clearTimeout(this.retryTimer)
     for (const timer of this.emitTimers.values()) clearTimeout(timer)
     this.emitTimers.clear()
     if (this.persistTimer) clearTimeout(this.persistTimer)
@@ -2162,6 +2195,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   private setActive(record: TurnRecord | null) {
     this.active = record
+    this.goesOn()
     this.syncKeepAwake()
   }
 
@@ -2301,7 +2335,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           ? []
           : buildPrompt({
               // A command is placed once everything else is in (placeCommand).
-              text: record.command ? null : record.turn.prompt,
+              text: record.command ? null : asWords(record.turn.prompt, agent.agentId),
               selection,
               viewport,
               guides: this.options.guides?.() ?? null,
@@ -2356,6 +2390,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         ? placeCommand(record.turn.prompt, blocks, agent.agentId)
         : blocks
       prompted = true
+      this.heardAt = performance.now()
       const pending = agent.prompt(sending)
       // From now until the agent answers, a message can go into this reply.
       this.prompting = { record, agent, info }
@@ -2769,6 +2804,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
         else resolve(null)
       },
       onExit: (error) => this.onAgentExit(agent, error),
+      onRetry: (retry, from) => {
+        if (this.agent !== agent || !this.live(epoch)) return
+        if (retry) this.asksAgain(retry, from)
+        else this.goesOn(from)
+      },
+      onBroken: (messageId) => {
+        if (this.agent === agent && this.live(epoch)) this.dropBroken(messageId)
+      },
       onAsking: () => {
         if (this.agent === agent && this.live(epoch) && !this.active) this.startOwnTurn(agent)
       },
@@ -3059,13 +3102,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
 
   /** The other agents' models and the recent ones, as checks, Settings and picks change them. */
   private refreshPicker() {
-    const { agents, recentModels } = pickerFields(this.meta.agentId, this.meta.models)
-    const patch: Partial<ChatMeta> = {}
-    if (JSON.stringify(agents) !== JSON.stringify(this.meta.agents)) patch.agents = agents
-    if (JSON.stringify(recentModels) !== JSON.stringify(this.meta.recentModels)) {
-      patch.recentModels = recentModels
-    }
-    if (patch.agents || patch.recentModels) this.patchMeta(patch)
+    const next = pickerFields(this.meta.agentId, this.meta.models)
+    const changed = (['agents', 'unlistedAgents', 'recentModels'] as const).filter(
+      (field) => JSON.stringify(next[field]) !== JSON.stringify(this.meta[field]),
+    )
+    if (changed.length === 0) return
+    this.patchMeta(Object.fromEntries(changed.map((field) => [field, next[field]])))
   }
 
   /**
@@ -3116,6 +3158,40 @@ export class ChatController extends EventEmitter<ChatEvents> {
     this.patchMeta({ status: 'error', error: error.message, errorDetail: error.detail })
   }
 
+  /**
+   * The agent's server failed and it asks again by itself, which the Working line says until it
+   * goes on. Most often the next try works, and a line that comes and goes with it would only
+   * worry: the first is told once nothing has come for RETRY_TOLD_MS, the second at once.
+   */
+  private asksAgain(retry: Retrying, from: string | null) {
+    if (!this.active || this.active.cancelRequested) return
+    this.retryFrom = from
+    const tell = () => this.patchMeta({ retrying: retry })
+    clearTimeout(this.retryTimer)
+    const wait = this.heardAt + RETRY_TOLD_MS - performance.now()
+    if (retry.attempt > 1 || this.meta.retrying || wait <= 0) tell()
+    else this.retryTimer = setTimeout(tell, wait)
+  }
+
+  /** The agent, or the subagent that asked again, is heard from; undefined once nobody asks any more. */
+  private goesOn(from?: string | null) {
+    this.heardAt = performance.now()
+    if (from !== undefined && from !== this.retryFrom) return
+    clearTimeout(this.retryTimer)
+    if (this.meta.retrying) this.patchMeta({ retrying: null })
+  }
+
+  /** Takes away the start of an answer that's about to be written again, and nothing else. */
+  private dropBroken(messageId: string) {
+    const { said, turn } = this.active ?? {}
+    if (!said || !turn || said.id !== messageId) return
+    const { item, from, end } = said
+    const index = turn.items.indexOf(item)
+    if (index === -1 || item.kind !== 'text' || item.text.length !== end) return
+    if (from === 0) turn.items.splice(index, 1)
+    else item.text = item.text.slice(0, from)
+  }
+
   /** `from`: the subagent it comes from (see AgentHandlers), or null for the agent's own. */
   private onUpdate(update: SessionUpdate, from: string | null) {
     if (from !== null) return this.onSubagentUpdate(update, from)
@@ -3151,6 +3227,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private applyItem(record: TurnRecord, update: SessionUpdate, owner: string | null): boolean {
     const items = record.turn.items
     const owned = owner === null ? {} : { subagent: owner }
+    if (GOES_ON.has(update.sessionUpdate)) this.goesOn(owner)
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':
       case 'agent_thought_chunk': {
@@ -3166,11 +3243,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
         }
         // Words and thinking streamed together each stay one item, and the steps of subagents
         // running alongside don't split them.
-        appendChunk(items, kind, update.content.text, owner)
+        const item = appendChunk(items, kind, update.content.text, owner)
+        if (item.kind === 'text' && owner === null) noteSaid(record, item, update.content.text)
         return true
       }
       case 'tool_call': {
-        const preview = previewTool(this.meta.agentId, update.title, update.kind)
+        const preview = previewTool(this.meta.agentId, update)
         const status = update.status ?? 'pending'
         const now = Date.now()
         items.push({
@@ -3287,7 +3365,10 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (patch.status) {
       const lost = record.atWork.has(item.id) && update.state?.state === 'unknown'
       if (isWorking(item)) record.atWork.add(item.id)
-      else record.atWork.delete(item.id)
+      else {
+        record.atWork.delete(item.id)
+        this.goesOn(item.id)
+      }
       if (record.atWork.size === 0) record.allDone?.(lost)
     }
     // It started as Stop went out, which only reached the ones there were: it would go on by itself.

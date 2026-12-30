@@ -43,9 +43,9 @@ type Site = { html: string } | { port: number }
 /**
  * A proxy such as Laravel Herd's or DDEV's, in front of several projects: one port, https, and
  * the name says whose app it is. Nothing of it touches the system: the names lead here, and the
- * certificate is trusted, only for a Gui launched with its `args`.
+ * certificate is trusted, only for a Gui launched with its `args`. `address`: where it listens.
  */
-export async function namedSites(sites: Record<string, Site>) {
+export async function namedSites(sites: Record<string, Site>, address = '127.0.0.1') {
   const names = Object.keys(sites)
   const { key, cert } = certificate(names)
   /** Every request, as `name/path` */
@@ -103,7 +103,7 @@ export async function namedSites(sites: Record<string, Site>) {
     to.on('error', () => socket.destroy())
     socket.on('error', () => to.destroy())
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>((resolve) => server.listen(0, address, resolve))
   const { port } = server.address() as AddressInfo
   return {
     sites,
@@ -111,6 +111,7 @@ export async function namedSites(sites: Record<string, Site>) {
     over,
     connected: () => connected,
     names,
+    address,
     keyHash: keyHash(cert),
     url: (name: string, path = '/') => `https://${name}:${port}${path}`,
     close: () => {
@@ -123,14 +124,15 @@ export async function namedSites(sites: Record<string, Site>) {
 export type NamedSites = Awaited<ReturnType<typeof namedSites>>
 
 /**
- * What a Gui needs to find them: each name leads to this computer, and `trusted`'s certificate is
+ * What a Gui needs to find them: each name leads to where they listen, and `trusted`'s certificate is
  * one the system would trust. `elsewhere`: names that lead to another computer (an address that
  * documentation uses, which nobody has).
  */
 export function siteArgs(trusted: NamedSites, others: NamedSites[] = [], elsewhere: string[] = []) {
-  const here = [trusted, ...others].flatMap(({ names }) => names)
   const rules = [
-    ...here.map((name) => `MAP ${name} 127.0.0.1`),
+    ...[trusted, ...others].flatMap(({ names, address }) =>
+      names.map((name) => `MAP ${name} ${address}`),
+    ),
     ...elsewhere.map((name) => `MAP ${name} 203.0.113.9`),
   ]
   return [

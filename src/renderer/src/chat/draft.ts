@@ -333,6 +333,44 @@ export function replaceText(state: EditorState, next: string, caret: number): Tr
   return closed(tr).scrollIntoView()
 }
 
+/** One of `names`, but not as part of a longer word. Japanese or Chinese may touch it: no spaces. */
+const standing = (names: string[]) => {
+  const part = '[\\p{Script=Latin}\\p{N}_]'
+  const any = names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
+  return new RegExp(`(?<!${part})(?:${any})(?!${part})`, 'gu')
+}
+
+/**
+ * `text` pasted over `replaced`, a part of the message: each piece goes on where its name stands,
+ * so a message that another program corrected still points at the same things. Only a name that's
+ * there once, before and after: of two, nobody can tell which is the piece. Null when none goes on.
+ */
+export function rewritten(
+  replaced: Slice,
+  text: string,
+  nameOf: (piece: Node) => string,
+): Slice | null {
+  const { content } = replaced
+  // A piece is a word of its own, even right beside another.
+  const was = content.textBetween(0, content.size, '\n', (node) => ` ${nameOf(node)} `)
+  const pieces = new Map<string, Node>()
+  const once = (name: string, within: string) => within.match(standing([name]))?.length === 1
+  content.descendants((node) => {
+    const name = isPiece(node) && nameOf(node)
+    if (name && once(name, was) && once(name, text)) pieces.set(name, node)
+  })
+  if (pieces.size === 0) return null
+  const order: Node[] = []
+  const lines = text
+    .replaceAll(OBJECT, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(standing([...pieces.keys()]), (name) => {
+      order.push(pieces.get(name) as Node)
+      return OBJECT
+    })
+  return new Slice(Fragment.from(paragraphs(lines, order)), 1, 1)
+}
+
 /** `text` written at the end of the draft, after a space when there's no space before it. */
 export function appendText(state: EditorState, text: string): Transaction {
   const end = state.doc.content.size - 1

@@ -1,10 +1,9 @@
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { app } from 'electron'
-import { THIS_COMPUTER } from '../shared/platform'
 import { isAttachStartCommand, type StartCommand, type StartCommandInput } from '../shared/types'
 import { isLoopback } from './loopback'
-import { type NameLeads, nameIn, nameRefusal } from './own-names'
+import { ADDRESS_MUST_BE, type NameLeads, nameIn, nameRefusal } from './own-names'
 import {
   type DetectedProject,
   detectProject,
@@ -106,8 +105,9 @@ export const REMOTE_PREVIEW_HINT =
   'To preview a dev server on another machine, use Gui’s remote preview (gui_open_url) instead.'
 
 /**
- * Validates a folder-mode start command preview URL: loopback on this computer, or a name `own`
- * lets through (tab.ts asks the user about those before anything starts).
+ * Validates a folder-mode start command preview URL: loopback on this computer, or a name (or a
+ * virtual machine's number) `own` lets through; tab.ts asks the user about those before anything
+ * starts.
  * Used both when saving through Gui and before starting a server whose config was edited on disk.
  */
 export function validateStartCommandUrl(
@@ -117,9 +117,7 @@ export function validateStartCommandUrl(
   const trimmed = raw.trim()
   const withScheme = /^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
   if (!isLoopback(withScheme) && !own(withScheme)) {
-    return {
-      error: `The address must be on ${THIS_COMPUTER}, like http://localhost:3000.`,
-    }
+    return { error: ADDRESS_MUST_BE }
   }
   return { url: new URL(withScheme).toString() }
 }
@@ -224,8 +222,8 @@ async function inProject(root: string, abs: string): Promise<string | null> {
 /**
  * A start command as it's saved, or an error saying what's wrong with it. The folder must
  * really be in the project (a symlink on the way could lead out of it), and the address
- * must be on this Mac: the preview only shows the user's own app. `leads` looks up a name such as
- * myapp.test; saving one says nothing yet of whose app it is.
+ * must be on this Mac or in a virtual machine on it: the preview only shows the user's own app.
+ * `leads` looks up a name such as myapp.test; saving one says nothing yet of whose app it is.
  */
 export async function validateStartCommand(
   root: string,

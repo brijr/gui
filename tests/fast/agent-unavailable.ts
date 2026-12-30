@@ -73,6 +73,7 @@ mock.module('../../src/main/agent-binaries', () => ({
           needed: '0.164.0',
         }
       : { kind: 'ready', binary: { path: '', version: '2.1.330', source: 'yours' } },
+  fetchNewer: async () => null,
   forgetBinaries: () => undefined,
   installAgentBinary: async () => undefined,
   missingMessage: () => '',

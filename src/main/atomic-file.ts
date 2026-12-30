@@ -24,7 +24,11 @@ const tempFile = (file: string) => `${file}.${randomBytes(6).toString('hex')}.tm
  * for a caller that writes one at a time, the temp file has the same name every time: one
  * that quitting mid-write left behind is replaced by the next write instead of staying.
  */
-export async function writeTemp(file: string, text: string, reuse = false): Promise<string> {
+export async function writeTemp(
+  file: string,
+  text: string | Uint8Array,
+  reuse = false,
+): Promise<string> {
   const tmp = reuse ? `${file}.tmp` : tempFile(file)
   try {
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
@@ -178,7 +182,11 @@ export function replaceFileSync(from: string, to: string, options: ReplaceFileSy
   }
 }
 
-export async function writeFileAtomic(file: string, text: string, options?: ReplaceFileOptions) {
+export async function writeFileAtomic(
+  file: string,
+  text: string | Uint8Array,
+  options?: ReplaceFileOptions,
+) {
   const tmp = await writeTemp(file, text)
   try {
     const committed = await replaceFile(tmp, file, options)

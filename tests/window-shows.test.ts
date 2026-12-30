@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
-import type { BrowserWindow } from 'electron'
-import { PICTURE_MS, whenPictured } from '../src/main/window-presentation'
+import { app, type BrowserWindow } from 'electron'
+import { keepOnScreen, PICTURE_MS, whenPictured } from '../src/main/window-presentation'
 
 /** A window that isn't shown yet, whose page and pictures come when the test says so. */
 class StandIn extends EventEmitter {
@@ -114,4 +114,54 @@ test('no window waits for its first picture on its own', () => {
       file.endsWith('.ts') && readFileSync(`src/main/${file}`, 'utf8').includes("'ready-to-show'"),
   )
   expect(waiting).toEqual(['window-presentation.ts'])
+})
+
+describe('Minimize', () => {
+  /** Whether a window that opens on this desktop is still minimized when asked to. */
+  const minimizes = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = 'linux') => {
+    const events = new EventEmitter()
+    const on = spyOn(app, 'on').mockImplementation(((name: string, heard: () => void) =>
+      events.on(name, heard)) as unknown as typeof app.on)
+    let asked = 0
+    const win = { minimize: () => asked++ }
+    keepOnScreen(platform, env)
+    events.emit('browser-window-created', {}, win)
+    on.mockRestore()
+    win.minimize()
+    return asked === 1
+  }
+  const SOCKETS = { WAYLAND_DISPLAY: 'wayland-1', SWAYSOCK: '/run/user/1000/sway-ipc.1000.1.sock' }
+
+  test.each([
+    { XDG_CURRENT_DESKTOP: 'sway' },
+    { XDG_CURRENT_DESKTOP: 'sway:wlroots' },
+    { XDG_CURRENT_DESKTOP: 'Hyprland' },
+    { XDG_CURRENT_DESKTOP: 'niri' },
+    // Started from a console, sway doesn't say its name.
+    SOCKETS,
+    { ...SOCKETS, XDG_CURRENT_DESKTOP: '' },
+  ])('leaves the window alone where there’s no such thing: %j', (env) => {
+    expect(minimizes(env)).toBe(false)
+  })
+
+  test.each([
+    {},
+    { XDG_CURRENT_DESKTOP: 'GNOME' },
+    { XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' },
+    { XDG_CURRENT_DESKTOP: 'KDE' },
+    { XDG_CURRENT_DESKTOP: 'i3' },
+    { XDG_CURRENT_DESKTOP: 'weston' },
+    { WAYLAND_DISPLAY: 'wayland-0' },
+    // Left over from a sway session before this one
+    { ...SOCKETS, XDG_CURRENT_DESKTOP: 'GNOME' },
+    { ...SOCKETS, XDG_CURRENT_DESKTOP: 'KDE' },
+    { SWAYSOCK: SOCKETS.SWAYSOCK },
+  ])('works everywhere else: %j', (env) => {
+    expect(minimizes(env)).toBe(true)
+  })
+
+  test('is left as it is on a Mac and on Windows', () => {
+    expect(minimizes({ XDG_CURRENT_DESKTOP: 'sway' }, 'darwin')).toBe(true)
+    expect(minimizes({ XDG_CURRENT_DESKTOP: 'sway' }, 'win32')).toBe(true)
+  })
 })

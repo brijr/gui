@@ -74,9 +74,22 @@ const tracked: { event: string; props: unknown }[] = []
 const installs: AgentId[] = []
 /** The user's own Codex is below Gui's floor, until they update it */
 let codexTooOld = false
+/** Neither Claude Code nor a copy of Gui's is there, until the user installs their own */
+let noClaude = false
+/** How Gui's download goes; it works at once unless a test says otherwise */
+let download: () => Promise<void> = async () => undefined
+/** The version of an agent's CLI there is, '1' unless a test says otherwise */
+const versions = new Map<AgentId, string>()
+/** Agents Gui looked for a newer copy of by itself (`fetchNewer`), and how that goes */
+const fetches: AgentId[] = []
+let fetchNewer: (id: AgentId, signal: AbortSignal) => Promise<'fetched' | 'again' | null> =
+  async () => null
 /** What `agentBinary` found, until `forgetBinaries` (as in agent-binaries.ts) */
 const binaries = new Map<AgentId, unknown>()
 function findBinary(id: AgentId) {
+  if (id === 'claude' && noClaude) {
+    return { kind: 'missing', found: null, mismatch: null, needed: '2.1.296' }
+  }
   return id === 'codex' && codexTooOld
     ? {
         kind: 'missing',
@@ -84,7 +97,7 @@ function findBinary(id: AgentId) {
         mismatch: 'older',
         needed: '0.164.0',
       }
-    : { kind: 'ready', binary: { path: '', version: '1', source: 'own' } }
+    : { kind: 'ready', binary: { path: '', version: versions.get(id) ?? '1', source: 'gui' } }
 }
 /** Holds the scan for installed agents open, to act while launch is still getting to the checks. */
 let scanning: Promise<void> = Promise.resolve()
@@ -211,8 +224,13 @@ mock.module('../../src/main/agent-binaries', () => ({
     return binaries.get(id)
   },
   forgetBinaries: (id?: AgentId) => (id ? binaries.delete(id) : binaries.clear()),
+  fetchNewer: (id: AgentId, signal: AbortSignal) => {
+    fetches.push(id)
+    return fetchNewer(id, signal)
+  },
   installAgentBinary: async (id: AgentId) => {
     installs.push(id)
+    await download()
   },
   missingMessage: () => '',
   pinnedAgent: (id: AgentId) => (id === 'claude' || id === 'codex' ? id : null),
@@ -276,6 +294,11 @@ beforeEach(() => {
   checks.most = 0
   scanning = Promise.resolve()
   codexTooOld = false
+  noClaude = false
+  download = async () => undefined
+  versions.clear()
+  fetches.length = 0
+  fetchNewer = async () => null
   binaries.clear()
   slow = null
   report = null
@@ -986,4 +1009,261 @@ test('missing agents in use have the PATH read again, the others don’t', async
   await store.onAppFocus()
   await pause(AGAIN)
   expect(reads.length).toBe(2)
+})
+
+// Gui's download of an agent failed, so the user installed or updated it in a terminal. Only ones
+// that read "not installed" were looked for: the failed download stayed, Try again went on
+// downloading, and the message that waited for the agent never went out.
+
+const healthOf = (id: AgentId) => store.list().find((agent) => agent.id === id)
+const offline = async () => {
+  throw new Error('No connection.')
+}
+/** Claude Code isn't there and Codex is too old, and Gui could download neither. */
+async function failedDownloads() {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  noClaude = true
+  codexTooOld = true
+  download = offline
+  store = back()
+  await store.checkOnLaunch('claude')
+  await Promise.all([store.connect('claude'), store.connect('codex')])
+  expect(healthOf('claude')).toMatchObject({ status: 'error', install: 'install' })
+  expect(healthOf('codex')).toMatchObject({ status: 'error', install: 'update' })
+  expect(started).toEqual([])
+}
+
+for (const id of ['claude', 'codex'] as const) {
+  test(`a failed download of ${id}, then their own from a terminal: used on their return`, async () => {
+    await failedDownloads()
+    const seen = watch(id)
+    const before = JSON.stringify(store.list())
+    // Back without it: why the download failed stays, and nothing flickers.
+    for (let i = 0; i < 5; i++) await store.onAppFocus()
+    expect(JSON.stringify(store.list())).toBe(before)
+    expect(seen).toEqual([])
+
+    if (id === 'claude') noClaude = false
+    else codexTooOld = false
+    // Two windows come forward, one after the other.
+    await Promise.all([store.onAppFocus(), store.onAppFocus()])
+    expect(seen).toEqual(['checking', 'ready'])
+    expect(healthOf(id)).toMatchObject({ message: null, install: null })
+    expect(started).toEqual([id])
+    expect(installs.length).toBe(2)
+  })
+}
+
+test('back while the download is tried again: it goes on, and nothing else starts', async () => {
+  await failedDownloads()
+  let fail = () => {}
+  download = () =>
+    new Promise((_resolve, reject) => {
+      fail = () => reject(new Error('Still no connection.'))
+    })
+  const again = store.connect('claude')
+  await until(() => statusOf('claude') === 'installing')
+  noClaude = false
+  const seen = watch('claude')
+  await store.onAppFocus()
+  await pause(10)
+  expect(seen).toEqual([])
+  expect(started).toEqual([])
+  expect(reads).toEqual([])
+  fail()
+  await again
+  expect(messageOf('claude')).toBe('Still no connection.')
+  // It failed once more: theirs is found at the next return.
+  await store.onAppFocus()
+  expect(statusOf('claude')).toBe('ready')
+  expect(started).toEqual(['claude'])
+})
+
+test('an agent that is there and fails for another reason isn’t started on every return', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  failing.add('claude')
+  store = back()
+  await store.checkOnLaunch('claude')
+  expect(healthOf('claude')).toMatchObject({ status: 'error', install: null })
+  const before = JSON.stringify(store.list())
+  started.length = 0
+  await store.onAppFocus()
+  await pause(AGAIN * 2)
+  expect(started).toEqual([])
+  expect(reads).toEqual([])
+  expect(JSON.stringify(store.list())).toBe(before)
+})
+
+test('after a failed download the PATH is read again too, for an installer’s new folder', async () => {
+  await failedDownloads()
+  await store.onAppFocus()
+  await until(() => reads.length === 1)
+  nextPath = userData
+  writeFileSync(join(userData, IS_WINDOWS ? 'claude.exe' : 'claude'), '', { mode: 0o755 })
+  await store.onAppFocus()
+  await until(() => reads.length === 2)
+  expect(reads).toEqual([false, true])
+})
+
+// After an update of Gui, whoever runs on a Claude Code or Codex that Gui installed goes on with
+// it, and Gui fetches the one it's built for by itself: nothing asks, and nothing shows.
+
+const FIRST = 30
+const LATER = 60
+const updated = () => new AgentHealthStore(Date.now, true, AGAIN, { first: FIRST, again: LATER })
+const offering = (...names: string[]): ModelSettings => ({
+  model: {
+    id: 'model',
+    value: names[0] ?? '',
+    options: names.map((name) => ({ value: name, name, group: null })),
+  },
+  effort: null,
+  provider: null,
+  fast: null,
+})
+
+test('the newer one is fetched once Gui has settled, one after the other, without a word', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  versions.set('claude', '2.1.319')
+  lists.set('claude', offering('opus-5'))
+  store = updated()
+  await store.checkOnLaunch('claude')
+  expect(healthOf('claude')?.binary?.version).toBe('2.1.319')
+  started.length = 0
+  const shown = { claude: watch('claude'), codex: watch('codex') }
+  let arrive = () => {}
+  const arrived = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  fetchNewer = async (id) => {
+    if (id !== 'claude') return null
+    await arrived
+    versions.set('claude', '2.1.355')
+    binaries.delete('claude')
+    lists.set('claude', offering('opus-5-6', 'sonnet-5-6'))
+    return 'fetched'
+  }
+  const current = store.keepCurrent()
+  await pause(FIRST / 3)
+  expect(fetches).toEqual([])
+  await until(() => fetches.length > 0)
+  await pause(20)
+  // Codex waits its turn, and what Settings says of Claude Code is still so.
+  expect(fetches).toEqual(['claude'])
+  expect(healthOf('claude')?.binary?.version).toBe('2.1.319')
+  arrive()
+  await current
+  expect(fetches).toEqual(['claude', 'codex'])
+  // New chats run on it: its version, and the models it has.
+  expect(healthOf('claude')?.binary).toEqual({ source: 'gui', version: '2.1.355' })
+  expect(store.listedModels('claude')).toEqual(offering('opus-5-6', 'sonnet-5-6'))
+  expect(started).toEqual(['claude'])
+  expect(shown).toEqual({ claude: ['ready'], codex: ['ready'] })
+  // Nobody pressed Install.
+  expect(installs).toEqual([])
+  expect(tracked).toEqual([])
+})
+
+test('what doesn’t work out is tried again after a pause, not at once, and changes nothing', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  const before = JSON.stringify(store.list())
+  const at: number[] = []
+  fetchNewer = async (id) => {
+    if (id === 'codex') return null
+    at.push(performance.now())
+    return at.length < 3 ? 'again' : null
+  }
+  await store.keepCurrent()
+  expect(at.length).toBe(3)
+  for (const i of [1, 2]) expect((at[i] ?? 0) - (at[i - 1] ?? 0)).toBeGreaterThan(LATER - 5)
+  expect(JSON.stringify(store.list())).toBe(before)
+})
+
+test('not for an agent that’s switched off', async () => {
+  setPrefs({ disabledAgents: ['claude'], agentId: 'codex' })
+  store = updated()
+  await store.checkOnLaunch('codex')
+  await store.keepCurrent()
+  expect(fetches).toEqual(['codex'])
+})
+
+test('quitting Gui stops the download, and none begins after that', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  let stopped = false
+  fetchNewer = (_id, signal) =>
+    new Promise((resolve) => {
+      signal.addEventListener('abort', () => {
+        stopped = true
+        resolve('again')
+      })
+    })
+  const current = store.keepCurrent()
+  await until(() => fetches.length === 1)
+  store.dispose()
+  await current
+  expect(stopped).toBe(true)
+  await pause(LATER * 1.5)
+  expect(fetches).toEqual(['claude'])
+})
+
+test('Check again pressed while the newer one’s models are read goes ahead at once', async () => {
+  setPrefs({ disabledAgents: [], agentId: 'claude' })
+  store = updated()
+  await store.checkOnLaunch('claude')
+  started.length = 0
+  fetchNewer = async (id) => (id === 'claude' ? 'fetched' : null)
+  let answer = () => {}
+  slow = new Promise((resolve) => {
+    answer = resolve
+  })
+  const current = store.keepCurrent()
+  await until(() => started.length === 1)
+  const seen = watch('claude')
+  const check = store.checkAgain('claude')
+  await until(() => started.length === 2)
+  expect(givenUp).toBe(1)
+  answer()
+  await Promise.all([check, current])
+  expect(seen).toEqual(['checking', 'ready'])
+})
+
+// Which agents there are, for a first start (first-agent.ts): Claude Code and Codex are looked for
+// on their own, after the rest, and read as there until then.
+const onlyThere = (...ids: AgentId[]) => {
+  for (const { id } of AGENTS) if (!ids.includes(id)) missing.add(id)
+}
+
+test('what’s installed is only told once Claude Code and Codex have been looked for too', async () => {
+  onlyThere('claude', 'codex', 'antigravity')
+  noClaude = true
+  store = new AgentHealthStore()
+  const told: string[] = []
+  store.on('change', () => {
+    const now = JSON.stringify(store.installed())
+    if (told.at(-1) !== now) told.push(now)
+  })
+  expect(store.installed()).toBeNull()
+  await store.checkOnLaunch('claude')
+  expect(told).toEqual(['null', '["codex","antigravity"]'])
+  // Looked for again (Check again), it stays known.
+  await store.checkAll()
+  expect(told).toEqual(['null', '["codex","antigravity"]'])
+})
+
+test('an agent that’s there but not ready is installed; one Gui could download, or that’s off, isn’t', async () => {
+  onlyThere('claude', 'codex', 'grok', 'pi')
+  setPrefs({ disabledAgents: ['pi'] })
+  // Their own Codex, too old for Gui, is still the one they use.
+  codexTooOld = true
+  noClaude = true
+  signedOut.add('grok')
+  store = new AgentHealthStore()
+  await store.checkOnLaunch('grok')
+  expect(statusOf('grok')).toBe('signed-out')
+  expect(statusOf('codex')).toBe('not-installed')
+  expect(store.installed()).toEqual(['codex', 'grok'])
 })

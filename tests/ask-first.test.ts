@@ -13,7 +13,7 @@ const { sessionMeta } = await import('../src/main/session-meta')
 const claude = { id: 'claude', permissions: undefined } as unknown as AgentDefinition
 
 test("Claude may call Gui's tools without asking, but never the ones that open websites", () => {
-  const meta = sessionMeta(claude, 'auto') as {
+  const meta = sessionMeta(claude, 'auto', null) as {
     claudeCode: {
       options: { allowedTools: string[]; settings: { permissions: { ask: string[] } } }
     }
@@ -30,7 +30,9 @@ test("Claude may call Gui's tools without asking, but never the ones that open w
 })
 
 test('Claude tells Gui what it refused without asking', () => {
-  const meta = sessionMeta(claude, 'auto') as { claudeCode: { emitRawSDKMessages: unknown[] } }
+  const meta = sessionMeta(claude, 'auto', null) as {
+    claudeCode: { emitRawSDKMessages: unknown[] }
+  }
   expect(meta.claudeCode.emitRawSDKMessages).toContainEqual({
     type: 'system',
     subtype: 'permission_denied',
@@ -40,7 +42,7 @@ test('Claude tells Gui what it refused without asking', () => {
 test('Claude asks while it plans in Ask, and in Auto has its safety check decide', () => {
   const settings = (policy: 'ask' | 'auto') =>
     (
-      sessionMeta(claude, policy) as {
+      sessionMeta(claude, policy, null) as {
         claudeCode: { options: { settings: { useAutoModeDuringPlan?: boolean } } }
       }
     ).claudeCode.options.settings
@@ -49,7 +51,7 @@ test('Claude asks while it plans in Ask, and in Auto has its safety check decide
 })
 
 test('Claude makes no guess at the next message, which nobody would see', () => {
-  const meta = sessionMeta(claude, undefined) as {
+  const meta = sessionMeta(claude, undefined, null) as {
     claudeCode: { options: { promptSuggestions: boolean } }
   }
   expect(meta.claudeCode.options.promptSuggestions).toBe(false)

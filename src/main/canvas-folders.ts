@@ -7,7 +7,7 @@ import { readKept, writeFileAtomic } from './atomic-file'
  * Canvases kept in a folder of the user's (a repo's `design/landing/`, or a repo of its own),
  * rather than in Gui's data. Gui knows each by an id of its own, kept here by the folder's path,
  * never in the folder: the id names its thumbnails, where its board was looking, its frames'
- * host (`<id>.localhost`) and its place under Recent canvases. A path is a canvas's identity,
+ * host (`<id>.localhost`) and its place under Recent. A path is a canvas's identity,
  * as it is a project's (its chats, checkpoints and Ask/Auto are keyed by path too), so a repo
  * cloned twice is two canvases, and nothing in the folder changes for Gui to tell them apart.
  */
@@ -15,11 +15,11 @@ export interface CanvasFolder {
   id: string
   /** Its real path */
   root: string
-  /** When it was last opened, for Recent canvases when it's gone */
+  /** When it was last opened, for its place under Recent when it's gone */
   openedAt: number
 }
 
-/** More than Recent canvases shows; the oldest go, with what Gui kept of them. */
+/** More than the start screen shows; the oldest go, with what Gui kept of them. */
 export const MAX_CANVAS_FOLDERS = 50
 
 function isEntry(value: unknown): value is CanvasFolder {
@@ -119,7 +119,7 @@ export async function rememberCanvasFolder(
   }
 }
 
-/** Takes it off Recent canvases; the folder itself stays as it is. */
+/** Takes it off Recent; the folder itself stays as it is. */
 export function forgetCanvasFolder(file: string, id: string) {
   return update(file, (list) => ({
     list: list.filter((entry) => entry.id !== id),

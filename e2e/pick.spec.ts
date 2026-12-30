@@ -324,6 +324,37 @@ test('deleting a marker drops its pick and the rest renumber, on the page too', 
     'the picks in the markers’ order',
   )
   await expect(overlay.locator('[data-pick-badge]')).toHaveCount(2)
+
+  // A program that corrects writing copies all of the message and pastes it back, corrected:
+  // the markers go on where their names stand. Pasted back as it was, too.
+  const copyAll = () =>
+    box.evaluate(async (el) => {
+      getSelection()?.selectAllChildren(el)
+      await new Promise((settled) => requestAnimationFrame(() => setTimeout(settled, 50)))
+      const clipboardData = new DataTransfer()
+      el.dispatchEvent(
+        new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }),
+      )
+      return clipboardData.getData('text/plain')
+    })
+  const both = `${button.id},${heading.id}`
+  const picked = async () => (await selection(session)).map((pick) => pick.id).join()
+  await paste(session, await copyAll())
+  await expect(markers(session)).toHaveText(['1Button', '2Heading'])
+  await copyAll()
+  await paste(session, 'Make the Button like the Heading')
+  await expect.poll(() => written(session)).toBe('Make the 1Button like the 2Heading')
+  await sleep(300)
+  expect(await picked()).toBe(both)
+  // What's typed next goes after the last one.
+  await box.pressSequentially(', please')
+  await expect.poll(() => written(session)).toBe('Make the 1Button like the 2Heading, please')
+
+  // Pasted over a message nobody copied, a name is only a word.
+  await box.press('ControlOrMeta+a')
+  await paste(session, 'Button and Heading')
+  await expect.poll(() => written(session)).toBe('Button and Heading')
+  await waitFor(async () => (await selection(session)).length === 0, 'the picks dropped')
 })
 
 test('dragging picks an area as a screenshot, and the agent gets every pick', async ({

@@ -83,7 +83,7 @@ const prompt = async ({ sessionId }) => {
   }
   if (behavior === 'pass') {
     const toolCallId = 'shot-1'
-    notify(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'mcp__gui__preview_screenshot', kind: 'other', status: 'in_progress' })
+    notify(sessionId, { sessionUpdate: 'tool_call', toolCallId, title: 'mcp__gui__preview_screenshot', name: 'mcp__gui__preview_screenshot', kind: 'other', status: 'in_progress' })
     const result = await mcpRequest('tools/call', { name: 'preview_screenshot', arguments: {} })
     if (result.isError) throw new Error('preview_screenshot failed')
     notify(sessionId, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' })

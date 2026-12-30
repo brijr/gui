@@ -379,6 +379,7 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
   private kill(win: BrowserWindow) {
     if (!win.isDestroyed()) {
       try {
+        // guard-ok ends-pages-itself: the window goes with it, and Chromium ends what’s left in 2 s
         win.webContents.forcefullyCrashRenderer()
       } catch {
         // Destroying the window ends it too, only less promptly.

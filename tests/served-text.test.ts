@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import {
+  chmod,
   link,
   mkdir,
   mkdtemp,
@@ -8,11 +9,14 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DevServer } from '../src/main/dev-server'
 import { FIND_WRITTEN, findServed, NOTE_TEXTS, SERVED_BY } from '../src/main/served-text'
+import { savedAs } from '../src/main/site-watch'
 import { StaticServer } from '../src/main/static-server'
 import { rewriteText, writtenAt } from '../src/main/text-edit'
 
@@ -40,10 +44,11 @@ async function page(
   {
     nth = 0,
     loaded = [],
+    site = server.url,
     ...facts
-  }: { nth?: number; loaded?: string[]; [fact: string]: unknown } = {},
+  }: { nth?: number; loaded?: string[]; site?: string; [fact: string]: unknown } = {},
 ) {
-  const reply = await fetch(new URL(path, server.url))
+  const reply = await fetch(new URL(path, site))
   const by = /desc="(.*)"/.exec(reply.headers.get('server-timing') ?? '')?.[1] ?? null
   const asked: unknown[][] = []
   const ask = async (fn: string, args: unknown[] = []) => {
@@ -128,8 +133,33 @@ describe('the file is the one Gui served', () => {
     // Only pages are written, whatever a worker of the page's answered for itself.
     const js = join(root, 'markup.js')
     await writeFile(js, html)
-    const { ctimeMs } = await stat(js)
-    expect(await findServed(says(`markup.js ${ctimeMs}`), root, 'Buy')).toBeNull()
+    expect(await findServed(says(`markup.js ${savedAs(await stat(js))}`), root, 'Buy')).toBeNull()
+  })
+
+  // OneDrive and the like mark a file some seconds after it was saved, and the page stays.
+  test('one that was only marked since is still it, unless its time is in whole seconds', async () => {
+    const file = join(root, 'cloud.html')
+    const mark = async () => {
+      const { ctimeMs } = await stat(file)
+      do for (const mode of [0o400, 0o600]) await chmod(file, mode)
+      while ((await stat(file)).ctimeMs === ctimeMs)
+    }
+    await writeFile(file, html)
+    // A moment of its own, never a whole second.
+    await utimes(file, 1_700_000_000.5, 1_700_000_000.5)
+    const { ask } = await page('/cloud.html', 'p')
+    await mark()
+    expect(await findServed(ask, root, 'Buy')).not.toBeNull()
+    expect(await edit('cloud.html', 'Buy', 'Sell', '/cloud.html', 'p')).toBe(
+      html.replace('Buy', 'Sell'),
+    )
+    // Two quick saves can have such a time, so the page reloads for a mark too.
+    await writeFile(file, html)
+    await utimes(file, 1_700_000_000, 1_700_000_000)
+    const whole = await page('/cloud.html', 'p')
+    expect(await findServed(whole.ask, root, 'Buy')).not.toBeNull()
+    await mark()
+    expect(await findServed(whole.ask, root, 'Buy')).toBeNull()
   })
 
   test('a link inside the project leads to the file it is; one with two names is left', async () => {
@@ -142,6 +172,45 @@ describe('the file is the one Gui served', () => {
     }
     await link(join(root, 'real.html'), join(root, 'twin.html'))
     expect(await edit('real.html', 'Buy', 'Sell', '/twin.html', 'p')).toBeNull()
+  })
+
+  test('a page in public/ is found there, never at the root, and so are its scripts', async () => {
+    const files = ['public/index.html', 'public/shop é/our café.html', 'public/shop é/index.html']
+    await mkdir(join(root, 'public/shop é'), { recursive: true })
+    // Opened through a link to the project, as a folder on another disk can be.
+    const opened = join(base, 'opened')
+    await symlink(root, opened, 'junction')
+    const dev = new DevServer(join(opened, 'public'))
+    const site = await dev
+      .startStatic(join(opened, 'public'), 'public/index.html', opened)
+      .then(() => dev.state.url ?? '')
+    const go = (file: string, path: string, more = {}) =>
+      edit(file, 'Buy', 'Sell', path, 'p', { site, nth: 1, ...more })
+    try {
+      // The root has files of the same names, with the same words in the same places.
+      await mkdir(join(root, 'shop é'), { recursive: true })
+      await mkdir(join(root, 'public/js'), { recursive: true })
+      await writeFile(join(root, 'public/js/words.js'), 'words = ["Buy"]')
+      const twins = files.map((file) => join(root, file.slice('public/'.length)))
+      for (const file of [...twins, ...files.map((name) => join(root, name))])
+        await writeFile(file, html)
+      const sold = html.replace('"b">Buy', '"b">Sell')
+      expect(await go(files[0], '/', { loaded: ['/js/words.js'] })).toBeNull()
+      expect(await go(files[0], '/', { loaded: ['/js/gone.js'] })).toBe(sold)
+      expect(await go(files[1], '/shop%20%C3%A9/our%20caf%C3%A9.html')).toBe(sold)
+      expect(await go(files[2], '/shop%20%C3%A9')).toBe(sold)
+      for (const twin of twins) expect(await readFile(twin, 'utf8')).toBe(html)
+      // A folder nobody can read the name of: nothing is sure.
+      const { ask } = await page('/', 'p', { site })
+      const { by } = (await ask(SERVED_BY)) as { by: string }
+      expect(by).toEndWith(' public')
+      const broken = (fn: string, args?: unknown[]) =>
+        fn === SERVED_BY ? Promise.resolve({ by: `${by}%`, scripts: [] }) : ask(fn, args)
+      expect(await findServed(ask, root, 'Sell')).not.toBeNull()
+      expect(await findServed(broken, root, 'Sell')).toBeNull()
+    } finally {
+      await dev.dispose()
+    }
   })
 
   test('only a page says which file it is', async () => {

@@ -41,7 +41,8 @@ import {
 } from '../../../shared/types'
 import { InstallProgress } from '../agents/agent-card'
 import { AgentList } from '../agents/agent-list'
-import { ConnectAgent, checkingAgents } from '../agents/connect-agent'
+import { AgentQuestion, alwaysAsked } from '../agents/agent-question'
+import { ConnectAgent, checkingAgents, setsUp } from '../agents/connect-agent'
 import { Board } from '../board/board'
 import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
@@ -53,9 +54,7 @@ import { GitHubMark } from '../lib/github-mark'
 import { GuiMark } from '../lib/gui-mark'
 import {
   AppWindow,
-  Archive,
   ChevronRight,
-  Ellipsis,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -71,10 +70,8 @@ import {
   Wrench,
   X,
 } from '../lib/icons'
-import { menuPoint } from '../lib/menu-point'
 import { displayPath, PathText } from '../lib/path-text'
-import { Banner, Card, GroupLabel, List, ListRow, Message } from '../lib/surface'
-import { timeAgo } from '../lib/time'
+import { Banner, Card, List, ListRow, Message } from '../lib/surface'
 import { Button, Code, IconButton, SegmentedControl, TIGHT_HIT_AREA } from '../lib/ui'
 import { needsSignIn, useAccount } from '../lib/use-account'
 import { useAction } from '../settings/use-action'
@@ -83,11 +80,12 @@ import { DeviceScreen } from './device-screen'
 import { FixStartupButton } from './fix-startup'
 import { cloneError, GitHubRepositories, matchRepository, useGitHub } from './github-repositories'
 import { useMorphDrawsFrame } from './layout-morph'
+import { RecentTiles } from './recent-tiles'
+import { recents } from './recents'
 import { Rulers } from './rulers'
 import { appUp, crashed, stoppedOutside, turnRunning } from './server-status'
 import { useStillsShown } from './sheet-stills'
 import { SignIn } from './sign-in'
-import { DetailPair, StartRow, StartRows } from './start-row'
 import { focusAddressBar } from './toolbar'
 
 /**
@@ -343,6 +341,16 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
   if (!waits && running !== devServer.alreadyRunning) setRunning(devServer.alreadyRunning)
   // The drawer shows the dev server's output.
   const logsOpen = state.drawer.open && state.drawer.tab === 'server'
+  // The project, by its root, whose address is being entered: AddressCard has the canvas, until the
+  // app is on its way, whoever started it.
+  const [entering, setEntering] = useState<string | null>(null)
+  const enterButton = useRef<HTMLButtonElement>(null)
+  const addressing =
+    entering !== null &&
+    entering === project?.root &&
+    devServer.status === 'idle' &&
+    !isAttachedProject(project)
+  if (entering !== null && !addressing) setEntering(null)
 
   if (!project) return <EmptyState state={state} />
 
@@ -378,14 +386,45 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
     return null
   }
 
-  if (setup?.apps) return <AppChooser apps={setup.apps} />
+  const enter = (
+    <Button ref={enterButton} onClick={() => setEntering(project.root)}>
+      {ENTER_ADDRESS}
+    </Button>
+  )
+  if (addressing) {
+    return (
+      <AddressCard
+        project={project}
+        // Nobody agreed to the folder yet, or Gui hasn't looked, as with several apps in it.
+        trusting={Boolean(setup?.consent || setup?.apps)}
+        onDone={() => setEntering(null)}
+        onBack={() => {
+          setEntering(null)
+          requestAnimationFrame(() => enterButton.current?.focus())
+        }}
+      />
+    )
+  }
+
+  if (setup?.apps) return <AppChooser apps={setup.apps} enter={enter} />
 
   if (setup?.node) return <NodeCard node={setup.node} />
 
   // Offered alongside whatever else the card says; the app may run without it.
   const env = setup?.env ?? null
 
-  if (setup?.consent) return <ConsentCard consent={setup.consent} name={project.name} env={env} />
+  if (setup?.consent) {
+    // Not for one Gui has started before, nor with a command of the user's own.
+    const first = !setup.consent.changed && !project.custom
+    return (
+      <ConsentCard
+        consent={setup.consent}
+        name={project.name}
+        env={env}
+        enter={first ? enter : undefined}
+      />
+    )
+  }
 
   if (setup?.wsl) return <WslCard wsl={setup.wsl} project={project} env={env} />
 
@@ -578,7 +617,7 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
             <FixStartupButton agentId={state.agentId} variant="secondary" />
             <LogsToggle open={logsOpen} />
             <Button variant="ghost" onClick={() => focusAddressBar()}>
-              Enter address
+              {ENTER_ADDRESS}
             </Button>
           </>
         }
@@ -603,7 +642,8 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
   // command left for "Start dev server" to run.
   const unread = project.unreadablePackageJson && !preview.visible
   if (!hasDevServerConfig(project) && !project.staticSite && (!preview.url || unread)) {
-    if (project.offer) return <OfferCard project={project} command={project.offer} env={env} />
+    if (project.offer)
+      return <OfferCard project={project} command={project.offer} env={env} enter={enter} />
     // A `start` that serves a production build (`next start`) needs a build, and doesn't
     // update as the agent edits: Gui passed it over, and says so.
     const production = project.productionScript
@@ -629,9 +669,7 @@ function CanvasMessage({ state, typing }: { state: WindowState; typing: boolean 
             <Button variant="primary" onClick={() => gui.expandChat()}>
               Open chat
             </Button>
-            <Button variant="ghost" onClick={() => focusAddressBar()}>
-              Enter address
-            </Button>
+            {enter}
           </>
         }
         start={project}
@@ -683,10 +721,13 @@ function OfferCard({
   project,
   command,
   env,
+  enter,
 }: {
   project: ProjectInfo
   command: string
   env: EnvSetup | null
+  /** The button for an app the user starts themselves */
+  enter: ReactNode
 }) {
   const start = useAction()
   return (
@@ -714,6 +755,7 @@ function OfferCard({
           >
             Start dev server
           </Button>
+          {enter}
           <Button {...change} variant="ghost">
             Change
           </Button>
@@ -767,10 +809,13 @@ function ConsentCard({
   consent,
   name,
   env,
+  enter,
 }: {
   consent: SetupConsent
   name: string
   env: EnvSetup | null
+  /** The button for an app the user starts themselves, next to Gui's own Start */
+  enter?: ReactNode
 }) {
   const agree = () => gui.agreeToStart(consent.id)
   if (consent.action === 'trust') {
@@ -808,9 +853,12 @@ function ConsentCard({
       }
       whatRuns={consent.details}
       actions={
-        <Button variant="primary" onClick={agree}>
-          {install ? 'Install and start' : 'Start dev server'}
-        </Button>
+        <>
+          <Button variant="primary" onClick={agree}>
+            {install ? 'Install and start' : 'Start dev server'}
+          </Button>
+          {enter}
+        </>
       }
       env={env}
     />
@@ -818,14 +866,15 @@ function ConsentCard({
 }
 
 /**
- * An address on this computer by a name of its own, such as myapp.test: only the user knows
- * whether it's their app, and this card is the only place to say so (main/project-names.ts).
+ * An address on this computer, or in a virtual machine on it, by a name of its own such as
+ * myapp.test (or by the machine's number): only the user knows whether it's their app, and this
+ * card is the place to say so (main/project-names.ts), unless they typed it as theirs (AddressCard).
  * What's sent back is the question it showed, and it counts only once the card has been on screen
  * for a moment: a click meant for what was there before isn't an answer. Main sees to that; so does
  * the card, by when the click was made, as main may be too busy to hear of it before that's over.
  */
 function NameCard({ question, project }: { question: NameQuestion; project: ProjectInfo }) {
-  const { id, name, url, no, seen } = question
+  const { id, name, url, vm, no, seen } = question
   // The address came with how the app starts, so another can be set there; not one that was typed.
   const fromStart = no === 'skip' || (isAttachedProject(project) && project.custom.url === url)
   const onScreen = useRef(Number.POSITIVE_INFINITY)
@@ -860,9 +909,10 @@ function NameCard({ question, project }: { question: NameQuestion; project: Proj
       heading={`Is ${name} your own app?`}
       detail={
         <span>
-          <span className={ADDRESS}>{url}</span> leads to {THIS_COMPUTER}. If it’s your app, you can
-          use Design mode on it, and your agent can see and use it. Gui remembers your answer for{' '}
-          {project.name}.
+          <span className={ADDRESS}>{url}</span> leads to{' '}
+          {vm && 'a virtual machine or container on '}
+          {THIS_COMPUTER}. If it’s your app, you can use Design mode on it, and your agent can see
+          and use it. Gui remembers your answer for {project.name}.
         </span>
       }
       actions={
@@ -1045,6 +1095,9 @@ function Cause({ line, fallback }: { line: string; fallback?: string }) {
   if (!line) return fallback ?? null
   return <span className="block select-text break-words font-mono text-small">{line}</span>
 }
+
+/** The button for an app that already runs somewhere, wherever it shows. */
+const ENTER_ADDRESS = 'Enter address'
 
 /** An address or a folder said in a message: whole, in mono, selectable to copy. */
 const ADDRESS = 'select-text font-mono text-small text-fg wrap-anywhere'
@@ -1271,6 +1324,9 @@ function SetupLine({ action, children }: { action: ReactNode; children: ReactNod
   )
 }
 
+/** An address, a command or a path: typed as it is. */
+const TYPED = { mono: true, spellCheck: false, autoCapitalize: 'off', autoCorrect: 'off' } as const
+
 const START_FIELDS = {
   command: 'start-command',
   dir: 'start-dir',
@@ -1315,13 +1371,7 @@ function StartCommandForm({
       await gui.setStartCommand(start)
       onDone()
     })
-  const field = {
-    mono: true,
-    spellCheck: false,
-    autoCapitalize: 'off',
-    autoCorrect: 'off',
-    readOnly: save.pending,
-  } as const
+  const field = { ...TYPED, readOnly: save.pending } as const
   const pick = (next: 'spawn' | 'attach') => {
     save.clear()
     setMode(next)
@@ -1374,7 +1424,7 @@ function StartCommandForm({
           <Field
             label="Address"
             htmlFor={START_FIELDS.attachUrl}
-            hint={`An address on ${THIS_COMPUTER}, like http://localhost:3000 or https://myapp.test.`}
+            hint={`An address on ${THIS_COMPUTER} or in a virtual machine on it, like http://localhost:3000 or https://myapp.test.`}
             error={save.error?.includes('address') ? save.error : undefined}
           >
             <Input
@@ -1474,6 +1524,101 @@ function StartCommandForm({
   )
 }
 
+const LOCAL_ADDRESS = 'http://localhost:3000'
+
+/**
+ * Where an app the user starts themselves is running (ENTER_ADDRESS): Gui connects to it, and from
+ * then on does so by itself. Connecting says it's their own app and, with the words here for that
+ * (`trusting`), that their agent may work in the project: main asks neither again (tab.ts
+ * `connectApp`). Only the example comes from the project, never what's in the field.
+ */
+function AddressCard({
+  project,
+  trusting,
+  onDone,
+  onBack,
+}: {
+  project: ProjectInfo
+  trusting: boolean
+  onDone: () => void
+  onBack: () => void
+}) {
+  const [address, setAddress] = useState('')
+  const connect = useAction()
+  // Laravel's own tools (Herd, Valet) serve a folder at its name.
+  const site =
+    project.offer?.startsWith('php artisan') && /^[a-z\d-]+$/i.test(project.name)
+      ? `https://${project.name.toLowerCase()}.test`
+      : null
+  const example = site ?? LOCAL_ADDRESS
+  return (
+    <SetupCard
+      icon={Globe}
+      heading={`Where is ${project.name} running?`}
+      detail={
+        <>
+          <p>
+            Gui shows your app there, and never starts or stops it. Your agent can see and use it.
+          </p>
+          {trusting && (
+            <p>
+              Your agent loads the project’s own settings, which can run commands on {YOUR_COMPUTER}
+              . Only connect projects you trust.
+            </p>
+          )}
+        </>
+      }
+    >
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!address.trim() || connect.pending) return
+          void connect.run(async () => {
+            await gui.connectApp(address, trusting)
+            onDone()
+          })
+        }}
+        // What was wrong may not be any more: it's checked again on connecting.
+        onChange={connect.clear}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && !connect.pending) onBack()
+        }}
+      >
+        <Field
+          label="Address"
+          htmlFor="app-address"
+          hint={`An address on ${THIS_COMPUTER} or in a virtual machine on it, like ${example} or ${site ? LOCAL_ADDRESS : 'https://myapp.test'}.`}
+          error={connect.error ?? undefined}
+        >
+          <Input
+            {...TYPED}
+            id="app-address"
+            autoFocus
+            readOnly={connect.pending}
+            placeholder={example}
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+          />
+        </Field>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="submit"
+            variant="primary"
+            loading={connect.pending}
+            disabled={!address.trim()}
+          >
+            Connect
+          </Button>
+          <Button variant="ghost" disabled={connect.pending} onClick={onBack}>
+            Back
+          </Button>
+        </div>
+      </form>
+    </SetupCard>
+  )
+}
+
 /** The drawer on the dev server's logs. Alone in its row it bleeds, to line up with the text. */
 function LogsToggle({ open, bleed }: { open: boolean; bleed?: 'start' }) {
   return (
@@ -1492,7 +1637,7 @@ function LogsToggle({ open, bleed }: { open: boolean; bleed?: 'start' }) {
  * A project with several apps (a monorepo): one block of rows, each the app's name and where it
  * is, its text lined up with the message's (the block reaches past it by the rows' inset).
  */
-function AppChooser({ apps }: { apps: WorkspaceApp[] }) {
+function AppChooser({ apps, enter }: { apps: WorkspaceApp[]; enter: ReactNode }) {
   return (
     <SetupCard
       icon={AppWindow}
@@ -1525,6 +1670,7 @@ function AppChooser({ apps }: { apps: WorkspaceApp[] }) {
           </li>
         ))}
       </List>
+      <div className="flex">{enter}</div>
     </SetupCard>
   )
 }
@@ -1723,22 +1869,23 @@ type FormButtons = Partial<Record<StartForm, HTMLButtonElement | null>>
 
 /**
  * The ways in, in one row as wide as their words, wrapping in a narrow window: Open project,
- * the one primary (soft too while an agent is still to connect), then New project, New canvas
- * and Clone. New project and Clone open their form in the screen's place.
+ * the one primary (soft too with something recent to go back to, or while an agent is still to
+ * connect), then New project, New canvas and Clone. New project and Clone open their form in the screen's place.
  */
 function OpenActions({
-  connect,
+  soft,
   buttons,
   onForm,
 }: {
-  connect: boolean
+  /** Something else on the screen comes first */
+  soft: boolean
   buttons: RefObject<FormButtons>
   onForm: (form: StartForm, pointer: boolean) => void
 }) {
   return (
     <div className="flex flex-wrap gap-2">
       <Button
-        variant={connect ? 'secondary' : 'primary'}
+        variant={soft ? 'secondary' : 'primary'}
         size="lg"
         icon={FolderOpen}
         onClick={() => void gui.openProject()}
@@ -1943,7 +2090,7 @@ function ProjectForm({
 
 /**
  * The start screen: what Gui does, opening a project (or a recent one), and the agent that
- * will do the work, and once there are any, recent chats and projects.
+ * will do the work, and once there are any, recent projects and canvases.
  */
 function EmptyState({ state }: { state: WindowState }) {
   const account = useAccount()
@@ -2003,8 +2150,8 @@ function OpenRequestCard({
 }
 
 /**
- * The start screen: what Gui does, the ways in, recent chats, canvases and projects, and the
- * agent that will do the work. New project and Clone take its place with their form (Esc or
+ * The start screen: the ways in, the projects and canvases last used, and the agent that will do
+ * the work; with nothing recent yet, what Gui does. New project and Clone take its place with their form (Esc or
  * Cancel brings it back, the keyboard on the button the form came from).
  */
 function StartScreen({ state }: { state: WindowState }) {
@@ -2029,7 +2176,19 @@ function StartScreen({ state }: { state: WindowState }) {
   const outdated = state.agents.some(({ id, enabled, update }) => {
     return id === state.agentId && enabled && update !== null
   })
+  // Gui's first start (main/first-agent.ts): which agent, once it knows what's installed. The
+  // question stays when it's answered, with what that agent needs next, until a project opens.
+  const { firstAgent } = state
+  const [asks, setAsks] = useState(false)
+  if (firstAgent === 'ask' && !asks) setAsks(true)
+  // The one agent there is, which only its own row can sign in: no other is offered.
+  const own = firstAgent === 'one' && !setsUp(state.agentId)
+  // Found out while the screen is up: what comes then takes the place kept for it.
+  const [keepsPlace] = useState(firstAgent === 'finding')
   const connect =
+    !asks &&
+    !own &&
+    firstAgent !== 'finding' &&
     !anyReady &&
     !outdated &&
     (connecting || !checkingAgents(state.agents, state.agentId)) &&
@@ -2063,40 +2222,38 @@ function StartScreen({ state }: { state: WindowState }) {
   // Until the recent list is read: drawn without it, the screen would jump once it came.
   if (!state.recent) return null
   const fade = view.fade ? 'animate-fade-in motion-reduce:animate-row-fade' : undefined
+  const items = recents(state)
+  const firstRun = items.length === 0
+  // The pictures take more room than words do.
+  const column = cn('w-full', firstRun ? 'max-w-lg' : 'max-w-xl')
   if (view.form) {
     const form = view.form
     return (
-      <ProjectForm
-        key={form}
-        form={form}
-        devices={state.preview.devices}
-        field={field}
-        className={fade}
-        onClose={(pointer) => {
-          closed.current = form
-          setView({ form: null, fade: pointer })
-        }}
-      />
+      <div className={column}>
+        <ProjectForm
+          key={form}
+          form={form}
+          devices={state.preview.devices}
+          field={field}
+          className={fade}
+          onClose={(pointer) => {
+            closed.current = form
+            setView({ form: null, fade: pointer })
+          }}
+        />
+      </div>
     )
   }
 
-  // A project with a chat shows under Recent chats, by its last message; the rest by name.
-  const chats = state.recent
-    .flatMap((project) => (project.chat ? [{ ...project, chat: project.chat }] : []))
-    .sort((a, b) => b.chat.at - a.chat.at)
-    .slice(0, 5)
-  const projects = state.recent.filter((project) => !project.chat).slice(0, 5)
-  const boards = (state.recentBoards ?? []).slice(0, 5)
-  const firstRun = state.recent.length === 0 && boards.length === 0
   const actions = (
     <OpenActions
-      connect={connect}
+      soft={connect || !firstRun}
       buttons={buttons}
       onForm={(form, pointer) => setView({ form, fade: pointer })}
     />
   )
   return (
-    <div className={cn('flex w-full max-w-lg flex-col gap-7', fade)}>
+    <div className={cn('flex flex-col gap-7', column, fade)}>
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-1">
           <GuiMark className="mb-4" />
@@ -2106,183 +2263,53 @@ function StartScreen({ state }: { state: WindowState }) {
         </div>
         {/* Nothing works without an agent, so setting one up comes before opening a project */}
         {connect ? (
-          <ConnectAgent
-            agents={state.agents}
-            agentId={state.agentId}
-            onOtherAgents={() => setOtherAgents(true)}
-          />
+          <ConnectAgent agents={state.agents} onOtherAgents={() => setOtherAgents(true)} />
         ) : (
           actions
         )}
       </div>
       {connect && actions}
 
-      {chats.length > 0 && (
-        <section aria-labelledby="recent-chats" className="flex flex-col gap-2">
-          <GroupLabel id="recent-chats" as="h2" tabIndex={-1}>
-            Recent chats
-          </GroupLabel>
-          <StartRows>
-            {chats.map((project) => {
-              const title = project.chat.prompt.trim() || 'Untitled chat'
-              return (
-                <RecentRow
-                  key={project.root}
-                  root={project.root}
-                  kind="chat"
-                  title={title}
-                  tooltip={`${title}\n${displayPath(project.root, state.home)}`}
-                  detail={<DetailPair first={project.name} second={timeAgo(project.chat.at)} />}
-                />
-              )
-            })}
-          </StartRows>
-        </section>
-      )}
-
-      {boards.length > 0 && (
-        <section aria-labelledby="recent-canvases" className="flex flex-col gap-2">
-          <GroupLabel id="recent-canvases" as="h2">
-            Recent canvases
-          </GroupLabel>
-          <StartRows>
-            {boards.map((board) => {
-              const name = board.name.trim() || 'Untitled canvas'
-              // Kept in a folder of the user's: where, as for a project.
-              const folder = board.missing ? null : board.folder
-              return (
-                <StartRow
-                  key={board.id}
-                  name={name}
-                  quiet={board.missing}
-                  yields={folder ? 'detail' : 'name'}
-                  title={folder ? `${name}\n${displayPath(folder, state.home)}` : name}
-                  detail={
-                    board.missing ? (
-                      'Moved or deleted'
-                    ) : folder ? (
-                      <PathText path={folder} home={state.home} className="justify-end" />
-                    ) : (
-                      [
-                        board.frames === 1 ? '1 frame' : `${board.frames.toLocaleString()} frames`,
-                        timeAgo(board.editedAt),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    )
-                  }
-                  onClick={() => gui.openBoard(board.id)}
-                  action={
-                    <IconButton
-                      label={`More for ${name}`}
-                      icon={Ellipsis}
-                      size="sm"
-                      aria-haspopup="menu"
-                      className={TIGHT_HIT_AREA}
-                      onClick={(event) =>
-                        gui.showRecentBoardMenu(board.id, menuPoint(event.currentTarget))
-                      }
-                    />
-                  }
-                />
-              )
-            })}
-          </StartRows>
-        </section>
-      )}
-
-      {projects.length > 0 && (
-        <section aria-labelledby="recent-projects" className="flex flex-col gap-2">
-          <GroupLabel id="recent-projects" as="h2" tabIndex={-1}>
-            {chats.length > 0 ? 'Recent projects' : 'Recent'}
-          </GroupLabel>
-          <StartRows>
-            {projects.map((project) => (
-              <RecentRow
-                key={project.root}
-                root={project.root}
-                kind="project"
-                title={project.name}
-                tooltip={`${project.name}\n${displayPath(project.root, state.home)}`}
-                detail={<PathText path={project.root} home={state.home} className="justify-end" />}
-                yields="detail"
-              />
-            ))}
-          </StartRows>
-        </section>
-      )}
+      <RecentTiles items={items} onEmptied={() => buttons.current.newProject?.focus()} />
 
       {/* While connecting is offered, it's the one way to set an agent up */}
-      {!connect && <AgentList agents={state.agents} agentId={state.agentId} />}
+      {!connect && (
+        <AgentPlace state={state} asks={asks && firstRun} keepsPlace={keepsPlace && firstRun} />
+      )}
     </div>
   )
 }
 
-/** A recent chat or project: opening it, and archiving or removing it from the list. */
-function RecentRow({
-  root,
-  kind,
-  title,
-  tooltip,
-  detail,
-  yields,
+/**
+ * The start screen's agent: the question on a first start, or the one in use. `keepsPlace`: Gui
+ * didn't know yet what's installed as the screen opened. The question's place is kept from the
+ * start, and a longer list runs on below it, so nothing over it moves as it comes in.
+ */
+function AgentPlace({
+  state: { agents, agentId, firstAgent },
+  asks,
+  keepsPlace,
 }: {
-  root: string
-  kind: 'chat' | 'project'
-  title: string
-  tooltip: string
-  detail: ReactNode
-  yields?: 'name' | 'detail'
+  state: WindowState
+  asks: boolean
+  keepsPlace: boolean
 }) {
-  const remove = useAction()
-  const row = useRef<HTMLLIElement>(null)
-  const removeRow = (action: () => Promise<unknown>) =>
-    remove.run(async () => {
-      const element = row.current
-      const neighbor = element?.nextElementSibling ?? element?.previousElementSibling
-      const target =
-        neighbor?.querySelector<HTMLElement>('button') ??
-        element?.closest('section')?.querySelector<HTMLElement>('h2')
-      await action()
-      requestAnimationFrame(() => {
-        const fallback =
-          document.querySelector<HTMLElement>('#recent-projects, #recent-chats') ??
-          document.querySelector<HTMLElement>('button:not(:disabled)')
-        ;(target?.isConnected ? target : fallback)?.focus({ preventScroll: true })
-      })
-    })
+  const shown = asks ? (
+    <AgentQuestion agents={agents} agentId={agentId} />
+  ) : (
+    firstAgent !== 'finding' && <AgentList agents={agents} agentId={agentId} />
+  )
+  if (!keepsPlace) return shown
   return (
-    <StartRow
-      ref={row}
-      name={title}
-      detail={detail}
-      yields={yields}
-      title={tooltip}
-      disabled={remove.pending}
-      onClick={() => void gui.openRecent(root)}
-      action={
-        // A chat goes to its project's archive, and the project shows under recent ones.
-        <IconButton
-          {...(kind === 'chat'
-            ? {
-                label: `Archive chat: ${title}`,
-                title: 'Archive chat',
-                icon: Archive,
-                onClick: () => void removeRow(() => gui.archiveRecentChat(root)),
-              }
-            : {
-                label: `Remove recent project: ${title}`,
-                title: 'Remove from recents',
-                icon: X,
-                onClick: () => void removeRow(() => gui.removeRecent(root)),
-              })}
-          size="sm"
-          aria-disabled={remove.pending}
-          className={TIGHT_HIT_AREA}
-        />
-      }
-    >
-      {remove.error && <InlineError className="px-2 pb-2">{remove.error}</InlineError>}
-    </StartRow>
+    <div className="relative">
+      <div className="invisible" inert>
+        <AgentQuestion agents={agents.filter(alwaysAsked)} agentId={agentId} />
+      </div>
+      {shown && (
+        <div className="absolute inset-x-0 top-0 animate-fade-in pb-20 motion-reduce:animate-row-fade">
+          {shown}
+        </div>
+      )}
+    </div>
   )
 }

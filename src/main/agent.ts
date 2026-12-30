@@ -1,5 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
@@ -13,6 +14,7 @@ import {
   type AgentSetting,
   agentName,
   type ModelSettings,
+  type Retrying,
 } from '../shared/types'
 import {
   AgentMissingError,
@@ -26,10 +28,12 @@ import {
 } from './agent-binaries'
 import {
   agentFailure,
+  brokenSettings,
   displayedModes,
   errorDetail,
   formQuestions,
   mcpServersFor,
+  messageInBody,
   type PermissionRequest,
   parseModelSettings,
   questionRequest,
@@ -37,12 +41,14 @@ import {
   resumeMethods,
   selectSetting,
 } from './agent-protocol'
+import { claudeRetry, claudeSubagentRetry, codexRetry } from './agent-retry'
 import {
   type AgentDefinition,
   type PermissionControls,
   type PermissionPolicy,
   resolveAgent,
 } from './agents'
+import { BrokenAnswer } from './broken-answer'
 import {
   AgentError,
   AgentInWslError,
@@ -81,6 +87,8 @@ interface SpawnSpec {
   command: string
   args: string[]
   env: Record<string, string>
+  /** The version of the Claude Code or Codex it runs on, which Gui picked; null for any other */
+  cliVersion: string | null
 }
 
 function packageDir(name: string) {
@@ -193,7 +201,7 @@ async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promis
   if (launch.kind === 'command') {
     const command = await requireExecutable(agent, launch.command, env, launch.fallback)
     if (launch.minVersion) await requireVersion(agent, command, launch.minVersion, env)
-    return { command, args: launch.args, env: launch.env }
+    return { command, args: launch.args, env: launch.env, cliVersion: null }
   }
   const cliPath = launch.requires ? await requireExecutable(agent, launch.requires, env) : null
   const entry = pathToFileURL(join(packageDir(launch.package), 'dist/index.js')).href
@@ -201,8 +209,14 @@ async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promis
   const adapterEnv: Record<string, string> = { ELECTRON_RUN_AS_NODE: '1', ...launch.env?.() }
   if (cliPath && launch.cliPathEnv) adapterEnv[launch.cliPathEnv] = await ampProgram(cliPath)
   const pinned = pinnedAgent(agent.id)
-  if (pinned) adapterEnv[CLI_PATH_ENV[pinned]] = (await requireAgentBinary(pinned)).path
-  return { command: process.execPath, args: ['-e', bootstrap], env: adapterEnv }
+  const cli = pinned && (await requireAgentBinary(pinned))
+  if (cli) adapterEnv[CLI_PATH_ENV[pinned]] = cli.path
+  return {
+    command: process.execPath,
+    args: ['-e', bootstrap],
+    env: adapterEnv,
+    cliVersion: cli?.version ?? null,
+  }
 }
 
 export type PermissionResolver = (optionId: string | null) => void
@@ -213,10 +227,14 @@ export type PermissionResolver = (optionId: string | null) => void
  */
 export interface AgentHandlers {
   onUpdate(update: acp.SessionNotification['update'], from: string | null): void
+  /** What the agent said in this message goes: it broke off, and is written again (BrokenAnswer) */
+  onBroken?(messageId: string): void
   onPermission(request: PermissionRequest, resolve: PermissionResolver, from: string | null): void
   onExit(error: DetailedError): void
   /** The agent asks its model: it works on something, also between messages (`AgentSession.working`) */
   onAsking?(): void
+  /** Its model's server failed, and it asks again by itself; null once it goes on without showing it */
+  onRetry?(retry: Retrying | null, from: string | null): void
   /**
    * Claude refused something because the safety check its Auto needs doesn't run here (`NO_CHECK`).
    * True when the chat asks from now on and says why, so that Claude's own warning isn't shown.
@@ -471,6 +489,9 @@ export class AgentSession {
    * would show of it: held back until the refusal that follows says whether it's wanted.
    */
   private warning: { text: string; held?: acp.SessionUpdate; unwanted?: boolean } | null = null
+  private answer = new BrokenAnswer()
+  /** The subagent that asks its model again, and the call Claude started it with */
+  private retried: { call: string; subagent: string } | null = null
   /** A greeting the agent sends unprompted once the session starts (see sessionGreeting) */
   private greeting: string | null = null
   /** The session's settings and modes, as the agent last reported them */
@@ -536,8 +557,8 @@ export class AgentSession {
     }
     this.startedWith = permissions
     this.withoutCheck = withoutCheck
-    const meta = sessionMeta(definition, permissions)
     const spec = await spawnSpec(definition, shellEnv)
+    const meta = sessionMeta(definition, permissions, spec.cliVersion)
     if (this.disposed) throw new Error('Agent was stopped')
     // The user sees the app in Gui's preview, so dev servers and tools the agent starts
     // (`vite --open`, Create React App, Python's webbrowser) shouldn't open their browser.
@@ -584,6 +605,9 @@ export class AgentSession {
       })
       .onNotification(acp.methods.client.session.update, (ctx) => {
         const { update } = ctx.params
+        const retry = codexRetry(update)
+        const asks = this.subagents.owner(ctx.params.sessionId)
+        if (retry && asks !== undefined) this.handlers.onRetry?.(retry, asks)
         // Agents send their commands just after answering session/new or session/load,
         // which can beat sessionId being set; `start` reports what arrived by then.
         if (update.sessionUpdate === 'available_commands_update' && this.sessionId === null) {
@@ -604,7 +628,11 @@ export class AgentSession {
             this.rememberMode(shown.currentModeId)
           }
           if (this.isGreeting(shown) || this.holdsBack(shown)) continue
-          if (from === null) this.showWarning()
+          if (from === null) {
+            this.showWarning()
+            const broken = this.answer.before(shown)
+            if (broken !== null) this.handlers.onBroken?.(broken)
+          }
           this.handlers.onUpdate(shown, from)
         }
       })
@@ -761,6 +789,9 @@ export class AgentSession {
         _meta: meta,
       }),
     ).catch((error: unknown) => {
+      // First: the others go by words, which a file's path may have.
+      const broken = brokenSettings(error, homedir())
+      if (broken) throw new DetailedError(broken.message, broken.detail)
       if (isAuthError(error)) throw this.signInError?.(error) ?? error
       if (refusesWindowsFolder(error, this.cwd)) {
         throw new AgentInWslError(definition.name, errorDetail(error))
@@ -945,7 +976,10 @@ export class AgentSession {
       // failure (busy servers, a rate limit) reads in plain words, the agent's own under them.
       const known = error instanceof DetailedError ? null : knownFailure(error)
       if (known) throw known
-      throw error instanceof acp.RequestError ? new Error(errorDetail(error)) : error
+      if (!(error instanceof acp.RequestError)) throw error
+      const detail = errorDetail(error)
+      const said = messageInBody(detail)
+      throw said ? new DetailedError(said, detail) : new Error(detail)
     })
     if (response.stopReason !== 'cancelled') this.answered = true
     return response
@@ -1088,6 +1122,17 @@ export class AgentSession {
 
   private hearClaude(message: Record<string, unknown>) {
     const { subtype, state, status, claude_code_version, decision_reason_code } = message
+    this.answer.hear(message)
+    const retry = claudeRetry(message)
+    if (retry || subtype === 'thinking_tokens') this.handlers.onRetry?.(retry, null)
+    const below = claudeSubagentRetry(message)
+    if (below?.retry && this.subagents.isChild(below.subagent)) {
+      this.retried = { call: below.call, subagent: below.subagent }
+      this.handlers.onRetry?.(below.retry, below.subagent)
+    } else if (below && below.call === this.retried?.call) {
+      this.handlers.onRetry?.(null, this.retried.subagent)
+      this.retried = null
+    }
     if (subtype === 'init') this.version = String(claude_code_version)
     if (subtype === 'informational' && message.tag === NO_CHECK_WARNING)
       this.warning = { text: String(message.content) }
@@ -1210,10 +1255,7 @@ export class AgentSession {
   }
 }
 
-/**
- * Kills what's left of every stopped agent's group now. Quitting can't wait out the grace
- * period: the timer that would send SIGKILL dies with the app.
- */
+/** Gui is quitting: agents told to stop get to end their commands, and are killed if they don't go. */
 export function killStoppedAgents() {
   killLeftoverProcesses()
 }

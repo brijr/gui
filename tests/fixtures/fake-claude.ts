@@ -28,19 +28,22 @@ export interface ClaudePlan {
 }
 
 /**
- * `says`: a bit of its answer. `warns`: a warning of Claude Code's own, about something else or,
- * with no refusal after it, the missing check. `run`: something that needs its check, or a yes. `denied`: something else is in the way, a deny
+ * `says`: a bit of its answer, and `writes`: of the message named before the `=`. `warns`: a
+ * warning of Claude Code's own, about something else or, with no refusal after it, the missing check. `run`: something that needs its check, or a yes. `denied`: something else is in the way, a deny
  * rule, the check's own no, an outage, or a Claude Code that has no code for its missing check.
- * `plan` starts planning, which `approve` asks to end. `wait`: for the test (`finish`).
+ * `plan` starts planning, which `approve` asks to end. `wait`: for the test (`finish`). `tells`:
+ * one more message of Claude Code's own, as JSON.
  */
 export type Act =
   | `says:${string}`
+  | `writes:${string}=${string}`
   | `warns:${keyof typeof WARNINGS}`
   | `run:${string}`
   | `denied:${keyof typeof DENIALS}`
   | 'plan'
   | 'approve'
   | `wait:${string}`
+  | `tells:${string}`
 
 const NO_CHECK =
   'Auto mode is unavailable: its safety check does not run for this session, so Bash was not run.'
@@ -86,7 +89,7 @@ if (import.meta.main) {
   let refusals = 0
   let cancelled = false
   let warned = false
-  let heard: string[] = []
+  let heard: { type: string; subtype?: string }[] = []
   const answers = new Map<unknown, (option: string | null) => void>()
   const configOptions = () => [
     {
@@ -106,12 +109,13 @@ if (import.meta.main) {
     log(`mode:${mode}`)
   }
   /** Claude Code's own messages, of which the adapter passes on those it was asked for. */
-  const says = (message: { subtype: string; [more: string]: unknown }) => {
-    if (!heard.includes(message.subtype)) return
-    write({
-      method: '_claude/sdkMessage',
-      params: { sessionId, message: { type: 'system', ...message } },
-    })
+  const says = (told: { type?: string; subtype?: string; [more: string]: unknown }) => {
+    const message = { type: 'system', ...told }
+    const wanted = heard.some(
+      ({ type, subtype }) =>
+        type === message.type && (subtype === undefined || subtype === message.subtype),
+    )
+    if (wanted) write({ method: '_claude/sdkMessage', params: { sessionId, message } })
   }
   const writes = (text: string, more: object = {}) => {
     const content = { type: 'text', text }
@@ -189,11 +193,17 @@ if (import.meta.main) {
       const [what] = act.split(':', 1)
       const detail = act.slice(what.length + 1)
       if (what === 'says') writes(detail, { messageId: 'answer' })
-      else if (what === 'warns') warns(detail as keyof typeof WARNINGS)()
+      else if (what === 'writes') {
+        const [messageId, text] = detail.split('=')
+        writes(text, { messageId })
+      } else if (what === 'warns') warns(detail as keyof typeof WARNINGS)()
       else if (what === 'run') await run(detail, check)
       else if (what === 'denied') denied(DENIALS[detail as keyof typeof DENIALS])
       else if (what === 'wait') await waitFor(detail)
-      else {
+      else if (what === 'tells') {
+        says(JSON.parse(detail))
+        log('told')
+      } else {
         const options: [string, string][] = [['exit-plan-default', 'allow_once']]
         if (read().auto !== 'none') options.push(['exit-plan-auto', 'allow_always'])
         const answer = what === 'plan' ? null : await ask('switch_mode', 'Plan', options)
@@ -238,11 +248,15 @@ if (import.meta.main) {
       }
       const { options, emitRawSDKMessages } = params._meta.claudeCode
       const { settings } = options
-      heard = emitRawSDKMessages.map((message: { subtype: string }) => message.subtype)
+      heard = emitRawSDKMessages
       checksPlans = settings.useAutoModeDuringPlan !== false
       write({ id, result: { sessionId, configOptions: configOptions() } })
-    } else if (method === 'session/prompt') void converse(id)
-    else if (method === 'session/set_config_option') void change(id, params.value)
+    } else if (method === 'session/prompt') {
+      const command = /^\/(?:clear|reset|new)(?!\S)/.exec(params.prompt.at(-1).text)?.[0]
+      const message = `Invalid request: ${command} would start a new conversation`
+      if (command) write({ id, error: { code: -32600, message } })
+      else void converse(id)
+    } else if (method === 'session/set_config_option') void change(id, params.value)
     else if (method === 'session/cancel') {
       log('cancel')
       cancelled = true

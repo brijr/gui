@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -107,19 +107,20 @@ describe('a download whose connection breaks', () => {
 
   const directly: Ask = (at, options) => fetch(at, { ...options, redirect: 'manual' })
   const ask = askForTheRest({ quietMs: 300, pauseMs: 20, ways: [directly] })
-  async function get(signal = new AbortController().signal) {
-    const file = join(dir, 'file')
+  const file = () => join(dir, 'file')
+  async function get(signal = new AbortController().signal, resume = false) {
     const progress: { received: number; total: number | null }[] = []
-    const digest = await download(url, file, {
+    const digest = await download(url, file(), {
       what: 'the file',
       algorithm: 'sha256',
       encoding: 'hex',
       onProgress: (now) => progress.push(now),
       signal,
       ask,
+      resume,
       mayFetch: () => true,
     })
-    return { digest, progress, bytes: await readFile(file) }
+    return { digest, progress, bytes: await readFile(file()) }
   }
 
   test('asks once, for all of it, when nothing goes wrong', async () => {
@@ -160,6 +161,29 @@ describe('a download whose connection breaks', () => {
     answers = [seen(redirect), seen(giveSome()), seen(give)]
     expect((await get()).digest).toBe(sha256)
     expect(paths).toEqual(['/file', '/moved', '/moved'])
+  })
+
+  test('goes on with what came of it another time, and when that breaks too', async () => {
+    await writeFile(file(), contents.subarray(0, 50_000))
+    answers = [giveSome(), give]
+    const { digest, bytes, progress } = await get(undefined, true)
+    expect(digest).toBe(sha256)
+    expect(bytes).toEqual(contents)
+    expect(asked).toEqual(['bytes=50000-', 'bytes=150000-'])
+    expect(progress[0]?.received).toBeGreaterThan(50_000)
+    expect(progress.at(-1)).toEqual({ received: size, total: size })
+  })
+
+  test.each([
+    ['there is no such rest', 416, {}],
+    ['another part comes', 206, { 'content-range': `bytes 5-${size - 1}/${size}` }],
+  ])('starts over when, of what came another time, %s', async (_, status, headers) => {
+    await writeFile(file(), Buffer.alloc(size + 10))
+    answers = [(_request, response) => response.writeHead(status, headers).end('x'), give]
+    const { digest, bytes } = await get(undefined, true)
+    expect(digest).toBe(sha256)
+    expect(bytes).toEqual(contents)
+    expect(asked).toEqual([`bytes=${size + 10}-`, undefined])
   })
 
   test('keeps asking while there’s no answer', async () => {
@@ -488,5 +512,21 @@ describe('a download on a company’s or school’s network', () => {
     const changed = () => new Response(Buffer.alloc(file.length))
     const { digest } = await get(way('direct', changed), way('system', part))
     expect(digest).not.toBe(sha512)
+  })
+
+  test('refuses an unrequested 206 when nothing has been downloaded yet', async () => {
+    const path = join(dir, 'file')
+    await rm(path, { force: true })
+    const unexpected = () =>
+      new Response(file.subarray(0, 100), {
+        status: 206,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-range': `bytes 0-99/${file.length}`,
+        },
+      })
+    await expect(get(way('direct', unexpected), way('system', unreachable))).rejects.toThrow(
+      'that isn’t the rest of it',
+    )
   })
 })

@@ -43,8 +43,8 @@ test('double openRecent yields one window and one dev server', async ({ launch }
   await session.shot('logs')
 })
 
-// A project with a chat is listed by its last message, so you can pick up where you left off.
-test('the start screen lists recent chats by their last message', async ({ launch }) => {
+// A project's tile has its chat's last message, so you can pick up where you left off.
+test('the start screen shows a recent project’s last message', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { root, userData } = session.fixture
   const real = realpathSync(root)
@@ -84,10 +84,11 @@ test('the start screen lists recent chats by their last message', async ({ launc
 
   // A new tab's start screen reads the recent list, and the chats with it, afresh.
   await session.chrome.evaluate(() => window.gui.newTab())
-  const row = session.chrome.getByRole('button', { name: /^Use a softer blue for the buttons/ })
-  await expect(row).toBeVisible()
-  await expect(row).toContainText('2 hours ago')
-  await expect(session.chrome.getByRole('heading', { name: 'Recent chats' })).toBeVisible()
+  const tile = session.chrome.getByRole('listitem').getByRole('button', { name: /2 hours ago$/ })
+  await expect(tile).toBeVisible()
+  await expect(tile).toContainText('Use a softer blue for the buttons')
+  await expect(tile).toHaveAccessibleDescription('Use a softer blue for the buttons')
+  await expect(session.chrome.getByRole('heading', { name: 'Recent' })).toBeVisible()
   const summary = file.replace(/\.json$/, '.summary.json')
   await expect.poll(() => existsSync(summary)).toBe(true)
   expect(JSON.parse(readFileSync(summary, 'utf8')).recent).toEqual({
@@ -96,7 +97,7 @@ test('the start screen lists recent chats by their last message', async ({ launc
   })
   await session.shot('start-screen-chats', true)
 
-  await row.click()
+  await tile.click()
   await session.waitForPreview()
   expect((await session.state()).project?.root).toBe(real)
 })

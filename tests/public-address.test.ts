@@ -25,6 +25,9 @@ test('private, loopback, link-local and reserved addresses are not public', () =
     'fd00::1',
     '::ffff:127.0.0.1',
     '::ffff:a00:1',
+    '::ffff:0:7f00:1',
+    '[::ffff:0:7f00:1]',
+    '::ffff:0:a9fe:a9fe',
     '64:ff9b::a00:1',
     '0:0:0:0:0:0:0:1',
     '0:0:0:0:0:ffff:7f00:1',
@@ -65,6 +68,7 @@ test('hosts are public only when every address they resolve to is', async () => 
     expect(await isPublicHost(host, resolve)).toBe(false)
   expect(await isPublicHost('127.0.0.1', resolve)).toBe(false)
   expect(await isPublicHost('[::1]', resolve)).toBe(false)
+  expect(await isPublicHost('[::ffff:0:7f00:1]', resolve)).toBe(false)
   expect(await isPublicHost('8.8.8.8', resolve)).toBe(true)
 })
 

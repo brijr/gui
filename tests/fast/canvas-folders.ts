@@ -158,11 +158,17 @@ await check('a git pull that leaves a conflict in canvas.json keeps the canvas',
 
   expect(await canvasAt(folder)).toBe(folder)
   expect(await canvasId(folder)).toBe(id)
-  expect((await listBoards()).find((board) => board.id === id)).toMatchObject({
-    name: 'Landing',
-    frames: 3,
-    missing: false,
-  })
+  const thumbs = join(userData, 'canvas-thumbnails', id ?? '')
+  mkdirSync(thumbs, { recursive: true })
+  for (const frame of ['home', 'mine', 'theirs']) writeFileSync(join(thumbs, `${frame}.jpg`), 'a')
+  const listed = (await listBoards()).find((board) => board.id === id)
+  expect(listed).toMatchObject({ name: 'Landing', missing: false })
+  // Its tile shows the frames of both sides.
+  expect(listed?.pictures.map((url) => new URL(url).pathname)).toEqual([
+    '/home.small',
+    '/mine.small',
+    '/theirs.small',
+  ])
   expect(await projectCanvases(mine, [])).toEqual([{ root: folder, name: 'Landing' }])
   const opened = await openManifest(folder)
   expect(opened.frames.map(({ id, name, x, width }) => [id, name, x, width])).toEqual([

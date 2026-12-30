@@ -2,12 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import type { ContentBlock } from '@agentclientprotocol/sdk'
 import { placeCommand } from '../src/main/prompt'
 import {
+  asWords,
   commandLabel,
   commandQuery,
   filterCommands,
   insertCommand,
   invokedCommand,
   sendsContext,
+  startsNewChat,
   takesContext,
 } from '../src/shared/commands'
 import type { AgentCommand } from '../src/shared/types'
@@ -137,6 +139,24 @@ describe('commands as the agent gets them', () => {
     expect(sendsContext('', commands)).toBe(true)
     // A slash the agent doesn't offer is an ordinary message.
     expect(sendsContext('/clear the hero', commands)).toBe(true)
+  })
+
+  // Claude Code's adapter refuses these: "Invalid request: /clear would start a new conversation…"
+  test('/clear alone, or by its other names, starts a new chat with Claude Code', () => {
+    for (const text of ['/clear', '/new', '/reset', ' /clear\n'])
+      expect(startsNewChat(text, 'claude', commands)).toBe(true)
+    for (const text of ['/clear the hero', '/clearance', '/compact', 'clear', 'say /clear', ''])
+      expect(startsNewChat(text, 'claude', commands)).toBe(false)
+    // Other agents have their own, and a command the user made runs.
+    expect(startsNewChat('/new', 'codex', commands)).toBe(false)
+    expect(startsNewChat('/clear', 'claude', [...commands, command('clear')])).toBe(false)
+  })
+
+  test('/clear with more after it is a request, which Claude Code gets as one', () => {
+    expect(asWords('/clear the hero', 'claude')).toBe(' /clear the hero')
+    expect(asWords('/clearance sale', 'claude')).toBe('/clearance sale')
+    expect(asWords('/src/app.tsx is broken', 'claude')).toBe('/src/app.tsx is broken')
+    expect(asWords('/clear the hero', 'codex')).toBe('/clear the hero')
   })
 
   test('the menu shows each as it is typed', () => {

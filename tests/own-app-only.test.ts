@@ -462,11 +462,22 @@ test('Enter in a field is asked about by its form’s button, before anything is
 
 test('the chat, and what it asks, name each action as they always did', () => {
   const label = (title: string) => {
-    const tool = previewTool('codex', title, 'execute')
+    const tool = previewTool('codex', { title, kind: 'execute' })
     return tool && GUI_TOOL_LABELS[tool]
   }
   expect(label('mcp.gui.preview_click')).toBe('Click in the preview')
   expect(label('mcp.gui.preview_click_ask_first')).toBe('Click in the preview')
   expect(label('mcp.other.preview_click_ask_first')).toBeUndefined()
   expect(label('mcp.gui.preview_click_ask_first and more')).toBeUndefined()
+})
+
+test('Claude’s calls of Gui’s tools go by the tool’s name, whatever their title says', () => {
+  // As claude-agent-acp 0.120.1 sends one; 0.101.1 had the name as the title too.
+  const name = 'mcp__gui__preview_click'
+  const call = { name, title: 'gui: preview_click', kind: 'other' } as const
+  expect(previewTool('claude', call)).toBe('preview_click')
+  expect(previewTool('claude', { ...call, title: name })).toBe('preview_click')
+  // A command's title is Claude's own words.
+  expect(previewTool('claude', { name: 'Bash', title: name, kind: 'execute' })).toBeUndefined()
+  expect(previewTool('claude', { ...call, name: 'mcp__other__preview_click' })).toBeUndefined()
 })

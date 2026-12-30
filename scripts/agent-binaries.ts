@@ -49,11 +49,11 @@ function lockEntry(lock: string, dir: string) {
  * The oldest installed CLI Gui accepts, set by hand: an adapter bump doesn't move it. Raise
  * one on purpose when a new adapter needs a newer CLI, and say why here.
  *
- * Claude Code 2.1.296 (2026-10-09). For every option claude-agent-acp 0.101.1 sets,
- * claude-agent-sdk 0.3.296 passes Claude Code the same flags, initialize fields and control
- * requests as 0.3.319; each SDK 0.3.N is built for Claude Code 2.1.N. The adapter's
- * cancel handling describes 2.1.293 and 2.1.296; what it reads from newer CLIs (2.1.303+)
- * is optional. Claude Code must also stay on the pinned 2.1 line, and never go below 2.1.183:
+ * Claude Code 2.1.296 (2026-10-09). claude-agent-acp 0.120.1 itself asks for 2.1.327, for what it
+ * sends on stdin; Gui has it put that on the command line for an older one (session-meta.ts).
+ * With that, 2.1.296 did everything 2.1.355 did against a local server (2026-12-30): questions,
+ * plans, steering, Stop, subagents, commands left running, compacting, reopening, retries and
+ * the sign-in. Claude Code must also stay on the pinned 2.1 line, and never go below 2.1.183:
  * one that old doesn't say it's idle while a command it left running goes on, and a message
  * would wait for that (`atRest` in chat.ts).
  *

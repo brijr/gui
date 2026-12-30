@@ -7,6 +7,7 @@ import {
   type ChatMeta,
   FAST_MODE,
   type ModelSettings,
+  type UnlistedAgent,
 } from '../shared/types'
 import { reportedFastMode, reportedModels } from './agent'
 import { agentHealth } from './agent-status'
@@ -57,11 +58,20 @@ export function modelsUnder(
 export function pickerFields(
   agentId: AgentId,
   models: ModelSettings | null,
-): Pick<ChatMeta, 'agents' | 'recentModels'> {
+): Pick<ChatMeta, 'agents' | 'unlistedAgents' | 'recentModels'> {
   const health = agentHealth.list()
   const agents: AgentChoice[] = agentChoices(health, agentId).map((choice) =>
     choice.id === agentId ? choice : { ...choice, models: listedModels(choice.id) },
   )
+  const unlistedAgents = health
+    .filter(({ id }) => !agents.some((agent) => agent.id === id))
+    .map(
+      ({ id, name, enabled }): UnlistedAgent => ({
+        id,
+        name,
+        note: enabled ? 'Not installed' : 'Off',
+      }),
+    )
   const enabled = (id: AgentId) =>
     agents.some((agent) => agent.id === id) &&
     (health.find((agent) => agent.id === id)?.enabled ?? false)
@@ -69,7 +79,7 @@ export function pickerFields(
   const recentModels = listedRecents(getPrefs().recentModels, enabled, (id, provider) =>
     modelsUnder(id, provider, own),
   )
-  return { agents, recentModels }
+  return { agents, unlistedAgents, recentModels }
 }
 
 /** Whether `value` is one of the choices `models` lists for its setting `settingId`. */

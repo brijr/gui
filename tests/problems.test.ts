@@ -40,3 +40,13 @@ test('an error in the browser that the dev server logs too is one error, the bro
   ])
   problems.dispose()
 })
+
+test('a hot update that changed the page is told from everything else the console says', () => {
+  const problems = new Problems()
+  const says = (message: string) => problems.addConsole('info', message, '')
+  expect(says('[vite] hot updated: /src/App.tsx')).toBe(true)
+  expect(says('[Fast Refresh] rebuilding')).toBe(false)
+  expect(says('[Fast Refresh] done in 120ms')).toBe(true)
+  expect(says('hello')).toBe(false)
+  problems.dispose()
+})

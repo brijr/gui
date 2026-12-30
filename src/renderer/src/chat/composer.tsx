@@ -49,6 +49,7 @@ import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
 import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
 import { sentAsset, transferredFiles } from './images'
+import { useLateStop } from './late-stop'
 import { ModelButton } from './model-picker'
 import { NewChatQuestion } from './new-chat-question'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
@@ -175,7 +176,8 @@ export function Composer({
   // already showing: only what comes after rises in.
   const [settled, setSettled] = useState(false)
   useEffect(() => setSettled(true), [])
-  const setupArrives = useReveal(shouldShowAgentSetup(meta))
+  const settingUp = shouldShowAgentSetup(meta)
+  const setupArrives = useReveal(settingUp)
   const pending = useChat((s) => s.pendingImages)
   /** Why a file wasn't attached; quiet and short-lived. In the store, as main can set it too. */
   const notice = useChat((s) => s.notice)
@@ -222,6 +224,8 @@ export function Composer({
   // Between a reply and the queued message that goes next, it's still at work: what says so
   // stays rather than blink.
   const working = running || (meta.queue.length > 0 && !meta.queuePaused)
+  const stop = useRef<HTMLSpanElement>(null)
+  const lateStop = useLateStop(stop, working)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
@@ -365,22 +369,28 @@ export function Composer({
         style={maxHeight ? { maxHeight } : undefined}
         // No line above it: the transcript fades out at its bottom edge instead (scroll-fade).
         className={cn(
+          // guard-ok scrolls-its-hidden-words: the setup card's are first in it, so never below its end
           'flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto p-2',
           !maxHeight && 'max-h-3/5',
           onGrab && 'cursor-grab active:cursor-grabbing *:cursor-auto',
         )}
       >
         {/* Setting the agent up is the next step; it stands in for an error saying it isn't */}
-        <AgentSetup meta={meta} className={shouldShowAgentSetup(meta) ? setupArrives : 'sr-only'} />
-        {!shouldShowAgentSetup(meta) && <AgentStatus meta={meta} />}
+        <AgentSetup meta={meta} className={settingUp ? setupArrives : 'sr-only'} />
+        {!settingUp && <AgentStatus meta={meta} />}
         {unseenProblem && <ProblemsLine meta={meta} running={running} />}
-        {firstMessage && meta.canSelect && meta.selection.length === 0 && !unseenProblem && (
-          <Line tone="info" icon={MousePointer2}>
-            Point something out in{' '}
-            <TextButton onClick={() => gui.toggleSelect()}>Design mode</TextButton>{' '}
-            <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
-          </Line>
-        )}
+        {/* Not beside the setup card: together they pushed Send out of a floating chat. */}
+        {firstMessage &&
+          !settingUp &&
+          meta.canSelect &&
+          meta.selection.length === 0 &&
+          !unseenProblem && (
+            <Line tone="info" icon={MousePointer2}>
+              Point something out in{' '}
+              <TextButton onClick={() => gui.toggleSelect()}>Design mode</TextButton>{' '}
+              <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
+            </Line>
+          )}
         <QueuedMessages meta={meta} running={running} />
         {feedback && (
           <div className={cn(fromTop && 'order-last')}>
@@ -594,8 +604,10 @@ export function Composer({
               }
               icon={ArrowUp}
               disabled={!canSend}
+              {...lateStop}
             />
             <StopButton
+              ref={stop}
               working={working}
               onStop={() => {
                 // Stop goes once the agent has stopped: the keyboard stays in the message box.
@@ -615,12 +627,28 @@ export function Composer({
  * off it, out as Send comes back over it. Every reply starts and ends with this, so nothing
  * jumps under the pointer.
  */
-function StopButton({ working, onStop }: { working: boolean; onStop: () => void }) {
+function StopButton({
+  working,
+  ...props
+}: {
+  ref: Ref<HTMLSpanElement>
+  working: boolean
+  onStop: () => void
+}) {
   const present = usePresence(working, motionMs('--motion-panel'))
-  return present && <Stop leaving={!working} onStop={onStop} />
+  return present && <Stop leaving={!working} {...props} />
 }
 
-function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
+function Stop({
+  ref,
+  leaving,
+  onStop,
+}: {
+  /** Around the button, as large as it */
+  ref: Ref<HTMLSpanElement>
+  leaving: boolean
+  onStop: () => void
+}) {
   const arrives = useArrives()
   return (
     // Out, its margin takes back the room it adds (28px and the gap), and that's what moves
@@ -634,6 +662,7 @@ function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
       )}
     >
       <span
+        ref={ref}
         className={cn(
           'block transition-opacity',
           leaving

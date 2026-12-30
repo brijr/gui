@@ -21,7 +21,7 @@ How to use Gui day to day: setting up an agent, opening projects, editing in des
 
 ## Getting started
 
-1. Open Gui and connect a coding agent on the start screen. Claude Code and Codex can be installed and signed in right inside Gui.
+1. Open Gui and pick the coding agent you use on the start screen. Claude Code and Codex can be installed and signed in right inside Gui.
 2. Click **Open project…** (⌘O) and choose a project folder, or click **New canvas** (⌥⌘N) to design without a project.
 3. Press ⌘D to enter design mode, click an element or drag around an area, and say what should change.
 
@@ -31,9 +31,11 @@ The preview updates as your agent edits your code. Click **Undo** on any message
 
 Gui speaks the [Agent Client Protocol](https://agentclientprotocol.com) and runs the agent on your computer using your own login and plan.
 
-On the start screen, Gui shows your current agent and its next step:
+The first time you open Gui, it asks **Which agent do you use?** and lists Claude Code, Codex, Antigravity CLI (Google's agent for Gemini), and any other agent it finds on your computer. What you pick is your **Default agent**, for every new project; change it any time in **Settings → Agents**. You don't have to answer: opening a project uses the agent with the tick. With exactly one agent installed, Gui picks that one without asking. With none, Gui helps you get one: it sets up Claude Code or Codex itself, and for Gemini it opens Google's page, where you install Antigravity CLI.
 
-- **Install** downloads Claude Code or Codex for Gui, or opens the install page for other agents.
+From then on, the start screen shows your current agent and its next step:
+
+- **Install** downloads Claude Code or Codex for Gui, or opens the install page for other agents. After an update of Gui that needs a newer one, Gui fetches it by itself, and the one you have works meanwhile.
 - **Sign in** signs you in directly for Claude Code and Codex, or runs the login command in a terminal for other agents.
 - **Update** runs the update command in a terminal for an agent that is too old for Gui. On Windows, copy the command and run it yourself.
 - **Change** opens **Settings → Agents** (⌘,), where you can switch off agents you do not use or add custom ones.
@@ -56,7 +58,7 @@ If you install or sign in to an agent in a terminal, Gui notices when you come b
 | Cursor | `cursor-agent acp`, or `agent acp` when that command belongs to Cursor | `cursor-agent login` |
 | fx | `fx acp` | `fx login` |
 | jcode | `jcode acp` | `jcode` (runs first-time setup) |
-| Antigravity CLI | `agy acp --process-per-session` (agy 1.5.0+) | `agy acp --login` |
+| Antigravity CLI (Gemini) | `agy acp --process-per-session` (agy 1.5.0+) | `agy acp --login` |
 
 ### Custom agents
 
@@ -74,7 +76,7 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 
 - For a fresh clone, Gui offers to install missing dependencies and create `.env.local` from `.env.example`. It also installs when packages are missing from `node_modules` or were installed on another system, and in a folder your start script goes into (`cd client && npm run dev`).
 - What Gui installs and starts can't wait for a typed answer, so Gui answers these questions for it: no usage data for Nuxt or Angular, yes to Corepack downloading your package manager, and yes to another port when the usual one is taken (Create React App, Angular, Storybook, Docusaurus, Gatsby). If you set `NUXT_TELEMETRY_DISABLED`, `NG_CLI_ANALYTICS`, or `COREPACK_ENABLE_DOWNLOAD_PROMPT` yourself, your value stays. Your own terminals still ask.
-- Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js.
+- Plain HTML folders (`index.html` at the root with no `package.json` dev script) are served by Gui's built-in static server and reload automatically as files change, without needing Node.js. Without an `index.html`, Gui shows `public/index.html` or the folder's only page, when nothing else there looks like an app; not in your home folder, Desktop, Documents, or Downloads.
 - If your app needs a newer Node.js than yours (its framework, `engines`, `.nvmrc`, or `.node-version` says so), Gui runs that app on its own copy of Node.js and leaves yours as it is.
 - If a project has no lockfile and names no package manager, Gui uses npm, or Bun if your computer has Bun and no Node.js.
 - In a monorepo, Gui asks which app to preview (or selects it automatically if you open an app subfolder like `shape/website`).
@@ -82,12 +84,18 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - A linked git worktree starts with its main checkout's start command, monorepo app, Ask/Auto mode, preview target (web or iPhone), ruler guides, and, until it has a chat of its own, agent. Changes you make there stay in that worktree, and Gui still asks before running a new worktree's scripts.
 - Click **New project…** (⇧⌘N) to start from Website, Dashboard, Mobile app (Expo on macOS), or Blank.
 - Apps without a `package.json` don't start by themselves. Where Gui is sure of the command (Django, Flask, FastAPI, Streamlit, Gradio, Laravel, Hugo, or an ASP.NET app at the root of the folder; Rails and Jekyll on macOS and Linux), it shows it and **Start dev server** runs it. Gui installs nothing for these. For anything else, click **Set** and type the command.
-- Already run your dev server yourself (Rails, Django, Docker)? Click **Set** or **Change** next to **Dev server command**, choose **Already running**, and enter its address. If Gui is running your app, stop it first to see the card. Gui shows your app and reconnects when your server restarts, but never starts or stops it. Add your server's log file to see its output in Gui.
-- If your app has an address of its own, such as `https://myapp.test` from Laravel Herd, Valet, or DDEV, enter that the same way, or type it in the address bar. The first time, Gui asks **Is myapp.test your own app?** After **Yes, it's mine** it works like any local app: design mode, screenshots, and your agent. Gui remembers the answer for that project; change it in **Settings → Projects → App addresses**. The address has to lead to your own computer, so OrbStack's `*.orb.local` and virtual machines don't work yet.
-- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice, and an app that only runs on one port finds it taken), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder. In a project Gui has nothing to start for, **Show it** is offered on macOS and Linux for the one web page a program started in that folder serves.
+- Already run your app yourself (Docker, a virtual machine, Laravel Herd, Rails)? Click **Enter address** next to **Start dev server**, type where it's running, and click **Connect**. That also tells Gui that you trust the project and that the address is your own app, so it asks nothing more, and next time it just connects. Gui shows your app and reconnects when your server restarts, but never starts or stops it.
+- To change that later, or to say it once Gui has started your app, click **Change** or **Set** next to **Dev server command** and choose **Already running**. If Gui is running your app, stop it first to see the card. There you can also add your server's log file to see its output in Gui.
+- If your app has an address of its own, such as `https://myapp.test` from Laravel Herd, Valet, or DDEV, enter that the same way. It then works like any local app: design mode, screenshots, and your agent. Given any other way, such as in the address bar, under **Change**, or with your start command, Gui first asks **Is myapp.test your own app?** Gui remembers the answer for that project; change it in **Settings → Projects → App addresses**. The address has to lead to your own computer or to a virtual machine on it.
+- If your app runs in a virtual machine or container on your computer (Parallels, VMware, VirtualBox, UTM, Multipass, Lima, OrbStack's `*.orb.local`), enter its address the same way, by name or by number, such as `http://192.168.64.3:3000`. Start the machine first, and set its network to **Shared** or **NAT**: one set to **Bridged** is a separate computer on your network, which Gui doesn't take for your app. The app has to listen on all addresses in there (`--host 0.0.0.0` for Vite). A certificate the machine made itself is fine.
+- If your app is already running outside Gui (Next.js, Astro, and Vite then refuse to start it twice, and on macOS and Linux also when an app that only runs on one port finds it taken), Gui says so. **Show it** connects to it for now. **Stop it and start here** ends it and starts your app in Gui; you only see it when Gui can tell that the app runs from this project's folder. In a project Gui has nothing to start for, **Show it** is offered on macOS and Linux for the one web page a program started in that folder serves.
 - On Windows, Gui can open a project inside WSL, but can't start it there yet. Run the command Gui shows in your WSL terminal, then click **Connect** and enter the address it prints. Install your agent on Windows.
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React, Next.js, Svelte, SvelteKit, Preact, Astro, and Expo, Gui also maps each element back to its source file and line. For Vue and Nuxt it finds the file, and the line when that's certain.
+
+### Recent projects and canvases
+
+The start screen shows your projects and canvases, the last one you used first. A project shows its app as you left it: Gui keeps one small picture of each in its app data folder on your computer. Until there is one, the tile shows the last message in its chat. **More** on a tile, or a right-click, archives the chat, shows the folder, or removes the project from the list, and its picture with it.
 
 ### Tabs and notifications
 
@@ -103,7 +111,7 @@ Install the `gui` command from **Gui → 'gui' Command → Install 'gui' Command
 
 - `gui` opens the current folder and starts its dev server.
 - `gui path/to/app` opens another folder.
-- `gui --url http://localhost:3000` opens the project you're in and connects to a dev server you already run. An address like `https://myapp.test` works too; Gui asks once whether it's your app. Add `--log-file log/development.log` to see its output in Gui.
+- `gui --url http://localhost:3000` opens the project you're in and connects to a dev server you already run. An address like `https://myapp.test` or a virtual machine's works too; Gui asks once whether it's your app. Add `--log-file log/development.log` to see its output in Gui.
 - From a source checkout, `GUI_OPEN=/path/to/project bun run dev` opens a folder on launch.
 
 ## Design mode
@@ -166,6 +174,7 @@ Each finished turn folds the agent's steps into a single summary line (`6 steps 
 - **Undo** restores the files from that change.
 - **Undo to here** on an older message reverts that change and every change after it (Gui asks first).
 - ⌘Z undoes the latest change while the chat is showing, and **Redo** brings it back until you send a new message.
+- While an agent works in another tab on the same folder, Undo and Redo ask you to wait for it.
 
 Undo relies on local copies inside Gui's app data folder. Undo never commits, pushes, or touches your project's `.git` directory.
 
@@ -243,7 +252,7 @@ Click the camera button (or press ⇧⌘S) to copy or save a full-resolution scr
 
 Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
 
-- **Record** captures up to 60 seconds at up to 30 fps.
+- **Record** captures up to 60 seconds at up to 30 fps. On a website your agent opened, form fields turn black and pages embedded in it are hidden until you stop, for you too.
 - **Record with Voice** (macOS 26+ and Windows) lets you talk and point for up to 3 minutes at up to 10 fps. What you say is turned into text on your own computer and paired with your pointer position.
 
 On Windows, Gui asks the first time you pick **Record with Voice** whether to download a speech model: 672 MB, once. If you say no, **Record** still works. The model understands English and 24 other European languages, and needs about 2 GB of free memory while it turns a clip into text. Delete it in **Settings → Storage**. It is [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA (CC BY 4.0), run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx); see [NOTICE](../NOTICE).

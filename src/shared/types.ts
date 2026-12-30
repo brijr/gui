@@ -30,6 +30,13 @@ export const AGENTS: readonly AgentInfo[] = [
 ]
 
 export const DEFAULT_AGENT_ID: AgentId = 'claude'
+
+/** What people know an agent by, where its own name doesn't say it. */
+const ALSO_KNOWN: Record<AgentId, string> = { antigravity: 'Gemini' }
+
+/** That name, or null for an agent people know by its own. */
+export const alsoKnownAs = (id: AgentId) => (Object.hasOwn(ALSO_KNOWN, id) ? ALSO_KNOWN[id] : null)
+
 export const CUSTOM_AGENT_PREFIX = 'custom:'
 
 /**
@@ -114,6 +121,13 @@ export interface AgentChoice {
    * list is `ChatMeta.models`) and for one that isn't ready to take a message.
    */
   models: AgentModelList | null
+}
+
+/** An agent a chat can't switch to: its picker only finds it by name, and says why. */
+export interface UnlistedAgent {
+  id: AgentId
+  name: string
+  note: 'Not installed' | 'Off'
 }
 
 /** An agent's models for listing: its model setting, and its provider setting when it has one. */
@@ -364,6 +378,12 @@ export interface RecentProject {
   openedAt: number
   /** Its chat's last message and when it was sent; absent with no chat (or in the saved list) */
   chat?: { prompt: string; at: number } | null
+  /** When it was last in use; absent in the saved list, as are the next two */
+  usedAt?: number
+  /** A tab has it open now */
+  open?: boolean
+  /** Where its app's picture loads from, as it was left; absent without one */
+  picture?: string
 }
 
 /** The branch a project is on, read from Git's HEAD file, and how far behind its upstream it is. */
@@ -905,8 +925,9 @@ export interface RemotePreviewState {
 }
 
 /**
- * An address with a name of its own, such as https://myapp.test, leads to this computer, and Gui
- * asks once whether it's the user's app (main/project-names.ts). On the canvas, never in a page.
+ * An address with a name of its own, such as https://myapp.test, leads to this computer or to a
+ * virtual machine on it, and Gui asks once whether it's the user's app (main/project-names.ts). On
+ * the canvas, never in a page.
  */
 export interface NameQuestion {
   /** Sent back with the answer, so it answers exactly what the card showed */
@@ -914,6 +935,8 @@ export interface NameQuestion {
   name: string
   /** The address it came up for */
   url: string
+  /** It leads to a virtual machine on this computer, not to the computer itself */
+  vm: boolean
   /** What a no does: opens it as an outside website, or goes on without the address */
   no: 'website' | 'skip'
   /** Goes up as its window comes forward, when the card is new to the user again */
@@ -934,6 +957,14 @@ export const ANSWER_AFTER_MS = 500
 export type OpenRequestPrompt =
   | { id: string; kind: 'folder'; folder: string }
   | { id: string; kind: 'url'; origin: string; url: string; title?: string }
+
+/**
+ * Which agent to use, on Gui's first start (main/first-agent.ts). `finding`: Gui doesn't know yet
+ * what's installed. `ask`: several agents are, and the start screen asks. `one`: a single one is,
+ * so it's the one. Null with none installed, once an agent was picked or put to work, and for
+ * whoever used Gui before it asked.
+ */
+export type FirstAgent = 'finding' | 'ask' | 'one' | null
 
 export interface WindowState {
   project: ProjectInfo | null
@@ -957,6 +988,7 @@ export interface WindowState {
   /** The user's home folder, so paths can show it as ~ */
   home: string
   agents: AgentHealth[]
+  firstAgent: FirstAgent
   setup: ProjectSetup | null
   /** The open project's branch; null outside a repository */
   branch: BranchStatus | null
@@ -1042,8 +1074,12 @@ export interface BoardState {
 export interface RecentBoard {
   id: string
   name: string
-  frames: number
-  editedAt: number
+  /** When it was last open or edited, whichever is later */
+  usedAt: number
+  /** A tab has it open now */
+  open: boolean
+  /** Where its first frames' thumbnails load from; none on an empty canvas */
+  pictures: string[]
   /** The user's folder it's kept in; null for one in Gui's own data */
   folder: string | null
   /** That folder isn't a canvas any more: moved or deleted outside Gui */
@@ -1482,6 +1518,13 @@ export type QueuePauseReason =
   /** Left waiting when Gui last closed */
   | 'restored'
 
+/** The agent asks its model again after a failure: why, and which try this is of how many. */
+export interface Retrying {
+  why: string
+  attempt: number
+  of: number
+}
+
 export interface ChatMeta {
   agentId: AgentId
   agentName: string
@@ -1539,6 +1582,11 @@ export interface ChatMeta {
   models: ModelSettings | null
   status: AgentStatus
   error: string | null
+  /**
+   * The model's server failed and the agent asks it again by itself, which the Working line says
+   * until the agent goes on. Only ever told live, never part of the conversation; null otherwise.
+   */
+  retrying: Retrying | null
   /** Technical detail behind `error` (exit code, stderr), shown on request */
   errorDetail: string | null
   /**
@@ -1552,6 +1600,8 @@ export interface ChatMeta {
    * it, and a new chat after that.
    */
   agents: AgentChoice[]
+  /** Gui's other agents, which the picker's search still finds, so nobody looks for one in vain */
+  unlistedAgents: UnlistedAgent[]
   /**
    * The models picked or used most recently, newest first, across the listed agents, with the
    * name each agent gives it; ones whose agent is switched off or no longer lists them are left out.
@@ -1900,7 +1950,10 @@ export interface RecordingAttachment {
   width: number
   height: number
   frameCount: number
-  /** The address it began at, cut short (`recordedAddress`), when it's of an opened website */
+  /**
+   * The address it began at, cut short (`recordedAddress`), when it's of an opened website;
+   * about:blank before that has a page
+   */
   website?: string
   /** The user talked over the clip; absent on silent ones */
   narration?: RecordingNarration

@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { certificate } from '../e2e/helpers/named-site'
 import type { NameHolder } from '../src/main/name-guard'
 import { ANSWER_AFTER_MS, type NameQuestion } from '../src/shared/types'
 
@@ -32,6 +33,7 @@ const { isAllowedAppUrl, parseRemotePreviewUrl } = await import('../src/main/rem
 const { saveStartCommand, validateStartCommand, validateStartCommandUrl } = await import(
   '../src/main/start-commands'
 )
+const { certificateIn } = await import('../src/main/vm-network')
 const { PageTools } = await import('../src/main/preview-tools')
 const { isAllowedCaptureNavigation } = await import('../src/main/board-capture-renderer')
 const { startupFailure } = await import('../src/main/startup')
@@ -47,11 +49,19 @@ const scratch = () => {
 let leads: Record<string, string[]> = {}
 /** By name, or by scheme and name */
 let proxies: Record<string, string> = {}
+/** The networks inside this computer that virtual machines are on, by how their addresses begin */
+let machines: string[] = []
+/** This computer's own addresses, on those networks and others */
+const OWN = ['127.0.0.1', '::1', '192.168.64.1', 'fd07:b51a:cc66::1', '192.168.1.5', 'fe80::5']
+/** The certificate a machine shows at `address:port`, as text; `certificateIn` reads it */
+let certificates: Record<string, string> = {}
 
 beforeEach(() => {
   userData = scratch()
   leads = { 'myapp.test': ['127.0.0.1'], 'other.test': ['127.0.0.1', '::1'] }
   proxies = {}
+  machines = ['192.168.64.', 'fd07:b51a:']
+  certificates = {}
 })
 afterEach(() => {
   setSystemTime()
@@ -68,6 +78,8 @@ const lookUp = {
     const { protocol, hostname } = new URL(url)
     return proxies[`${protocol}//${hostname}`] ?? proxies[hostname] ?? 'DIRECT'
   },
+  vm: async (address: string) =>
+    OWN.includes(address) ? 'itself' : machines.some((network) => address.startsWith(network)),
 }
 
 type Headers = Record<string, string>
@@ -163,7 +175,7 @@ function fakeSession() {
   }
 }
 
-function guarded(kept: string[] = []) {
+function guarded(kept: string[] = [], { vm = false } = {}) {
   const fake = fakeSession()
   const pages: string[] = []
   /** What else the preview has a listener for */
@@ -172,7 +184,15 @@ function guarded(kept: string[] = []) {
   /** Which project's own page goes, whatever it is */
   const asking: (NameHolder | undefined)[] = []
   let leave = async () => {}
-  const guard = new NameGuard(async () => known)
+  /** Where each certificate was asked for */
+  const shown: string[] = []
+  const guard = new NameGuard(async () => known.map((name) => ({ name, vm })), {
+    onVmNetwork: lookUp.vm,
+    certificateAt: async (address, port, name) => {
+      shown.push(`${name} at ${address}:${port}`)
+      return certificateIn(certificates[`${address}:${port}`] ?? '')
+    },
+  })
   guard.watch(fake.session, {
     onPage: ({ url }, callback) => {
       pages.push(url)
@@ -197,6 +217,7 @@ function guarded(kept: string[] = []) {
     pages,
     others,
     asking,
+    shown,
     ...fake,
     keep: (names: string[]) => (known = names),
     leaving: (how: () => Promise<void>) => (leave = how),
@@ -230,6 +251,9 @@ async function opened(root: string, guard = guarded().guard, { shows = true } = 
   }
 }
 
+/** A certificate as a tool in a machine makes one for itself, trusted nowhere */
+const pem = (name: string) => certificate([name]).cert.toString()
+
 /** Lets a question that was asked come up: the look-up before it is done by then. */
 const settled = () => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)))
 
@@ -240,6 +264,8 @@ describe('which addresses Gui can ask about', () => {
     expect(nameIn('https://my-app.ddev.site')).toBe('my-app.ddev.site')
     expect(nameIn('https://shop.myapp.test')).toBe('shop.myapp.test')
     expect(nameIn('http://devbox/')).toBe('devbox')
+    // A virtual machine often has only a number.
+    expect(nameIn('http://192.168.64.3:3000/admin')).toBe('192.168.64.3')
     // As the browser sends it: a look-alike letter shows as what it is.
     expect(nameIn('https://m\u0443app.test')).toMatch(/^xn--/)
   })
@@ -250,7 +276,11 @@ describe('which addresses Gui can ask about', () => {
       'http://a.localhost:3000',
       'http://127.0.0.1:3000',
       'http://127.0.0.2',
-      'http://192.168.1.20',
+      // Tailscale's, a public one, and one a computer gives itself: no virtual machine's.
+      'http://100.64.0.10:3000',
+      'http://8.8.8.8',
+      'http://169.254.1.5',
+      'http://198.18.0.5',
       'http://0x7f000002',
       'http://[::1]:3000',
       'http://[fd00::1]',
@@ -279,21 +309,11 @@ describe('where a name leads', () => {
       // One of two is enough to be led away.
       'both.test': ['127.0.0.1', '203.0.113.9'],
       'outside.test': ['203.0.113.9'],
-      // A virtual machine's or the local network's: another computer (OrbStack, Docker, the LAN).
-      'web.orb.local': ['198.19.249.2'],
-      'nas.test': ['192.168.1.20'],
       'any.test': ['0.0.0.0'],
       'mapped.test': ['::ffff:203.0.113.9'],
     }
     expect(await at('six.test')).toEqual({ to: 'here', address: '::1' })
-    for (const name of [
-      'both.test',
-      'outside.test',
-      'web.orb.local',
-      'nas.test',
-      'any.test',
-      'mapped.test',
-    ])
+    for (const name of ['both.test', 'outside.test', 'any.test', 'mapped.test'])
       expect((await at(name)).to).toBe('elsewhere')
     expect((await at('nothing.test')).to).toBe('nowhere')
   })
@@ -313,7 +333,7 @@ describe('where a name leads', () => {
   test('why one can’t be the app is said in plain words', () => {
     const url = 'https://myapp.test/admin'
     expect(nameRefusal(url, { to: 'here' })).toBe('')
-    for (const to of ['elsewhere', 'proxy', 'nowhere'] as const) {
+    for (const to of ['elsewhere', 'network', 'blocked', 'moved', 'proxy', 'nowhere'] as const) {
       const said = nameRefusal(url, { to })
       expect(said).toContain('myapp.test')
       expect(said).toContain('address')
@@ -333,8 +353,8 @@ describe('what the user said is kept for one project', () => {
     ])
     expect((await nameAnswers(second)).size).toBe(0)
     expect(await listNames()).toEqual([
-      { root: first, name: 'myapp.test', own: true },
-      { root: first, name: 'docs.test', own: false },
+      { root: first, name: 'myapp.test', own: true, vm: false },
+      { root: first, name: 'docs.test', own: false, vm: false },
     ])
   })
 
@@ -363,7 +383,7 @@ describe('what the user said is kept for one project', () => {
         roots: [old, moved],
         names: ['myapp.test'],
       })
-      expect(await listNames()).toEqual([{ root: moved, name: 'other.test', own: true }])
+      expect(await listNames()).toEqual([{ root: moved, name: 'other.test', own: true, vm: false }])
       // Another project put there later starts with nothing.
       rmSync(old)
       mkdirSync(old)
@@ -410,6 +430,66 @@ describe('what the user said is kept for one project', () => {
       JSON.stringify({ [root]: { 'myapp.test': 'yes' }, other: ['myapp.test'] }),
     )
     expect((await nameAnswers(root)).size).toBe(0)
+  })
+})
+
+describe('an address the user typed as where their app runs', () => {
+  test('is a yes to exactly that name, for what it leads to, without a question', async () => {
+    const root = scratch()
+    const { guard } = guarded()
+    const { names, cards } = await opened(root, guard)
+    for (const [address, vm] of [
+      ['https://myapp.test/admin', false],
+      ['https://vm.test/', true],
+      ['http://192.168.64.3:3000/', true],
+    ] as const) {
+      if (vm) leads['vm.test'] = ['192.168.64.3']
+      expect(await names.enter(address)).toBe('own')
+      expect(names.own(address)).toBe(true)
+      expect(await names.ask(address, 'start')).toBe('own')
+      expect((await listNames()).at(-1)).toMatchObject({ root, own: true, vm })
+    }
+    expect(cards).toEqual([])
+    for (const url of ['https://admin.myapp.test/', 'https://other.test/', 'http://192.168.64.4/'])
+      expect(names.own(url)).toBe(false)
+    const other = await opened(scratch(), guard)
+    expect(other.names.own('https://myapp.test')).toBe(false)
+  })
+
+  test('counts for nothing if it leads elsewhere, or does by the time it’s kept', async () => {
+    const root = scratch()
+    const { guard } = guarded()
+    const { names } = await opened(root, guard)
+    leads['away.test'] = ['203.0.113.9']
+    leads['nas.test'] = ['192.168.1.20']
+    proxies['proxied.test'] = 'PROXY proxy.test:8080'
+    leads['proxied.test'] = ['127.0.0.1']
+    for (const name of ['away.test', 'nas.test', 'proxied.test', 'gone.test'])
+      expect(await names.enter(`https://${name}/`)).toEqual({ refused: expect.any(String) })
+    // Taken as a machine's, then it leads to this computer itself: held to what it was.
+    leads['vm.test'] = ['192.168.64.3']
+    expect(await names.enter('https://vm.test/')).toBe('own')
+    setSystemTime(Date.now() + 5_000)
+    leads['vm.test'] = ['127.0.0.1']
+    expect((await guard.leads('https://vm.test/')).to).toBe('moved')
+    expect(await listNames()).toEqual([{ root, name: 'vm.test', own: true, vm: true }])
+    for (const name of ['away.test', 'nas.test', 'proxied.test', 'gone.test'])
+      expect(guard.has(name)).toBe(false)
+    // This computer's own has no name to say anything of.
+    expect(await names.enter('http://localhost:3000/')).toBeNull()
+  })
+
+  test('takes the place of a no said before, and of nothing once the project is closed', async () => {
+    const root = scratch()
+    const { names, answer } = await opened(root)
+    const asked = names.ask('https://myapp.test', 'typed')
+    await settled()
+    await answer(false)
+    expect(await asked).toBe('website')
+    expect(await names.enter('https://myapp.test/')).toBe('own')
+    names.close()
+    expect(await names.enter('https://other.test/')).toBeNull()
+    expect(await listNames()).toEqual([{ root, name: 'myapp.test', own: true, vm: false }])
   })
 })
 
@@ -707,9 +787,7 @@ describe('the question', () => {
     await keepAnswer(first, 'myapp.test', 'own')
     let gone = () => {}
     const fake = fakeSession()
-    const guard = new NameGuard(async () =>
-      (await listNames()).filter(({ own }) => own).map(({ name }) => name),
-    )
+    const guard = new NameGuard(async () => (await listNames()).filter(({ own }) => own))
     guard.watch(fake.session, {
       onPage: (_details, callback) => callback({}),
       onSend: { urls: [], run: (_details, callback) => callback({}) },
@@ -967,6 +1045,253 @@ describe('every request to such a name', () => {
   })
 })
 
+// Their addresses are made up here, and so is which network they're on (`machines`): vm-network.ts
+// finds that out, and has tests of its own.
+describe('an app in a virtual machine on this computer', () => {
+  const url = 'https://vm.test/'
+  beforeEach(() => {
+    setSystemTime(new Date(Date.UTC(2026, 0, 1)))
+    leads['vm.test'] = ['192.168.64.3']
+  })
+  const later = () => setSystemTime(new Date(Date.now() + 2000))
+  const to = async (name: string) => (await whereLeads(`https://${name}`, lookUp)).to
+
+  test('counts only if every address is a machine’s, never with another one among them', async () => {
+    expect(await whereLeads(url, lookUp)).toEqual({ to: 'here', address: '192.168.64.3', vm: true })
+    leads = {
+      // OrbStack gives both.
+      'web.orb.local': ['192.168.64.5', 'fd07:b51a:cc66::5'],
+      'nas.test': ['192.168.1.20'],
+      'lan-too.test': ['192.168.64.3', '192.168.1.20'],
+      'public-too.test': ['192.168.64.3', '203.0.113.9'],
+      'this-too.test': ['127.0.0.1', '192.168.64.3'],
+    }
+    expect(await to('web.orb.local')).toBe('here')
+    expect(await to('nas.test')).toBe('network')
+    expect(await to('lan-too.test')).toBe('network')
+    expect(await to('public-too.test')).toBe('elsewhere')
+    expect(await to('this-too.test')).toBe('itself')
+    proxies = { 'web.orb.local': 'PROXY proxy.corp:8080' }
+    expect(await to('web.orb.local')).toBe('proxy')
+  })
+
+  // What answers there is on this computer itself: the card would be wrong to call it a machine.
+  test('this computer’s own address on such a network is never a machine’s', async () => {
+    leads = {
+      'gateway.test': ['192.168.64.1'],
+      'gateway-6.test': ['fd07:b51a:cc66::1'],
+      'my-mac.local': ['fe80::5', '192.168.64.1', '192.168.1.5', '127.0.0.1'],
+      'machine-too.test': ['192.168.64.3', '192.168.64.1'],
+      'public-too.test': ['192.168.64.1', '203.0.113.9'],
+    }
+    const { names, cards } = await opened(scratch())
+    const leadsHere =
+      /^(\S+) leads to .* own address on a network\. Have it lead to 127\.0\.0\.1 only/
+    for (const name of ['gateway.test', 'gateway-6.test', 'my-mac.local', 'machine-too.test'])
+      expect(await names.ask(`https://${name}/`, 'start'), name).toEqual({
+        refused: expect.stringMatching(leadsHere),
+      })
+    for (const number of ['192.168.64.1', '192.168.1.5'])
+      expect(await names.ask(`http://${number}:3000/`, 'start'), number).toEqual({
+        refused: expect.stringMatching(
+          /^192\.168\.\S+ is .* own address on a network\. Use localhost/,
+        ),
+      })
+    expect(cards).toEqual([])
+    expect(await to('public-too.test')).toBe('elsewhere')
+  })
+
+  // A machine that leads its own name there would have its page read what listens on this computer.
+  test('a machine’s name can’t go on to this computer’s own address, nor be answered from it', async () => {
+    const { guard, request } = guarded(['vm.test'], { vm: true })
+    await guard.ready()
+    expect(await request(url, '192.168.64.1')).toBe('dropped')
+    setSystemTime(new Date(Date.now() + STRAYED_MS))
+    leads['vm.test'] = ['192.168.64.1']
+    expect(await request(url, '192.168.64.1')).toBe('not sent')
+    expect((await guard.leads(url)).to).toBe('itself')
+  })
+
+  test('a number is taken as it is, without a look-up', async () => {
+    const asked: string[] = []
+    const addresses = async (name: string) => {
+      asked.push(name)
+      return ['127.0.0.1']
+    }
+    const found = await whereLeads('http://192.168.64.3:3000', { ...lookUp, addresses })
+    expect(found).toEqual({ to: 'here', address: '192.168.64.3', vm: true })
+    expect(asked).toEqual([])
+    expect((await whereLeads('http://192.168.1.1/', lookUp)).to).toBe('network')
+  })
+
+  test('macOS keeping Gui from it is said, with where to allow it', async () => {
+    const found = await whereLeads(url, { ...lookUp, vm: async () => 'blocked' as const })
+    expect(found).toEqual({ to: 'blocked', address: null })
+    expect(nameRefusal(url, found)).toContain('Privacy & Security → Local Network')
+  })
+
+  test('the card says it’s a machine, and the yes is kept as one', async () => {
+    const root = scratch()
+    const { guard } = guarded()
+    const { names, card, answer } = await opened(root, guard)
+    for (const [address, vm] of [
+      ['https://vm.test/', true],
+      ['http://192.168.64.3:3000/', true],
+      ['https://myapp.test/', false],
+    ] as const) {
+      const asked = names.ask(address, 'typed')
+      await settled()
+      expect(card()).toMatchObject({ url: address, vm })
+      // Also once its window has come forward.
+      names.shown()
+      expect(card()).toMatchObject({ vm, seen: 1 })
+      await answer(true)
+      expect(await asked).toBe('own')
+      expect(names.own(address)).toBe(true)
+      expect((await guard.leads(address)).to).toBe('here')
+      expect(await names.ask(address, 'typed')).toBe('own')
+    }
+    expect(names.own('http://192.168.64.4:3000/')).toBe(false)
+    expect(await listNames()).toEqual([
+      { root, name: 'vm.test', own: true, vm: true },
+      { root, name: '192.168.64.3', own: true, vm: true },
+      { root, name: 'myapp.test', own: true, vm: false },
+    ])
+    const again = await opened(root)
+    expect(again.names.own('https://vm.test:8443/')).toBe(true)
+  })
+
+  test('a computer on the same network isn’t asked about, and the user hears what to do', async () => {
+    leads['nas.test'] = ['192.168.1.20']
+    const { names, cards } = await opened(scratch())
+    for (const address of ['http://nas.test', 'http://192.168.1.20:3000'])
+      expect(await names.ask(address, 'start')).toEqual({
+        refused: expect.stringMatching(/start it and set its network to Shared or NAT/),
+      })
+    expect(cards).toEqual([])
+  })
+
+  test('goes on at another address the machine got, without asking', async () => {
+    const { guard, request } = guarded(['vm.test'], { vm: true })
+    await guard.ready()
+    expect(await request(url, '192.168.64.3')).toBe('opened')
+    leads['vm.test'] = ['192.168.64.17']
+    later()
+    expect(await request(url, '192.168.64.17')).toBe('opened')
+  })
+
+  // At home the machine was at that address. In a café, or with the machine off, a stranger is.
+  test('isn’t the app where its address is no longer on a network in this computer', async () => {
+    for (const name of ['vm.test', '192.168.64.3']) {
+      const { guard, request } = guarded([name], { vm: true })
+      await guard.ready()
+      machines = ['192.168.64.']
+      expect(await request(`http://${name}/`, '192.168.64.3')).toBe('opened')
+      machines = []
+      later()
+      for (const type of ['mainFrame', 'script', 'webSocket'])
+        expect(await request(`http://${name}/`, '192.168.64.3', type)).toBe('not sent')
+      expect((await guard.leads(`http://${name}/`)).to).toBe('network')
+      later()
+    }
+  })
+
+  test('an answer from anywhere but such a network is dropped', async () => {
+    const { guard, pages, request } = guarded(['vm.test'], { vm: true })
+    await guard.ready()
+    for (const ip of ['203.0.113.9', '192.168.1.20', '127.0.0.1']) {
+      expect(await request(url, ip), ip).toBe('dropped')
+      // And nothing more goes there for a while.
+      expect(await request(url, '192.168.64.3')).toBe('not sent')
+      setSystemTime(new Date(Date.now() + STRAYED_MS))
+    }
+    expect(await request(url, undefined, 'script')).toBe('dropped')
+    expect(pages).toEqual([])
+    // Nor may a machine answer for a name on this computer itself.
+    const here = guarded(['myapp.test'])
+    await here.guard.ready()
+    expect(await here.request('https://myapp.test/', '192.168.64.3')).toBe('dropped')
+  })
+
+  test('its network is looked at anew for a look-up, whatever was just found for another', async () => {
+    const { guard, request } = guarded(['web.test', 'vm.test'], { vm: true })
+    leads['web.test'] = ['192.168.64.3']
+    await guard.ready()
+    expect(await request('https://web.test/', '192.168.64.3')).toBe('opened')
+    machines = []
+    expect(await request(url, '192.168.64.3')).toBe('not sent')
+  })
+
+  // The yes was to what the card said. A machine that could lead its own name to 127.0.0.1 would
+  // read what listens on this computer; a name on this computer mustn't become a machine's.
+  test('a name goes from this computer to a machine, or back, only with another yes', async () => {
+    const root = scratch()
+    await keepAnswer(root, 'vm.test', 'own')
+    await keepAnswer(root, 'myapp.test', 'own-vm')
+    const { guard, request } = guarded()
+    const { names } = await opened(root, guard)
+    for (const [address, ip] of [
+      ['https://vm.test/', '192.168.64.3'],
+      ['https://myapp.test/', '127.0.0.1'],
+    ] as const) {
+      expect(await request(address, ip)).toBe('not sent')
+      const found = await guard.leads(address)
+      expect(found.to).toBe('moved')
+      expect(nameRefusal(address, found)).toContain('Click Revoke')
+    }
+    // Taken back, it's asked anew, with what's true now on the card.
+    await takeBack(root, 'vm.test')
+    names.forget('vm.test')
+    await guard.release(['vm.test'])
+    expect((await guard.leads('https://vm.test/')).to).toBe('here')
+  })
+
+  test('its own certificate is taken, exactly the one the machine shows, and no other', async () => {
+    const [own, other] = [pem('own'), pem('other')]
+    certificates = { '192.168.64.3:443': own, '192.168.64.3:8443': other }
+    const { guard, request, shown } = guarded(['vm.test'], { vm: true })
+    await guard.ready()
+    await request(url, '192.168.64.3')
+    expect(await guard.vouches('vm.test', own)).toBe(true)
+    expect(shown).toEqual(['vm.test at 192.168.64.3:443'])
+    // Somebody else's for the same name, and one that can't be read.
+    expect(await guard.vouches('vm.test', pem('stranger'))).toBe(false)
+    expect(await guard.vouches('vm.test', 'no certificate')).toBe(false)
+    // At another port only once a request went there.
+    expect(await guard.vouches('vm.test', other)).toBe(false)
+    await request('wss://vm.test:8443/hmr', undefined, 'webSocket')
+    expect(await guard.vouches('vm.test', other)).toBe(true)
+    // Nor once its address leads to somebody else's computer, which isn't even asked.
+    machines = []
+    later()
+    shown.length = 0
+    expect(await guard.vouches('vm.test', own)).toBe(false)
+    expect(shown).toEqual([])
+  })
+
+  test('nobody else’s is: a website’s, a machine’s without a yes, a name’s on this computer', async () => {
+    const own = pem('own')
+    certificates = { '192.168.64.3:443': own, '127.0.0.1:443': own }
+    const { guard, request, shown } = guarded(['myapp.test'])
+    await guard.ready()
+    for (const name of ['myapp.test', 'vm.test', 'example.com']) {
+      await request(`https://${name}/`, '127.0.0.1')
+      expect(await guard.vouches(name, own), name).toBe(false)
+    }
+    expect(shown).toEqual([])
+  })
+
+  test('may be the address set for the project, or a number', async () => {
+    const at = (address: string) => whereLeads(address, lookUp)
+    const attach = (address: string) =>
+      validateStartCommand(scratch(), { mode: 'attach', url: address }, at)
+    expect((await attach('vm.test')).url).toBe('http://vm.test/')
+    expect((await attach('192.168.64.3:3000')).url).toBe('http://192.168.64.3:3000/')
+    await expect(attach('192.168.1.20:3000')).rejects.toThrow('Shared or NAT')
+    await expect(attach('http://8.8.8.8')).rejects.toThrow('address must be on')
+  })
+})
+
 describe('where an answer counts', () => {
   const own = new Set(['myapp.test'])
   const url = 'https://myapp.test/admin'
@@ -1036,7 +1361,7 @@ describe('an address set for the project', () => {
 
   test('is refused with a name that leads anywhere else', async () => {
     const root = scratch()
-    leads['myapp.test'] = ['192.168.1.20']
+    leads['myapp.test'] = ['203.0.113.9']
     const attach = (url: string) => validateStartCommand(root, { mode: 'attach', url }, at)
     await expect(attach('https://myapp.test')).rejects.toThrow('must be on')
     await expect(attach('https://missing.test')).rejects.toThrow('find missing.test')

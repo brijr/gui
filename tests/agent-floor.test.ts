@@ -58,7 +58,7 @@ test('a pre-release counts as its version; output without one is never accepted'
   expect(compatible('claude', '2.1', claude)).toBe(false)
 })
 
-test('too old: says both versions, the update command, and that Gui can install its own', () => {
+test('too old: says both versions, that they can update theirs, and that Gui can install its own', () => {
   const found = (version: string) => ({ path: '/x', version })
   expect(
     missingMessage('claude', {
@@ -66,9 +66,10 @@ test('too old: says both versions, the update command, and that Gui can install 
       found: found('2.1.290'),
       mismatch: 'older',
       needed: '2.1.296',
+      outdated: false,
     }),
   ).toBe(
-    'Gui needs Claude Code 2.1.296 or newer (yours is 2.1.290). Run `claude update` in a terminal, then check again, or let Gui install its own copy.',
+    'Claude Code 2.1.290 is too old for Gui. Update it to 2.1.296, or let Gui install its own copy.',
   )
   expect(
     missingMessage('codex', {
@@ -76,16 +77,16 @@ test('too old: says both versions, the update command, and that Gui can install 
       found: found('0.160.0'),
       mismatch: 'older',
       needed: '0.164.0',
+      outdated: false,
     }),
-  ).toBe(
-    'Gui needs Codex 0.164.0 or newer (yours is 0.160.0). Run `codex update` in a terminal, then check again, or let Gui install its own copy.',
-  )
+  ).toBe('Codex 0.160.0 is too old for Gui. Update it to 0.164.0, or let Gui install its own copy.')
   expect(
     missingMessage('claude', {
       kind: 'missing',
       found: found('2.2.0'),
       mismatch: 'newer',
       needed: '2.1.296',
+      outdated: false,
     }),
   ).toBe(
     'Gui needs its own copy of Claude Code: yours (2.2.0) is newer than it supports. Yours stays as it is.',

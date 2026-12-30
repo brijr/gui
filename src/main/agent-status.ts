@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { app, clipboard } from 'electron'
 import { IS_WINDOWS } from '../shared/platform'
 import {
@@ -21,6 +22,7 @@ import {
 import {
   AgentMissingError,
   agentBinary,
+  fetchNewer,
   forgetBinaries,
   type InstallProgress,
   installAgentBinary,
@@ -69,7 +71,7 @@ const SIGN_IN_METHODS = [
 /** Marks a sign-in Gui starts in Terminal rather than through the agent. */
 const TERMINAL_SIGN_IN = 'gui:terminal'
 /** Agents whose CLI Gui pins and can install; checked on every launch. */
-const PINNED: readonly AgentId[] = ['claude', 'codex']
+const PINNED: readonly PinnedAgentId[] = ['claude', 'codex']
 /**
  * The other enabled agents are checked after launch, this many at a time: each check starts
  * that agent's CLI.
@@ -88,6 +90,11 @@ const PROGRESS_INTERVAL_MS = 150
  * the login shell. Whoever comes back sooner has it once that's over.
  */
 const LOOK_AGAIN_MS = 10_000
+/**
+ * After an update of Gui: when it fetches the Claude Code or Codex it's built for (`keepCurrent`),
+ * counted from when it has settled, and how long it waits after a download that didn't work out.
+ */
+const FETCH_MS = { first: 60_000, again: 60 * 60_000 }
 /** An agent that becomes ready from one of these was just connected (usage data, analytics.ts). */
 const NOT_CONNECTED = new Set<AgentHealth['status']>([
   'not-installed',
@@ -115,6 +122,13 @@ function killGroup(child: ChildProcess) {
   killProcessGroup(child.pid, 'SIGTERM', true)
 }
 
+/**
+ * No CLI Gui can run was found: missing, or Gui's download of it failed (`install` stays set until
+ * one is found, so any other error has none).
+ */
+const notThere = ({ status, install }: AgentHealth) =>
+  status === 'not-installed' || (status === 'error' && install !== null)
+
 const unchecked = (
   agent: Pick<AgentHealth, 'id' | 'name' | 'command' | 'installUrl'>,
   installed: boolean,
@@ -141,6 +155,8 @@ const unchecked = (
 export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealth[]] }> {
   /** Every agent by id, once first used; see `health`. */
   private known: Map<AgentId, AgentHealth> | null = null
+  /** Which CLIs are on the PATH has been looked at once: until then every agent reads as there */
+  private scanned = false
   private running = new Map<AgentId, Promise<void>>()
   /** Sign-in methods the agent offered when it said the user isn't signed in */
   private methods = new Map<AgentId, AuthMethod>()
@@ -168,8 +184,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
    * a message did (its login was revoked), a check may well say ready.
    */
   private foundSignedOut = new Set<AgentId>()
-  /** Asking a signed-out agent again without a word; what the user asks of it ends this */
-  private asking: AgentSession | null = null
+  /** Checks nothing shows of (`probe`); what the user asks of the agent ends its */
+  private asking = new Map<AgentId, AgentSession>()
   /** `lookAgain` under way, and whether the user came back since it began */
   private looking = false
   private cameBack = false
@@ -193,6 +209,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     private readonly now: () => number = Date.now,
     private readonly opensTerminal = !IS_WINDOWS,
     private readonly lookAgainMs = LOOK_AGAIN_MS,
+    private readonly fetchMs = FETCH_MS,
   ) {
     super()
     // Every window and every chat listens.
@@ -221,6 +238,24 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
 
   has(id: AgentId) {
     return this.health.has(id)
+  }
+
+  /**
+   * The agents there are on this computer and switched on. Null until that's known: the first scan
+   * is over, and Claude Code and Codex, which it doesn't look for, have been. A Claude Code too old
+   * for Gui is there all the same: it's the one its owner uses.
+   */
+  installed(): AgentId[] | null {
+    const agents = this.list().filter((agent) => agent.enabled)
+    const lookingFor = ({ id, status, binary, install }: AgentHealth) =>
+      pinnedAgent(id) !== null &&
+      (status === 'unknown' || status === 'checking') &&
+      binary === null &&
+      install === null
+    if (!this.scanned || agents.some(lookingFor)) return null
+    const there = ({ status, install }: AgentHealth) =>
+      install === 'update' || (status !== 'not-installed' && install === null)
+    return agents.filter(there).map((agent) => agent.id)
   }
 
   /** Re-reads agents.json and which CLIs are on PATH, without starting any agent. */
@@ -292,6 +327,44 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       }
     }
     await Promise.all(Array.from({ length: BACKGROUND_CHECKS }, next))
+  }
+
+  /**
+   * After an update of Gui, without a word: fetches the Claude Code or Codex it's built for, one
+   * after the other, for whoever runs on a copy Gui installed before (`fetchNewer`). Without a
+   * connection, say, that one goes on, and this tries again after a pause.
+   */
+  async keepCurrent() {
+    if (this.disposed) return
+    const stop = new AbortController()
+    this.downloads.add(stop)
+    try {
+      for (let wait = this.fetchMs.first, again = true; again; wait = this.fetchMs.again) {
+        await sleep(wait, undefined, { ref: false, signal: stop.signal })
+        again = false
+        for (const id of PINNED) {
+          if (stop.signal.aborted || !this.health.get(id)?.enabled) continue
+          const went = await fetchNewer(id, stop.signal)
+          if (went === 'again') again = true
+          if (went === 'fetched') await this.nowOn(id)
+        }
+      }
+    } catch (error) {
+      if (!stop.signal.aborted) console.error('[gui] fetching a newer agent failed', error)
+    } finally {
+      this.downloads.delete(stop)
+    }
+  }
+
+  /** New chats run on the copy `keepCurrent` fetched: its version, and the models it has. */
+  private async nowOn(id: PinnedAgentId) {
+    await this.running.get(id)
+    const found = await agentBinary(id)
+    if (found.kind !== 'ready' || !this.health.get(id)?.binary) return
+    const { source, version } = found.binary
+    this.set(id, { binary: { source, version } })
+    const still = () => this.health.get(id)?.status === 'ready' && !this.running.has(id)
+    if (still()) await this.probe(id, undefined, still)
   }
 
   /**
@@ -470,11 +543,12 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
         this.cameBack = false
         const signedOut = this.list().filter(({ id }) => this.mayAskAgain(id))
         const missing = this.list().filter(
-          ({ id, enabled, status }) => enabled && status === 'not-installed' && this.inUse(id),
+          (agent) => agent.enabled && notThere(agent) && this.inUse(agent.id),
         )
         if (signedOut.length === 0 && missing.length === 0) return
         for (const { id } of signedOut) {
-          if (this.mayAskAgain(id)) await this.probe(id, undefined, true)
+          const may = () => this.mayAskAgain(id)
+          if (may()) await this.probe(id, undefined, may)
         }
         if (missing.length > 0) await this.readPathFor(missing)
         await new Promise((resolve) => setTimeout(resolve, this.lookAgainMs))
@@ -528,15 +602,15 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   }
 
   /**
-   * Claude Code or Codex shown as missing that the user has since installed (or updated)
-   * themselves. Only looks for the CLI, without a visible "Checking", so focusing Gui
-   * doesn't flicker every missing agent.
+   * Claude Code or Codex shown as missing, or whose download failed, that the user has since
+   * installed (or updated) themselves. Only looks for the CLI, without a visible "Checking", so
+   * focusing Gui doesn't flicker every missing agent, or take away why a download failed.
    */
   private async newlyInstalled() {
     const found: AgentId[] = []
     for (const agent of this.list()) {
       const pinned = pinnedAgent(agent.id)
-      if (!pinned || !agent.enabled || agent.status !== 'not-installed') continue
+      if (!pinned || !agent.enabled || !notThere(agent)) continue
       if (this.running.has(agent.id)) continue
       forgetBinaries(pinned)
       const binary = await agentBinary(pinned).catch(() => null)
@@ -572,7 +646,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
   private exclusive(id: AgentId, run: () => Promise<void>) {
     const pending = this.running.get(id)
     if (pending) return pending
-    if (this.asking?.agentId === id) this.asking.dispose()
+    this.asking.get(id)?.dispose()
     const task = run()
       .catch((error: unknown) => this.unexpected(id, error))
       .finally(() => this.running.delete(id))
@@ -680,9 +754,11 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       )
     }
     const changed =
+      !this.scanned ||
       customError !== this.customError ||
       JSON.stringify([...next.values()]) !== JSON.stringify(this.list())
     this.known = next
+    this.scanned = true
     this.customError = customError
     if (changed) this.emit('change', this.list())
   }
@@ -700,8 +776,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
     if (changed) this.emit('change', this.list())
   }
 
-  /** `quietly`: shows nothing, and changes nothing unless the agent is ready. */
-  private async probe(id: AgentId, authenticate: string | undefined, quietly = false) {
+  /** `quietly`: shows nothing, and changes nothing unless the agent is ready and this still holds. */
+  private async probe(id: AgentId, authenticate: string | undefined, quietly?: () => boolean) {
     const pinned = pinnedAgent(id)
     /** It wasn't usable before this check: installing, or signing in. */
     const connecting = NOT_CONNECTED.has(this.health.get(id)?.status ?? 'unknown')
@@ -749,10 +825,10 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       // In the check: a folder the system won't make (Windows has said ENOENT) is its error.
       const dir = join(app.getPath('userData'), 'agent-check')
       await mkdir(dir, { recursive: true, mode: 0o700 })
-      if (this.disposed || (quietly && !this.mayAskAgain(id))) return
+      if (this.disposed || (quietly && !quietly())) return
       session = new AgentSession(id, dir, noopHandlers)
       this.sessions.add(session)
-      if (quietly) this.asking = session
+      if (quietly) this.asking.set(id, session)
       const signingIn = session
       if (authenticate) {
         this.signIns.set(id, { since: this.now(), end: () => signingIn.dispose() })
@@ -768,7 +844,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (signIn) throw signIn
       await this.listSavedProvider(session, info.models)
       await this.learnFastMode(session, info.models)
-      if (quietly && !this.mayAskAgain(id)) return
+      if (quietly && !quietly()) return
       this.methods.delete(id)
       this.foundSignedOut.delete(id)
       // So the chat can offer the agent's models before its own session starts.
@@ -814,7 +890,7 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       if (session) {
         this.sessions.delete(session)
         session.dispose()
-        if (this.asking === session) this.asking = null
+        if (this.asking.get(id) === session) this.asking.delete(id)
       }
     }
   }

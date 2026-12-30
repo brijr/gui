@@ -26,7 +26,7 @@ One word per concept across every user-facing string. Internal code names can di
 | website | site, external page, off-site page | address bar, agent prompt, tool results | A public site opened in the preview in a separate signed-out session (`**Back to your app**` returns) |
 | dev server | server, start command, `"Start app"` | drawer, View menu, setup cards | User-facing state says `"your app"` (`"Your app stopped"`). Input: `"Dev server command"`; button: `"Start dev server"` (`"Start Dev Server"` in menus/dialogs) |
 | Trust project / Trusted projects | Allow, approve | setup card (one OK for dev server and agent), a canvas's first message, Settings → Projects | Removing trust in Settings stops the app and shows the setup card again; a canvas asks again at the next message |
-| App addresses | Trusted domains, hosts, allowlist | Settings → Projects; the card asks `"Is myapp.test your own app?"` | Names such as `myapp.test` the user was asked about, for one project |
+| App addresses | Trusted domains, hosts, allowlist | Settings → Projects; the card asks `"Is myapp.test your own app?"` | Names such as `myapp.test`, or a virtual machine's number, the user was asked about or typed as their app's (**Enter address**), for one project |
 | dependencies | packages | setup cards, address bar status | `"Installing dependencies…"`, `"Gui will install its dependencies and start it"` |
 | Design mode | Select element, selection mode, picking | toolbar tooltip, View menu (`"Design Mode"`), chat bubble, empty chat, agent prompt | The `⌘D` mode. Internal names (`selectElement`, `selecting`) stay |
 | select | pick, picked | composer and message lists (`"Selected"`, `"2 selected"`) | Internal names (`Picked`, `pick/`) stay |
@@ -36,6 +36,7 @@ One word per concept across every user-facing string. Internal code names can di
 | Stop / Stopped | Cancel, Cancelled (as a status) | composer, turn view (`turn-view.tsx`), dev server (`server-status.ts`) | Interrupted questions read `"Stopped"`; timed-out ones read `"Expired"` |
 | Restart | Start again | dev server, terminal (`canvas.tsx`, `drawer.tsx`) | Use `"Start"` if never started; `"Try again"` for failed one-off steps (install, sign-in, load) |
 | Send to terminal | Send feedback, submit picks | composer (`composer.tsx`) | Shown while an agent outside Gui waits for the user: sends it the message and the selection. `"Sent to the terminal. Look for the reply there."` |
+| Enter address | I run it myself, Connect to a server | setup cards, next to Start (`ENTER_ADDRESS` in `canvas.tsx`) | Leads to `"Where is {project} running?"`, whose button is `"Connect"` |
 | Connect / Disconnect, Already running | Attach, Detach, external server, loopback | setup form, drawer, dev server menus, `gui --url` | A dev server the user runs themselves. Internal names (`attach`, `attached`) stay |
 | Show chat / Hide chat | Toggle chat | toolbar tooltip (`toolbar.tsx`) | Menu: `"Show Chat"` / `"Hide Chat"`; Shortcuts: `"Show or Hide Chat"`. Same pattern for Terminal |
 | logs | output | dev server and install errors (`LogsToggle` in `canvas.tsx`, `drawer.tsx`) | `"Show logs"` / `"Hide logs"` |
@@ -44,6 +45,7 @@ One word per concept across every user-facing string. Internal code names can di
 | undo history | checkpoint, snapshot, version | Settings → Storage (`storage-section.tsx`, `settings.ts`) | `"Undo history · Saved states that power Undo"`, `"Clear undo history?"` |
 | Ready | Installed (as status) | start screen, Settings (`agent-status.tsx`) | Unchecked installed agents read **Not checked** with **Check now** |
 | Not installed | not on your PATH | start screen, Settings, Agent menu sublabel | Button: `"Install {name}"` (in Settings: `"Install"` with accessible name). Hint uses `THIS_COMPUTER` |
+| Antigravity CLI, with **Gemini** beside it | Gemini CLI, Google | start screen, Settings → Agents, agent search (`also-known.tsx`) | The agent's own name, then the word people know it by. Where people choose what they pay for (`"Continue with Gemini"`), Gemini comes first |
 | Turn on / Off | Enable, Enabled | agent card (`agent-card.tsx`), Settings switch (`agent-row.tsx`) | Status `"Off"`; switch label is the agent's name |
 | Update needed | Unavailable, outdated | agent status (a version older than Gui runs) | Button: `"Update {name}"`, or `"Copy command"` on Windows |
 | Unavailable | error, failed | agent status | Button: `"Try again"` |

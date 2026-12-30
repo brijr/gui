@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { run } from '../src/main/device/simulators'
@@ -74,6 +74,143 @@ describe('when a change is reported', () => {
     site.close()
     await wait(100)
     expect(at).toHaveLength(2)
+  })
+})
+
+describe('a file whose contents are the ones the page has', () => {
+  /** Watches nothing by itself, since the folder comes later: only what the test tells of. */
+  async function told() {
+    const root = join(await scratch(), 'site')
+    let reloads = 0
+    const site = new SiteWatch(root, () => reloads++, 20, 20, 20)
+    await mkdir(join(root, 'css'), { recursive: true })
+    const file = (name: string) => join(root, name)
+    /** How often the page loads again when the system tells of `names`. */
+    const heard = async (...names: (string | null)[]) => {
+      const before = reloads
+      for (const name of names) site.changed(name)
+      await wait(150)
+      return reloads - before
+    }
+    return { site, file, heard }
+  }
+  const css = join('css', 'a.css')
+
+  test('a mark after a save is no change, the next save is one', async () => {
+    const { site, file, heard } = await told()
+    await writeFile(file(css), 'red ')
+    expect(await heard(css)).toBe(1)
+    expect(await heard(css)).toBe(0)
+    expect(await heard(css, css)).toBe(0)
+    await writeFile(file(css), 'blue')
+    expect(await heard(css)).toBe(1)
+    // One file marked while another is saved.
+    await writeFile(file('b.js'), '1')
+    expect(await heard(css, 'b.js')).toBe(1)
+    expect(await heard('b.js', css)).toBe(0)
+    // Saved by putting a new file in its place, as many editors do.
+    await writeFile(file('.new'), 'pink')
+    await rename(file('.new'), file(css))
+    expect(await heard(css)).toBe(1)
+    expect(await heard(css)).toBe(0)
+    // Other contents with the same time.
+    const time = 1_700_000_000.5
+    await utimes(file(css), time, time)
+    expect(await heard(css)).toBe(1)
+    await writeFile(file(css), 'yellow')
+    await utimes(file(css), time, time)
+    expect(await heard(css)).toBe(1)
+    expect(await heard(css)).toBe(0)
+    site.close()
+  })
+
+  test('what can’t be compared counts as a change every time', async () => {
+    const { site, file, heard } = await told()
+    // A disk of whole seconds: two saves may look the same.
+    await writeFile(file('a.js'), '1')
+    await utimes(file('a.js'), 1_700_000_000, 1_700_000_000)
+    expect(await heard('a.js')).toBe(1)
+    expect(await heard('a.js')).toBe(1)
+    expect(await heard('css')).toBe(1)
+    expect(await heard('css')).toBe(1)
+    expect(await heard('gone.js')).toBe(1)
+    expect(await heard('gone.js')).toBe(1)
+    await writeFile(file(css), 'red')
+    expect(await heard(css)).toBe(1)
+    expect(await heard(css, null)).toBe(1)
+    site.close()
+  })
+
+  // Windows says so of a folder in which a file was replaced, and only with the mark on that file.
+  test('a folder whose list changed is no change by itself', async () => {
+    const { site, file, heard } = await told()
+    await writeFile(file(css), 'red')
+    expect(await heard(css)).toBe(1)
+    site.changed('css', true)
+    expect(await heard(css)).toBe(0)
+    site.changed('css', true)
+    expect(await heard()).toBe(0)
+    // The folder itself is another one, whatever else is said of it.
+    site.changed('css')
+    site.changed('css', true)
+    expect(await heard()).toBe(1)
+    site.changed('css', true)
+    site.changed('css')
+    expect(await heard()).toBe(1)
+    // A file, or nothing any more.
+    await writeFile(file(css), 'blue')
+    site.changed(css, true)
+    expect(await heard()).toBe(1)
+    site.changed('gone', true)
+    expect(await heard()).toBe(1)
+    site.close()
+  })
+
+  test('a file deleted and put back is a change', async () => {
+    const { site, file, heard } = await told()
+    await writeFile(file('a.js'), '1')
+    expect(await heard('a.js')).toBe(1)
+    await rename(file('a.js'), file('.a.js'))
+    expect(await heard('a.js')).toBe(1)
+    await rename(file('.a.js'), file('a.js'))
+    expect(await heard('a.js')).toBe(1)
+    site.close()
+  })
+
+  test('what the page was given is known without a change, but only the first of it', async () => {
+    const { site, file, heard } = await told()
+    await writeFile(file('a.js'), '1')
+    site.serves('a.js', await stat(file('a.js')))
+    expect(await heard('a.js')).toBe(0)
+    // Somebody else is given the new one before the system tells of it: the page still has the old.
+    await writeFile(file('a.js'), '2')
+    site.serves('a.js', await stat(file('a.js')))
+    expect(await heard('a.js')).toBe(1)
+    expect(await heard('a.js')).toBe(0)
+    // It couldn't be read when the page asked. A mark may be all that says it can be now.
+    site.failed('a.js')
+    site.serves('a.js', await stat(file('a.js')))
+    expect(await heard('a.js')).toBe(1)
+    expect(await heard('a.js')).toBe(0)
+    site.close()
+  })
+
+  test('after a flood nothing is taken for known', async () => {
+    const { site, file, heard } = await told()
+    const save = async (text: string, time: number) => {
+      await writeFile(file('a.js'), text)
+      await utimes(file('a.js'), time, time)
+    }
+    await save('1', 1_700_000_000.5)
+    expect(await heard('a.js')).toBe(1)
+    expect(await heard('a.js')).toBe(0)
+    const flood = Array.from({ length: 5000 }, (_, i) => `${i}.html`)
+    await save('22', 1_700_000_001.5)
+    expect(await heard(...flood, 'a.js')).toBe(1)
+    // Back to what it was before the flood.
+    await save('1', 1_700_000_000.5)
+    expect(await heard('a.js')).toBe(1)
+    site.close()
   })
 })
 
@@ -180,6 +317,65 @@ describe.skipIf(!node)('watching a plain HTML project, in Node', () => {
       afterRemoval: true,
       ignored: true,
       afterReinstall: true,
+      uncaught: [],
+    })
+  }, 60_000)
+
+  test('a mark on a file the page has is no change, and no disk is waited for', async () => {
+    const got = await inNode(`
+      const windows = process.platform === 'win32'
+      const marked = {}
+      const mark = (path) => () => {
+        const on = (marked[path] = !marked[path])
+        // One that saving the file doesn't set as well.
+        if (windows) require('node:child_process').execFileSync('attrib', [on ? '+i' : '-i', join(root, path)])
+        else fs.chmodSync(join(root, path), on ? 0o600 : 0o644)
+      }
+      put('css/deep/a.css')()
+      const server = await start()
+      const get = (path) => fetch(server.url + path).then((r) => r.text()).catch(() => 'failed')
+      await get('')
+      await get('css/deep/a.css')
+      const got = {}
+      got.served = await seen(mark('css/deep/a.css'))
+      got.saved = await seen(put('css/deep/a.css'))
+      got.marked = await seen(mark('css/deep/a.css'))
+      got.page = await seen(mark('index.html'))
+      got.replaced = await seen(() => {
+        fs.writeFileSync(join(root, 'css/deep/.new'), 'as many editors save')
+        fs.renameSync(join(root, 'css/deep/.new'), join(root, 'css/deep/a.css'))
+      })
+      got.markedAfter = await seen(mark('css/deep/a.css'))
+      got.savedAgain = await seen(put('css/deep/a.css'))
+      if (!windows && process.getuid() !== 0) {
+        fs.chmodSync(join(root, 'css/deep/a.css'), 0)
+        await wait(600)
+        got.closed = await get('css/deep/a.css')
+        got.opened = await seen(mark('css/deep/a.css'))
+      } else Object.assign(got, { closed: 'failed', opened: true })
+      const disk = require('node:fs/promises')
+      const real = disk.lstat
+      disk.lstat = () => new Promise(() => {})
+      got.hungDisk = await seen(mark('index.html'))
+      let looks = 0
+      disk.lstat = (path) => { looks++; return real(path) }
+      got.flood = await seen(() => { for (let i = 0; i < 1000; i++) put('flood/' + i + '.html')() })
+      await wait(1000)
+      got.fewLooks = looks <= 200
+      return got`)
+    expect(got).toEqual({
+      served: false,
+      saved: true,
+      marked: false,
+      page: false,
+      replaced: true,
+      markedAfter: false,
+      savedAgain: true,
+      closed: 'failed',
+      opened: true,
+      hungDisk: true,
+      flood: true,
+      fewLooks: true,
       uncaught: [],
     })
   }, 60_000)

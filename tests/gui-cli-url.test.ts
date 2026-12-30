@@ -136,6 +136,15 @@ describe.skipIf(process.platform === 'win32')('bin/gui --url and worktree detect
       expect(await readArgs()).toEqual(['--gui-url=https://myapp.test/admin', wtRepo])
     })
 
+    test('passes on a number that may be a virtual machine’s, which Gui finds out', async () => {
+      const { wtRepo, subDir } = setupRepoWithWorktree()
+      for (const number of ['192.168.64.3', '10.211.55.3', '172.30.98.229', '198.19.249.204']) {
+        rmSync(argsFile, { force: true })
+        runGui(['--url', `http://${number}:3000/`], subDir)
+        expect(await readArgs()).toEqual([`--gui-url=http://${number}:3000/`, wtRepo])
+      }
+    })
+
     test('accepts uppercase loopback URLs', async () => {
       const { wtRepo, subDir } = setupRepoWithWorktree()
       runGui(['--url', 'HTTP://LOCALHOST:4006'], subDir)
@@ -187,7 +196,8 @@ describe.skipIf(process.platform === 'win32')('bin/gui --url and worktree detect
       }
     }
     expect(fail(['--url', 'http://my-laptop.tail1234.ts.net:4006'])).toContain('gui_open_url')
-    expect(fail(['--url', 'http://192.168.1.20:4006'])).toContain('gui_open_url')
+    for (const number of ['203.0.113.9', '172.32.0.1', '100.64.0.1', '169.254.1.5', '10.0.0.1.5'])
+      expect(fail(['--url', `http://${number}:4006`]), number).toContain('gui_open_url')
     expect(fail(['--url', 'https://user@myapp.test'])).toContain('gui_open_url')
     expect(fail(['--url', 'https://myapp..test'])).toContain('gui_open_url')
     expect(fail(['--url', 'http://localhost:80@evil.com'])).toContain('gui_open_url')

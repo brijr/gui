@@ -22,5 +22,6 @@ test('timeAgo handles invalid, zero, past, and future timestamps', () => {
   expect(timeAgo(Number.NaN)).toBe('')
   expect(timeAgo(Date.now() - 10_000)).toBe('just now')
   expect(timeAgo(Date.now() - 5 * 60_000)).toMatch(/5/)
-  expect(timeAgo(Date.now() + 3 * 3_600_000)).toMatch(/in 3|3/)
+  // A minute more, so a tick of the clock in between doesn't make it "in 2 hours".
+  expect(timeAgo(Date.now() + 3 * 3_600_000 + 60_000)).toBe('in 3 hours')
 })

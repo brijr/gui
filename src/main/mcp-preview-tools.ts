@@ -1100,7 +1100,7 @@ export function registerPreviewTools(
       {
         title: T.set_start_command,
         description:
-          "Override how Gui starts or attaches to the app: pass `command` (spawn mode) when auto-detection is wrong, or `mode: 'attach'` with a loopback `url` (and optional `logFile`) to preview an already-running external dev server. Asks user approval, then persists and applies it. Pass `reset: true` to restore auto-detection.",
+          "Override how Gui starts or attaches to the app: pass `command` (spawn mode) when auto-detection is wrong, or `mode: 'attach'` with a `url` on this computer or in a virtual machine on it (and optional `logFile`) to preview an already-running external dev server. Asks user approval, then persists and applies it. Pass `reset: true` to restore auto-detection.",
         inputSchema: {
           mode: z
             .enum(['spawn', 'attach'])
@@ -1117,7 +1117,7 @@ export function registerPreviewTools(
             .max(500)
             .optional()
             .describe(
-              'Loopback URL: required for attach mode; optional in spawn mode when server does not print its address',
+              'URL on this computer or in a virtual machine on it: required for attach mode; optional in spawn mode when server does not print its address',
             ),
           logFile: z
             .string()

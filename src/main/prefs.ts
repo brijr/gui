@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { app } from 'electron'
 import { MAX_TRUSTED_REMOTE_ORIGINS } from '../shared/bounded'
@@ -32,6 +33,12 @@ export interface ChatSize {
 
 export interface Prefs {
   agentId: AgentId
+  /**
+   * `agentId` is settled: the user picked it, or put it to work. False only from Gui's first start
+   * until then (first-agent.ts). A file without it is from a version that didn't ask, and counts
+   * as settled: whoever uses Gui already is never asked, nor switched to another agent.
+   */
+  agentChosen: boolean
   /** The chat is the window's sidebar rather than a floating panel. */
   chatSidebar: boolean
   chatSidebarSide: 'left' | 'right'
@@ -111,6 +118,7 @@ export interface Prefs {
 
 const DEFAULTS: Prefs = {
   agentId: DEFAULT_AGENT_ID,
+  agentChosen: true,
   chatSidebar: false,
   chatSidebarSide: 'left',
   chatSize: { width: 360, height: 520 },
@@ -314,6 +322,9 @@ const defaults = (): Prefs => ({
   trustedRemoteOrigins: [],
 })
 
+/** Whether Gui has opened a project (recent.ts), as it can with no preference ever saved. */
+const usedBefore = () => existsSync(join(app.getPath('userData'), 'recent-projects.json'))
+
 /**
  * Whether what the user chose is unknown, because their file couldn't be read. Until Gui quits
  * it goes by the defaults and what they change meanwhile, keeps none of it, and asks where they
@@ -337,13 +348,14 @@ export function getPrefs(): Prefs {
     return cached
   }
   if (text === null) {
-    cached = defaults()
+    cached = { ...defaults(), agentChosen: usedBefore() }
     return cached
   }
   try {
     const parsed = JSON.parse(text) as Partial<Prefs>
     cached = {
       agentId: currentAgentId(parsed.agentId) ?? DEFAULT_AGENT_ID,
+      agentChosen: parsed.agentChosen !== false,
       chatSidebar:
         typeof parsed.chatSidebar === 'boolean' ? parsed.chatSidebar : DEFAULTS.chatSidebar,
       chatSidebarSide: parsed.chatSidebarSide === 'right' ? 'right' : 'left',

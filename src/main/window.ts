@@ -39,6 +39,7 @@ import { focusWindow, showWindow, showWindowInactive, whenPictured } from './win
 export {
   focusWindow,
   keepInBackground,
+  keepOnScreen,
   showWindow,
   showWindowInactive,
 } from './window-presentation'

@@ -145,9 +145,8 @@ describe('Recordings', () => {
     const { recordingBlocks } = await import('../src/main/recording-prompt')
     const { describeClip } = await import('../src/main/mcp-preview-tools')
     const recordings = new Recordings(root)
-    await expect(recordings.start(false, 'file:///etc/passwd')).rejects.toThrow(
-      'This page can’t be recorded.',
-    )
+    for (const other of ['file:///etc/passwd', 'not-a-url'])
+      await expect(recordings.start(false, other)).rejects.toThrow('This page can’t be recorded.')
     const id = await recordings.start(
       false,
       'https://anna:pass-secret@example.com/demo?q=typed-secret#key-secret',
@@ -169,6 +168,23 @@ describe('Recordings', () => {
     const header = describeClip(info)
     expect(header).toContain('Website recording')
     expect(header).toMatch(/<website_url_[a-f0-9]{8}>/)
+    await recordings.discard(id)
+    recordings.dispose()
+  })
+
+  test('a website that has no page yet is not taken for the user’s app', async () => {
+    const { recordingBlocks } = await import('../src/main/recording-prompt')
+    const { describeClip } = await import('../src/main/mcp-preview-tools')
+    const recordings = new Recordings(root)
+    const id = await recordings.start(false, '')
+    expect(await recordings.frame(id, 0, FRAME)).toBe(true)
+    expect(await recordings.video(id, FIRST)).toBe(true)
+    const clip = await recordings.finish(id, 1000)
+    expect(clip.name).toBe('Website recording')
+    const blocks = await recordingBlocks(recordings, clip, { tools: true, images: false })
+    expect(JSON.stringify(blocks)).toContain("recording of a website (not the user's app)")
+    expect(JSON.stringify(blocks)).toContain('form fields are black in the frames')
+    expect(describeClip(await recordings.info(id))).toContain("(not the user's app)")
     await recordings.discard(id)
     recordings.dispose()
   })

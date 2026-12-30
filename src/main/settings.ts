@@ -19,6 +19,7 @@ import { agentHealth } from './agent-status'
 import { customAgentEntries, deleteCustomAgent, saveCustomAgent } from './agents'
 import { clearUsage } from './analytics'
 import { cliInstallState } from './cli-install'
+import { chooseAgent } from './first-agent'
 import { archiveStoredChat, historyFile } from './history'
 import { listNames, openAt, takeBack } from './name-answers'
 import { nameGuard } from './name-guard'
@@ -192,7 +193,7 @@ export function setAgentEnabled(id: AgentId, enabled: boolean) {
 export function setDefaultAgent(id: AgentId) {
   if (!agentHealth.has(id)) return
   agentHealth.ensureChecked(id)
-  setPrefs({ agentId: id })
+  chooseAgent(id)
 }
 
 export function setChatSidebarSide(side: 'left' | 'right') {
