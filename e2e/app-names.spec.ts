@@ -270,20 +270,30 @@ const ownAddress = Object.values(networkInterfaces())
   )?.address
 
 /**
- * Has Gui take this computer's own address for one on a network that a virtual machine's tool made,
- * or not any more. No machine is needed then: what the browser looks up, the certificate it gets
- * and the address each answer comes from are all real.
+ * Has Gui take this computer's own address for a virtual machine's, or not any more. Gui never does
+ * that by itself, so two things it hears from the system are changed: which networks there are (the
+ * one of a machine's tool, where this computer has another address) and which address it goes to the
+ * machine from. No machine is needed then: what the browser looks up, the certificate it gets and
+ * the address each answer comes from are all real.
  */
-const machines = (session: GuiSession, address: string | null) =>
+const machines = (session: GuiSession, machine: string | null) =>
   session.app.evaluate((_, at) => {
     const os = process.getBuiltinModule('node:os')
-    const [name] = { darwin: ['bridge100'], win32: ['vEthernet (WSL)'] }[
-      process.platform as string
-    ] ?? ['virbr0']
-    const network = { address: at, cidr: `${at}/24`, mac: '', family: 'IPv4', internal: false }
+    const { Socket } = process.getBuiltinModule('node:dgram')
+    const kept = globalThis as { guiSocketAddress?: typeof Socket.prototype.address }
+    kept.guiSocketAddress ??= Socket.prototype.address
+    const real = kept.guiSocketAddress
+    const name =
+      { darwin: 'bridge100', win32: 'vEthernet (WSL)' }[process.platform as string] ?? 'virbr0'
+    const tools = at?.replace(/\d+$/, (last) => (last === '1' ? '2' : '1')) ?? ''
+    const network = { address: tools, cidr: `${tools}/24`, mac: '', family: 'IPv4' }
     os.networkInterfaces = () => (at ? { [name]: [network] } : {}) as never
+    Socket.prototype.address = function () {
+      const found = real.call(this)
+      return at && found.address === at ? { ...found, address: tools } : found
+    }
     process.getBuiltinModule('node:module').syncBuiltinESMExports()
-  }, address)
+  }, machine)
 
 test('an app in a virtual machine is asked about, by name or number, and opens only while it’s there', async ({
   launch,

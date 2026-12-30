@@ -105,6 +105,31 @@ describe('an address on a network inside this computer', () => {
     expect(asked).toEqual([])
   })
 
+  // On a real one, `bridge101` is 192.168.147.1, and the way there comes from 192.168.147.1.
+  test('nor when it’s this computer’s own, on that network or another', async () => {
+    const six = { address: 'fd07:b51a:cc66:0:a617:db5e:ab7:e9f1', bits: 64 }
+    const { on, asked } = computer(
+      {
+        ...HOME,
+        [MACHINES]: [{ address: '192.168.64.1', bits: 24 }, six],
+        lo: [{ address: '127.0.0.1', bits: 8 }],
+        tunnel: [{ address: '2606:4700::5', bits: 64 }],
+      },
+      (ip) => ip,
+    )
+    for (const ip of [
+      '192.168.64.1',
+      '::ffff:192.168.64.1',
+      six.address,
+      'fd07:b51a:cc66:0000:a617:db5e:0ab7:e9f1',
+      '192.168.1.5',
+      '127.0.0.1',
+      '2606:4700::5',
+    ])
+      expect(await on(ip), ip).toBe('itself')
+    expect(asked).toEqual([])
+  })
+
   // The address a machine had at home: in a café it's a stranger's, once the machine is off.
   test('nor once its network is gone', async () => {
     const cafe = { [WIFI]: [{ address: '192.168.64.77', bits: 24 }] }
@@ -122,7 +147,7 @@ describe('an address on a network inside this computer', () => {
     const all = {
       [MACHINES]: [
         { address: '1.1.1.1', bits: 0 },
-        { address: '::1', bits: 0 },
+        { address: '2606::2', bits: 0 },
       ],
     }
     const { on } = computer(all, () => '1.1.1.1')
@@ -150,18 +175,28 @@ describe('an address on a network inside this computer', () => {
     expect(await on('192.168.1.20')).toBe(false)
   })
 
-  // The real system's word, about this computer's own address, so that nothing is reached for.
+  // The real system's word, about this computer's own address, so that nothing is reached for. It
+  // comes from that very address, which stands in for a tool's here.
   const mine = Object.values(networkInterfaces())
     .flatMap((at) => at ?? [])
-    .find(({ address, family }) => family === 'IPv4' && isPrivateAddress(address))
+    .find(({ address, family }) => family === 'IPv4' && isPrivateAddress(address))?.address
   test.skipIf(!mine)('the system says which way it would go', async () => {
-    const { address } = mine as NetworkInterfaceInfo
-    const on = (from: string) =>
-      onVmNetwork(address, {
-        networks: () => ({ [MACHINES]: [{ ...mine, address: from } as NetworkInterfaceInfo] }),
-      })
-    expect(await on(address)).toBe(true)
-    expect(await on('192.168.255.254')).toBe(false)
+    const ip = mine ?? ''
+    const tools = ip.replace(/\d+$/, (last) => (last === '1' ? '2' : '1'))
+    const networks = () => ({
+      [MACHINES]: [{ address: tools, cidr: `${tools}/24`, mac: '' } as NetworkInterfaceInfo],
+    })
+    expect(await onVmNetwork(ip, { networks })).toBe(false)
+    const { address } = Socket.prototype
+    const said = spyOn(Socket.prototype, 'address').mockImplementation(function (this: Socket) {
+      const found = address.call(this)
+      return found.address === ip ? { ...found, address: tools } : found
+    })
+    try {
+      expect(await onVmNetwork(ip, { networks })).toBe(true)
+    } finally {
+      said.mockRestore()
+    }
   })
 })
 

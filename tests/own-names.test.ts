@@ -51,6 +51,8 @@ let leads: Record<string, string[]> = {}
 let proxies: Record<string, string> = {}
 /** The networks inside this computer that virtual machines are on, by how their addresses begin */
 let machines: string[] = []
+/** This computer's own addresses, on those networks and others */
+const OWN = ['127.0.0.1', '::1', '192.168.64.1', 'fd07:b51a:cc66::1', '192.168.1.5', 'fe80::5']
 /** The certificate a machine shows at `address:port`, as text; `certificateIn` reads it */
 let certificates: Record<string, string> = {}
 
@@ -76,7 +78,8 @@ const lookUp = {
     const { protocol, hostname } = new URL(url)
     return proxies[`${protocol}//${hostname}`] ?? proxies[hostname] ?? 'DIRECT'
   },
-  vm: async (address: string) => machines.some((network) => address.startsWith(network)),
+  vm: async (address: string) =>
+    OWN.includes(address) ? 'itself' : machines.some((network) => address.startsWith(network)),
 }
 
 type Headers = Record<string, string>
@@ -1007,9 +1010,46 @@ describe('an app in a virtual machine on this computer', () => {
     expect(await to('nas.test')).toBe('network')
     expect(await to('lan-too.test')).toBe('network')
     expect(await to('public-too.test')).toBe('elsewhere')
-    expect(await to('this-too.test')).toBe('elsewhere')
+    expect(await to('this-too.test')).toBe('itself')
     proxies = { 'web.orb.local': 'PROXY proxy.corp:8080' }
     expect(await to('web.orb.local')).toBe('proxy')
+  })
+
+  // What answers there is on this computer itself: the card would be wrong to call it a machine.
+  test('this computer’s own address on such a network is never a machine’s', async () => {
+    leads = {
+      'gateway.test': ['192.168.64.1'],
+      'gateway-6.test': ['fd07:b51a:cc66::1'],
+      'my-mac.local': ['fe80::5', '192.168.64.1', '192.168.1.5', '127.0.0.1'],
+      'machine-too.test': ['192.168.64.3', '192.168.64.1'],
+      'public-too.test': ['192.168.64.1', '203.0.113.9'],
+    }
+    const { names, cards } = await opened(scratch())
+    const leadsHere =
+      /^(\S+) leads to .* own address on a network\. Have it lead to 127\.0\.0\.1 only/
+    for (const name of ['gateway.test', 'gateway-6.test', 'my-mac.local', 'machine-too.test'])
+      expect(await names.ask(`https://${name}/`, 'start'), name).toEqual({
+        refused: expect.stringMatching(leadsHere),
+      })
+    for (const number of ['192.168.64.1', '192.168.1.5'])
+      expect(await names.ask(`http://${number}:3000/`, 'start'), number).toEqual({
+        refused: expect.stringMatching(
+          /^192\.168\.\S+ is .* own address on a network\. Use localhost/,
+        ),
+      })
+    expect(cards).toEqual([])
+    expect(await to('public-too.test')).toBe('elsewhere')
+  })
+
+  // A machine that leads its own name there would have its page read what listens on this computer.
+  test('a machine’s name can’t go on to this computer’s own address, nor be answered from it', async () => {
+    const { guard, request } = guarded(['vm.test'], { vm: true })
+    await guard.ready()
+    expect(await request(url, '192.168.64.1')).toBe('dropped')
+    setSystemTime(new Date(Date.now() + STRAYED_MS))
+    leads['vm.test'] = ['192.168.64.1']
+    expect(await request(url, '192.168.64.1')).toBe('not sent')
+    expect((await guard.leads(url)).to).toBe('itself')
   })
 
   test('a number is taken as it is, without a look-up', async () => {

@@ -23,10 +23,11 @@ describe('preview load failures', () => {
       )
   })
 
-  test('one Gui kept from opening says where the address must lead, and what to do', () => {
+  test('one Gui kept from opening says why, and what to do', () => {
     const { message } = loadFailure('ERR_BLOCKED_BY_CLIENT', 'https://vm.test/')
-    expect(message).toMatch(/^vm\.test doesn’t lead to .* or a virtual machine on it right now/)
-    expect(message).toContain('Start what’s behind it, then try again.')
+    // True of one that's off, that leads elsewhere, and that leads here in another way.
+    expect(message).toMatch(/^vm\.test doesn’t lead to what it did when you said it’s your app/)
+    expect(message).toContain('Start what’s behind it and try again, or click Revoke')
   })
 
   test('an unknown code still reads plainly', () => {

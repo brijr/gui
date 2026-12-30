@@ -51,7 +51,7 @@ export function loadFailure(code: string, url: string, named = false): PreviewEr
   // Only name-guard.ts blocks anything in the preview.
   if (code === 'ERR_BLOCKED_BY_CLIENT')
     return say(
-      `${host} doesn’t lead to ${THIS_COMPUTER} or a virtual machine on it right now, so Gui didn’t open it. Start what’s behind it, then try again.`,
+      `${host} doesn’t lead to what it did when you said it’s your app, so Gui didn’t open it. Start what’s behind it and try again, or click Revoke next to it in Settings → Projects → App addresses.`,
     )
   if (named && code === 'ERR_CERT_AUTHORITY_INVALID')
     return say(

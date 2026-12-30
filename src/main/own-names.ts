@@ -76,11 +76,16 @@ export interface NameLookUp {
  * Where a name leads right now. `address`: where on this computer, `vm`: in a virtual machine on it.
  * - `network`: to another computer nearby, or a virtual machine that's off or shares the network
  * - `blocked`: to a virtual machine that macOS doesn't let Gui reach
+ * - `itself`: to an address this computer has on a network, or among others. Such an address can be
+ *   another computer's tomorrow, and it's no virtual machine's either
  * - `moved`: here, but not to what it led to when the user said it's their app (name-guard.ts)
  */
 export type NameLeads =
   | { to: 'here'; address: string; vm?: true }
-  | { to: 'elsewhere' | 'network' | 'blocked' | 'moved' | 'proxy' | 'nowhere'; address: null }
+  | {
+      to: 'elsewhere' | 'network' | 'blocked' | 'itself' | 'moved' | 'proxy' | 'nowhere'
+      address: null
+    }
 
 /**
  * Where `url`'s name leads right now, a web socket's too. Here only if every address it has is
@@ -99,9 +104,12 @@ export async function whereLeads(url: string, lookUp: NameLookUp): Promise<NameL
   const [first] = found
   if (first === undefined) return { to: 'nowhere', address: null }
   if (found.every(isLoopbackAddress)) return { to: 'here', address: first }
-  if (!found.every(isPrivateAddress)) return { to: 'elsewhere', address: null }
   const vm = await Promise.all(found.map((address) => lookUp.vm(address)))
   if (vm.every((is) => is === true)) return { to: 'here', address: first, vm: true }
+  // This computer's own name (`my-mac.local`) leads to every address it has, public ones too.
+  const others = found.filter((_, at) => vm[at] !== 'itself')
+  if (!others.every(isPrivateAddress)) return { to: 'elsewhere', address: null }
+  if (others.length < found.length) return { to: 'itself', address: null }
   return { to: vm.includes(false) ? 'network' : 'blocked', address: null }
 }
 
@@ -124,6 +132,10 @@ export function nameRefusal(url: string, { to }: Pick<NameLeads, 'to'>): string 
       return `The address must be on ${THIS_COMPUTER} or in a virtual machine on it. If ${name} is a virtual machine, start it and set its network to Shared or NAT, not Bridged.`
     case 'blocked':
       return `macOS keeps Gui from opening the address ${name}. Allow Gui in System Settings → Privacy & Security → Local Network, then try again.`
+    case 'itself':
+      return isIP(name)
+        ? `${name} is ${THIS_COMPUTER}’s own address on a network. Use localhost instead, like http://localhost:3000.`
+        : `${name} leads to ${THIS_COMPUTER}’s own address on a network. Have it lead to 127.0.0.1 only, or use localhost, like http://localhost:3000.`
     case 'moved':
       return `The address ${name} no longer leads where it did when you said it’s your app. Click Revoke next to it in Settings → Projects → App addresses, then open it again.`
   }

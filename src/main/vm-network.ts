@@ -62,23 +62,35 @@ function wayTo(ip: string): Promise<string> {
   })
 }
 
-/** `blocked`: it's on one, but macOS doesn't let Gui reach it. */
-export type OnVmNetwork = boolean | 'blocked'
+/**
+ * - `blocked`: it's on one, but macOS doesn't let Gui reach it
+ * - `itself`: it's an address of this computer's own, on that or any other network
+ */
+export type OnVmNetwork = boolean | 'blocked' | 'itself'
 
 /**
  * Whether `address` is on a network inside this computer, and is reached through it right now. The
  * second part is the system's word: a café's network can hand out a route of its own for an address
  * that belongs to a machine here, and once the machine is off, its address leads out there too.
+ *
+ * This computer has an address of its own on such a network too (192.168.64.1, say). What answers
+ * there is on this computer itself, as at 127.0.0.1, so it's never a machine's.
  */
 export async function onVmNetwork(
   address: string,
   { networks = networkInterfaces, way = wayTo } = {},
 ): Promise<OnVmNetwork> {
   const ip = address.replace(/^\[|\]$/g, '')
-  if (!isPrivateAddress(ip)) return false
+  if (isIP(ip) === 0) return false
   const family = familyOf(ip)
+  const all = Object.entries(networks())
+  const own = new BlockList()
+  for (const [, at = []] of all)
+    for (const { address } of at) if (isIP(address)) own.addAddress(address, familyOf(address))
+  if (own.check(ip, family)) return 'itself'
+  if (!isPrivateAddress(ip)) return false
   // First what asks nobody: macOS's question must only come up for a machine's address.
-  const network = Object.entries(networks()).find(
+  const network = all.find(
     ([name, at = []]) =>
       at.some(({ mac }) => MADE_FOR_MACHINES.test(name) || mac.startsWith(VIRTUALBOX)) &&
       at.some(({ cidr }) => {
