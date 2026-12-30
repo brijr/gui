@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { accessSync, constants, existsSync } from 'node:fs'
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { AGENTS } from '../src/shared/types'
 import { expect, test } from './helpers/agent-install'
 
 // Gui doesn't ship the agent CLIs, so a Mac without one has to be offered a download.
@@ -115,4 +125,76 @@ test('a registry error is reported and installs nothing, leaving the install on 
   expect(failed.install).not.toBeNull()
   expect(failed.binary).toBeNull()
   expect(failed.progress).toBeNull()
+})
+
+// The floating chat gives the message box three fifths of its height. A too-old Claude Code's
+// card, the Design mode hint and the note about Auto needed more: Send was below the edge.
+test('a first chat with a too-old Claude Code has its card and Send in sight, sent or not', async ({
+  launch,
+}, info) => {
+  test.skip(process.platform !== 'darwin', 'other systems set the text in fonts of other widths')
+  const dir = info.outputPath('agents')
+  const bin = join(dir, 'bin')
+  mkdirSync(bin, { recursive: true })
+  const cli = join(bin, 'claude')
+  writeFileSync(cli, '#!/bin/sh\necho "2.1.200 (Claude Code)"\n')
+  chmodSync(cli, 0o755)
+  // The whole PATH, and a home of its own: Gui takes the developer's own Claude Code otherwise.
+  for (const tool of ['bun', 'node']) {
+    const own = execFileSync('/usr/bin/which', [tool], { encoding: 'utf8' }).trim()
+    symlinkSync(own, join(bin, tool))
+  }
+  const pin = {
+    package: '@gui-e2e/none',
+    version: '2.1.319',
+    integrity: 'sha512-none',
+    bin: 'none',
+    devDir: '@gui-e2e/not-installed',
+    cliVersion: '2.1.319',
+    minCliVersion: '2.1.296',
+  }
+  const manifest = join(dir, 'agents.json')
+  const pins = { 'darwin-arm64': pin, 'darwin-x64': pin }
+  writeFileSync(manifest, JSON.stringify({ claude: pins, codex: pins }))
+
+  const { app, chat, chrome, fixture } = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    prefs: {
+      agentId: 'claude',
+      disabledAgents: AGENTS.map(({ id }) => id).filter((id) => id !== 'claude'),
+    },
+    env: {
+      // Found on PATH, as a user's own is.
+      GUI_AGENT_STAND_INS: '',
+      GUI_AGENT_MANIFEST: manifest,
+      GUI_PATH: `${bin}:/usr/bin:/bin`,
+      HOME: dir,
+    },
+  })
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.setContentSize(1280, 800)
+  })
+  await chrome.evaluate((root) => window.gui.openRecent(root), fixture.root)
+  await expect(chat.getByText('Claude Code 2.1.200 is too old for Gui.')).toBeVisible()
+  await expect(chat.getByText('Auto is on: your agent')).toBeVisible()
+  const fits = async () => {
+    await expect(chat.getByRole('button', { name: 'Install Claude Code for Gui' })).toBeVisible()
+    await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeInViewport({
+      ratio: 1,
+    })
+    // Nothing of it is scrolled out of the message box either.
+    await expect
+      .poll(() =>
+        chat.evaluate(() => {
+          const form = document.querySelector('form')
+          return form && form.scrollHeight - form.clientHeight
+        }),
+      )
+      .toBe(0)
+  }
+  await fits()
+  expect(await chat.evaluate(() => window.gui.send('Make the title bigger'))).toBe(true)
+  await expect(chat.getByText('Sends once your agent is set up')).toBeInViewport()
+  await fits()
 })

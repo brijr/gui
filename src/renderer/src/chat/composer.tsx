@@ -175,7 +175,8 @@ export function Composer({
   // already showing: only what comes after rises in.
   const [settled, setSettled] = useState(false)
   useEffect(() => setSettled(true), [])
-  const setupArrives = useReveal(shouldShowAgentSetup(meta))
+  const settingUp = shouldShowAgentSetup(meta)
+  const setupArrives = useReveal(settingUp)
   const pending = useChat((s) => s.pendingImages)
   /** Why a file wasn't attached; quiet and short-lived. In the store, as main can set it too. */
   const notice = useChat((s) => s.notice)
@@ -371,16 +372,21 @@ export function Composer({
         )}
       >
         {/* Setting the agent up is the next step; it stands in for an error saying it isn't */}
-        <AgentSetup meta={meta} className={shouldShowAgentSetup(meta) ? setupArrives : 'sr-only'} />
-        {!shouldShowAgentSetup(meta) && <AgentStatus meta={meta} />}
+        <AgentSetup meta={meta} className={settingUp ? setupArrives : 'sr-only'} />
+        {!settingUp && <AgentStatus meta={meta} />}
         {unseenProblem && <ProblemsLine meta={meta} running={running} />}
-        {firstMessage && meta.canSelect && meta.selection.length === 0 && !unseenProblem && (
-          <Line tone="info" icon={MousePointer2}>
-            Point something out in{' '}
-            <TextButton onClick={() => gui.toggleSelect()}>Design mode</TextButton>{' '}
-            <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
-          </Line>
-        )}
+        {/* Not beside the setup card: together they pushed Send out of a floating chat. */}
+        {firstMessage &&
+          !settingUp &&
+          meta.canSelect &&
+          meta.selection.length === 0 &&
+          !unseenProblem && (
+            <Line tone="info" icon={MousePointer2}>
+              Point something out in{' '}
+              <TextButton onClick={() => gui.toggleSelect()}>Design mode</TextButton>{' '}
+              <Kbd>{shortcutText('selectElement')}</Kbd>, or just ask.
+            </Line>
+          )}
         <QueuedMessages meta={meta} running={running} />
         {feedback && (
           <div className={cn(fromTop && 'order-last')}>

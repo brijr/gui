@@ -49,7 +49,7 @@ test('with their own Claude Code too old, the button installs it for Gui, beside
     claude({
       install: 'update',
       message:
-        'Gui needs Claude Code 2.1.296 or newer (yours is 2.1.200). Run `claude update` in a terminal, then check again, or let Gui install its own copy.',
+        'Claude Code 2.1.200 is too old for Gui. Update it to 2.1.296, or let Gui install its own copy.',
     }),
   )
   expect(html).toContain('Install Claude Code for Gui')
