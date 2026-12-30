@@ -1369,7 +1369,11 @@ export class Checkpoints {
     // Unless git can't do it for anything.
     const works = await this.git(repo, ['hash-object', '--stdin'], { input: '' }).catch(() => null)
     if (works === null) return []
-    const read = await this.hashes(repo, readable)
+    const unread = new Set(await this.undelivered(repo, readable))
+    const read = await this.hashes(
+      repo,
+      readable.filter((path) => !unread.has(path)),
+    )
     const failed = readable.filter((path) => !read.has(path))
     const still = await Promise.all(failed.map((path) => accessTo(join(repo.root, path))))
     return failed.filter((_, i) => still[i] !== 'gone')
@@ -1396,6 +1400,22 @@ export class Checkpoints {
     }
     for (const batch of chunk(files)) await hash(batch)
     return found
+  }
+
+  /**
+   * Those of `files` that open but can't be read, as all do in a cloud folder (OneDrive, iCloud)
+   * whose sync program is closed or offline: `hashes` would start git twice for each. None when
+   * git can read them: then it's only Gui that isn't let at them.
+   */
+  private async undelivered(repo: Repo, files: string[]): Promise<string[]> {
+    const found: string[] = []
+    // One at a time, as git does: one that is delivered after all can take a while.
+    for (const path of files) {
+      if (!(await startReads(join(repo.root, path)))) found.push(path)
+    }
+    // Two of them, because one can be what `add` stopped at.
+    const two = found.length > 1 ? [found[0], found[found.length - 1]] : found
+    return (await this.hashes(repo, two)).size > 0 ? [] : found
   }
 
   /**
@@ -2108,6 +2128,20 @@ async function accessTo(path: string): Promise<'file' | 'other' | 'closed' | 'go
     return 'file'
   } catch (error) {
     return hasCode(error, GONE) ? 'gone' : 'closed'
+  }
+}
+
+/**
+ * Whether the first byte of the file at `path` can be read. One that is gone doesn't count as
+ * unreadable, nor does one that a program has locked a part of: git may read around that.
+ */
+async function startReads(path: string): Promise<boolean> {
+  try {
+    const file = await open(path, 'r')
+    await file.read(Buffer.alloc(1), 0, 1, 0).finally(() => file.close())
+    return true
+  } catch (error) {
+    return hasCode(error, [...GONE, 'EBUSY'])
   }
 }
 
