@@ -122,6 +122,18 @@ const CARD_HEADER = { height: 36, start: 12 } as const
 const SIDES = ['top', 'right', 'bottom', 'left'] as const
 
 /**
+ * The message box's tallest in the floating panel: three fifths of it, or before the first
+ * message, with no conversation to leave room for, all of it. An agent's setup card and a message
+ * waiting for it need that in a small window, or Send is below the edge.
+ */
+export function composerRoom({ panelHeight, collapsed }: ChatFloat, first: boolean) {
+  if (panelHeight <= 0) return undefined
+  if (!first) return Math.round(panelHeight * 0.6)
+  // Inside the card's borders, and under the header once that shows.
+  return panelHeight - 2 - (collapsed ? 0 : CARD_HEADER.height)
+}
+
+/**
  * The sidebar, or the chat popped out into a window of its own, which it fills. While the chat
  * turns between the floating card and the sidebar (`ChatShape`, main/dock-morph.ts), it's
  * drawn as the shape between them: inset in its view by the shadow's margin, with the card's
@@ -450,7 +462,7 @@ function FloatingPanel({
           formRef={composer}
           meta={meta}
           running={running}
-          maxHeight={float.panelHeight > 0 ? Math.round(float.panelHeight * 0.6) : undefined}
+          maxHeight={composerRoom(float, turnIds.length === 0)}
           onGrab={onDragStart}
           // With a conversation to show, or the chat New chat just archived to reopen.
           onShowConversation={
