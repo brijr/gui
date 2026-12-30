@@ -365,6 +365,7 @@ export function Composer({
         style={maxHeight ? { maxHeight } : undefined}
         // No line above it: the transcript fades out at its bottom edge instead (scroll-fade).
         className={cn(
+          // guard-ok scrolls-its-hidden-words: the setup card's are first in it, so never below its end
           'flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto p-2',
           !maxHeight && 'max-h-3/5',
           onGrab && 'cursor-grab active:cursor-grabbing *:cursor-auto',

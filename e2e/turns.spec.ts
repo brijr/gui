@@ -110,7 +110,9 @@ const prompt = async ({ sessionId, prompt }) => {
     const toolCall = { toolCallId: 'edit-1', title: 'Edit package.json', kind: 'edit', status: 'pending',
       locations: [{ path }],
       content: [{ type: 'diff', path, oldText: '{\n  "name": "app",\n  "version": "1.0.0"\n}',
-        newText: '{\n  "name": "app",\n  "version": "1.1.0",\n  "description": "<img src=x onerror=alert(1)>"\n}' }] }
+        newText: text.includes('60 LINES')
+          ? '{\n  "name": "app",\n' + Array.from({ length: 60 }, (_, i) => '  "part' + i + '": true,\n').join('') + '  "version": "1.0.0"\n}'
+          : '{\n  "name": "app",\n  "version": "1.1.0",\n  "description": "<img src=x onerror=alert(1)>"\n}' }] }
     notify(sessionId, { sessionUpdate: 'tool_call', ...toolCall })
     const options = [
       { optionId: 'once', name: 'Allow', kind: 'allow_once' },
@@ -379,6 +381,23 @@ test('a turn reads as steps, permission cards ask in macOS order, effort levels 
   await expect(
     answered.getByText('I’m checking token usage, shared component coverage before answering.'),
   ).toBeVisible()
+
+  // However long the edit it asks about, the card comes up with its answers in sight.
+  expect(await send(chat, 'EDIT 60 LINES of parts.')).toBe(true)
+  await expect(edit).toBeVisible()
+  await expect(edit.getByRole('listitem')).toHaveCount(60)
+  const inSight = () =>
+    edit.getByRole('button', { name: 'Allow', exact: true }).evaluate((button) => {
+      const allow = button.getBoundingClientRect()
+      const view = button.closest('[data-transcript]')?.getBoundingClientRect()
+      return !!view && allow.top >= view.top && allow.bottom <= view.bottom
+    })
+  await expect.poll(inSight).toBe(true)
+  // Still, once whatever else would move it has.
+  await sleep(600)
+  expect(await inSight()).toBe(true)
+  await edit.getByRole('button', { name: 'Don’t allow' }).click()
+  expect((await session.waitForTurn(8)).turn.status).toBe('done')
 })
 
 test('a permission card’s options in the agent’s own long words wrap inside their buttons', async ({

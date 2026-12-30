@@ -1441,7 +1441,8 @@ function EditPreview({ diff, named }: { diff: EditDiff[]; named: boolean }) {
   return (
     <section
       aria-label="Changes"
-      className="flex max-h-40 select-text flex-col gap-1.5 overflow-y-auto scrollbar-slim rounded-md bg-fill py-1.5 pl-2 scroll-stable-2 font-mono text-caption"
+      // relative: holds each line's hidden "Added", which would otherwise stretch the chat below it.
+      className="relative flex max-h-40 select-text flex-col gap-1.5 overflow-y-auto scrollbar-slim rounded-md bg-fill py-1.5 pl-2 scroll-stable-2 font-mono text-caption"
     >
       {diff.map((file) => (
         <div key={file.path} className="flex flex-col">
