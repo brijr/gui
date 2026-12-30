@@ -10,10 +10,11 @@ import { expect, test } from './helpers/test'
 
 const AGENT_SCRIPT = String.raw`
 const { appendFileSync } = require('node:fs')
-const [log] = process.argv.slice(2)
+const [log, more] = process.argv.slice(2)
 const COMMANDS = [
   { name: 'compact', description: 'Summarize the conversation' },
   { name: 'review', description: 'Review changes', input: { hint: 'branch or PR' } },
+  ...Array.from({ length: Number(more) }, (_, i) => ({ name: 'more-' + i, description: 'One more' })),
 ]
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const notify = (sessionId, update) => write({ method: 'session/update', params: { sessionId, update } })
@@ -48,16 +49,16 @@ type Block = { type: string; text?: string }
 
 /**
  * Stands the script in for Pi and makes it the chat's agent; returns the prompts it gets and
- * a count of the sessions it started.
+ * a count of the sessions it started. `more`: how many commands it has besides the two.
  */
-async function useStandIn(session: GuiSession) {
+async function useStandIn(session: GuiSession, more = 0) {
   const { base } = session.fixture
   const log = join(base, 'prompts.ndjson')
   const script = join(base, 'commands-agent.cjs')
   writeFileSync(script, AGENT_SCRIPT)
   const standIn = {
     command: electronExecutable(),
-    args: [script, log],
+    args: [script, log, String(more)],
     env: { ELECTRON_RUN_AS_NODE: '1' },
   }
   writeFileSync(standInsFile(session.fixture), JSON.stringify({ pi: standIn }))
@@ -196,4 +197,40 @@ test('a new chat’s `/` starts the agent for its commands without sending anyth
   const first = prompts()[0] ?? []
   expect(first.length).toBeGreaterThan(1)
   expect(first.at(-1)).toEqual({ type: 'text', text: 'Hello' })
+})
+
+// A long list pushed the message being typed and Send below the edge.
+test('in the smallest window a long list of commands leaves the message box and Send in sight', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session, 12)
+  const { app, chat, chrome } = session
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(960, 640))
+  await expect.poll(() => chrome.evaluate(() => window.innerWidth)).toBe(960)
+  const box = chat.locator('[data-composer]')
+  const options = chat.getByRole('listbox', { name: 'Commands' }).getByRole('option')
+  const whole = { ratio: 1 }
+  const inSight = async () => {
+    await expect(chat.getByRole('option', { selected: true })).toBeInViewport(whole)
+    await expect(box).toBeInViewport(whole)
+    await expect(chat.getByRole('button', { name: 'Send', exact: true })).toBeInViewport(whole)
+  }
+  await box.fill('Hello')
+  await box.press('Enter')
+  await session.waitForTurn(0)
+  await box.fill('/')
+  await expect(options).toHaveCount(14)
+  await inSight()
+  // The arrow keys go through all of it, and from the last to the first.
+  for (let i = 0; i < 13; i++) await box.press('ArrowDown')
+  await expect(options.last()).toHaveAttribute('aria-selected', 'true')
+  await inSight()
+  await box.press('ArrowDown')
+  await expect(options.first()).toHaveAttribute('aria-selected', 'true')
+  await inSight()
+  // With a long message above it, one row still shows: Return takes no command unseen.
+  await box.fill(`${'Make the heading larger. '.repeat(30)}/`)
+  await expect(chat.getByRole('option', { selected: true })).toBeInViewport(whole)
 })
