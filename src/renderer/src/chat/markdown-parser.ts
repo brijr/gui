@@ -6,6 +6,7 @@ import { unified } from 'unified'
 import { cutTexts } from '../lib/long-text'
 import { type Direction, setDirections } from '../lib/text-direction'
 import {
+  DENSE_TAIL_MS,
   MARKDOWN_NODE_BUDGET,
   MAX_MARKDOWN_TAIL,
   type MarkdownBlock,
@@ -104,6 +105,8 @@ export class StreamingMarkdown {
   /** Cells the settled blocks' tables added to their short rows. */
   private added = 0
   private live = true
+  /** Until when a tail over the node budget only grows as written */
+  private denseUntil = 0
   /** How the last settled block reads. */
   private direction: Direction
 
@@ -131,6 +134,18 @@ export class StreamingMarkdown {
     if (pending.length > MAX_MARKDOWN_TAIL) {
       return { reset, complete: false, blocks: [], tail: null, raw: pending, parsedSize: 0 }
     }
+    const now = performance.now()
+    if (now < this.denseUntil) {
+      return {
+        reset,
+        complete: false,
+        blocks: [],
+        tail: null,
+        raw: pending,
+        parsedSize: 0,
+        again: true,
+      }
+    }
     const tree = parser.parse(pending)
     const settled = tree.children.slice(0, -1)
     const blocks: MarkdownBlock[] = []
@@ -157,6 +172,7 @@ export class StreamingMarkdown {
     // A very dense unfinished list/table also stays text: bounding bytes alone doesn't
     // bound the number of React elements a mutable root block could recreate.
     const raw = tail && tail.nodes > MARKDOWN_NODE_BUDGET ? text.slice(this.offset) : ''
+    this.denseUntil = raw ? now + DENSE_TAIL_MS : 0
     return {
       reset,
       complete: false,
@@ -167,7 +183,7 @@ export class StreamingMarkdown {
     }
   }
   private restart() {
-    this.offset = this.added = 0
+    this.offset = this.added = this.denseUntil = 0
     this.direction = this.before
   }
 }
