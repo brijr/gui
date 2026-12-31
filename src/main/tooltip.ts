@@ -9,7 +9,7 @@ import {
 } from '../shared/tooltip'
 import { PAGE_ANSWER_MS } from './page-script'
 import { smallPage } from './small-page'
-import { within } from './web-session'
+import { within } from './within'
 
 /**
  * The tooltip view's own document: one small pill drawn in Gui's font and tokens, styled for
