@@ -252,6 +252,8 @@ interface TurnRecord {
    * say that one has finished.
    */
   atWork: Set<string>
+  /** The picked element as it was, in full, until the turn is over (`takeBefore`) */
+  beforeShot?: string | null
   /** Called once `atWork` is empty; `lost`: the agent can't see the last of them any more */
   allDone?: (lost: boolean) => void
   /** The agent that began this one by itself, with no message (`startOwnTurn`) */
@@ -1859,6 +1861,14 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return this.records.find((r) => r.turn.id === turnId)?.turn.preview ?? null
   }
 
+  /** The picked element as it was before the turn, in full; nothing here holds it after this. */
+  takeBefore(turnId: string) {
+    const record = this.records.find((r) => r.turn.id === turnId)
+    const shot = record?.beforeShot ?? null
+    if (record) record.beforeShot = null
+    return shot
+  }
+
   /** Adds the after-hot-reload image of the picked element to a finished turn. */
   setPreviewAfter(turnId: string, after: string | null, frame: PreviewFrame | null = null) {
     const record = this.records.find((r) => r.turn.id === turnId)
@@ -1991,21 +2001,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const selection = command === 'alone' ? [] : picked
     const shown = primaryPick(selection)
     const viewport = queued?.viewport ?? this.options.viewport()
+    // The after image is added by the window once the change has hot-reloaded. A queued
+    // pick's crop predates the turns that ran before it, so it can't stand for "before".
+    const beforeShot =
+      shown?.screenshot && !queued ? (this.options.undrawnShot?.(shown) ?? shown.screenshot) : null
     const record: TurnRecord = {
       turn: {
         id: queued?.again ?? randomUUID(),
         index: this.records.length,
         prompt,
         context: withoutScreenshots(selection),
-        // The after image is added by the window once the change has hot-reloaded. A queued
-        // pick's crop predates the turns that ran before it, so it can't stand for "before".
-        preview:
-          shown?.screenshot && !queued
-            ? {
-                before: thumbnail(this.options.undrawnShot?.(shown) ?? shown.screenshot),
-                after: null,
-              }
-            : null,
+        preview: beforeShot ? { before: thumbnail(beforeShot), after: null } : null,
         items: [],
         status: 'running',
         error: null,
@@ -2026,6 +2032,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       fix,
       before: null,
       after: null,
+      beforeShot,
       cancelRequested: false,
       settled: Promise.resolve(),
       steered: queued?.steered ?? [],

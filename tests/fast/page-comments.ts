@@ -31,7 +31,7 @@ mock.module('electron', () => ({
   autoUpdater: new Stub(),
   nativeImage: {
     createFromBuffer: () => ({}),
-    createFromDataURL: () => ({}),
+    createFromDataURL: () => ({ isEmpty: () => true }),
     createEmpty: () => ({}),
   },
   nativeTheme: Object.assign(new Stub(), { shouldUseDarkColors: false }),
@@ -182,6 +182,22 @@ try {
     assert.equal(first?.record.spoken, undefined)
     await tab.close()
     console.log('A comment goes with its picks passed.')
+  }
+
+  {
+    // How the pick looked, in full, is there for the turn's before and after, and let go then.
+    const tab = await open()
+    const screenshot = 'data:image/png;base64,AAAA'
+    const looked = { ...pick('p1', 'h1'), screenshot, crop: {} } as unknown as Picked
+    tab.chat.setSelection([looked])
+    assert.equal(tab.chat.sendComment('make it bigger'), true)
+    const id = tab.started[0]?.record.turn.id ?? ''
+    assert.equal(tab.chat.takeBefore(id), screenshot)
+    assert.equal(tab.chat.takeBefore(id), null)
+    assert.equal(tab.chat.takeBefore('another'), null)
+    assert.ok(!JSON.stringify(tab.chat.snapshot()).includes('AAAA'))
+    await tab.close()
+    console.log('The picture from before the turn passed.')
   }
 
   {
