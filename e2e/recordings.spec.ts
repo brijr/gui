@@ -335,6 +335,71 @@ test('⌥⌘R starts and stops a recording, as the toolbar button does', async (
   ).toBeVisible({ timeout: 15000 })
 })
 
+// Chromium drops a capture's first pictures when they come too early or too close together (often
+// on Linux), and where nothing moves it sends no other unless it's asked to repeat them.
+test('a page where nothing moves is recorded, also when its first picture is lost', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  // Repeated no longer than that, so the agent gets no pile of the same picture.
+  expect((await record(session)).frameCount).toBeLessThan(5)
+  await session.chat.getByRole('button', { name: 'Remove Preview recording' }).click()
+  await session.chrome.evaluate(() => {
+    // A canvas's own stream would always send its first picture: this one sends none by itself.
+    type Generator = MediaStreamTrack & { writable: WritableStream<VideoFrame> }
+    const { MediaStreamTrackGenerator } = window as unknown as {
+      MediaStreamTrackGenerator: new (options: { kind: 'video' }) => Generator
+    }
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const canvas = new OffscreenCanvas(640, 400)
+      canvas.getContext('2d')?.fillRect(0, 0, 640, 400)
+      const track = new MediaStreamTrackGenerator({ kind: 'video' })
+      const pictures = track.writable.getWriter()
+      let repeating: ReturnType<typeof setInterval> | undefined
+      const send = () =>
+        void pictures.write(new VideoFrame(canvas, { timestamp: performance.now() * 1000 }))
+      // As Chromium does: a rate that's left out stays what it was.
+      track.applyConstraints = async (asked) => {
+        const { min } = Object(asked?.frameRate) as { min?: number }
+        if (min === undefined) return
+        clearInterval(repeating)
+        if (min) repeating = setInterval(send, 1000 / min)
+      }
+      return new MediaStream([track])
+    }
+  })
+  const { frameCount } = await record(session)
+  expect(frameCount).toBeGreaterThan(0)
+  expect(frameCount).toBeLessThan(5)
+})
+
+// On a busy computer the first video can take seconds, and a recorder stopped before that has none.
+test('a recording that ended before its first video was made waits for it', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await animate(session)
+  await session.chrome.evaluate(() => {
+    type Generator = MediaStreamTrack & { writable: WritableStream<VideoFrame> }
+    const { MediaStreamTrackGenerator } = window as unknown as {
+      MediaStreamTrackGenerator: new (options: { kind: 'video' }) => Generator
+    }
+    // The clip's pictures reach the recorder only once this long has passed.
+    HTMLCanvasElement.prototype.captureStream = function () {
+      const track = new MediaStreamTrackGenerator({ kind: 'video' })
+      const pictures = track.writable.getWriter()
+      const began = performance.now()
+      const timer = setInterval(() => {
+        if (track.readyState === 'ended') clearInterval(timer)
+        else if (performance.now() > began + 4000)
+          void pictures.write(new VideoFrame(this, { timestamp: performance.now() * 1000 }))
+      }, 1000 / 30)
+      return new MediaStream([track])
+    }
+  })
+  expect((await record(session)).frameCount).toBeGreaterThan(0)
+})
+
 test('switching tabs stops capture and attaches the clip to its original project', async ({
   launch,
 }) => {

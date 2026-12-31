@@ -14,7 +14,7 @@ import { InlineError } from '../lib/field'
 import { CircleDot, Mic, Square, X } from '../lib/icons'
 import { menuPoint } from '../lib/menu-point'
 import { Button, filledTo, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
-import { CoveredPicture } from './covered-picture'
+import { CoveredPicture, captureOptions, repeatPicture } from './covered-picture'
 import { PointerOverlay } from './recording-pointer'
 import { captureVoice, type Voice } from './recording-voice'
 import { Unfold } from './tool-toggle'
@@ -25,8 +25,8 @@ const FRAME_SIZE = 1568
 const VIDEO_SIZE = 1920
 /** How long a website that's still loading gets before its recording gives up. */
 const WEBSITE_LOAD_MS = 10_000
-/** How long after it began a recording that has to end may still wait for its first video. */
-const FIRST_VIDEO_MS = 3000
+/** How long a recording that has ended waits for its first video: seconds, on a busy computer. */
+const FIRST_VIDEO_MS = 10_000
 /** Whether the last recording was started with your voice: ⌥⌘R starts that kind again. */
 const NARRATE_KEY = 'gui:narrate-recordings'
 
@@ -163,10 +163,7 @@ export function RecordButton({
       const recordingId = id
       const onWebsite = armed.website
       if (armed.notice) setVoiceNotice(armed.notice)
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { max: 30 }, width: { max: 1920 }, height: { max: 1920 } },
-        audio: false,
-      })
+      stream = await navigator.mediaDevices.getDisplayMedia(captureOptions)
       if (armed.narrated) {
         voice = await captureVoice().catch((cause: unknown) => {
           setVoiceNotice(
@@ -183,7 +180,10 @@ export function RecordButton({
       const video = document.createElement('video')
       video.muted = true
       video.srcObject = stream
+      const [picture] = stream.getVideoTracks()
+      repeatPicture(picture, true)
       await video.play()
+      repeatPicture(picture, false)
       const canvas = document.createElement('canvas')
       // The page's frames with the pointer drawn on top: the clip records this canvas.
       const fit = Math.min(1, VIDEO_SIZE / Math.max(video.videoWidth, video.videoHeight, 1))
@@ -258,16 +258,16 @@ export function RecordButton({
         for (const off of offs) off()
         offs = []
         releaseCapture(stream)
-        end()
+        end(performance.now() + FIRST_VIDEO_MS)
       }
       /** Stops the recorder, once it has some video: stopped before that, it makes none at all. */
-      const end = () => {
+      const end = (giveUp: number) => {
         if (recorder.state === 'recording') {
-          if (!bytes && !failure && performance.now() < started + FIRST_VIDEO_MS) {
+          if (!bytes && !failure && performance.now() < giveUp) {
             // With sound, video is only written once another picture comes: the same one again.
             context.drawImage(canvas, 0, 0)
             recorder.requestData()
-            setTimeout(end, 30)
+            setTimeout(end, 30, giveUp)
             return
           }
           recorder.stop()
