@@ -28,6 +28,8 @@ const LATE = '/late.html'
 /** Longer than a page gets to answer, counted from the first time it's asked. */
 const SLOW_MS = 4000
 const events: string[] = []
+/** The size of every picture */
+let size = { width: 400, height: 300 }
 /** The scale Chromium draws a hidden page at: on Wayland 1, whatever its window was made for */
 let drawnAt = 1
 const never = new Promise<never>(() => undefined)
@@ -114,7 +116,7 @@ class Contents extends EventEmitter {
     events.push('capture')
     events.push(`captured:${area.width}x${area.height}`)
     if (this.asked.endsWith(LATE)) return never
-    return { isEmpty: () => this.asked.endsWith(EMPTY) }
+    return { isEmpty: () => this.asked.endsWith(EMPTY), getSize: () => size }
   }
   getURL() {
     return this.url
@@ -181,6 +183,7 @@ mock.module('electron', () => ({
 }))
 const { OffscreenBoardRenderer } = await import('../../src/main/board-capture-renderer')
 const { MissedPictureError, UnresponsiveFrameError } = await import('../../src/main/board-capture')
+const { PICTURE_BYTES } = await import('../../src/main/unused-pictures')
 const renderer = new OffscreenBoardRenderer(false)
 const frame = { id: 'frame', name: 'Frame', x: 0, y: 0, width: 400, height: 300 }
 const url = 'http://127.0.0.1:1234/token/frames/frame.html'
@@ -271,8 +274,30 @@ readiness = null
   drawnAt = 1
 }
 
-// How long a page gets is on the real clock, so these run side by side, each with its own renderer.
 const page = (path: string) => `http://127.0.0.1:1234/token/frames${path}`
+
+// Pictures no longer used are freed once this many bytes were made, before the next one is.
+{
+  const freed: number[] = []
+  let made = 0
+  const own = new OffscreenBoardRenderer(false, async () => {
+    freed.push(made)
+  })
+  size = { width: 2880, height: 1800 }
+  const each = 2880 * 1800 * 4
+  for (; made < 20; made++) assert.ok(await own.render(frame, url, 2, control.signal, 3000))
+  const every = Math.ceil(PICTURE_BYTES / each)
+  assert.deepEqual(freed, [every, every * 2])
+  // An empty one holds nothing.
+  const { length } = freed
+  for (let i = 0; i < every; i++)
+    await assert.rejects(own.render(frame, page(EMPTY), 2, control.signal, 3000))
+  assert.equal(freed.length, length)
+  size = { width: 400, height: 300 }
+  own.dispose()
+}
+
+// How long a page gets is on the real clock, so these run side by side, each with its own renderer.
 /** Starts a render on a new renderer; its worker is made at once. */
 function startFresh(path: string) {
   const own = new OffscreenBoardRenderer(false)

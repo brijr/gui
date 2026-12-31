@@ -14,6 +14,7 @@ import {
   UnresponsiveFrameError,
 } from './board-capture'
 import { isLoopback } from './loopback'
+import { freeUnusedPictures, PICTURE_BYTES } from './unused-pictures'
 
 const LOAD_TIMEOUT_MS = 8000
 /** For the other try of a page that lacked a file: nothing waits for it */
@@ -212,9 +213,15 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
   private zooms = new WeakMap<WebContents, number>()
   private disposed = false
 
-  constructor(private readonly linux = IS_LINUX) {}
+  /** Bytes of the pictures made since unused ones were last freed */
+  private unfreed = 0
 
-  render(
+  constructor(
+    private readonly linux = IS_LINUX,
+    private readonly free = freeUnusedPictures,
+  ) {}
+
+  async render(
     frame: BoardFrameLayout,
     url: string,
     scale: number,
@@ -222,6 +229,11 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     maxHeight: number,
     late?: LateFiles,
   ): Promise<NativeImage | null> {
+    // Those made before this one are done with by now.
+    if (this.unfreed >= PICTURE_BYTES) {
+      this.unfreed = 0
+      await this.free()
+    }
     const capture = async (wc: WebContents, width: number, height: number) => {
       const page = this.zooms.get(wc) ?? 1
       const image = await settleWithin(
@@ -229,7 +241,11 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         (CAPTURE_TIMEOUT_MS * Math.max(2, scale)) / 2,
         signal,
       )
-      if (image && !image.isEmpty()) return image
+      if (image && !image.isEmpty()) {
+        const size = image.getSize()
+        this.unfreed += size.width * size.height * 4
+        return image
+      }
       if (signal.aborted || this.disposed || wc.isDestroyed()) return null
       throw new MissedPictureError(frame.id)
     }
