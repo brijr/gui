@@ -21,7 +21,13 @@ async function compareVariant(variantTop: number) {
     await Promise.all([mkdir(root), mkdir(userData)])
     const session = await launchGui(
       { base, root, userData, spec: FIXTURES[0] },
-      { fixture: 'vite', open: 'recent', reducedMotion: 'reduce' },
+      {
+        fixture: 'vite',
+        open: 'recent',
+        reducedMotion: 'reduce',
+        // At 1× a frame this narrow has no more pixels than the chat's small picture.
+        args: ['--force-device-scale-factor=2'],
+      },
       test.info(),
     )
     try {
