@@ -1490,8 +1490,8 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     void this.captures.thumbnail(id)
   }
 
-  screenshot(id: string, scale = 1): Promise<NativeImage> {
-    return this.captures.screenshot(id, scale)
+  screenshot(id: string, scale = 1, unfinished?: () => void): Promise<NativeImage> {
+    return this.captures.screenshot(id, scale, unfinished)
   }
 
   pdf(id: string): Promise<Buffer> {

@@ -45,8 +45,10 @@ export interface BoardTools {
   ) => Promise<string>
   rename: (id: string, name: string) => Promise<string>
   remove: (ids: string[]) => Promise<string>
-  /** The frame rendered at its size: JPEG, base64 */
-  screenshot: (id: string) => Promise<{ data: string; width: number; height: number }>
+  /** The frame rendered at its size: JPEG, base64; not `whole` while a file it uses hasn't arrived */
+  screenshot: (
+    id: string,
+  ) => Promise<{ data: string; width: number; height: number; whole: boolean }>
   /** Any website, rendered in a hidden window: JPEG, base64, sized for the agent */
   screenshotUrl: (spec: {
     url: string
@@ -249,10 +251,16 @@ export function registerBoardTools(
     async ({ id }) => {
       try {
         const shot = await board.screenshot(id)
+        const missing = shot.whole
+          ? ''
+          : '. A file it loads had not arrived in time, so this is without it.'
         return {
           content: [
             { type: 'image' as const, data: shot.data, mimeType: 'image/jpeg' },
-            { type: 'text' as const, text: `Frame ${id} at ${shot.width}×${shot.height}` },
+            {
+              type: 'text' as const,
+              text: `Frame ${id} at ${shot.width}×${shot.height}${missing}`,
+            },
           ],
         }
       } catch (error) {
