@@ -770,3 +770,46 @@ test('a chat that can’t be saved says so by the message box, until it’s save
   expect(saved()).toContain('Second')
   expect(saved()).not.toContain('allowed to save')
 })
+
+// A click where Stop stood a moment ago was for Stop. Not here: they stopped the reply themselves,
+// for a new chat, and the words waiting in the box are its first message.
+test('a click on Send right after "Stop and start new chat" sends the message', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  holdReplies(session)
+  const { chat } = session
+  await send(session, 'Old chat')
+  const box = chat.locator('[data-composer]')
+  await box.fill('New chat')
+  await expect(chat.locator('[data-turn-row]')).toHaveCount(1)
+  // Pressed by the page itself, as nothing else is as quick on a slow computer.
+  await chat.evaluate(() => {
+    const button = (name: string) =>
+      document.querySelector<HTMLElement>(`form button[aria-label="${name}"]`)
+    const stop = button('Stop')?.getBoundingClientRect()
+    if (!stop) throw new Error('No Stop')
+    new MutationObserver((_, observer) => {
+      const send = button('Send')
+      if (!send || document.querySelector('[data-turn-row]')) return
+      observer.disconnect()
+      const at = {
+        bubbles: true,
+        cancelable: true,
+        clientX: stop.x + stop.width / 2,
+        clientY: stop.y + stop.height / 2,
+        pointerId: 1,
+      }
+      send.dispatchEvent(new PointerEvent('pointerdown', at))
+      send.dispatchEvent(new PointerEvent('click', at))
+    }).observe(document.body, { attributes: true, childList: true, subtree: true })
+  })
+  await chat.getByRole('button', { name: 'New chat', exact: true }).click()
+  await chat.getByRole('button', { name: 'Stop and start new chat' }).click()
+  const asked = async () => (await session.chatSnapshot()).turns.map((turn) => turn.prompt)
+  await expect.poll(asked).toEqual(['New chat'])
+  await expect(box).toHaveText('')
+})

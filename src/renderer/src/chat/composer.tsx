@@ -228,7 +228,7 @@ export function Composer({
   // stays rather than blink.
   const working = running || (meta.queue.length > 0 && !meta.queuePaused)
   const stop = useRef<HTMLSpanElement>(null)
-  const lateStop = useLateStop(stop, working)
+  const lateStop = useLateStop(stop, working, firstMessage)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
