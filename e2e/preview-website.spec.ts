@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test'
 import type { TraceEntry } from '../src/main/recording-trace'
 import { THIS_COMPUTER } from '../src/shared/platform'
 import type { RecordingAttachment } from '../src/shared/types'
-import { waitFor } from './helpers/env'
+import { sleep, waitFor } from './helpers/env'
 import { chooseFromGuideMenu } from './helpers/menus'
 import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -1313,4 +1313,32 @@ test('a website recording ends with its website', async ({ launch }) => {
     )
     await waitFor(() => !websiteOpen(session), 'the website to close')
   }
+})
+
+test('leaving the tab while a website’s recording waits for its first picture ends it', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch)
+  const [opened] = await ask(session, [
+    { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+  ])
+  expect(opened.isError, text(opened)).not.toBe(true)
+  const original = (await session.state()).activeTab
+  // No picture is ever seen to come: the wait for one is 10 seconds.
+  await session.chrome.evaluate(() => {
+    HTMLVideoElement.prototype.requestVideoFrameCallback = () => 0
+  })
+  const button = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+  await chooseFromGuideMenu(session.app, 'Record', () => button.click())
+  const clips = () => {
+    const all = join(session.fixture.userData, 'recordings')
+    if (!existsSync(all)) return []
+    return readdirSync(all).flatMap((project) => readdirSync(join(all, project)))
+  }
+  await waitFor(() => clips().length === 1, 'the recording to start')
+  await sleep(1000)
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await waitFor(() => clips().length === 0, 'its files removed', { timeout: 4000 })
+  await session.chrome.evaluate((id) => window.gui.selectTab(id), original)
+  await expect(button).toBeEnabled()
 })
