@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { fullFileLinks, shortFileLinks, withFileNames } from '../../../shared/file-links'
 import type { ChatMeta, QueuedMessage, QueuePauseReason } from '../../../shared/types'
 import { gui } from '../lib/api'
@@ -18,7 +18,7 @@ import {
 import { Banner, Card } from '../lib/surface'
 import { Button, IconButton } from '../lib/ui'
 import { useArrive } from './arrive'
-import { noteRemoveQueued, noteSteerQueued } from './store'
+import { leaveQueued, noteRemoveQueued, noteSteerQueued } from './store'
 import { isNewRow, markSeen } from './transitions'
 import { PromptText, textEditLabel } from './turn-view'
 
@@ -191,9 +191,19 @@ function QueuedItem({
   const [fresh, setFresh] = useState(() => isNewRow(key))
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
+  const row = useRef<HTMLLIElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const editButton = useRef<HTMLButtonElement>(null)
   useEffect(() => markSeen([key]), [key])
+  // Its turn came, or it was taken into the reply: the keyboard doesn't go with it.
+  const latest = useRef(item)
+  latest.current = item
+  useLayoutEffect(
+    () => () => {
+      if (row.current?.contains(document.activeElement)) leaveQueued(latest.current, field.current)
+    },
+    [],
+  )
   // Editing takes the keyboard; saving or cancelling gives it back to the Edit button.
   const wasEditing = useRef(false)
   useEffect(() => {
@@ -239,7 +249,7 @@ function QueuedItem({
 
   if (editing) {
     return (
-      <li data-queue-item={item.id} className="flex items-start gap-2 py-1 pl-3">
+      <li ref={row} data-queue-item={item.id} className="flex items-start gap-2 py-1 pl-3">
         <Textarea
           ref={field}
           dir="auto"
@@ -264,6 +274,7 @@ function QueuedItem({
 
   return (
     <li
+      ref={row}
       data-queue-item={item.id}
       draggable
       onDragStart={(event) => {
