@@ -25,6 +25,7 @@ test('a comment typed at the page goes into the chat as the message box would se
     join(import.meta.dirname, 'fast', 'page-comments.ts'),
   ])
   expect(result.stdout).toContain('A comment goes with its picks passed.')
+  expect(result.stdout).toContain('The picture from before the turn passed.')
   expect(result.stdout).toContain('A comment said aloud, queued and steered, passed.')
   expect(result.stdout).toContain('Steer as Settings says, and the other with Cmd+Return, passed.')
   expect(result.stdout).toContain('A comment waits while the agent needs setting up passed.')

@@ -215,6 +215,8 @@ export interface ChatOptions {
 export interface BoardLayout {
   /** Its path, relative to the canvas */
   path: string
+  /** Has it say how the canvas is by now */
+  save: () => Promise<void>
   /** Whether frames or sections (not just the camera) differ between two checkpoints */
   changed: (from: string, to: string) => Promise<boolean>
   /** Applies what changed in the layout from checkpoint `from` to `to` onto the board now */
@@ -250,6 +252,8 @@ interface TurnRecord {
    * say that one has finished.
    */
   atWork: Set<string>
+  /** The picked element as it was, in full, until the turn is over (`takeBefore`) */
+  beforeShot?: string | null
   /** Called once `atWork` is empty; `lost`: the agent can't see the last of them any more */
   allDone?: (lost: boolean) => void
   /** The agent that began this one by itself, with no message (`startOwnTurn`) */
@@ -1207,6 +1211,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       await sleep(0)
       // An agent in another tab on this folder is mid-turn: its checkpoint would take this in.
       if (!free || !this.live(epoch)) return false
+      await this.saveLayout()
       record.before = await this.checkpoints.snapshot('before a text edit').catch(() => null)
       if (!record.before || !this.live(epoch)) return false
       if (!(await write())) return false
@@ -1843,9 +1848,25 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return record?.turn.id ?? null
   }
 
+  /** Whether the newest turn that changed something, and can be undone, began after `time`. */
+  changedSince(time: number) {
+    if (this.lock) return false
+    const undoable = this.records.filter((r) => r.before && !r.turn.reverted)
+    const last = undoable.findLast((r) => r.turn.changes?.length)
+    return !!last && last.turn.startedAt > time
+  }
+
   /** A turn's before and after images, if it has them. */
   previewOf(turnId: string) {
     return this.records.find((r) => r.turn.id === turnId)?.turn.preview ?? null
+  }
+
+  /** The picked element as it was before the turn, in full; nothing here holds it after this. */
+  takeBefore(turnId: string) {
+    const record = this.records.find((r) => r.turn.id === turnId)
+    const shot = record?.beforeShot ?? null
+    if (record) record.beforeShot = null
+    return shot
   }
 
   /** Adds the after-hot-reload image of the picked element to a finished turn. */
@@ -1980,21 +2001,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
     const selection = command === 'alone' ? [] : picked
     const shown = primaryPick(selection)
     const viewport = queued?.viewport ?? this.options.viewport()
+    // The after image is added by the window once the change has hot-reloaded. A queued
+    // pick's crop predates the turns that ran before it, so it can't stand for "before".
+    const beforeShot =
+      shown?.screenshot && !queued ? (this.options.undrawnShot?.(shown) ?? shown.screenshot) : null
     const record: TurnRecord = {
       turn: {
         id: queued?.again ?? randomUUID(),
         index: this.records.length,
         prompt,
         context: withoutScreenshots(selection),
-        // The after image is added by the window once the change has hot-reloaded. A queued
-        // pick's crop predates the turns that ran before it, so it can't stand for "before".
-        preview:
-          shown?.screenshot && !queued
-            ? {
-                before: thumbnail(this.options.undrawnShot?.(shown) ?? shown.screenshot),
-                after: null,
-              }
-            : null,
+        preview: beforeShot ? { before: thumbnail(beforeShot), after: null } : null,
         items: [],
         status: 'running',
         error: null,
@@ -2015,6 +2032,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
       fix,
       before: null,
       after: null,
+      beforeShot,
       cancelRequested: false,
       settled: Promise.resolve(),
       steered: queued?.steered ?? [],
@@ -3746,7 +3764,13 @@ export class ChatController extends EventEmitter<ChatEvents> {
     }
   }
 
+  /** Before a version is taken: what the canvas hasn't said yet would be the next message's doing. */
+  private async saveLayout() {
+    await this.options.layout?.save().catch(() => undefined)
+  }
+
   private async trySnapshot(record: TurnRecord, message: string) {
+    await this.saveLayout()
     try {
       return await this.checkpoints.snapshot(message)
     } catch (error) {

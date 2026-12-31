@@ -1,4 +1,5 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
+import type { BoardNews } from './board-feed'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
 import type { SketchStroke } from './sketch'
@@ -853,6 +854,16 @@ export type MorphEvent =
  */
 export type SidebarSlide = { left: number; right: number } | null
 
+/** What of the page a "Copy Full Page" copied, when that isn't all of it */
+export type CopiedPart =
+  /** Its top: it's longer than one screenshot can be */
+  | { part: 'top'; percent: number }
+  /** What was in view: the page scrolls inside a panel, not as a whole */
+  | { part: 'view' }
+
+/** What the screenshot menu did */
+export type ScreenshotResult = 'copied' | 'saved' | 'attached' | CopiedPart
+
 /**
  * An item in the toolbar's overflow ("…") menu: a tool that gave up its place in the toolbar
  * for want of room. Main shows them as a native menu and answers with the chosen `id`.
@@ -982,6 +993,8 @@ export interface WindowState {
    */
   sidebarWidth: number
   sidebarSide: 'left' | 'right'
+  /** What the floating chat covers of the canvas, for a card there to stay clear of it */
+  chatCover: ChatCover | null
   drawer: DrawerState
   /** Null until read, so the start screen doesn't draw without it and then jump */
   recent: RecentProject[] | null
@@ -1003,6 +1016,8 @@ export interface WindowState {
   tabs: TabInfo[]
   /** The canvas this tab shows, when it's a canvas rather than a project; null otherwise */
   board: BoardState | null
+  /** Which message about the window this is as of: what the next one says changed, changed since */
+  seq: number
   /** Canvases for the start screen, last edited first; null until read */
   recentBoards: RecentBoard[] | null
   /** Id of the tab this state is for, the one the window shows */
@@ -1037,6 +1052,11 @@ export interface WindowState {
   viewportSheetOpen: boolean
   /** The sheet that offers Record with Voice's speech model, open over the window; null otherwise */
   speechSheet: SpeechModelState | null
+}
+
+/** The window's state as main sends it on every change: of its canvas, only what changed. */
+export interface WindowNews extends Omit<WindowState, 'board'> {
+  board: BoardNews
 }
 
 /** A frame on a canvas, as the board draws it. */
@@ -1120,6 +1140,15 @@ export function isPanelEdge(value: unknown): value is PanelEdge {
 export interface PanelCorner {
   x: 'left' | 'right'
   y: 'top' | 'bottom'
+}
+
+/**
+ * The corner of the canvas the floating chat takes: how far it reaches from the canvas's edges
+ * there, its margin included. Null with none, or with the app's page on screen.
+ */
+export interface ChatCover extends PanelCorner {
+  width: number
+  height: number
 }
 
 /**

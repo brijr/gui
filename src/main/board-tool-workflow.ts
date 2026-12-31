@@ -7,7 +7,7 @@ import { encodeWithin, MAX_AGENT_IMAGE_BYTES } from './agent-image'
 import { requireOwnFolder } from './board-persistence'
 import type { BoardSession, IgnoredPage } from './board-session'
 import type { BoardTools } from './mcp-board-tools'
-import { describeBoard, type PromptBoard } from './prompt'
+import { listFrames, type PromptBoard } from './prompt'
 
 const BOARD_SHOT_MAX = { width: 1600, height: 1960 }
 /**
@@ -107,6 +107,13 @@ export async function saveAsset(dir: string, name: string, data: Buffer): Promis
   }
 }
 
+/** The most pages, or frames, a tool's answer names one by one: as many as it takes to act on. */
+const TOLD_PAGES = 60
+
+/** Frames' ids in an answer: how many, when naming each would only repeat what was asked. */
+const named = (ids: readonly string[]) =>
+  ids.length <= TOLD_PAGES ? ids.join(', ') : `${ids.length} frames`
+
 /**
  * How canvas_list_frames tells the agent about pages that aren't on the board, so it can put
  * them there; nothing when there are none.
@@ -119,17 +126,23 @@ export function describeIgnoredPages(pages: readonly IgnoredPage[], taken: Reado
     const names = new Set(taken)
     lines.push(
       "These pages in frames/ are not on the canvas: a frame's file is named with lowercase letters, digits and dashes only, starting with a letter or digit (up to 64 characters), plus .html. Rename each to put it on the canvas:",
-      ...misnamed.map((page) => {
+      ...misnamed.slice(0, TOLD_PAGES).map((page) => {
         const id = frameId(page.file.replace(/\.html$/i, ''), names)
         names.add(id)
         return `- frames/${page.file} → frames/${id}.html`
       }),
     )
+    if (misnamed.length > TOLD_PAGES) lines.push(`… and ${misnamed.length - TOLD_PAGES} more.`)
   }
-  if (over.length)
+  if (over.length) {
+    const more = over.length > TOLD_PAGES ? ` and ${over.length - TOLD_PAGES} more` : ''
     lines.push(
-      `These pages in frames/ are not on the canvas because it already holds its most frames: ${over.map((page) => `frames/${page.file}`).join(', ')}.`,
+      `These pages in frames/ are not on the canvas because it already holds its most frames: ${over
+        .slice(0, TOLD_PAGES)
+        .map((page) => `frames/${page.file}`)
+        .join(', ')}${more}.`,
     )
+  }
   return lines.join('\n')
 }
 
@@ -158,9 +171,12 @@ function boardTools(
   const noSection = (id: string) =>
     new Error(`There's no section ${id}. Call canvas_list_frames to see valid section IDs.`)
   return {
-    list: async () => {
-      const listed = describeBoard(
+    list: async (query = {}) => {
+      if (query.section !== undefined && !board.section(query.section))
+        throw noSection(query.section)
+      const listed = listFrames(
         host.prompt() ?? { name: board.name, frames: [], selection: [], open: null },
+        query,
       )
       const ignored = describeIgnoredPages(
         await board.ignoredPages(),
@@ -186,6 +202,8 @@ function boardTools(
       const missing = moves.filter((move) => !board.has(move.id)).map((move) => move.id)
       if (!updates.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       await board.arrange(updates, false, false)
+      if (updates.length > TOLD_PAGES)
+        return `Changed ${updates.length} frames as asked.${missingNote(missing)}`
       return (
         updates
           .map((update) => board.frame(update.id))
@@ -205,7 +223,7 @@ function boardTools(
       const missing = ids.filter((id) => !board.has(id))
       if (!found.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       await board.remove(found, false)
-      return `Deleted ${found.join(', ')}.${missingNote(missing)}`
+      return `Deleted ${named(found)}.${missingNote(missing)}`
     },
     screenshot: async (id) => {
       if (!board.has(id)) throw noFrame(id)
@@ -248,14 +266,14 @@ function boardTools(
       if (!found.length) throw new Error(`None of those frames are on the canvas. ${frameHint()}`)
       const section = await board.addSection(found, name, false)
       if (!section) throw new Error("Couldn't make the section.")
-      return `Created section ${section.id} "${section.name}" with ${section.frames.join(', ')}.${missingNote(missing)}`
+      return `Created section ${section.id} "${section.name}" with ${named(section.frames)}.${missingNote(missing)}`
     },
     updateSection: async (id, change) => {
       if (!board.section(id)) throw noSection(id)
       await board.updateSection(id, change, false)
       const section = board.section(id)
       return section
-        ? `Section ${id} "${section.name}": ${section.frames.join(', ')}.`
+        ? `Section ${id} "${section.name}": ${named(section.frames)}.`
         : `Section ${id} has no frames left, so it's gone.`
     },
     removeSection: async (id) => {

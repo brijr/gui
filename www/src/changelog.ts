@@ -11,6 +11,24 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.61',
+    date: '2026-12-31',
+    changes: [
+      'The start screen shows your projects and canvases as pictures, the last one you used first. A project shows its app as you left it, from a small picture that stays on your computer. Until you’ve had a project open in this version, you see the last message of its chat instead.',
+      'Gui’s own Claude Code now offers Opus 5.6 and Sonnet 5.6. If Gui installed your Claude Code or Codex, it now fetches a newer one by itself when an update of Gui needs it, and the one you have works meanwhile. If you installed Claude Code yourself, update it to get the new models.',
+      'Your app can run in a virtual machine or container on your computer, such as Parallels, VMware, UTM or OrbStack. Enter its address, and Gui asks once whether it’s yours. Set the machine’s network to Shared or NAT: with a bridged network it counts as another computer, and Gui doesn’t take it for your app.',
+      'Do you start your app yourself? Click Enter address, next to Start when you first open a project, type where your app is running, and click Connect. Gui asks nothing more, and next time it just connects. The address has to lead to your own computer or a virtual machine on it.',
+      'On its very first start, Gui asks which agent you use when it finds more than one, and Gemini is on the list, through Google’s Antigravity CLI. With only one installed, Gui picks that one. If you already use Gui, it doesn’t ask, and your agent stays.',
+      'A click meant for one of your agent’s requests no longer answers the next one, and Allow stays in sight when your agent asks to make a long edit. A click on Stop just as a reply ends no longer sends your draft. In a small window, Send and your waiting messages stay within reach, also when you type / for commands.',
+      'When the service behind Claude Code or Codex has trouble, the chat says why and which try your agent is on. If Codex gives up, the reply says so and offers Retry, and your waiting messages stay put. At a Claude plan’s limit, Gui no longer says to wait a minute. A Claude answer that broke off and was written again no longer shows its start twice.',
+      'Stop ends the commands Codex started for that message, and quitting Gui ends the one Claude Code or Codex is still running. On Linux, Codex’s commands can still go on. Typing /clear to Claude starts a new chat. If a Claude settings file has a mistake in it, the chat names the file, and Claude starts once you’ve fixed it.',
+      'Text you type over on a plain HTML page in a public folder is now saved at once. In OneDrive and the like, the page reloads once per save and keeps what you type into it. With OneDrive or iCloud closed or offline, messages no longer wait up to half a minute for files that are only online.',
+      'A message that a writing tool corrects still points at what you picked, if the tool leaves its name alone. The terminal no longer goes blank when dictation or a screen reader sets its text, but that text still isn’t typed. Typing an accent, or Chinese, Japanese or Korean, after Select All in the terminal no longer reloads Gui’s window.',
+      'On Windows and Linux, shortcuts and Esc work while your app isn’t on screen, and you can go on typing in the chat when the window gets much smaller. On Fedora, Arch and similar Linux systems, a chat or window that froze or crashed comes back by itself. On sway, Hyprland and niri, which have no minimizing, Minimize no longer stops Gui from answering clicks and keys.',
+      'When your agent inspects a website, what’s in its form fields is left out on long pages too. A recording you start before a website has loaded is no longer called one of your app. Gui is also stricter about odd web addresses. Thanks to ishansing for all three. Two libraries that come with Gui have their latest security fixes.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.60',
     date: '2026-12-30',
     changes: [

@@ -105,29 +105,126 @@ export interface PromptBoard {
   open: string | null
 }
 
-export function describeBoard(board: PromptBoard) {
+/**
+ * The most frames a prompt tells of, each with its place and size. A canvas of more says how many
+ * there are, and only those the user selected: every message of a chat carries this, and an agent
+ * can ask for the rest (`listFrames`).
+ */
+const TOLD_FRAMES = 60
+/** The most frames one answer of canvas_list_frames has, on a canvas of more than TOLD_FRAMES. */
+const LISTED_FRAMES = 200
+const TOLD_SECTIONS = 60
+
+const fenced = (lines: string[]) => {
   const tag = `canvas_${randomBytes(4).toString('hex')}`
-  const lines = [`Canvas: ${oneLine(board.name)}`]
-  if (!board.frames.length) lines.push('It has no frames yet.')
-  for (const frame of board.frames) {
-    const marks = [
-      board.selection.includes(frame.id) ? 'selected' : null,
-      board.open === frame.id ? 'open in the preview' : null,
-    ].filter(Boolean)
-    lines.push(
-      `- ${frame.id} "${oneLine(frame.name)}" frames/${frame.id}.html, ${frame.width}×${frame.height} at (${frame.x}, ${frame.y})${marks.length ? ` [${marks.join(', ')}]` : ''}`,
-    )
-  }
-  for (const section of board.sections ?? []) {
-    lines.push(`Section ${section.id} "${oneLine(section.name)}": ${section.frames.join(', ')}`)
-  }
-  const selected = board.selection.length
-  lines.push(
-    selected
-      ? `The user has ${selected === 1 ? 'a frame' : `${selected} frames`} selected; the request is about ${selected === 1 ? 'it' : 'them'}.`
-      : 'No frame is selected.',
-  )
   return `<${tag}>\n${lines.join('\n')}\n</${tag}>`
+}
+
+type ToldFrame = PromptBoard['frames'][number]
+
+const sizeAndPlace = ({ width, height, x, y }: ToldFrame) => `${width}×${height} at (${x}, ${y})`
+
+/** Whether a frame is selected or open, after what else is said of it. */
+function marksOf(board: PromptBoard) {
+  const selected = new Set(board.selection)
+  return ({ id }: ToldFrame) => {
+    const marks = [
+      selected.has(id) ? 'selected' : null,
+      board.open === id ? 'open in the preview' : null,
+    ].filter(Boolean)
+    return marks.length ? ` [${marks.join(', ')}]` : ''
+  }
+}
+
+function saidOfSelection(board: PromptBoard) {
+  const selected = board.selection.length
+  return selected
+    ? `The user has ${selected === 1 ? 'a frame' : `${selected} frames`} selected; the request is about ${selected === 1 ? 'it' : 'them'}.`
+    : 'No frame is selected.'
+}
+
+/** Sections by how many frames they have, on a canvas of too many to name them all. */
+function countedSections(sections: PromptBoard['sections'] = []) {
+  const lines = sections
+    .slice(0, TOLD_SECTIONS)
+    .map((s) => `Section ${s.id} "${oneLine(s.name)}": ${s.frames.length} frames`)
+  if (sections.length > TOLD_SECTIONS)
+    lines.push(`… and ${sections.length - TOLD_SECTIONS} more sections.`)
+  return lines
+}
+
+export function describeBoard(board: PromptBoard) {
+  const lines = [`Canvas: ${oneLine(board.name)}`]
+  const marks = marksOf(board)
+  const told = (frame: ToldFrame) =>
+    `- ${frame.id} "${oneLine(frame.name)}" frames/${frame.id}.html, ${sizeAndPlace(frame)}${marks(frame)}`
+  if (!board.frames.length) lines.push('It has no frames yet.')
+  if (board.frames.length <= TOLD_FRAMES) {
+    lines.push(...board.frames.map(told))
+    for (const section of board.sections ?? [])
+      lines.push(`Section ${section.id} "${oneLine(section.name)}": ${section.frames.join(', ')}`)
+  } else {
+    const chosen = new Set([...(board.open ? [board.open] : []), ...board.selection])
+    const about = board.frames.filter((frame) => chosen.has(frame.id))
+    lines.push(
+      `It has ${board.frames.length} frames, too many to list here: canvas_list_frames finds them by name or section.${about.length ? ' Selected or open:' : ''}`,
+      ...about.slice(0, TOLD_FRAMES).map(told),
+    )
+    if (about.length > TOLD_FRAMES)
+      lines.push(
+        `… and ${about.length - TOLD_FRAMES} more: canvas_list_frames with \`selected\` lists them all.`,
+      )
+    lines.push(...countedSections(board.sections))
+  }
+  lines.push(saidOfSelection(board))
+  return fenced(lines)
+}
+
+/** Which frames canvas_list_frames is asked for: all of them without any of these. */
+export interface FrameQuery {
+  /** In its id or its name */
+  find?: string
+  section?: string
+  selected?: boolean
+  /** The first to list, counted from 1 */
+  from?: number
+}
+
+/**
+ * What canvas_list_frames answers: a canvas of up to TOLD_FRAMES as every prompt has it, and one of
+ * more in short lines, LISTED_FRAMES at a time.
+ */
+export function listFrames(board: PromptBoard, { find, section, selected, from = 1 }: FrameQuery) {
+  const asked = find !== undefined || section !== undefined || selected === true || from > 1
+  if (board.frames.length <= TOLD_FRAMES && !asked) return describeBoard(board)
+  const within = section && new Set(board.sections?.find(({ id }) => id === section)?.frames)
+  const chosen = new Set(board.selection)
+  const words = find?.toLowerCase()
+  const found = board.frames.filter(
+    ({ id, name }) =>
+      (!within || within.has(id)) &&
+      (!selected || chosen.has(id)) &&
+      (!words || id.includes(words) || name.toLowerCase().includes(words)),
+  )
+  const shown = found.slice(from - 1, from - 1 + LISTED_FRAMES)
+  const marks = marksOf(board)
+  const last = from - 1 + shown.length
+  let part = ''
+  if (!shown.length && found.length)
+    part = ` There are none from ${from} on: \`from\` goes up to ${found.length}.`
+  else if (shown.length < found.length)
+    part = ` These are ${from} to ${last}${last < found.length ? `; pass \`from: ${last + 1}\` for more` : ''}.`
+  const lines = [
+    `Canvas: ${oneLine(board.name)}`,
+    `${asked ? `${found.length} of its ${board.frames.length} frames match` : `It has ${board.frames.length} frames`}; each one's page is frames/<id>.html.${part}`,
+    ...shown.map((frame) => {
+      const name = frame.name === frame.id ? '' : ` "${oneLine(frame.name)}"`
+      return `- ${frame.id}${name} ${sizeAndPlace(frame)}${marks(frame)}`
+    }),
+  ]
+  if (!section) lines.push(...countedSections(board.sections))
+  lines.push(saidOfSelection(board))
+  return fenced(lines)
 }
 
 /** The preview's viewport as the user sees it, so "on mobile" means the same to the agent. */

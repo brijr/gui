@@ -643,6 +643,82 @@ test('a GitHub user claimed by another account before Gui confirms is refused to
   expect((await call('/repositories', session)).status).toBe(403)
 })
 
+test('concurrent GitHub linking cannot overwrite the winning account connection', async () => {
+  workosUser = { ...workosUser, id: 'user_9', email: 'first@example.com' }
+  const first = await signIn()
+  const linkA = await linkInBrowser(first.session)
+  workosUser = { ...workosUser, id: 'user_10', email: 'second@example.com' }
+  const second = await signIn()
+  const linkB = await linkInBrowser(second.session)
+
+  const originalPrepare = env.DB.prepare.bind(env.DB)
+  let injected = false
+  let claimA: Promise<Response> | null = null
+  env.DB.prepare = (sql: string) => {
+    const stmt = originalPrepare(sql)
+    if (!injected && sql.startsWith('INSERT OR IGNORE INTO identities')) {
+      injected = true
+      const origBind = stmt.bind.bind(stmt)
+      stmt.bind = (...args: unknown[]) => {
+        const bound = origBind(...args)
+        const origRun = bound.run.bind(bound)
+        bound.run = async () => {
+          // Account A wins the identity insert right before B runs INSERT OR IGNORE.
+          claimA = call('/auth/token', linkA.attempt, 'POST', { code: linkA.code })
+          expect((await claimA).status).toBe(200)
+          return origRun()
+        }
+        return bound
+      }
+    }
+    return stmt
+  }
+
+  const responseB = await call('/auth/token', linkB.attempt, 'POST', { code: linkB.code })
+  expect(claimA).not.toBeNull()
+  expect(responseB.status).toBe(409)
+  const owner = db.query("SELECT account_id FROM identities WHERE provider = 'github'").get() as {
+    account_id: string
+  }
+  const conn = db.query('SELECT account_id FROM users').get() as { account_id: string }
+  expect(conn.account_id).toBe(owner.account_id)
+  expect((await call('/repositories', first.session)).status).toBe(200)
+  expect((await call('/repositories', second.session)).status).toBe(403)
+})
+
+test('an account gets its GitHub connection back from a row an earlier race left elsewhere', async () => {
+  const { session } = await login()
+  // What two links at the same moment left behind before: the identity here, the tokens there.
+  db.exec(`INSERT INTO accounts (id, email, created_at, last_login_at) VALUES ('other', 'other@example.com', 1, 1);
+    UPDATE users SET account_id = 'other'`)
+  expect((await call('/repositories', session)).status).toBe(403)
+  const link = await linkInBrowser(session)
+  expect((await call('/auth/token', link.attempt, 'POST', { code: link.code })).status).toBe(200)
+  expect((await call('/repositories', session)).status).toBe(200)
+})
+
+test('malformed JSON on /account/updates returns 400 instead of 500', async () => {
+  const { session } = await signIn()
+  const bad = await worker.fetch(
+    new Request('https://accounts.usegui.com/account/updates', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+      body: '{',
+    }),
+    env,
+  )
+  expect(bad.status).toBe(400)
+  const empty = await worker.fetch(
+    new Request('https://accounts.usegui.com/account/updates', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${session}`, 'Content-Type': 'application/json' },
+      body: '',
+    }),
+    env,
+  )
+  expect(empty.status).toBe(400)
+})
+
 test('signing in that is not set up says so instead of failing', async () => {
   env.WORKOS_API_KEY = undefined
   const { id } = await start()

@@ -6,7 +6,7 @@ import { expect } from './test'
 
 // Calls the real MCP server through a stand-in agent: no agent login or paid usage.
 const AGENT_SCRIPT = String.raw`
-const { appendFileSync, writeFileSync } = require('node:fs')
+const { appendFileSync, rmSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
 const write = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 let mcp, cwd
@@ -34,7 +34,8 @@ const prompt = async params => {
       writeFileSync(path, step.write.text)
       if (step.write.told) write({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'write-' + results.length, title: 'Edit ' + path, kind: 'edit', status: 'completed', locations: [{ path }] } } })
       await new Promise(resolve => setTimeout(resolve, 800))
-    } else if (step.context) {
+    } else if (step.remove) rmSync(join(cwd, step.remove))
+    else if (step.context) {
       const texts = params.prompt.filter(block => block.type === 'text' && block.text.startsWith(step.context))
       results.push({ content: texts.map(block => ({ type: 'text', text: block.text })) })
     } else results.push(await call(step.name, step.args || {}, step.save))
@@ -95,6 +96,8 @@ export interface Step {
   css?: string
   /** Writes a project file, as an agent's edit would; `told`: with a step that says so */
   write?: { path: string; text: string; told?: boolean }
+  /** Deletes a project file, as an agent's `rm` would */
+  remove?: string
   /** Waits this many ms, as an agent thinking between calls would */
   wait?: number
   /** Echoes the message's text blocks that start with this, as the agent received them */

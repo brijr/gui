@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readdir, stat } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BOARD_MANIFEST, FRAMES_DIR } from '../shared/board'
 
@@ -16,6 +16,12 @@ export function isBoardAsset(path: string) {
 export async function pageSignature(path: string) {
   const info = await stat(path).catch(() => null)
   return info?.isFile() ? `${info.size}:${info.mtimeMs}:${info.ctimeMs}` : null
+}
+
+/** What a page's file holds, hashed; null when it can't be read. */
+export async function pageText(path: string) {
+  const text = await readFile(path).catch(() => null)
+  return text && createHash('sha256').update(text).digest('base64url')
 }
 
 /** A path's parts as any disk would match them: upper/lower case and accents' encoding aside. */

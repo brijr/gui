@@ -34,8 +34,14 @@ class FakeImage implements EncodableImage {
 }
 
 const { encodeWithin, MAX_AGENT_IMAGE_BYTES } = await import('../src/main/agent-image')
-const { changedStyles, PreviewTools, VITE_ALLOWED_HOSTS_HINT, viteAllowedHostsHint, withinBytes } =
-  await import('../src/main/preview-tools')
+const {
+  changedStyles,
+  copiedPart,
+  PreviewTools,
+  VITE_ALLOWED_HOSTS_HINT,
+  viteAllowedHostsHint,
+  withinBytes,
+} = await import('../src/main/preview-tools')
 const { describeClip, registerPreviewTools } = await import('../src/main/mcp-preview-tools')
 const { LATE_PARTS_MS, PageArrival } = await import('../src/main/page-arrival')
 const { scrollMs, wheelPlan } = await import('../src/main/input-pace')
@@ -73,6 +79,8 @@ function page(options: {
   focusedCenter?: { x: number; y: number }
   /** What Runtime.evaluate returns when evaluating snapshot */
   snapshotValue?: unknown
+  /** What the page says of a panel it scrolls in (inner-scroll.ts) */
+  inner?: () => unknown
   /** Approved remote origin when previewing a remote dev server */
   remoteOrigin?: string | null
   /** The preview is on screen (its page visible), so captures can copy from it */
@@ -148,6 +156,8 @@ function page(options: {
       const expr = String(params?.expression ?? '')
       if (expr === 'document.visibilityState')
         return { result: { value: options.unseen ? 'hidden' : 'visible' } }
+      if (expr.includes('elementsFromPoint'))
+        return { result: { value: options.inner?.() ?? null } }
       if (expr === 'devicePixelRatio') return { result: { value: dpr } }
       const step = wakes(expr)
       if (step) {
@@ -839,7 +849,7 @@ describe('a page with a part that never answers', () => {
 describe("a screenshot's text gives the app's current errors", () => {
   type Part = { type: string; text?: string }
   /** The parts of what preview_screenshot answers, as Gui's own tool gives them */
-  async function look(tools: unknown): Promise<Part[]> {
+  async function look(tools: unknown, args = {}): Promise<Part[]> {
     let run: ((args: unknown) => Promise<{ content: Part[] }>) | undefined
     registerPreviewTools(
       {
@@ -850,7 +860,7 @@ describe("a screenshot's text gives the app's current errors", () => {
       tools as never,
       {} as never,
     )
-    return (await run?.({}))?.content ?? []
+    return (await run?.(args))?.content ?? []
   }
 
   test('or that there are none', async () => {
@@ -942,6 +952,50 @@ describe("a screenshot's text gives the app's current errors", () => {
     }
     expect((await look(set.tools)).map((part) => part.type)).toEqual(['image', 'text'])
   })
+
+  test('a full page that scrolls inside a panel is said to be only what’s in view', async () => {
+    const inner = () => ({ shown: 876, height: 4900 })
+    const said = async (options: object, args: object) =>
+      (await look(page({ shown: true, ...options }).tools, args))[1].text
+    const told =
+      'inside a panel, and only the 876px of its 4900px in view are here: preview_scroll for the rest'
+    expect(await said({ inner }, { fullPage: true })).toContain(told)
+    // Neither for what's in view, which it is, nor for a page that scrolls as a whole.
+    expect(await said({ inner }, {})).not.toContain('panel')
+    expect(await said({}, { fullPage: true })).not.toContain('panel')
+    // A page that went away as it was asked is pictured all the same.
+    const gone = () => {
+      throw new Error('Cannot find context with specified id')
+    }
+    expect(await said({ inner: gone }, { fullPage: true })).toMatch(/^full page at viewport width/)
+  })
+})
+
+describe('which part of the page a full-page copy has', () => {
+  const shot = { cutAt: null, fullHeight: 2400, inner: null }
+
+  test('all of it is nothing to say', () => {
+    expect(copiedPart(shot)).toBeNull()
+  })
+
+  test('its top, never called all of it or none of it', () => {
+    expect(copiedPart({ ...shot, cutAt: 8192, fullHeight: 14_980 })).toEqual({
+      part: 'top',
+      percent: 54,
+    })
+    expect(copiedPart({ ...shot, cutAt: 8192, fullHeight: 8193 })).toEqual({
+      part: 'top',
+      percent: 99,
+    })
+    expect(copiedPart({ ...shot, cutAt: 8192, fullHeight: 5_000_000 })).toEqual({
+      part: 'top',
+      percent: 1,
+    })
+  })
+
+  test('what’s in view, of a page that scrolls inside a panel', () => {
+    expect(copiedPart({ ...shot, inner: { shown: 876, height: 4900 } })).toEqual({ part: 'view' })
+  })
 })
 
 describe('screenshots fit what the agent takes in', () => {
@@ -953,6 +1007,7 @@ describe('screenshots fit what the agent takes in', () => {
     viewportWidth: 800,
     cutAt: null,
     fullHeight: 1960,
+    inner: null,
   })
 
   test('one under the cap stays as it was', async () => {

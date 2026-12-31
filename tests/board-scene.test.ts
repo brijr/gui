@@ -214,6 +214,12 @@ test('a name shows above its frame only where it has room, and its size only whe
     section: null,
   })
   expect(far.sized(top)).toBe(false)
+  // "Rendering…" goes where only part of it would show.
+  expect(scene.told(top)).toBe(true)
+  const farther = { ...camera, zoom: 93 / top.width }
+  expect(overlayScene([top], [], farther, size, { frames: [], section: null }).told(top)).toBe(
+    false,
+  )
   // In a section, a name never covers the section's own.
   const section = { id: 's', name: 'Hero', frames: ['top'] }
   const inSection = overlayScene([top], [section], camera, size, { frames: [], section: null })

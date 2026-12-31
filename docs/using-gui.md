@@ -248,7 +248,7 @@ Guides are drawn over the preview, so they never show up in your DOM, screenshot
 
 ## Screenshots and recordings
 
-Click the camera button (or press ⇧⌘S) to copy or save a full-resolution screenshot of the visible area or the full page, or attach it to chat.
+Click the camera button (or press ⇧⌘S) to copy or save a full-resolution screenshot of the visible area or the full page, or attach it to chat. The toolbar tells you when only part of a page was copied: a very long one is cut at the bottom, and one that scrolls inside a panel comes out as you see it.
 
 Click **Record** (or press ⌥⌘R) to film only the preview pane, never your desktop or other windows:
 

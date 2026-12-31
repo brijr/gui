@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { type ChatTurnUpdate, TurnPublisher } from '../../src/shared/chat-transport'
 import { wordlessPrompt } from '../../src/shared/image-refs'
-import type { ChatMeta, ChatSnapshot, Turn, UnsentPart } from '../../src/shared/types'
+import type {
+  ChatMeta,
+  ChatSnapshot,
+  QueuedMessage,
+  Turn,
+  UnsentPart,
+} from '../../src/shared/types'
 
 const listeners = new Map<string, (value: never) => void>()
 const requests: { resolve: (snapshot: ChatSnapshot) => void; reject: (error: Error) => void }[] = []
@@ -318,7 +324,7 @@ say('onRecordingUpdate', { id: 'clip', narration: { status: 'done', text: 'other
 assert.equal(serializeDraft(useChat.getState().draft.doc).text, '[Image 1] make it blue')
 // The page loads again (it froze or crashed): the message is as it was, its pick, picture and
 // clip in place.
-const { applyDraft, noteSend, sendFeedback, setFollowUp, settleSend } = await import(
+const { applyDraft, leaveQueued, noteSend, sendFeedback, setFollowUp, settleSend } = await import(
   '../../src/renderer/src/chat/store'
 )
 const { createDraft, draftText } = await import('../../src/renderer/src/chat/draft')
@@ -472,6 +478,70 @@ applyTransition()
 assert.equal(useChat.getState().turnsById['stop-quick']?.status, 'cancelled')
 assert.equal(message().text, 'Compare')
 media.matches = true
+
+// The box takes the keyboard with it, but not from a waiting message they turned to while the
+// agent was stopping: what they typed on in there would go into the box.
+let boxFocused = 0
+box.focus = () => boxFocused++
+const stopWith = (id: string, activeElement: unknown) => {
+  useChat.setState({ draft: createDraft(), ...empty })
+  Object.assign(document, { activeElement })
+  const stopping = makeRunning(id, 9, 'Try again')
+  publishTurn(stopping)
+  publishTurn({ ...stopping, status: 'cancelled', stoppedByUser: true })
+  assert.equal(message().text, 'Try again')
+}
+stopWith('stop-elsewhere', { closest: () => null })
+assert.equal(boxFocused, 1)
+// Nor from the model picker's search or the archive.
+for (const place of ['[data-queue-item]', '[role="dialog"]'])
+  stopWith(`stop-${place}`, {
+    closest: (selector: string) => (selector.split(', ').includes(place) ? box : null),
+  })
+assert.equal(boxFocused, 1)
+
+// A waiting message goes out by itself while it's being edited: the edit goes on in the box, caret
+// and last space where they were, without the labels of what went out with it.
+const edited = (prompt: string, attachments: unknown[] = []) =>
+  ({ id: 'waiting', prompt, attachments, context: [] }) as unknown as QueuedMessage
+const leaves = (item: QueuedMessage, value: string | null, selectionEnd = value?.length ?? 0) => {
+  boxFocused = 0
+  leaveQueued(item, value === null ? null : { value, selectionEnd })
+  return boxFocused
+}
+useChat.setState({ draft: createDraft(), ...empty })
+assert.equal(leaves(edited('Make it'), 'Make it dark '), 1)
+applyDraft(useChat.getState().draft.tr.insertText('blue'))
+assert.equal(message().text, 'Make it dark blue')
+// Beside something else written there it would go out with that: the box keeps what it has.
+assert.equal(leaves(edited('Make it'), 'Make it dark'), 0)
+assert.equal(message().text, 'Make it dark blue')
+for (const held of ['attachments', 'recordings', 'followUp'] as const) {
+  useChat.setState({ draft: createDraft(), ...empty, [held]: [shot] as never })
+  assert.equal(leaves(edited('Make it'), 'Make it dark'), 0)
+  assert.equal(message().text, '')
+}
+useChat.setState({ draft: createDraft(), ...empty })
+applyDraft(useChat.getState().draft.tr.insertText('Make it dark blue'))
+// Not being edited, only the keyboard comes.
+assert.equal(leaves(edited('Make it'), null), 1)
+assert.equal(message().text, 'Make it dark blue')
+useChat.setState({ draft: createDraft(), ...empty })
+// Nothing changed yet: all of it went out, so the box doesn't get it a second time.
+assert.equal(leaves(edited('Make it'), 'Make it'), 1)
+assert.equal(message().text, '')
+// Its row only drawn anew, the message still waiting: nothing moves.
+useChat.setState({ meta: withQueue([edited('Make it')]) })
+assert.equal(leaves(edited('Make it'), 'Make it dark'), 0)
+assert.equal(leaves(edited('Make it'), null), 0)
+assert.equal(message().text, '')
+useChat.setState({ meta: withQueue([]) })
+leaves(edited('Like [Image 1] here', [shot]), 'Like [Image 1] right here', 20)
+applyDraft(useChat.getState().draft.tr.insertText('!'))
+assert.equal(message().text, 'Like right! here')
+useChat.setState({ draft: createDraft(), ...empty })
+leaves(edited('Read [@a.md](</tmp/a.md>)'), 'Read [@a.md] now')
+assert.equal(message().text, 'Read [@a.md](</tmp/a.md>) now')
 
 disconnectAgain()
 await new Promise((resolve) => setTimeout(resolve, 280))

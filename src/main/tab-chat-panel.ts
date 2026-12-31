@@ -1,9 +1,11 @@
+import { isDeepStrictEqual } from 'node:util'
 import { BrowserWindow, screen, type WebContentsView } from 'electron'
 import { viewportRectFrom, viewRectFromViewport } from '../shared/coords'
 import { Events } from '../shared/ipc'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TAB_ROW_HEIGHT, TOOLBAR_HEIGHT } from '../shared/layout'
 import { SPRINGS, type SpringConfig } from '../shared/motion'
 import type {
+  ChatCover,
   ChatFloat,
   ChatForm,
   ChatGrab,
@@ -1044,6 +1046,7 @@ export class ChatPanel {
   layoutChat() {
     if (this.tab.disposed || !this.tab.host.isActive(this.tab)) return
     this.placeChat()
+    this.syncCover()
     this.resizedKeyboard.placed()
     this.syncSeen()
   }
@@ -1602,6 +1605,24 @@ export class ChatPanel {
     if (width !== this.tab.state.sidebarWidth || side !== this.tab.state.sidebarSide) {
       this.tab.patch({ sidebarWidth: width, sidebarSide: side })
     }
+  }
+
+  /** Tells the chrome what the chat covers of the canvas, for its cards to stay clear of it. */
+  private syncCover() {
+    const { preview, chatCover: was } = this.tab.state
+    // Over the app's page there's no card, and resizing the window sends nothing.
+    const rect = preview.visible ? null : this.coverRect()
+    let cover: ChatCover | null = null
+    if (rect) {
+      const [contentWidth, contentHeight] = this.tab.host.win.getContentSize()
+      const { x, y, dx, dy } = anchorFor(
+        rect,
+        this.anchorArea(contentWidth, contentHeight),
+        this.anchor,
+      )
+      cover = { x, y, width: dx + rect.width, height: dy + rect.height }
+    }
+    if (!isDeepStrictEqual(cover, was)) this.tab.patch({ chatCover: cover })
   }
 
   /**

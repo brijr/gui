@@ -61,6 +61,7 @@ import {
   draftHasWords,
   FEEDBACK_SENT,
   flushUnsent,
+  focusComposer,
   noteSend,
   removeAttachments,
   removeRecordings,
@@ -228,7 +229,7 @@ export function Composer({
   // stays rather than blink.
   const working = running || (meta.queue.length > 0 && !meta.queuePaused)
   const stop = useRef<HTMLSpanElement>(null)
-  const lateStop = useLateStop(stop, working)
+  const lateStop = useLateStop(stop, working, firstMessage)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
@@ -238,6 +239,8 @@ export function Composer({
   const submit = async (event?: FormEvent, steer = false) => {
     event?.preventDefault()
     if (!canSend || sending.current) return
+    // Sent with the button, which turns off once the box is empty: the next message starts here.
+    if (event) input.current?.focus({ preventScroll: true })
     // Pieces are numbered in the order the message names them, and the images go in that order
     // (main has the picks in it already: they follow their markers).
     const { text: message, order } = serializeDraft(draft.doc)
@@ -363,6 +366,8 @@ export function Composer({
 
   // Room at the message box's top right for Show conversation, so nothing runs under it.
   const cornered = onShowConversation ? 'pr-8' : undefined
+  const images = attachments.length + pending > 0
+  const clips = recordings.length > 0
   return (
     <ComposerSettled value={settled}>
       <form
@@ -458,7 +463,8 @@ export function Composer({
             'relative flex flex-col rounded-lg border-hairline border-transparent bg-fill transition-colors focus-within:border-line-strong',
             // Short of room once the waiting messages have given theirs (queue.tsx), a long text
             // scrolls in less, down to one line, and then a note does: Send and Stop stay in sight.
-            attachments.length + pending + recordings.length === 0 ? 'min-h-17.75' : 'shrink-0',
+            // With pictures or clips, a row of each does too.
+            images && clips ? 'min-h-49.75' : images || clips ? 'min-h-33.75' : 'min-h-17.75',
           )}
         >
           {onShowConversation && (
@@ -471,10 +477,13 @@ export function Composer({
               className={cn(HIT_AREA, 'absolute top-0.75 right-2 z-sticky')}
             />
           )}
-          {(attachments.length > 0 || pending > 0) && (
+          {images && (
             <ul
               aria-label="Attached images"
-              className={cn('flex flex-wrap gap-2 px-2 pt-2', cornered)}
+              className={cn(
+                'relative flex min-h-16 flex-wrap gap-2 overflow-x-hidden overflow-y-auto scrollbar-slim px-2 pt-2',
+                cornered,
+              )}
             >
               {attachments.map((image) => (
                 <li key={image.id} className={PLACE}>
@@ -500,13 +509,13 @@ export function Composer({
               )}
             </ul>
           )}
-          {recordings.length > 0 && (
+          {clips && (
             <fieldset
               aria-label="Attached recordings"
               // A slim scrollbar, so the clips sit 8px in on both sides as the images do;
               // clear of Show conversation as they are (cornered).
               className={cn(
-                'flex max-h-36 flex-col gap-2 overflow-y-auto scrollbar-slim pt-2 pl-2 scroll-stable-2',
+                'flex max-h-36 min-h-16 flex-col gap-2 overflow-y-auto scrollbar-slim pt-2 pl-2 scroll-stable-2',
                 onShowConversation && 'scroll-stable-8',
               )}
             >
@@ -548,9 +557,7 @@ export function Composer({
             className={cn(
               'block max-h-40 min-h-8.5 w-full shrink-[1000] overflow-y-auto bg-transparent pt-1.5 pb-1 pl-2.5 scroll-stable-2.5 text-fg',
               // Clear of Show conversation only where it sits: on the first line.
-              onShowConversation &&
-                attachments.length + pending + recordings.length === 0 &&
-                'scroll-stable-10',
+              onShowConversation && !images && !clips && 'scroll-stable-10',
             )}
           />
           {/* Said in full once, before the first message with Auto on; then the Auto control's
@@ -733,7 +740,11 @@ function ProblemsLine({ meta, running }: { meta: ChatMeta; running: boolean }) {
             label="Dismiss errors"
             title="Dismiss"
             icon={X}
-            onClick={() => dismissProblems(meta.problems.map((problem) => problem.id))}
+            onClick={() => {
+              // The line goes: the keyboard moves on to the message box.
+              focusComposer()
+              dismissProblems(meta.problems.map((problem) => problem.id))
+            }}
           />
         </>
       }

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -24,7 +24,6 @@ import {
   type WebFrameMain,
 } from 'electron'
 import {
-  BOARD_MANIFEST,
   type BoardCamera,
   type BoardFrameLayout,
   exportPaths,
@@ -34,7 +33,6 @@ import {
   type FramePreset,
   frameId,
   isFrameId,
-  parseManifest,
 } from '../shared/board'
 import {
   MAX_FEEDBACK_MESSAGE,
@@ -119,6 +117,7 @@ import {
   type RegionContext,
   type RemotePreviewState,
   rotate,
+  type ScreenshotResult,
   type SentImage,
   type SetupConsent,
   type StartCommandInput,
@@ -149,15 +148,16 @@ import { type AppInSight, AppPicture, showsApp } from './app-picture'
 import { AppWait, nothingAnswered } from './app-wait'
 import { type AppChange, AppWatch } from './app-watch'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
-import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
+import { boardIdOf, canvasId, layoutsFile, listBoards, viewFile } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
 import { renderAndSave } from './board-export'
 import { BoardSession } from './board-session'
 import { createBoardTools } from './board-tool-workflow'
 import { branchStatus, followBranch } from './branch'
 import { CanvasGit, type CommitOutcome, commitMessage } from './canvas-git'
-import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
-import { availableModels, type BoardLayout, ChatController } from './chat'
+import { nextFrameName } from './canvas-layout'
+import { boardLayout } from './canvas-undo'
+import { availableModels, ChatController } from './chat'
 import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
 import { Checkpoints, holdCheckout, inCheckout } from './checkpoints'
@@ -222,7 +222,7 @@ import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
 import { PreviewPresence } from './preview-presence'
-import { PreviewTools, SETTLE_MS } from './preview-tools'
+import { copiedPart, PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { endOwnProcess } from './process'
 import { dependencyRange, detectProject, exists, LOCKFILES, startFramework } from './project'
@@ -314,7 +314,7 @@ import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
 import { collapseText, losesSpace, rewriteText, writtenAt } from './text-edit'
 import { openAsText } from './text-editor'
-import { thumbnail } from './thumbnail'
+import { type LargePicture, largePicture, thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
 import {
   agreeTo,
@@ -331,6 +331,7 @@ import {
 } from './trust'
 import { EMPTY, readUnsent, UnsentFile } from './unsent-file'
 import { currentOffer, updateOffer } from './updates'
+import { userActed } from './user-input'
 import { Variations } from './variations'
 import {
   actualSizePreviewCamera,
@@ -441,8 +442,6 @@ const FRAME_LOAD_CHECK_MS = 4000
 const FRAME_ANSWER_MS = 1500
 /** How long opening a frame looks for a page that's there but for parts that may never load */
 const FRAME_WAIT_MS = 30_000
-/** Undoing a turn waits up to this long for the board to take in the pages it put back. */
-const BOARD_SETTLE_MS = 3000
 /** A press that selected a frame, then a second one opening it: one double-click. */
 const OPEN_GESTURE_MS = 600
 /** What a frame that kept the preview busy shows once Gui stopped it. */
@@ -488,7 +487,6 @@ const STILL_SHOWN_MS = 34
 const STILL_LATE_MS = 3000
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
-type ScreenshotResult = 'copied' | 'saved' | 'attached'
 
 let lastTabId = 0
 
@@ -582,77 +580,6 @@ const remoteProject = (origin: string, name: string): ProjectInfo => ({
   productionScript: null,
   expo: null,
 })
-
-/**
- * A canvas's `canvas.json` in undo and redo (chat.ts `BoardLayout`): read
- * at each checkpoint, merged onto the board as it is (`mergeLayout`), and written once the
- * board has taken in the pages the restore put back, so its own sync can't write over it.
- */
-function boardLayout(
-  board: BoardSession,
-  checkpoints: Checkpoints,
-  current: () => boolean,
-): BoardLayout {
-  const at = async (sha: string) => {
-    const text = await checkpoints.read(sha, BOARD_MANIFEST)
-    return text === null ? null : parseManifest(text, board.name)
-  }
-  return {
-    path: BOARD_MANIFEST,
-    changed: async (from, to) => !sameLayout(...(await Promise.all([at(from), at(to)]))),
-    restore: async (from, to) => {
-      const [before, after] = await Promise.all([at(from), at(to)])
-      if (!after || !current()) return
-      await boardSettled(board)
-      if (!current()) return
-      // Pending moves and pans land first, so they're in `now` rather than written over it.
-      await board.save()
-      const text = await readFile(join(board.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-      const now = {
-        ...parseManifest(text, board.name),
-        name: board.name,
-        frames: [...board.frames],
-        sections: [...board.sections],
-      }
-      const merged = mergeLayout(now, before ?? { ...now, frames: [], sections: [] }, after)
-      if (!sameLayout(merged, now) && current()) await writeManifest(board.root, merged)
-    },
-  }
-}
-
-/**
- * Resolves once the board's frames are the pages in its folder (a restore just removed or put
- * some back, which it takes in a moment later), or after BOARD_SETTLE_MS.
- */
-async function boardSettled(board: BoardSession) {
-  const pages = async () => {
-    const files = await readdir(join(board.root, FRAMES_DIR)).catch(() => [] as string[])
-    return files.flatMap((file) => {
-      const id = file.endsWith('.html') ? file.slice(0, -'.html'.length) : ''
-      return isFrameId(id) ? [id] : []
-    })
-  }
-  const deadline = Date.now() + BOARD_SETTLE_MS
-  while (Date.now() < deadline) {
-    const want = (await pages()).sort().join()
-    if (
-      board.frames
-        .map((frame) => frame.id)
-        .sort()
-        .join() === want
-    )
-      return
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        board.off('change', done)
-        resolve()
-      }
-      const timer = setTimeout(done, 250)
-      board.on('change', done)
-    })
-  }
-}
 
 /** Whether `rect` reaches more than a rounded pixel past `area`. */
 function reachesPast(rect: Rect, area: Rect) {
@@ -1214,6 +1141,7 @@ export class ProjectTab implements ChatPanelOwner {
       nameQuestion: null,
       sidebarWidth: 0,
       sidebarSide: getPrefs().chatSidebarSide,
+      chatCover: null,
       drawer: closedDrawer(),
       recent: recentSoFar(),
       home: app.getPath('home'),
@@ -1296,7 +1224,10 @@ export class ProjectTab implements ChatPanelOwner {
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.keyboardLeft())
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
-    this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
+    this.chatView.webContents.on('input-event', (_event, input) => {
+      userActed()
+      this.touched(input.type)
+    })
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
       console.error('[gui] failed to load chat', error),
     )
@@ -1675,7 +1606,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The comment being said goes first; Esc again ends Design mode, and Voice mode. */
   private escapePicking() {
-    if (!this.cancelVoice()) void this.setSelecting(false)
+    if (!this.cancelVoice()) void this.setSelecting(false, true)
   }
 
   private newPicker() {
@@ -2047,7 +1978,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       const file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const board = new BoardSession(root, id, boardIdOf(root) ? {} : { view: viewFile(id) })
+      const board = new BoardSession(root, id, {
+        ...(boardIdOf(root) ? {} : { view: viewFile(id) }),
+        layouts: layoutsFile(id),
+        size: () => this.host.canvas,
+      })
       resources.board = board
       const [saved] = await Promise.all([loadHistory(file), board.open()])
       if (!current()) return
@@ -2426,8 +2361,7 @@ export class ProjectTab implements ChatPanelOwner {
       const copied = await copyFrames(board, ids, { image: !cut, scale: FRAME_EXPORT_SCALE })
       if (copied && cut) await board.remove(ids)
     } catch (error) {
-      console.error('[gui] copying frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, `Couldn’t ${cut ? 'cut' : 'copy'} the selection`, error)
     }
   }
 
@@ -2591,6 +2525,9 @@ export class ProjectTab implements ChatPanelOwner {
     const board = this.resources.board
     if (!board) return false
     const state = board.state()
+    // Pages the agent wrote since are the last change, and leave what the user did before them.
+    const agents = direction === 'undo' && !board.openId && state.canUndo
+    if (agents && this.resources.chat?.changedSince(board.changedAt)) return false
     if (direction === 'undo' ? state.canUndo : state.canRedo) {
       // The agent's change in the meantime left nothing of the user's to take back.
       if (!(await (direction === 'undo' ? board.undo() : board.redo()))) shell.beep()
@@ -3250,6 +3187,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.appWatcher) void this.checkForApp()
       void this.lookForRunningApp()
       const shown = primaryPick(turn.context)
+      const before = chat.takeBefore(turn.id)
       if (turn.status === 'done' && shown && turn.changes?.length) {
         const selector = isRegion(shown) ? undefined : shown.selector
         if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
@@ -3260,7 +3198,7 @@ export class ProjectTab implements ChatPanelOwner {
           // a pick that started meanwhile still gets this turn's "after", just no highlight,
           // unless that turn has already started on tools: the preview may show its changes.
           if (chat.activeTurnUsedTools()) return
-          void this.captureAfter(chat, turn.id, shown).then(() => {
+          void this.captureAfter(chat, turn.id, shown, before).then(() => {
             if (generation === this.rehighlightGeneration) void this.highlightSelector(selector)
           })
         }, REHIGHLIGHT_DELAY_MS)
@@ -5126,7 +5064,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
       if (this.state.preview.selecting) {
         event.preventDefault()
-        void this.setSelecting(false)
+        void this.setSelecting(false, true)
       } else if (input.isAutoRepeat) {
         // Still held from ending Design mode, which gave the page the keyboard back.
         return
@@ -5447,10 +5385,26 @@ export class ProjectTab implements ChatPanelOwner {
     this.syncOutlined()
   }
 
+  /**
+   * What's typed in the open note goes on its pick, as Return there would put it: for whatever
+   * the user goes on to that isn't Esc. The function given back undoes that, the note open again.
+   */
+  private keepNote() {
+    const draft = this.activeNoteDraft
+    if (!draft) return () => undefined
+    const before = this.currentSelection().find((picked) => picked.id === draft.id)?.note
+    this.setPickNote(draft.id, draft.text)
+    return () => {
+      this.setPickNote(draft.id, before ?? '')
+      this.activeNoteDraft = draft
+    }
+  }
+
   setPickNoteEditing(editing: boolean) {
-    // The popover closed without saving (Esc): what was typed goes with it.
+    // Saved, sent or thrown away (Esc), what was typed is gone from here by now. Else its pick
+    // has no place on the page any more (it loaded again): the pick stays, and so do the words.
     if (!editing) {
-      this.activeNoteDraft = null
+      this.keepNote()
       this.voiceFieldGone()
     }
     this.picker.setNoteEditing(editing)
@@ -5458,7 +5412,9 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What's typed in the open note popover; null once it closes or saves. */
   setPickNoteDraft(draft: { id: string; text: string } | null) {
-    this.activeNoteDraft = draft
+    // Typed as its pick went (sent, or removed): nothing to keep it for, should that come back.
+    const picked = this.currentSelection().some((each) => each.id === draft?.id)
+    this.activeNoteDraft = picked ? draft : null
     if (draft && this.voicePick !== null && draft.id !== this.voicePick) this.voiceFieldGone()
   }
 
@@ -5687,8 +5643,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   submitPickFeedback() {
     // Send from the toolbar while a note is open: what's typed goes with it.
-    const draft = this.activeNoteDraft
-    if (draft) this.setPickNote(draft.id, draft.text)
+    this.keepNote()
     const picks = mergeSubmittedPicks([this.currentSelection()])
     if (!picks.length || this.deliveringFeedback) return
     if (this.feedbackWaiters.size > 0) {
@@ -5715,8 +5670,9 @@ export class ProjectTab implements ChatPanelOwner {
         ...(remote ? { url: preview.url ?? remote.url } : preview.url ? { url: preview.url } : {}),
         ...(remote?.root ? { root: remote.root } : project?.root ? { root: project.root } : {}),
       }
-      void deliverFeedbackCallback(callback, context, submitted, resources.signal).then(
-        (result) => {
+      this.deliveringFeedback = true
+      void deliverFeedbackCallback(callback, context, submitted, resources.signal)
+        .then((result) => {
           if (this.disposed || !resources.stillCurrent(generation)) return
           if (result.ok) {
             const live = this.currentSelection()
@@ -5729,8 +5685,11 @@ export class ProjectTab implements ChatPanelOwner {
             this.keepPicksForAgent(submitted)
             this.showFeedbackNotice('error', 'Couldn’t reach agent — kept picks', 4000)
           }
-        },
-      )
+        })
+        .finally(() => {
+          this.deliveringFeedback = false
+          if (!this.disposed) this.syncFeedbackListening()
+        })
       return
     }
     this.keepPicksForAgent(picks)
@@ -5769,8 +5728,7 @@ export class ProjectTab implements ChatPanelOwner {
     ) {
       return false
     }
-    const draft = this.activeNoteDraft
-    if (draft) this.setPickNote(draft.id, draft.text)
+    this.keepNote()
     const written = this.unsent.draft
     const sent = await this.deliverFeedback(
       [...this.feedbackWaiters],
@@ -5884,9 +5842,11 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  async setSelecting(on: boolean) {
+  /** `escaped`: ended with Esc, which throws away a note that's open and not saved */
+  async setSelecting(on: boolean, escaped = false) {
     if (on === (this.picker.picking || (this.showsPhone && this.state.preview.selecting))) return
     if (!on) {
+      if (escaped) this.activeNoteDraft = null
       this.patchPreview({ selecting: false })
       return
     }
@@ -6921,7 +6881,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (
         this.resources.chat === chat &&
         this.resources.stillCurrent(generation) &&
-        chat.send(text, images, clips, followUp, steer)
+        this.sendWithNote(chat, text, images, clips, followUp, steer)
       ) {
         this.unsentSent(draft)
         recordings.retain(ids)
@@ -6935,6 +6895,15 @@ export class ProjectTab implements ChatPanelOwner {
     // The draft stays to be sent again, and with it its images: they'd be saved twice.
     if (board) await discardChatImages(board.root, images).catch(() => undefined)
     return false
+  }
+
+  /** Sends what's picked with the note still open on it, unless the picks stay (/compact). */
+  private sendWithNote(chat: ChatController, ...message: Parameters<ChatController['send']>) {
+    const goes = this.activeNoteDraft && chat.takesImages(message[0])
+    const reopen = goes ? this.keepNote() : null
+    const sent = chat.send(...message)
+    if (!sent) reopen?.()
+    return sent
   }
 
   /**
@@ -8327,10 +8296,15 @@ export class ProjectTab implements ChatPanelOwner {
    * like the pick's crop, so the two line up (see `matchingArea`). An area is the same part
    * of the page again, or of the phone's screen. On a phone, anything else is its whole screen.
    */
-  private async captureAfter(chat: ChatController, turnId: string, shown: Picked) {
+  private async captureAfter(
+    chat: ChatController,
+    turnId: string,
+    shown: Picked,
+    before: string | null,
+  ) {
     const tools = this.resources.previewTools
     if (!tools || chat !== this.resources.chat) return
-    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
+    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown, before)
     // Wait for any in-flight static-site reload (and scroll restore) so the after image
     // shows the updated page rather than the pre-reload one.
     while (this.staticReload) {
@@ -8353,9 +8327,32 @@ export class ProjectTab implements ChatPanelOwner {
     const frame =
       shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
     chat.setPreviewAfter(turnId, thumbnail(shot?.picture ?? null), frame)
+    void this.keepLarge(chat, turnId, before, shot?.picture ?? null)
   }
 
-  private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
+  /** With the change shown in the chat, its images are made again for the view over the window. */
+  private async keepLarge(
+    chat: ChatController,
+    turnId: string,
+    before: string | null,
+    after: Parameters<typeof largePicture>[0],
+  ) {
+    const preview = chat.previewOf(turnId)
+    if (!preview?.after) return
+    try {
+      const large = { after: await largePicture(after), before: await largePicture(before) }
+      this.largeShots.set(preview, large)
+    } catch (error) {
+      console.warn('[gui] the before and after stay small', error)
+    }
+  }
+
+  private async captureAfterOnPhone(
+    chat: ChatController,
+    turnId: string,
+    shown: Picked,
+    before: string | null,
+  ) {
     const { device } = this.resources
     if (!device || !this.phoneShown || device.state.status !== 'running') return
     const { screen, scale } = device.state
@@ -8377,7 +8374,9 @@ export class ProjectTab implements ChatPanelOwner {
       same && shown.crop
         ? onScreenRect(deviceRectFromPoints(viewRectFrom(shown.crop.area), scale), screen)
         : whole
-    chat.setPreviewAfter(turnId, thumbnail(cropScreen(png, area, screen)), null)
+    const shot = cropScreen(png, area, screen)
+    chat.setPreviewAfter(turnId, thumbnail(shot), null)
+    void this.keepLarge(chat, turnId, before, shot)
   }
 
   /**
@@ -8442,15 +8441,26 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.expandChat()
   }
 
+  /**
+   * A change's before and after for the view over the window, by its small ones (`Turn.preview`):
+   * they stay here, as the chat's page gets each turn again with every change to it, and go
+   * when the turn does.
+   */
+  private readonly largeShots = new WeakMap<
+    NonNullable<Turn['preview']>,
+    { before: LargePicture | null; after: LargePicture | null }
+  >()
+
   /** A turn's before and after images, over the window, starting with `show` (the one clicked). */
   openComparison(turnId: string, show: ComparisonSide) {
     const preview = this.resources.chat?.previewOf(turnId)
     if (!preview?.after || !this.host.isActive(this)) return
+    const large = this.largeShots.get(preview)
     this.host.openComparison({
       show,
-      before: preview.before,
-      after: preview.after,
-      size: preview.size ?? null,
+      before: large?.before?.src ?? preview.before,
+      after: large?.after?.src ?? preview.after,
+      size: large?.after?.size ?? preview.size ?? null,
       frame: preview.frame ?? null,
       fill: preview.fill ?? null,
     })
@@ -8576,7 +8586,8 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Screenshot menu for the preview: copy, copy full page, save, attach to chat. At the
    * pointer, or with its top-left corner at `at` in `sender`'s page (the toolbar's button, for
-   * ⇧⌘S). Resolves with what was done; null when dismissed, cancelled or the capture failed.
+   * ⇧⌘S). Resolves with what was done, or which part of the page was copied when that isn't
+   * all of it; null when dismissed, cancelled or the capture failed.
    */
   async screenshotMenu(
     sender: WebContents | null = null,
@@ -8596,7 +8607,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Inspect mode's hover highlight is drawn into the page, so leave it first.
       if (this.state.preview.selecting) await this.setSelecting(false)
       // At the display's own resolution, and without the selection highlight.
-      const png = await this.captureForUser(tools, action === 'copy-full-page')
+      const { png, part } = await this.captureForUser(tools, action === 'copy-full-page')
       const name = screenshotName(project.name)
       switch (action) {
         case 'copy':
@@ -8604,7 +8615,7 @@ export class ProjectTab implements ChatPanelOwner {
           await clipboard.write([
             new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) }),
           ])
-          return 'copied'
+          return part ?? 'copied'
         case 'save':
           return (await this.saveScreenshot(png, name)) ? 'saved' : null
         case 'attach':
@@ -8621,9 +8632,10 @@ export class ProjectTab implements ChatPanelOwner {
 
   private async captureForUser(tools: PreviewTools, fullPage: boolean) {
     const { device } = this.resources
-    if (this.showsPhone && device) return Buffer.from(await device.screenshot())
+    if (this.showsPhone && device)
+      return { png: Buffer.from(await device.screenshot()), part: null }
     const shot = await tools.screenshot({ fullPage, fullResolution: true })
-    return Buffer.from(shot.data, 'base64')
+    return { png: Buffer.from(shot.data, 'base64'), part: fullPage ? copiedPart(shot) : null }
   }
 
   /**
@@ -9879,7 +9891,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (preview.selecting) this.phonePicking = new AbortController()
     else {
       this.phonePicking.abort()
-      this.activeNoteDraft = null
+      this.keepNote()
       // Where they were outlined, the app may show something else by the next time.
       this.phonePicked.clear()
       this.syncPhonePicks()

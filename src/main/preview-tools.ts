@@ -10,7 +10,13 @@ import {
 } from '../shared/coords'
 import type { PreviewTarget } from '../shared/device'
 import { shortcutText } from '../shared/shortcuts'
-import type { ElementContext, Rect, RulerGuide, StartCommandInput } from '../shared/types'
+import type {
+  CopiedPart,
+  ElementContext,
+  Rect,
+  RulerGuide,
+  StartCommandInput,
+} from '../shared/types'
 import {
   base64Bytes,
   type DecodedImage,
@@ -21,6 +27,7 @@ import {
 } from './agent-image'
 import { CaptureInterrupted } from './errors'
 import { alignGuides, describeAlignment } from './guide-alignment'
+import { type InnerScroll, innerScroll } from './inner-scroll'
 import type { ContrastInfo } from './inspect-details'
 import type { ForcedState, Inspector, InspectorSession } from './inspector'
 import { isLoopback, sameLoopbackOrigin } from './loopback'
@@ -104,6 +111,20 @@ export interface Screenshot {
   cutAt: number | null
   /** The height it would have had uncut, in CSS pixels */
   fullHeight: number
+  /** For a full page: the panel the page scrolls in instead, of which only what's in view is here */
+  inner: InnerScroll | null
+}
+
+/** What a full-page picture has of the page; null when that's all of it. */
+export function copiedPart({
+  cutAt,
+  fullHeight,
+  inner,
+}: Pick<Screenshot, 'cutAt' | 'fullHeight' | 'inner'>): CopiedPart | null {
+  // Rounded down, for a page that's cut never to be "100%" there, nor "0%".
+  if (cutAt !== null)
+    return { part: 'top', percent: Math.max(1, Math.floor((cutAt / fullHeight) * 100)) }
+  return inner && { part: 'view' }
 }
 
 export type ColorScheme = 'light' | 'dark'
@@ -799,6 +820,7 @@ export class PageTools {
         ? Math.floor(MAX_CAPTURE_PIXELS / dpr)
         : MAX_FULL_PAGE_HEIGHT
       let clip: Clip
+      let inner: InnerScroll | null = null
       let visible = visibleRect(metrics)
       if (options.selector) {
         const backendNodeId = await session.querySelector(options.selector)
@@ -839,6 +861,7 @@ export class PageTools {
           ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
           : metrics
         clip = { x: 0, y: 0, ...cssContentSize }
+        inner = await innerScroll(inspector)
       } else {
         clip = visible
       }
@@ -863,6 +886,7 @@ export class PageTools {
           viewportWidth,
           cutAt: clip.height < fullHeight ? Math.round(clip.height) : null,
           fullHeight,
+          inner,
         }
       // A device frame is made as tall as the page for it, and what's as tall as the frame
       // (`100vh`) with it: half-way down, the page came back somewhere else. Without a frame it
@@ -889,6 +913,7 @@ export class PageTools {
         area: clip,
         cutAt: clip.height < fullHeight ? Math.round(clip.height) : null,
         fullHeight,
+        inner,
       }
     } finally {
       // Nested scrollers first, in the layout their offsets were recorded in.

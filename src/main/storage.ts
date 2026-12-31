@@ -107,15 +107,14 @@ export async function clearStorage(kind: StorageKind, openRoots: string[]) {
       join(app.getPath('userData'), 'recordings'),
       new Set(openRoots.map(recordingProjectKey)),
     )
-    const keep = await Promise.all(openRoots.map(async (root) => basename(await historyFile(root))))
+    const openFiles = await Promise.all(openRoots.map((root) => historyFile(root)))
     await clearDir(
       dirs.chats(),
-      new Set([
-        ...keep,
-        ...claimedHistoryFiles().flatMap((file) =>
+      new Set(
+        [...openFiles, ...claimedHistoryFiles()].flatMap((file) =>
           [file, tailFile(file), unsentFile(file)].map((each) => basename(each)),
         ),
-      ]),
+      ),
     )
     return
   }

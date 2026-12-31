@@ -799,6 +799,16 @@ test('⇧⌘M shows the chat and opens the model picker, searching', async ({ la
   await chat.keyboard.press('Escape')
   await expect(picker).toHaveCount(0)
 
+  // From the message being written, it goes back there.
+  await chat.keyboard.type('Make it')
+  await clickMenu(session, 'Choose Model…')
+  await expect(search).toBeFocused()
+  await chat.keyboard.type('orb')
+  await chat.keyboard.press('Enter')
+  await expect(picker).toHaveCount(0)
+  await chat.keyboard.type(' blue')
+  await expect(chat.locator('[data-composer]')).toHaveText('Make it blue')
+
   const button = chat.getByRole('button', { name: /^Model: / })
   await expect(button).toHaveAttribute('aria-keyshortcuts', 'Shift+Meta+M')
 })

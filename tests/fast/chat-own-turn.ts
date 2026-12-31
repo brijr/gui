@@ -121,6 +121,17 @@ try {
     )
   })
 
+  // A canvas says how its frames are before each version, or it'd be the message's doing.
+  const nothing = async () => {}
+  const save = async () => taken('layout')
+  const layout = { path: 'canvas.json', save, changed: async () => false, restore: nothing }
+  const ends = async (chat: Chat) => {
+    await first(chat)
+    const versions = steps().filter((step) => ['layout', 'before', 'after'].includes(step))
+    assert.deepEqual(versions, ['layout', 'before', 'layout', 'after'])
+  }
+  await scene({ claude: {} }, ends, noVersions, layout)
+
   // It goes straight on after its answer, without a rest: that's the message's too, as a
   // paragraph of its own.
   await scene(

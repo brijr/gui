@@ -26,7 +26,7 @@ Official builds update themselves automatically, except the Linux `.deb`, which 
 
 ## What it does
 
-- Open any local web app, also one at an address like `https://myapp.test`, or a plain folder with an `index.html` or a single page (no `package.json` or Node.js needed). Gui finds the start command for JavaScript apps and for Django, Laravel, Rails, and others.
+- Open any local web app, also one at an address like `https://myapp.test` or in a virtual machine on your computer, or a plain folder with an `index.html` or a single page (no `package.json` or Node.js needed). Gui finds the start command for JavaScript apps and for Django, Laravel, Rails, and others.
 - Point at elements or drag around an area in design mode (⌘D). Your agent gets a screenshot, the HTML and styles, and the source file and line (React, Next.js, Svelte, Preact, Astro, Expo; for Vue and Nuxt the file, and the line when it's certain).
 - Click a selected badge to attach an inline note, click the pencil on a selected area to draw directly on it, hold Option/Alt to measure spacing, double-click text to edit it in place, or ask for variations to flip through live code options.
 - Run the coding agent already on your computer with your own login and plan. Gui does not include a model.
@@ -42,7 +42,7 @@ Read [Using Gui](docs/using-gui.md) for the full user guide, agent setup, and ke
 
 Gui talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) and reuses your existing login.
 
-Claude Code and Codex use bundled adapters and can be installed and signed in directly from Gui. Gui also works out of the box with Cursor, OpenCode (1.0.0+), Amp, Pi, Devin, Grok Build, Kiro, Muse Code, Antigravity CLI, fx, and jcode. You can add any other custom agent that speaks the Agent Client Protocol in **Settings → Agents**.
+Claude Code and Codex use bundled adapters and can be installed and signed in directly from Gui. Gui also works out of the box with Cursor, OpenCode (1.0.0+), Amp, Pi, Devin, Grok Build, Kiro, Muse Code, Antigravity CLI (Gemini), fx, and jcode. You can add any other custom agent that speaks the Agent Client Protocol in **Settings → Agents**.
 
 See [Agents in Using Gui](docs/using-gui.md#agents) for exact CLI versions, commands, and sign-in steps.
 

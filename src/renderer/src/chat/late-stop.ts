@@ -20,10 +20,11 @@ export function meantStop(gone: StopGone | null, x: number, y: number, at: numbe
 /**
  * Send comes to stand where Stop was as a reply ends, and would send what's half written to
  * someone who meant to stop it. Handlers for Send that keep such a press from doing anything;
- * its keys, and a press beside where Stop was, always send. `stop` is there while `working`,
- * and as it goes.
+ * its keys, and a press beside where Stop was, always send. So does every press in a chat with no
+ * messages yet (`empty`): there they stopped the reply themselves, for the new chat. `stop` is
+ * there while `working`, and as it goes.
  */
-export function useLateStop(stop: RefObject<HTMLElement | null>, working: boolean) {
+export function useLateStop(stop: RefObject<HTMLElement | null>, working: boolean, empty: boolean) {
   const gone = useRef<StopGone | null>(null)
   /** The pointer whose press was for Stop, until it's down again */
   const late = useRef<number | null>(null)
@@ -36,7 +37,8 @@ export function useLateStop(stop: RefObject<HTMLElement | null>, working: boolea
   }, [stop, working])
   return {
     onPointerDown: ({ clientX, clientY, timeStamp, pointerId }: PointerEvent) => {
-      late.current = meantStop(gone.current, clientX, clientY, timeStamp) ? pointerId : null
+      const meant = !empty && meantStop(gone.current, clientX, clientY, timeStamp)
+      late.current = meant ? pointerId : null
     },
     // Or it would take the keyboard from the message box.
     onMouseDown: (event: MouseEvent) => {

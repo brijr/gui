@@ -133,7 +133,7 @@ export function BoardOverlay({
 }) {
   const { zoom } = camera
   const origin = boardViewFromBoard(boardPoint(0, 0), camera)
-  const { shown, areas, named, sized } = overlayScene(frames, sections, camera, size, {
+  const { shown, areas, named, sized, told } = overlayScene(frames, sections, camera, size, {
     frames: [renaming, active],
     section: renamingSection,
   })
@@ -158,13 +158,21 @@ export function BoardOverlay({
       >
         {/* The frames are options a screen reader moves through: the board's active descendant. */}
         {shown.length > 0 && (
-          <div role="listbox" aria-label="Frames" aria-multiselectable="true">
+          <div
+            role="listbox"
+            aria-label="Frames"
+            aria-multiselectable="true"
+            // One cell of no size that every tile is in (`FrameTile`)
+            className="grid size-0"
+            style={{ gridTemplate: '0 / 0' }}
+          >
             {shown.map((frame) => (
               <FrameTile
                 key={frame.id}
                 id={tileId(tiles, frame.id)}
                 frame={frame}
                 selected={selected.has(frame.id)}
+                told={told(frame)}
               />
             ))}
           </div>
@@ -277,18 +285,27 @@ export function tileId(prefix: string, frame: string) {
 /**
  * Where a frame is on the board, with no pixels of its own (the canvas draws it): what a
  * press lands on, and to a screen reader an option named for the frame, selected or not.
- * Before its first capture it says so.
+ * Before its first capture it says so, where there's room to.
+ *
+ * Placed by margins, not absolutely: the browser keeps a layer for every positioned box, and goes
+ * through them all at each step of a pan or a drag. With 1,000 frames in sight that was a whole
+ * frame's time. What a tile says is in a box of its own that takes no presses: were the tile
+ * positioned for it, it would lie above the frames drawn over it, and be the one a press picks.
  */
 const FrameTile = memo(
   function FrameTile({
     id,
     frame,
     selected,
+    told,
   }: {
     id: string
     frame: BoardFrame
     selected: boolean
+    /** There's room for what it says while its thumbnail is made */
+    told: boolean
   }) {
+    const waiting = told && (!frame.captured || frame.rendering)
     return (
       // biome-ignore lint/a11y/useFocusableInteractive: the board keeps focus and points at the option it's on (aria-activedescendant).
       <div
@@ -297,31 +314,42 @@ const FrameTile = memo(
         role="option"
         aria-label={frame.name}
         aria-selected={selected}
-        className="absolute overflow-hidden"
-        style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}
+        className="[grid-area:1/1]"
+        style={{
+          marginLeft: frame.x,
+          marginTop: frame.y,
+          width: frame.width,
+          height: frame.height,
+        }}
       >
-        {!frame.captured ? (
-          // Where the words stand on the chip below, when the frame renders again.
+        {waiting && (
           <div
-            className="px-4 py-3 text-caption whitespace-nowrap text-subtle"
-            style={pinned({ x: 0, y: 0 })}
+            className="pointer-events-none absolute overflow-hidden"
+            style={{ width: frame.width, height: frame.height }}
           >
-            Rendering…
-          </div>
-        ) : (
-          frame.rendering && (
-            // Over the old thumbnail until the new one is in, on a backing it can be read on.
-            <div style={pinned({ x: 0, y: 0 })} className="p-2">
-              <div className="rounded-md bg-raised px-2 py-1 text-caption whitespace-nowrap text-subtle shadow-raised">
+            {!frame.captured ? (
+              // Where the words stand on the chip below, when the frame renders again.
+              <div
+                className="px-4 py-3 text-caption whitespace-nowrap text-subtle"
+                style={pinned({ x: 0, y: 0 })}
+              >
                 Rendering…
               </div>
-            </div>
-          )
+            ) : (
+              // Over the old thumbnail until the new one is in, on a backing it can be read on.
+              <div style={pinned({ x: 0, y: 0 })} className="p-2">
+                <div className="rounded-md bg-raised px-2 py-1 text-caption whitespace-nowrap text-subtle shadow-raised">
+                  Rendering…
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
     )
   },
-  (a, b) => sameFrame(a.frame, b.frame) && a.id === b.id && a.selected === b.selected,
+  (a, b) =>
+    sameFrame(a.frame, b.frame) && a.id === b.id && a.selected === b.selected && a.told === b.told,
 )
 
 /** A frame's name above it, and its size; double-click renames it in place. */
