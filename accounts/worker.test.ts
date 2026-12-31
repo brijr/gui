@@ -686,6 +686,17 @@ test('concurrent GitHub linking cannot overwrite the winning account connection'
   expect((await call('/repositories', second.session)).status).toBe(403)
 })
 
+test('an account gets its GitHub connection back from a row an earlier race left elsewhere', async () => {
+  const { session } = await login()
+  // What two links at the same moment left behind before: the identity here, the tokens there.
+  db.exec(`INSERT INTO accounts (id, email, created_at, last_login_at) VALUES ('other', 'other@example.com', 1, 1);
+    UPDATE users SET account_id = 'other'`)
+  expect((await call('/repositories', session)).status).toBe(403)
+  const link = await linkInBrowser(session)
+  expect((await call('/auth/token', link.attempt, 'POST', { code: link.code })).status).toBe(200)
+  expect((await call('/repositories', session)).status).toBe(200)
+})
+
 test('malformed JSON on /account/updates returns 400 instead of 500', async () => {
   const { session } = await signIn()
   const bad = await worker.fetch(

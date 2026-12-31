@@ -441,8 +441,7 @@ async function saveConnection(
     env.DB.prepare(`INSERT INTO users (github_id, account_id, login, name, email, created_at, last_login_at, github_token, refresh_token, token_expires_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(github_id) DO UPDATE SET account_id=excluded.account_id, login=excluded.login, name=excluded.name, email=excluded.email,
-      last_login_at=excluded.last_login_at, github_token=excluded.github_token, refresh_token=excluded.refresh_token, token_expires_at=excluded.token_expires_at
-      WHERE users.account_id = excluded.account_id`).bind(
+      last_login_at=excluded.last_login_at, github_token=excluded.github_token, refresh_token=excluded.refresh_token, token_expires_at=excluded.token_expires_at`).bind(
       user.id,
       accountId,
       user.login,
