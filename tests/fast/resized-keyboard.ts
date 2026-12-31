@@ -75,6 +75,7 @@ function opening() {
     placeChat: () => {
       bounds = box()
     },
+    syncCover: () => undefined,
     syncSeen: () => undefined,
     leftChat: () => undefined,
   })

@@ -1132,6 +1132,7 @@ export class ProjectTab implements ChatPanelOwner {
       nameQuestion: null,
       sidebarWidth: 0,
       sidebarSide: getPrefs().chatSidebarSide,
+      chatCover: null,
       drawer: closedDrawer(),
       recent: recentSoFar(),
       home: app.getPath('home'),
