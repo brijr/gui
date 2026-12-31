@@ -18,7 +18,14 @@ const form = { offsetHeight: 100, parentElement: column }
 
 /** What the test stands in for, to put back: other tests share this process. */
 const globals = globalThis as Record<string, unknown>
-const names = ['window', 'document', 'matchMedia', 'requestAnimationFrame', 'HTMLElement'] as const
+const names = [
+  'window',
+  'document',
+  'matchMedia',
+  'requestAnimationFrame',
+  'HTMLElement',
+  'CSS',
+] as const
 const before = names.map((name) => [name, Object.getOwnPropertyDescriptor(globals, name)] as const)
 Object.assign(globals, {
   window: { gui: new Proxy({}, { get: () => () => Promise.resolve({}) }) },
@@ -26,6 +33,7 @@ Object.assign(globals, {
   matchMedia: () => media,
   requestAnimationFrame: (run: (now: number) => void) => frames.push(run),
   HTMLElement: class {},
+  CSS: { escape: (id: string) => id },
 })
 
 const { EndGlide } = await import('../src/renderer/src/chat/end-glide')
@@ -65,10 +73,17 @@ function conversation() {
       el.moves++
       top = Math.max(0, Math.min(to, el.scrollHeight - el.clientHeight))
     },
+    querySelector: (selector: string) => cards.get(selector) ?? null,
   }
+  const cards = new Map<string, unknown>()
+  const rows = {}
   const ref = <T>(current: unknown) => ({ current: current as T })
   const stick = { current: true }
-  const glide = new EndGlide(ref<HTMLElement>(el), ref<HTMLElement>({ style: {} }), stick)
+  const glide = new EndGlide(
+    ref<HTMLElement>(el),
+    ref<HTMLElement>({ style: {}, firstElementChild: rows }),
+    stick,
+  )
   glide.resized(false)
   /** Something 60 px tall arrives in it, and what was there stays where it was. */
   const arrive = async () => {
@@ -78,7 +93,30 @@ function conversation() {
     glide.toEnd()
     await Promise.resolve()
   }
-  return { el, glide, arrive }
+  /** A card `height` tall comes up at its end and waits, in its turn and its row. */
+  const ask = (id: string, height: number) => {
+    const inside = (offsetTop: number, offsetParent: unknown) =>
+      Object.assign(new (globals.HTMLElement as new () => object)(), {
+        offsetTop,
+        offsetParent,
+        offsetHeight: height,
+      })
+    // The room over the first turn, and under the last.
+    const turn = inside(el.scrollHeight - 28 - 16 - 50, rows)
+    cards.set(`[data-permission="${id}"]`, inside(0, inside(50, turn)))
+    el.scrollHeight += height
+    glide.stopAt(id)
+    glide.toEnd()
+    return turn
+  }
+  /** As a reply streams, a line at a time. */
+  const say = (lines: number) => {
+    for (let line = 0; line < lines; line++) {
+      el.scrollHeight += 20
+      glide.toEnd()
+    }
+  }
+  return { el, glide, arrive, ask, say }
 }
 
 function frame() {
@@ -158,4 +196,88 @@ test('while it reaches over the composer it says so, for its edge to show what i
   expect(el.over).toBe(false)
   expect(el.style.marginBottom).toBe('')
   expect(el.style.paddingBottom).toBe('')
+})
+
+/** Where the card at the end of `conversation` is as far up as it goes: 12 px below the view's top. */
+const CARD = 1000 - 28 - 12
+
+test('what is said below a waiting card pushes it up to the top of the view, and no further', () => {
+  const { el, glide, ask, say } = conversation()
+  ask('build', 130)
+  expect(el.scrollTop).toBe(730)
+  say(5)
+  expect(el.scrollTop).toBe(830)
+  say(60)
+  expect(el.scrollTop).toBe(CARD)
+  // Answered, it follows the end again.
+  glide.stopAt(null)
+  glide.toEnd()
+  expect(el.scrollTop).toBe(el.scrollHeight - 400)
+})
+
+test('with several cards waiting it stops at the one it’s told, then at the next', () => {
+  const { el, glide, ask, say } = conversation()
+  ask('build', 130)
+  say(5)
+  ask('remove', 130)
+  glide.stopAt('build')
+  say(60)
+  expect(el.scrollTop).toBe(CARD)
+  glide.stopAt('remove')
+  glide.toEnd()
+  expect(el.scrollTop).toBe(CARD + 130 + 100)
+})
+
+test('of a waiting card taller than the view, its end stays in sight: its answers are there', () => {
+  const { el, ask, say } = conversation()
+  ask('build', 600)
+  const atEnd = el.scrollTop
+  expect(atEnd).toBe(el.scrollHeight - 400)
+  say(60)
+  expect(el.scrollTop).toBe(atEnd)
+  // So it does in a view that gets too small for the card.
+  const small = conversation()
+  small.ask('build', 130)
+  small.say(60)
+  small.el.clientHeight = 100
+  small.glide.toEnd()
+  expect(small.el.scrollTop).toBe(CARD + 12 + 130 + 28 - 100)
+})
+
+test('scrolled past a waiting card it follows the end again; above it, it doesn’t', () => {
+  const { el, glide, ask, say } = conversation()
+  const turn = ask('build', 130)
+  say(60)
+  /** As the transcript hears of it */
+  const scroll = (top: number) => {
+    glide.scrolledTo(top)
+    glide.shown = top
+  }
+  scroll(CARD - 300)
+  scroll(CARD - 200)
+  say(1)
+  expect(el.scrollTop).toBe(CARD)
+  // Where it was put, while the pointer is down: what's above the card has just folded.
+  turn.offsetTop -= 40
+  scroll(CARD)
+  say(1)
+  expect(el.scrollTop).toBe(CARD - 40)
+  scroll(CARD + 200)
+  say(1)
+  expect(el.scrollTop).toBe(el.scrollHeight - 400)
+})
+
+test('something that arrives below a waiting card doesn’t move it', async () => {
+  const { el, ask, say, arrive } = conversation()
+  ask('build', 130)
+  say(60)
+  await arrive()
+  expect(new Set(play(el))).toEqual(new Set([CARD]))
+})
+
+test('a waiting card that isn’t drawn holds nothing back', () => {
+  const { el, glide, say } = conversation()
+  glide.stopAt('elsewhere')
+  say(60)
+  expect(el.scrollTop).toBe(el.scrollHeight - 400)
 })
