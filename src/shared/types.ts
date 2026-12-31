@@ -1,4 +1,5 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
+import type { BoardNews } from './board-feed'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
 import type { SketchStroke } from './sketch'
@@ -1003,6 +1004,8 @@ export interface WindowState {
   tabs: TabInfo[]
   /** The canvas this tab shows, when it's a canvas rather than a project; null otherwise */
   board: BoardState | null
+  /** Which message about the window this is as of: what the next one says changed, changed since */
+  seq: number
   /** Canvases for the start screen, last edited first; null until read */
   recentBoards: RecentBoard[] | null
   /** Id of the tab this state is for, the one the window shows */
@@ -1037,6 +1040,11 @@ export interface WindowState {
   viewportSheetOpen: boolean
   /** The sheet that offers Record with Voice's speech model, open over the window; null otherwise */
   speechSheet: SpeechModelState | null
+}
+
+/** The window's state as main sends it on every change: of its canvas, only what changed. */
+export interface WindowNews extends Omit<WindowState, 'board'> {
+  board: BoardNews
 }
 
 /** A frame on a canvas, as the board draws it. */

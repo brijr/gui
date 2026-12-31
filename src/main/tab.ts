@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -23,7 +23,6 @@ import {
   type WebFrameMain,
 } from 'electron'
 import {
-  BOARD_MANIFEST,
   type BoardCamera,
   type BoardFrameLayout,
   exportPaths,
@@ -33,7 +32,6 @@ import {
   type FramePreset,
   frameId,
   isFrameId,
-  parseManifest,
 } from '../shared/board'
 import {
   MAX_FEEDBACK_MESSAGE,
@@ -148,15 +146,16 @@ import { type AppInSight, AppPicture, showsApp } from './app-picture'
 import { AppWait, nothingAnswered } from './app-wait'
 import { type AppChange, AppWatch } from './app-watch'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
-import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
+import { boardIdOf, canvasId, layoutsFile, listBoards, viewFile } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
 import { renderAndSave } from './board-export'
 import { BoardSession } from './board-session'
 import { createBoardTools } from './board-tool-workflow'
 import { branchStatus, followBranch } from './branch'
 import { CanvasGit, type CommitOutcome, commitMessage } from './canvas-git'
-import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
-import { availableModels, type BoardLayout, ChatController } from './chat'
+import { nextFrameName } from './canvas-layout'
+import { boardLayout } from './canvas-undo'
+import { availableModels, ChatController } from './chat'
 import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
 import { Checkpoints, holdCheckout, inCheckout } from './checkpoints'
@@ -330,6 +329,7 @@ import {
 } from './trust'
 import { EMPTY, readUnsent, UnsentFile } from './unsent-file'
 import { currentOffer, updateOffer } from './updates'
+import { userActed } from './user-input'
 import { Variations } from './variations'
 import {
   actualSizePreviewCamera,
@@ -439,8 +439,6 @@ const FRAME_LOAD_CHECK_MS = 4000
 const FRAME_ANSWER_MS = 1500
 /** How long opening a frame looks for a page that's there but for parts that may never load */
 const FRAME_WAIT_MS = 30_000
-/** Undoing a turn waits up to this long for the board to take in the pages it put back. */
-const BOARD_SETTLE_MS = 3000
 /** A press that selected a frame, then a second one opening it: one double-click. */
 const OPEN_GESTURE_MS = 600
 /** What a frame that kept the preview busy shows once Gui stopped it. */
@@ -575,77 +573,6 @@ const remoteProject = (origin: string, name: string): ProjectInfo => ({
   productionScript: null,
   expo: null,
 })
-
-/**
- * A canvas's `canvas.json` in undo and redo (chat.ts `BoardLayout`): read
- * at each checkpoint, merged onto the board as it is (`mergeLayout`), and written once the
- * board has taken in the pages the restore put back, so its own sync can't write over it.
- */
-function boardLayout(
-  board: BoardSession,
-  checkpoints: Checkpoints,
-  current: () => boolean,
-): BoardLayout {
-  const at = async (sha: string) => {
-    const text = await checkpoints.read(sha, BOARD_MANIFEST)
-    return text === null ? null : parseManifest(text, board.name)
-  }
-  return {
-    path: BOARD_MANIFEST,
-    changed: async (from, to) => !sameLayout(...(await Promise.all([at(from), at(to)]))),
-    restore: async (from, to) => {
-      const [before, after] = await Promise.all([at(from), at(to)])
-      if (!after || !current()) return
-      await boardSettled(board)
-      if (!current()) return
-      // Pending moves and pans land first, so they're in `now` rather than written over it.
-      await board.save()
-      const text = await readFile(join(board.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-      const now = {
-        ...parseManifest(text, board.name),
-        name: board.name,
-        frames: [...board.frames],
-        sections: [...board.sections],
-      }
-      const merged = mergeLayout(now, before ?? { ...now, frames: [], sections: [] }, after)
-      if (!sameLayout(merged, now) && current()) await writeManifest(board.root, merged)
-    },
-  }
-}
-
-/**
- * Resolves once the board's frames are the pages in its folder (a restore just removed or put
- * some back, which it takes in a moment later), or after BOARD_SETTLE_MS.
- */
-async function boardSettled(board: BoardSession) {
-  const pages = async () => {
-    const files = await readdir(join(board.root, FRAMES_DIR)).catch(() => [] as string[])
-    return files.flatMap((file) => {
-      const id = file.endsWith('.html') ? file.slice(0, -'.html'.length) : ''
-      return isFrameId(id) ? [id] : []
-    })
-  }
-  const deadline = Date.now() + BOARD_SETTLE_MS
-  while (Date.now() < deadline) {
-    const want = (await pages()).sort().join()
-    if (
-      board.frames
-        .map((frame) => frame.id)
-        .sort()
-        .join() === want
-    )
-      return
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        board.off('change', done)
-        resolve()
-      }
-      const timer = setTimeout(done, 250)
-      board.on('change', done)
-    })
-  }
-}
 
 /** Whether `rect` reaches more than a rounded pixel past `area`. */
 function reachesPast(rect: Rect, area: Rect) {
@@ -1287,7 +1214,10 @@ export class ProjectTab implements ChatPanelOwner {
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.keyboardLeft())
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
-    this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
+    this.chatView.webContents.on('input-event', (_event, input) => {
+      userActed()
+      this.touched(input.type)
+    })
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
       console.error('[gui] failed to load chat', error),
     )
@@ -1988,7 +1918,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       const file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const board = new BoardSession(root, id, boardIdOf(root) ? {} : { view: viewFile(id) })
+      const board = new BoardSession(root, id, {
+        ...(boardIdOf(root) ? {} : { view: viewFile(id) }),
+        layouts: layoutsFile(id),
+        size: () => this.host.canvas,
+      })
       resources.board = board
       const [saved] = await Promise.all([loadHistory(file), board.open()])
       if (!current()) return
@@ -2367,8 +2301,7 @@ export class ProjectTab implements ChatPanelOwner {
       const copied = await copyFrames(board, ids, { image: !cut, scale: FRAME_EXPORT_SCALE })
       if (copied && cut) await board.remove(ids)
     } catch (error) {
-      console.error('[gui] copying frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, `Couldn’t ${cut ? 'cut' : 'copy'} the selection`, error)
     }
   }
 
@@ -2532,6 +2465,9 @@ export class ProjectTab implements ChatPanelOwner {
     const board = this.resources.board
     if (!board) return false
     const state = board.state()
+    // Pages the agent wrote since are the last change, and leave what the user did before them.
+    const agents = direction === 'undo' && !board.openId && state.canUndo
+    if (agents && this.resources.chat?.changedSince(board.changedAt)) return false
     if (direction === 'undo' ? state.canUndo : state.canRedo) {
       // The agent's change in the meantime left nothing of the user's to take back.
       if (!(await (direction === 'undo' ? board.undo() : board.redo()))) shell.beep()

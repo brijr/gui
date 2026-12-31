@@ -19,3 +19,44 @@ test('offscreen renderers stop painting and unload before returning idle', async
   expect(result.stderr).toBe('')
   // Stuck pages are detected on the renderer's real clock: a few seconds each.
 }, 20_000)
+
+test('a canvas whose pages come and go in any order and at any speed', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-arrivals.ts'),
+  ])
+  expect(result.stdout).toContain('come and go passed')
+  expect(result.stderr).toBe('')
+  // Real git, slowed down, in a few dozen repos.
+}, 120_000)
+
+test('frames whose page is missing', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-missing.ts'),
+  ])
+  expect(result.stdout).toContain('page is missing passed')
+  expect(result.stderr).toBe('')
+}, 20_000)
+
+test('messages to the agent on a canvas, undone', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-messages.ts'),
+  ])
+  expect(result.stdout).toContain('Messages on a canvas passed.')
+  expect(result.stderr).toBe('')
+}, 30_000)
+
+test('what Gui remembers of a big canvas’s layout', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-layouts.ts'),
+  ])
+  expect(result.stdout).toContain('remembered layout passed')
+  expect(result.stderr).toBe('')
+}, 20_000)
+
+test('a canvas of many frames', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'big-canvas.ts'),
+  ])
+  expect(result.stdout).toContain('many frames passed')
+  expect(result.stderr).toBe('')
+}, 20_000)

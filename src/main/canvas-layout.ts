@@ -25,11 +25,19 @@ function mergeFrame(
   return { ...now, ...place, ...size, name: pick(now.name, before.name, after.name) }
 }
 
-function mergeSection(now: BoardSection, before: BoardSection, after: BoardSection): BoardSection {
+/** `back` are the frames only `after` has: the board may have put them in a section already. */
+function mergeSection(
+  now: BoardSection,
+  before: BoardSection,
+  after: BoardSection,
+  back: ReadonlySet<string>,
+): BoardSection {
+  const left = now.frames.filter((id) => !back.has(id))
+  const frames = pick(left, before.frames, after.frames)
   return {
     ...now,
     name: pick(now.name, before.name, after.name),
-    frames: pick(now.frames, before.frames, after.frames),
+    frames: frames === left ? now.frames : frames,
   }
 }
 
@@ -78,11 +86,15 @@ export function mergeLayout(
   before: BoardManifest,
   after: BoardManifest,
 ): BoardManifest {
+  const had = new Set(before.frames.map((frame) => frame.id))
+  const back = new Set(after.frames.map((frame) => frame.id).filter((id) => !had.has(id)))
   return {
     ...now,
     name: pick(now.name, before.name, after.name),
     frames: mergeItems(now.frames, before.frames, after.frames, mergeFrame),
-    sections: mergeItems(now.sections, before.sections, after.sections, mergeSection),
+    sections: mergeItems(now.sections, before.sections, after.sections, (now, before, after) =>
+      mergeSection(now, before, after, back),
+    ),
   }
 }
 

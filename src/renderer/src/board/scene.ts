@@ -1,6 +1,7 @@
 import {
   type BoardCamera,
   type BoardSection,
+  byId,
   MID_THUMB_WIDTH,
   SECTION_TOP,
   SMALL_THUMB_WIDTH,
@@ -339,6 +340,8 @@ export function drawnSection(area: Area, zoom: number): Area {
 
 /** A frame narrower than this on screen shows its name above it without its size. */
 const SIZE_LABEL_MIN = 140
+/** A frame narrower than this on screen doesn't say it's rendering: only part of the word shows. */
+const TOLD_MIN = 94
 /** Zoomed out further, frames' names go without their sizes. */
 const SIZE_LABEL_ZOOM = 0.5
 
@@ -351,6 +354,28 @@ export interface OverlayScene {
   named(frame: BoardFrame): boolean
   /** Whether its size fits after its name */
   sized(frame: BoardFrame): boolean
+  /** Whether "Rendering…" fits on it */
+  told(frame: BoardFrame): boolean
+}
+
+/** About a desktop frame and its gap: most frames are in one or two columns. */
+const COLUMN = 1600
+/** The columns of the board `area` reaches into. */
+function columnsOf(area: Area) {
+  const first = Math.floor(area.x / COLUMN)
+  const last = Math.floor((area.x + area.width) / COLUMN)
+  return Array.from({ length: last - first + 1 }, (_, i) => first + i)
+}
+/** The frames in each column, so what's above a frame is found without going through them all. */
+function frameColumns(frames: readonly BoardFrame[]) {
+  const columns = new Map<number, BoardFrame[]>()
+  for (const frame of frames)
+    for (const column of columnsOf(frame)) {
+      const others = columns.get(column)
+      if (others) others.push(frame)
+      else columns.set(column, [frame])
+    }
+  return columns
 }
 
 /**
@@ -394,53 +419,28 @@ export function overlayScene(
   const { zoom } = camera
   const nameBand = LABEL_HEIGHT / zoom
   const sectionName = (SECTION_INSET + SECTION_LABEL_HEIGHT) / zoom
-  // Pre-filter frames that can overlap any shown frame's label band, avoiding O(shown * total)
-  // scans across large boards while staying exact for any frame outside the envelope.
-  let minX = Number.POSITIVE_INFINITY
-  let maxX = Number.NEGATIVE_INFINITY
-  let minTop = Number.POSITIVE_INFINITY
-  let maxY = Number.NEGATIVE_INFINITY
-  for (const frame of shown) {
-    if (frame.x < minX) minX = frame.x
-    if (frame.x + frame.width > maxX) maxX = frame.x + frame.width
-    const top = frame.y - nameBand
-    if (top < minTop) minTop = top
-    if (frame.y > maxY) maxY = frame.y
-  }
-  const nameCandidates =
-    shown.length === 0
-      ? []
-      : frames.filter(
-          (other) =>
-            other.x < maxX &&
-            other.x + other.width > minX &&
-            other.y < maxY &&
-            other.y + other.height > minTop,
-        )
+  const columns = frameColumns(frames)
   const named = (frame: BoardFrame) => {
     const top = frame.y - nameBand
     const section = sectionOf.get(frame.id)
     if (section && top < section.y + sectionName) return false
-    const pool =
-      shown.length > 0 &&
-      frame.x >= minX &&
-      frame.x + frame.width <= maxX &&
-      top >= minTop &&
-      frame.y <= maxY
-        ? nameCandidates
-        : frames
-    return !pool.some(
-      (other) =>
-        other.id !== frame.id &&
-        other.x < frame.x + frame.width &&
-        frame.x < other.x + other.width &&
-        other.y < frame.y &&
-        other.y + other.height > top,
+    return !columnsOf(frame).some((column) =>
+      columns
+        .get(column)
+        ?.some(
+          (other) =>
+            other.id !== frame.id &&
+            other.x < frame.x + frame.width &&
+            frame.x < other.x + other.width &&
+            other.y < frame.y &&
+            other.y + other.height > top,
+        ),
     )
   }
   const sized = (frame: BoardFrame) =>
     zoom >= SIZE_LABEL_ZOOM && frame.width * zoom >= SIZE_LABEL_MIN
-  return { shown, areas, named, sized }
+  const told = (frame: BoardFrame) => frame.width * zoom >= TOLD_MIN
+  return { shown, areas, named, sized, told }
 }
 
 /** The sections' areas for the canvas: around their frames as drawn, and which is picked. */
@@ -465,8 +465,8 @@ export function activeFrame(
   picked: boolean,
 ) {
   if (picked) return null
-  const last = selection.findLast((id) => frames.some((frame) => frame.id === id))
-  return last ?? null
+  const on = byId(frames)
+  return selection.findLast((id) => on.has(id)) ?? null
 }
 
 /** What a screen reader is told is selected: a section picked by its name, a frame, or a count. */
@@ -476,7 +476,8 @@ export function selectionSaid(
   section: BoardSection | null,
 ) {
   if (section) return `${section.name} selected`
-  const names = selection.flatMap((id) => frames.find((frame) => frame.id === id)?.name ?? [])
+  const on = byId(frames)
+  const names = selection.flatMap((id) => on.get(id)?.name ?? [])
   if (names.length === 0) return ''
   return names.length === 1 ? `${names[0]} selected` : `${names.length} frames selected`
 }

@@ -53,6 +53,7 @@ import type {
   Viewport,
   ViewportFrame,
   WhileWorking,
+  WindowNews,
   WindowState,
 } from './types'
 import type { PickVoice, VoiceAction, VoiceCapture, VoiceCaptureFailure } from './voice'
@@ -443,7 +444,8 @@ export type StartForm = 'newProject' | 'cloneRepo'
 export interface GuiApi {
   getSymbols(): Promise<SymbolImages>
   getState(): Promise<WindowState>
-  onState(cb: (state: WindowState) => void): Unsubscribe
+  /** The window's state after each change, with only what changed of its canvas (`followState`) */
+  onState(cb: (news: WindowNews) => void): Unsubscribe
   /** All main keeps of the dev server's output, to draw it from */
   getLogs(): Promise<OutputChunk>
   onLogs(cb: (chunk: OutputChunk) => void): Unsubscribe

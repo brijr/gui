@@ -199,6 +199,7 @@ try {
       name: id,
       frames: frames.map((id) => ({ id, name: id, ...layout })),
     }
+    for (const id of frames) writeFileSync(join(root, 'frames', `${id}.html`), id)
     writeFileSync(join(root, 'canvas.json'), JSON.stringify(manifest))
     utimesSync(join(root, 'canvas.json'), edited / 1000, edited / 1000)
   }

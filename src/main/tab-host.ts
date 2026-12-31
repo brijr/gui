@@ -15,6 +15,7 @@ export type TabState = Omit<
   | 'viewportPresets'
   | 'viewportSheetOpen'
   | 'speechSheet'
+  | 'seq'
 >
 
 /** The window a tab is in (window.ts), as the tab sees it. */

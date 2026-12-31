@@ -1,4 +1,10 @@
-import { type BoardSection, boardBounds, sectionBounds } from '../../../shared/board'
+import {
+  type BoardSection,
+  boardBounds,
+  byId,
+  sectionBounds,
+  sectionsByFrame,
+} from '../../../shared/board'
 import { ZOOM_STEP } from '../../../shared/camera'
 import { type KeyPress, matchesShortcut } from '../../../shared/shortcuts'
 import type { BoardFrame } from '../../../shared/types'
@@ -137,7 +143,8 @@ export function boardKey(key: BoardKey, board: KeyBoard): KeyAction | null {
 export function selectionArea(board: KeyBoard): Area | null {
   const picked = singleSection(board)
   if (picked) return sectionBounds(picked, board.drawn)
-  return boardBounds(board.drawn.filter((frame) => board.selection.includes(frame.id)))
+  const drawn = byId(board.drawn)
+  return boardBounds(board.selection.flatMap((id) => drawn.get(id) ?? []))
 }
 
 /**
@@ -148,8 +155,9 @@ function tabStop(back: boolean, board: KeyBoard): KeyAction | null {
   const picked = singleSection(board)
   const ids = board.selection
   const listed = new Set<string>()
+  const homes = sectionsByFrame(board.sections)
   const stops = board.frames.flatMap((frame) => {
-    const section = board.sections.find((s) => s.frames.includes(frame.id))
+    const section = homes.get(frame.id)
     if (!section || listed.has(section.id)) return [{ frame, section: null }]
     listed.add(section.id)
     return [
@@ -232,6 +240,12 @@ export interface Nudge {
   dy: number
 }
 
+/** The frames among `ids`, in the board's order. */
+function chosen(frames: readonly BoardFrame[], ids: readonly string[]) {
+  const wanted = new Set(ids)
+  return frames.filter((frame) => wanted.has(frame.id))
+}
+
 /**
  * The nudge after one more arrow press, and the frames as it draws them. A nudge of other
  * frames (the selection changed while a key was held) lands first: `land`.
@@ -245,9 +259,10 @@ export function nudged(
   const base = held && !land ? held : { ids: press.ids, dx: 0, dy: 0 }
   const next = { ids: base.ids, dx: base.dx + press.dx, dy: base.dy + press.dy }
   const overrides: Record<string, Override> = Object.fromEntries(
-    frames
-      .filter((frame) => press.ids.includes(frame.id))
-      .map((frame) => [frame.id, { x: frame.x + next.dx, y: frame.y + next.dy }]),
+    chosen(frames, press.ids).map((frame) => [
+      frame.id,
+      { x: frame.x + next.dx, y: frame.y + next.dy },
+    ]),
   )
   return { land, nudge: next, overrides }
 }
@@ -255,7 +270,9 @@ export function nudged(
 /** The frames a nudge moves, where they land; none when it came back to where it began. */
 export function nudgeLanding(held: Nudge, frames: readonly BoardFrame[]) {
   if (!held.dx && !held.dy) return null
-  return frames
-    .filter((frame) => held.ids.includes(frame.id))
-    .map((frame) => ({ id: frame.id, x: frame.x + held.dx, y: frame.y + held.dy }))
+  return chosen(frames, held.ids).map((frame) => ({
+    id: frame.id,
+    x: frame.x + held.dx,
+    y: frame.y + held.dy,
+  }))
 }

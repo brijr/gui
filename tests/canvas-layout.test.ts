@@ -84,6 +84,22 @@ test('sections follow the same rule', () => {
   ])
 })
 
+test('a frame that came back into its section is no change of the user’s to it', () => {
+  const frames = [frame('a', 0), frame('b', 2000), frame('c', 4000)]
+  const section = (...ids: string[]) => ({
+    sections: [{ id: 's', name: 'S', frames: ids }],
+  })
+  const before = manifest(frames, section('a', 'b', 'c'))
+  // The turn deleted b, and took c out of the section.
+  const after = manifest([frames[0], frames[2]], section('a'))
+  // The undo put b back, which the board had kept a place for in the section.
+  const now = manifest(frames, section('a', 'b'))
+  expect(mergeLayout(now, after, before).sections).toEqual(before.sections)
+  // One the user put in the section since stays, and so does the rest of it.
+  const more = manifest([...frames, frame('d', 6000)], section('a', 'b', 'd'))
+  expect(mergeLayout(more, after, before).sections).toEqual(more.sections)
+})
+
 test('the camera alone is no change to the layout', () => {
   const a = manifest([frame('a', 0)])
   expect(sameLayout(a, { ...a, camera: { x: 1, y: 2, zoom: 1 } })).toBe(true)

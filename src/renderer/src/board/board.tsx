@@ -1,4 +1,5 @@
 import {
+  memo,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
@@ -17,6 +18,7 @@ import {
   type Click,
   contextMenu,
   dragGesture,
+  drawnFrames,
   endGesture,
   type Gesture,
   type GestureBoard,
@@ -50,9 +52,17 @@ const MAC = navigator.platform.toLowerCase().includes('mac')
  * or a pinch zooms, Space-drag pans, Z-click zooms (⌥ out) and Z-drag zooms to an area; drag
  * frames to move them, their corner to resize them, across empty board to select several;
  * double-click opens one live, as ⌘D does to pick in it. The shell: it owns the camera and the gesture under way, gives events to
- * gestures.ts and keys.ts and does what they ask, and runs the board's effects.
+ * gestures.ts and keys.ts and does what they ask, and runs the board's effects. Drawn again only
+ * when the canvas itself changed, not with the rest of the window (`boardAfter` keeps the same
+ * object while it hasn't).
  */
-export function Board({ board, working = false }: { board: BoardState; working?: boolean }) {
+export const Board = memo(function Board({
+  board,
+  working = false,
+}: {
+  board: BoardState
+  working?: boolean
+}) {
   const ref = useRef<HTMLDivElement>(null)
   /** What this board's tiles' element ids start with */
   const tiles = useId()
@@ -128,11 +138,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
   const hand = tool === 'hand'
   /** The Hand or the Zoom tool: presses go to the board, not to frames' names or handles */
   const viewing = tool !== 'move'
-  // A frame without an override stays the object main sent, so its tile and name aren't drawn again.
-  const frames = board.frames.map((frame) => {
-    const override = overrides[frame.id]
-    return override ? { ...frame, ...override } : frame
-  })
+  const frames = drawnFrames(board.frames, overrides)
   const selected = new Set(board.selection)
   // Frames being dragged leave or join sections as they would if dropped here.
   const sections =
@@ -496,7 +502,7 @@ export function Board({ board, working = false }: { board: BoardState; working?:
       {!board.frames.length && <EmptyBoard working={working} />}
     </div>
   )
-}
+})
 
 /** The id the nearest element from `target` up carries as `data-<key>`, if any. */
 function idOf(target: EventTarget, key: 'frame' | 'frameLabel' | 'section' | 'resize') {
