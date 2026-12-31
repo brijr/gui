@@ -46,6 +46,7 @@ import type { Problems } from './problems'
 import { navigationTarget } from './public-address'
 import { isAllowedAppUrl } from './remote-url'
 import { logTail } from './startup'
+import { wakeUnseen } from './unseen-parts'
 import type { VariationsInput } from './variations'
 
 const MAX_FULL_PAGE_HEIGHT = 8000
@@ -188,6 +189,11 @@ export interface PageDeps {
    * as it is when it can't (the preview is out of sight). The user's app only.
    */
   atWidth?: <T>(width: number, run: () => Promise<T>) => Promise<T>
+  /**
+   * Runs `act` with a picture of the page as it is over it, for the user not to see what goes on
+   * underneath (unseen-parts.ts). The user's app only: a website is pictured as it is.
+   */
+  covered?: <T>(act: () => Promise<T>) => Promise<T>
   /** Inside the inspector's lock: the width the page's viewport lays out at; null filling the view */
   shownWidth?: () => number | null
   /**
@@ -794,6 +800,8 @@ export class PageTools {
     const emulated = width !== null && this.page.shownWidth?.() !== width ? width : null
     const emulatedScheme = options.colorScheme ?? null
     let scrolled = false
+    /** Where the page in a device frame was right before Chromium's capture, which may move it */
+    let placed: LayoutMetrics | null = null
     let restoreScrollers: (() => Promise<void>) | null = null
     try {
       // Inside the try: an override that times out may still apply, and must be cleared.
@@ -808,6 +816,9 @@ export class PageTools {
       const metrics = emulated ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics') : initial
       const viewportWidth = metrics.cssLayoutViewport.clientWidth
       const dpr = await this.devicePixelRatio()
+      const maxHeight = options.fullResolution
+        ? Math.floor(MAX_CAPTURE_PIXELS / dpr)
+        : MAX_FULL_PAGE_HEIGHT
       let clip: Clip
       let inner: InnerScroll | null = null
       let visible = visibleRect(metrics)
@@ -843,17 +854,20 @@ export class PageTools {
         const page = { x: 0, y: 0, ...metrics.cssContentSize }
         clip = options.fallbackToVisible && !contains(page, options.area) ? visible : options.area
       } else if (options.fullPage) {
-        clip = { x: 0, y: 0, ...metrics.cssContentSize }
-        inner = await innerScroll(this.page.inspector)
+        const { wc, inspector, covered } = this.page
+        const woke = covered && (await wakeUnseen({ wc, inspector, covered }, maxHeight))
+        // Images that came in may have made it taller.
+        const { cssContentSize } = woke
+          ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
+          : metrics
+        clip = { x: 0, y: 0, ...cssContentSize }
+        inner = await innerScroll(inspector)
       } else {
         clip = visible
       }
       // A tall element is cut like a full page: past this, the image is too squeezed to read
       // (or, at full resolution, the compositor repeats the page).
       const fullHeight = clip.height
-      const maxHeight = options.fullResolution
-        ? Math.floor(MAX_CAPTURE_PIXELS / dpr)
-        : MAX_FULL_PAGE_HEIGHT
       if (!options.area && clip.height > maxHeight) clip = { ...clip, height: maxHeight }
       const scale = options.fullResolution
         ? 1
@@ -874,6 +888,11 @@ export class PageTools {
           fullHeight,
           inner,
         }
+      // A device frame is made as tall as the page for it, and what's as tall as the frame
+      // (`100vh`) with it: half-way down, the page came back somewhere else. Without a frame it
+      // stays, and putting it back would cut short a scroll of the user's.
+      if (options.fullPage && this.page.shownWidth?.())
+        placed = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
       const { data } = await this.page.inspector.captureScreenshot({
         format: jpeg ? 'jpeg' : 'png',
         quality: jpeg ? 80 : undefined,
@@ -903,7 +922,8 @@ export class PageTools {
         await this.cmd('Emulation.setEmulatedMedia', { features: [] }).catch(() => undefined)
       }
       if (emulated) await this.page.restoreViewport().catch(() => undefined)
-      if (emulated || scrolled) await this.restoreWindowScroll(initial).catch(() => undefined)
+      const place = emulated || scrolled ? initial : placed
+      if (place) await this.restoreWindowScroll(place).catch(() => undefined)
     }
   }
 

@@ -141,6 +141,137 @@ function showPage(html: string) {
   document.body.innerHTML = `<style>html, body { height: 100%; margin: 0 }</style>${html}`
 }
 
+/** What the test page below knows of itself. */
+interface UnseenPage {
+  seen: { scrolls: number; resizes: number; batches: number; marks: number }
+}
+
+/**
+ * Runs in the preview: a landing page whose sections fade in and whose images load as they're
+ * scrolled to, with a menu that marks the section you're at, a card with a hover layer, a hero as
+ * tall as the window, and a list that loads more at its end, far past what a picture takes.
+ */
+function buildLandingPage() {
+  const store = window as unknown as UnseenPage
+  store.seen = { scrolls: 0, resizes: 0, batches: 0, marks: 0 }
+  const dot = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="rgb(20,90,200)"/></svg>')}`
+  document.body.innerHTML = `<style>
+      html, body { height: 100% } html { scroll-behavior: smooth } body { margin: 0; background: #fff }
+      nav { position: fixed; top: 0; right: 0; z-index: 1 }
+      .hero { height: 100vh } .end { height: 20000px } .more { height: 1px }
+      .part { height: 500px; position: relative; background: rgb(20, 90, 200); opacity: 0; translate: 0 30px; transition: opacity .8s, translate .8s }
+      .part.in { opacity: 1; translate: none } .part img { display: block; margin-left: 400px }
+      .hover { position: absolute; inset: 0; background: #000; opacity: 0 }
+    </style><nav><a>menu</a></nav><div class="hero" id="hero">Hero</div>${[0, 1, 2, 3, 4, 5]
+      .map(
+        (n) =>
+          `<section class="part" id="part${n}">${n}<img loading="lazy" width="80" height="80" src="${dot}#${n}"><div class="hover"></div></section>`,
+      )
+      .join('')}<div class="more"></div><div class="end"></div><div class="more"></div>`
+  const link = document.querySelector('nav a')
+  const marked = new IntersectionObserver((entries) => {
+    store.seen.marks++
+    for (const { isIntersecting, target } of entries)
+      if (isIntersecting && link) link.className = target.id
+  })
+  const shown = new IntersectionObserver(
+    (entries) => {
+      for (const { isIntersecting, target } of entries)
+        if (isIntersecting) {
+          target.classList.add('in')
+          shown.unobserve(target)
+        }
+    },
+    { rootMargin: '-60px', threshold: 0.2 },
+  )
+  // Lists that load more once their end is seen: one right below the parts, one at the page's end.
+  const more = new IntersectionObserver((entries) => {
+    for (const { isIntersecting } of entries) if (isIntersecting) store.seen.batches++
+  })
+  for (const part of document.querySelectorAll('.part')) shown.observe(part)
+  for (const part of document.querySelectorAll('.hero, .part')) marked.observe(part)
+  for (const end of document.querySelectorAll('.more')) more.observe(end)
+  addEventListener('scroll', () => store.seen.scrolls++)
+  addEventListener('resize', () => store.seen.resizes++)
+}
+
+/** Runs in the preview: what of the page a picture may have changed, and what it should show. */
+function landingPage() {
+  const parts = [...document.querySelectorAll('.part')]
+  // Where each is once it's in: they slide up to there.
+  const at = (el: Element) => {
+    let [x, y] = [20, 40]
+    for (let on: Element | null = el; on instanceof HTMLElement; on = on.offsetParent) {
+      x += on.offsetLeft
+      y += on.offsetTop
+    }
+    return { x, y }
+  }
+  return {
+    // Beside the number in each part, and on each image.
+    spots: [...parts, ...document.querySelectorAll('.part img')].map(at),
+    width: document.documentElement.clientWidth,
+    place: Math.round(scrollY),
+    menu: document.querySelector('nav a')?.className,
+    height: document.documentElement.scrollHeight,
+    styles: document.adoptedStyleSheets.length,
+    squeezed: getComputedStyle(document.body).scale,
+    seen: { ...(window as unknown as UnseenPage).seen },
+  }
+}
+
+/** Runs in main: notes how far above the preview each still over it is put, in the window. */
+function watchStills({ BrowserWindow, ImageView, WebContentsView }: typeof import('electron')) {
+  const store = globalThis as unknown as { guiStills?: number[] }
+  const stills: number[] = []
+  store.guiStills = stills
+  const root = BrowserWindow.getAllWindows()[0]?.contentView
+  if (!root) throw new Error('No window')
+  const add = root.addChildView.bind(root)
+  const isPreview = (view: Electron.View) =>
+    view instanceof WebContentsView && view.webContents.getURL().startsWith('http')
+  root.addChildView = (view, index) => {
+    add(view, index)
+    if (view instanceof ImageView)
+      stills.push(
+        root.children.indexOf(view) - root.children.findIndex((v) => v.children.some(isPreview)),
+      )
+  }
+}
+
+/** Runs in main: those, and how many are still there. */
+function stillsSeen({ BrowserWindow, ImageView }: typeof import('electron')) {
+  const children = BrowserWindow.getAllWindows()[0]?.contentView.children ?? []
+  return {
+    put: (globalThis as unknown as { guiStills?: number[] }).guiStills,
+    left: children.filter((view) => view instanceof ImageView).length,
+  }
+}
+
+/** Runs in main: how many of `spots` (page pixels) are blue in the picture copied last. */
+async function drawnBlue(
+  { clipboard, nativeImage }: typeof import('electron'),
+  { spots, width }: { spots: { x: number; y: number }[]; width: number },
+) {
+  const store = globalThis as unknown as { guiPicture?: Buffer; guiKeeps?: boolean }
+  if (!store.guiKeeps) {
+    store.guiKeeps = true
+    clipboard.write = async (items) => {
+      for (const item of items)
+        store.guiPicture = Buffer.from(await (await item.getType('image/png')).arrayBuffer())
+    }
+    return 0
+  }
+  const image = nativeImage.createFromBuffer(store.guiPicture ?? Buffer.alloc(0))
+  const size = image.getSize()
+  const pixels = image.toBitmap()
+  const scale = size.width / width
+  return spots.filter(({ x, y }) => {
+    const pixel = (Math.round(y * scale) * size.width + Math.round(x * scale)) * 4
+    return (pixels[pixel] ?? 0) > 170 && (pixels[pixel + 2] ?? 255) < 70
+  }).length
+}
+
 // The native menu can't be clicked from a test, so each case answers it from main (see
 // answerScreenshotMenu) and goes through the real path: window.gui.takeScreenshot() →
 // ProjectWindow.screenshotMenu() → capture → clipboard, file or composer.
@@ -670,4 +801,73 @@ test('the chat panel resizes from its edges and corners and remembers the size',
   const widest = await layoutWhere(session, 'the widest sidebar', (chat) => chat.width > 530)
   expect(widest.chat.width).toBeLessThanOrEqual(Math.ceil(widest.content.width * 0.6))
   expect(widest.preview.width).toBeGreaterThan(0)
+})
+
+// They were blank: a full-page picture is drawn without a scroll, and nobody was told. A picture
+// is cut at so many pixels of the screen: at 1x, it goes twice as far down the page as at 2x.
+for (const scale of [1, 2])
+  test(`a full-page picture has the parts that wait to be scrolled to, and leaves the page as it was, at ${scale}x`, async ({
+    launch,
+  }) => {
+    const args = [`--force-device-scale-factor=${scale}`]
+    const session = await launch({ fixture: 'vite', args })
+    await session.waitForPreview()
+    const preview = await session.previewPage()
+    await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
+    expect(await preview.evaluate(() => devicePixelRatio)).toBe(scale)
+    await preview.evaluate(buildLandingPage)
+    // Half-way down: the page stays there, and its menu says so.
+    await preview.evaluate(() => scrollTo({ top: innerHeight + 600, behavior: 'instant' }))
+    await waitFor(
+      () => preview.evaluate(() => document.querySelector('.part.in') !== null),
+      'the part in view',
+    )
+    const before = await preview.evaluate(landingPage)
+    await session.app.evaluate(drawnBlue, before)
+    await session.app.evaluate(watchStills)
+
+    expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+    expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
+    const after = await preview.evaluate(landingPage)
+    // Chromium's own capture is one resize for the page, with or without anything waiting.
+    const { marks, resizes } = after.seen
+    expect(after).toEqual({ ...before, seen: { ...before.seen, marks, resizes } })
+    expect(resizes - before.seen.resizes).toBeLessThanOrEqual(1)
+    expect(after.squeezed).toBe('none')
+
+    // The page was squeezed once, under a still: on the window, right above the preview. Inside the
+    // preview's clipping view, Windows never draws one.
+    const once = { put: [1], left: 0 }
+    expect(await session.app.evaluate(stillsSeen)).toEqual(once)
+
+    // The hover layers are still hidden, as they're meant to be: the page isn't squeezed for them again.
+    // Its menu may be marked again all the same: Chromium's own capture resizes some pages twice.
+    expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+    expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
+    expect(await session.app.evaluate(stillsSeen)).toEqual(once)
+  })
+
+// For the capture, Chromium makes a device frame as tall as the page, and a hero as tall as the
+// window with it. Half-way down, the page was left near its top.
+test('a full-page picture in a phone’s frame leaves the page where it was', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
+  await session.chrome.evaluate(() => window.gui.setViewport('mobile'))
+  await waitFor(() => preview.evaluate(() => innerWidth === 390), 'the phone’s width')
+  await preview.evaluate(buildLandingPage)
+  await preview.evaluate(() => {
+    // A page that watches its own size is laid out half-way through the capture.
+    new ResizeObserver(() => document.body.offsetHeight).observe(document.body)
+    scrollTo({ top: innerHeight + 700, behavior: 'instant' })
+  })
+  await waitFor(
+    () => preview.evaluate(() => document.querySelector('.part.in') !== null),
+    'the part in view',
+  )
+  const { place } = await preview.evaluate(landingPage)
+  expect(place).toBeGreaterThan(1000)
+  expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+  expect((await preview.evaluate(landingPage)).place).toBe(place)
 })

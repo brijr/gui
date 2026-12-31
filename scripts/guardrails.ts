@@ -137,7 +137,7 @@ export const rules: Rule[] = [
   {
     name: 'bounded-page-calls',
     instead:
-      'A page that hangs never answers, and this waits for it for good. Put it in within (src/main/web-session.ts) with a limit.',
+      'A page that hangs never answers, and this waits for it for good. Put it in within (src/main/within.ts) with a limit.',
     fixed: ['99ba2f62', 'f2dcae29'],
     files: MAIN,
     bad: [

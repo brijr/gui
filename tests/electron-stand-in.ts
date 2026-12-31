@@ -35,6 +35,7 @@ export const ELECTRON_EXPORTS = {
   session: {},
   shell: {},
   systemPreferences: {},
+  ImageView: class {},
   View: class {},
   WebContentsView: class {},
   webContents: {},

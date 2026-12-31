@@ -68,6 +68,9 @@ function page(options: {
   present?: () => unknown
   /** How large the page is drawn in its device frame */
   viewScale?: number
+  /** How wide its device frame is, and where Chromium's capture leaves the page */
+  frame?: number
+  leftAt?: number
   /** Custom DOM.getBoxModel border quad for screenshot/inspect tests */
   border?: number[]
   /** Whether CLIPPED_BY_SCROLLER reports the element as clipped by a nested scroller */
@@ -98,6 +101,11 @@ function page(options: {
   website?: () => unknown
   /** The phone in the page's place */
   phone?: () => unknown
+  /**
+   * Parts of the page wait to be seen (unseen-parts.ts); what the page does for each step
+   * ('find', 'squeeze', 'settle', 'same page?'), and how tall it is once they have come
+   */
+  waiting?: { answer: (step: string, script: string) => unknown; grown?: number }
 }) {
   const sent: { method: string; params?: Record<string, unknown> }[] = []
   let withoutHighlightCalls = 0
@@ -109,6 +117,24 @@ function page(options: {
   const pointerScrolls: (number | undefined)[] = []
   const pointerShowAts: { x: number; y: number }[] = []
   const pointerKeys: string[] = []
+  /** What a full-page picture does, in order */
+  const steps: string[] = []
+  let height = 2400
+  let pageY = options.scroll ?? 0
+  const wakes = (script: string) => {
+    const step = script.includes('getClientRects')
+      ? 'find'
+      : script.includes('adoptedStyleSheets')
+        ? 'squeeze'
+        : script.includes('getAnimations')
+          ? 'settle'
+          : script.includes('in globalThis')
+            ? 'same page?'
+            : null
+    if (step) steps.push(step)
+    if (step === 'settle') height = options.waiting?.grown ?? height
+    return step
+  }
   const answers: Record<string, (params?: Record<string, unknown>) => unknown> = {
     'DOM.getDocument': () => ({ root: { nodeId: 1 } }),
     'DOM.querySelectorAll': () => ({ nodeIds: [2] }),
@@ -133,6 +159,12 @@ function page(options: {
       if (expr.includes('elementsFromPoint'))
         return { result: { value: options.inner?.() ?? null } }
       if (expr === 'devicePixelRatio') return { result: { value: dpr } }
+      const step = wakes(expr)
+      if (step) {
+        const answer = options.waiting?.answer(step, expr)
+        if (answer instanceof Error) throw answer
+        return { result: { value: answer } }
+      }
       if (expr.includes('requestAnimationFrame'))
         return options.draws === false ? new Promise(() => {}) : { result: { value: true } }
       if (expr.includes('document.activeElement') && options.focusedCenter)
@@ -147,17 +179,17 @@ function page(options: {
     'Page.getLayoutMetrics': () => ({
       cssLayoutViewport: {
         pageX: 0,
-        pageY: options.scroll ?? 0,
+        pageY,
         clientWidth: 800,
         clientHeight: 600,
       },
       cssVisualViewport: {
         pageX: 0,
-        pageY: options.scroll ?? 0,
+        pageY,
         clientWidth: 800,
         clientHeight: 600,
       },
-      cssContentSize: { width: 800, height: 2400 },
+      cssContentSize: { width: 800, height },
     }),
   }
   let drawing = false
@@ -201,6 +233,8 @@ function page(options: {
     },
     captureScreenshot: async (params: Record<string, unknown>) => {
       captures.push(params)
+      steps.push('picture')
+      pageY = options.leftAt ?? pageY
       return { data: Buffer.from('img').toString('base64') }
     },
     querySelector: async () => 7,
@@ -258,7 +292,16 @@ function page(options: {
       crop: null,
     }),
     viewScale: () => options.viewScale ?? 1,
+    shownWidth: () => options.frame ?? null,
     restoreViewport: async () => undefined,
+    ...(options.waiting
+      ? {
+          covered: async <T>(act: () => Promise<T>) => {
+            steps.push('covered')
+            return act().finally(() => steps.push('in sight'))
+          },
+        }
+      : {}),
     guide: () => true,
     pointer: {
       paced: () => options.paced ?? false,
@@ -294,6 +337,7 @@ function page(options: {
     unanswered,
     drawings: () => drawings,
     captures,
+    steps,
     copies,
     withoutHighlightCalls: () => withoutHighlightCalls,
     pointerMoves,
@@ -331,6 +375,93 @@ function page(options: {
     },
   }
 }
+
+// Sections that fade in as they're scrolled to, and lazy images, were blank in a full-page
+// picture: 2 of 8 sections drawn. What waking them does to a page is e2e/screenshot.spec.ts's.
+describe('a full-page picture has what waits to be scrolled to', () => {
+  const full = { fullPage: true }
+
+  test('nothing waits: the page is asked once, and pictured as it is', async () => {
+    const { tools, steps, captures, drawings } = page({ waiting: { answer: () => 0 } })
+    await tools.shown().screenshot(full)
+    expect(steps).toEqual(['find', 'picture'])
+    expect(drawings()).toBe(0)
+    expect(captures[0]?.clip).toMatchObject({ y: 0, height: 2400 })
+  })
+
+  test('woken out of sight, waited for in sight, then pictured at the height it has then', async () => {
+    const waiting = { answer: (step: string) => (step === 'find' ? 6 : undefined), grown: 3000 }
+    const { tools, steps, captures, drawings } = page({ waiting })
+    const shot = await tools.shown().screenshot(full)
+    expect(steps).toEqual(['find', 'covered', 'squeeze', 'in sight', 'settle', 'picture'])
+    // A page behind another tab draws only when made to.
+    expect(drawings()).toBe(1)
+    expect(captures[0]?.clip).toMatchObject({ height: 3000 })
+    expect(shot.fullHeight).toBe(3000)
+  })
+
+  test('only what is in the picture is woken, and waited for no longer than 1.5 s in all', async () => {
+    const scripts: Record<string, string> = {}
+    const answer = (step: string, script: string) => {
+      scripts[step] = script
+      return step === 'find' ? 6 : undefined
+    }
+    const { tools } = page({ waiting: { answer }, dpr: 2 })
+    await tools.shown().screenshot(full)
+    expect(scripts.find).toContain('< 8000')
+    const wait = Number(/performance\.now\(\) \+ ([\d.]+)/.exec(scripts.settle ?? '')?.[1])
+    expect(wait).toBeGreaterThan(0)
+    expect(wait).toBeLessThanOrEqual(1500)
+    await tools.shown().screenshot({ ...full, fullResolution: true })
+    expect(scripts.find).toContain('< 8192')
+    expect(scripts.squeeze).toContain('8192')
+  })
+
+  test('a page that can’t be asked, or stops answering, is pictured as it is', async () => {
+    for (const failing of ['find', 'squeeze', 'settle']) {
+      const answer = (step: string) => (step === failing ? new Error('no answer') : 6)
+      const { tools, steps } = page({ waiting: { answer } })
+      await tools.shown().screenshot(full)
+      expect(steps.at(-1), failing).toBe('picture')
+      expect(steps.filter((step) => step === 'picture')).toHaveLength(1)
+    }
+  })
+
+  test('a page left meanwhile is pictured once the next one is there', async () => {
+    let page1 = true
+    const answer = (step: string) => {
+      if (step === 'find') return page1 ? 6 : 0
+      if (step === 'same page?') return page1
+      page1 = false
+      return new Error('Execution context was destroyed.')
+    }
+    const { tools, steps } = page({ waiting: { answer } })
+    await tools.shown().screenshot(full)
+    expect(steps.slice(-3)).toEqual(['same page?', 'find', 'picture'])
+  })
+
+  test('in a device frame, the page is put back where it was; without one, a scroll goes on', async () => {
+    const put = async (frame?: number) => {
+      const { tools, sent } = page({ waiting: { answer: () => 0 }, scroll: 900, leftAt: 14, frame })
+      await tools.shown().screenshot(full)
+      return sent
+        .map(({ params }) => String(params?.expression ?? ''))
+        .filter((expression) => expression.startsWith('scrollTo('))
+    }
+    expect(await put(800)).toEqual([expect.stringContaining('top: 900')])
+    expect(await put()).toEqual([])
+  })
+
+  test('other pictures, and a website’s, leave the page alone', async () => {
+    const { tools, steps } = page({ waiting: { answer: () => 6 } })
+    await tools.shown().screenshot({})
+    await tools.shown().screenshot({ selector: 'button' })
+    expect(steps).toEqual(['picture', 'picture'])
+    const website = page({})
+    await website.tools.shown().screenshot(full)
+    expect(website.steps).toEqual(['picture'])
+  })
+})
 
 describe('a project switch while a tool runs', () => {
   test("a click whose pointer was still gliding when the project closed doesn't land", async () => {
