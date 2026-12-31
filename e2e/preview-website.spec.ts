@@ -1273,26 +1273,44 @@ test('a website can be recorded with nothing typed in any frame, and is itself a
 
 test('a website recording ends with its website', async ({ launch }) => {
   const session = await launchWithSite(launch)
-  const [opened] = await ask(session, [
-    { name: 'preview_open_website', args: { url: `${site.url}/record` } },
-  ])
-  expect(opened.isError, text(opened)).not.toBe(true)
-  const attached = session.chat.evaluate(
-    () =>
-      new Promise<string>((resolve) => {
-        const off = window.gui.onRecordingAttach((clip) => {
-          off()
-          resolve(clip.name)
-        })
-      }),
-  )
-  await chooseFromGuideMenu(session.app, 'Record', () =>
-    session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
-  )
-  await expect(
-    session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true }),
-  ).toBeVisible()
-  await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
-  await waitFor(() => !websiteOpen(session), 'the website to close')
-  expect(await attached).toBe('Website recording')
+  // Closed as the recording begins, with its first picture still on its way, and a while later.
+  for (const after of [0, 1000]) {
+    const [opened] = await ask(session, [
+      { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+    ])
+    expect(opened.isError, text(opened)).not.toBe(true)
+    const attached = session.chat.evaluate(
+      () =>
+        new Promise<string>((resolve) => {
+          const off = window.gui.onRecordingAttach((clip) => {
+            off()
+            resolve(clip.name)
+          })
+        }),
+    )
+    // In the page itself: by the time a test sees Stop there, the first picture may be in.
+    await session.chrome.evaluate((after) => {
+      const button = (name: string) =>
+        [...document.querySelectorAll('button')].find(
+          (each) => (each.ariaLabel ?? each.textContent)?.trim() === name,
+        )
+      const watch = new MutationObserver(() => {
+        if (!button('Stop preview recording')) return
+        watch.disconnect()
+        const back = () => button('Back to your app')?.click()
+        if (after) setTimeout(back, after)
+        else back()
+      })
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true })
+    }, after)
+    await chooseFromGuideMenu(session.app, 'Record', () =>
+      session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
+    )
+    // Lost, Gui says so in the toolbar: that ends the wait too.
+    const lost = session.chrome.getByText(/^Couldn’t record/)
+    expect(await Promise.race([attached, lost.waitFor().then(() => lost.innerText())])).toBe(
+      'Website recording',
+    )
+    await waitFor(() => !websiteOpen(session), 'the website to close')
+  }
 })

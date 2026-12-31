@@ -25,6 +25,8 @@ const FRAME_SIZE = 1568
 const VIDEO_SIZE = 1920
 /** How long a website that's still loading gets before its recording gives up. */
 const WEBSITE_LOAD_MS = 10_000
+/** How long after it began a recording that has to end may still wait for its first video. */
+const FIRST_VIDEO_MS = 3000
 /** Whether the last recording was started with your voice: ⌥⌘R starts that kind again. */
 const NARRATE_KEY = 'gui:narrate-recordings'
 
@@ -246,6 +248,8 @@ export function RecordButton({
       const finish = () => {
         if (stopping) return
         stopping = true
+        // First of all: nothing said from here on is in the clip or written down.
+        voice?.stop()
         durationMs = Math.min(maxDuration + 1000, Math.max(performance.now() - started, last))
         setLive(null)
         setPhase('saving')
@@ -253,8 +257,22 @@ export function RecordButton({
         clearTimeout(deadline)
         for (const off of offs) off()
         offs = []
-        if (recorder.state !== 'inactive') recorder.stop()
         releaseCapture(stream)
+        end()
+      }
+      /** Stops the recorder, once it has some video: stopped before that, it makes none at all. */
+      const end = () => {
+        if (recorder.state === 'recording') {
+          if (!bytes && !failure && performance.now() < started + FIRST_VIDEO_MS) {
+            // With sound, video is only written once another picture comes: the same one again.
+            context.drawImage(canvas, 0, 0)
+            recorder.requestData()
+            setTimeout(end, 30)
+            return
+          }
+          recorder.stop()
+        }
+        voice?.dispose()
         for (const track of composed.getTracks()) track.stop()
       }
       stop.current = finish
