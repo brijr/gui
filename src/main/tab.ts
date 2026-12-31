@@ -680,6 +680,8 @@ export class ProjectTab implements ChatPanelOwner {
    * without moving anything.
    */
   private readonly previewClip: View
+  /** Takes the still off the preview (underStill), which has moved or left: it'd stay behind. */
+  private dropStill = () => {}
   /** The latest placement waiting for its emulation to land, and whether the pump is running */
   private placementWanted: { rect: Rect; emulation: Emulation | null } | null = null
   private placing = false
@@ -1351,12 +1353,14 @@ export class ProjectTab implements ChatPanelOwner {
    * stays out of sight. As it is when there's nothing to see.
    */
   private async underStill<T>(act: () => Promise<T>): Promise<T> {
-    const { preview, previewClip } = this
-    const picture = onScreen(preview.webContents)
-      ? await preview.webContents.capturePage().catch(() => null)
-      : null
-    if (!picture || picture.isEmpty()) return act()
-    const bounds = preview.getBounds()
+    const { webContents } = this.preview
+    const region = onScreen(webContents) ? this.previewVisibleRegion() : null
+    const picture = region && (await webContents.capturePage(region.crop).catch(() => null))
+    const { contentView } = this.host.win
+    // Not on another tab, nor where the preview was before it moved.
+    const place = contentView.children.indexOf(this.previewClip)
+    if (!region || !picture || picture.isEmpty() || place === -1) return act()
+    if (!isDeepStrictEqual(region, this.previewVisibleRegion())) return act()
     const { width, height } = picture.getSize()
     const still = new ImageView()
     // Copied at the screen's pixels, and shown at that many to a point: else twice as large.
@@ -1364,19 +1368,22 @@ export class ProjectTab implements ChatPanelOwner {
       nativeImage.createFromBitmap(picture.toBitmap(), {
         width,
         height,
-        scaleFactor: width / bounds.width,
+        scaleFactor: width / region.rect.width,
       }),
     )
-    still.setBounds(bounds)
+    still.setBounds(region.rect)
     // Gives it a layer of its own: without one it's drawn below the page, which has one.
     still.setBackgroundBlur(0)
-    previewClip.addChildView(still)
+    // On the window, just above the preview: in the clipping View it's never drawn on Windows.
+    contentView.addChildView(still, place + 1)
+    this.dropStill()
+    this.dropStill = () => contentView.removeChildView(still)
     try {
       // The window draws it on its next frame.
       await sleep(STILL_SHOWN_MS)
       return await act()
     } finally {
-      previewClip.removeChildView(still)
+      contentView.removeChildView(still)
     }
   }
 
@@ -1387,6 +1394,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.appliedPreviewVisible = visible
     this.previewClip.setVisible(visible)
     this.preview.setVisible(visible)
+    this.dropStill()
     setPageShown(this.preview, visible)
   }
 
@@ -1439,6 +1447,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (active) {
       const { contentView } = this.host.win
       contentView.removeChildView(this.previewClip)
+      this.dropStill()
       this.guides.unmount()
       contentView.removeChildView(this.picker.view)
     }
@@ -1693,6 +1702,7 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.deactivate()
     const { contentView } = this.host.win
     contentView.removeChildView(this.previewHost())
+    this.dropStill()
     setPageShown(this.preview, false)
     this.guides.unmount()
     contentView.removeChildView(this.picker.view)
@@ -8775,6 +8785,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.appliedClipVisible !== false) {
         this.appliedClipVisible = false
         this.previewClip.setVisible(false)
+        this.dropStill()
         setPageShown(this.preview, false)
       }
     }
@@ -9026,6 +9037,7 @@ export class ProjectTab implements ChatPanelOwner {
     ) {
       this.appliedClip = clipBounds
       this.previewClip.setBounds(clipBounds)
+      this.dropStill()
     }
     const viewBounds = {
       x: Math.round(rect.x - clip.x),
@@ -9043,10 +9055,12 @@ export class ProjectTab implements ChatPanelOwner {
     ) {
       this.appliedView = viewBounds
       setPageBounds(this.preview, viewBounds)
+      this.dropStill()
     }
     if (this.appliedClipVisible !== this.previewShown) {
       this.appliedClipVisible = this.previewShown
       this.previewClip.setVisible(this.previewShown)
+      this.dropStill()
       setPageShown(this.preview, this.previewShown)
     }
     if (this.appliedPreviewVisible !== true) {
