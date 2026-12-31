@@ -489,6 +489,62 @@ test('in the smallest window every queued message can be reached, with Send and 
   release()
 })
 
+// Each of these buttons goes, or turns off, as it's pressed. The keyboard went with it, and what
+// was typed next was lost until a click in the message box.
+test('after Send, Queue message or New chat is clicked, typing goes on in the message box', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  const release = holdReplies(session)
+  const { chat } = session
+  const box = chat.locator('[data-composer]')
+  const press = (name: string) => chat.getByRole('button', { name, exact: true }).click()
+  const turns = async () => (await session.chatSnapshot()).turns.length
+
+  await box.click()
+  await chat.keyboard.type('First')
+  await press('Send')
+  await expect.poll(turns).toBe(1)
+  await expect(box).toHaveText('')
+  await chat.keyboard.type('Second')
+  await expect(box).toHaveText('Second')
+  await press('Queue message')
+  await expect.poll(async () => prompts(await queued(session))).toEqual(['Second'])
+  await expect(box).toHaveText('')
+  await chat.keyboard.type('Third')
+  await expect(box).toHaveText('Third')
+
+  // With a reply running it asks first, and Cancel is a no: back to the button.
+  await press('New chat')
+  await press('Cancel')
+  await expect(chat.getByRole('button', { name: 'New chat', exact: true })).toBeFocused()
+  await press('New chat')
+  await press('Stop and start new chat')
+  await expect.poll(turns).toBe(0)
+  await chat.keyboard.type(' one')
+  await expect(box).toHaveText('Third one')
+
+  // With none running it starts at once.
+  release()
+  await press('Send')
+  await waitForIdle(session, 1)
+  await press('New chat')
+  await expect.poll(turns).toBe(0)
+  await chat.keyboard.type('Fourth')
+  await expect(box).toHaveText('Fourth')
+
+  // The line about the app's errors goes with its button too.
+  const preview = await session.previewPage()
+  await preview.evaluate(() => void setTimeout(() => Promise.reject(new Error('Not today'))))
+  await press('Dismiss errors')
+  await expect(chat.getByRole('button', { name: 'Dismiss errors' })).toHaveCount(0)
+  await chat.keyboard.type(' too')
+  await expect(box).toHaveText('Fourth too')
+})
+
 /** The messages steered into `turn`'s reply, in order. */
 const steeredInto = (snapshot: Awaited<ReturnType<GuiSession['chatSnapshot']>>, turn = 0) =>
   snapshot.turns[turn]?.items.flatMap((item) => (item.kind === 'steer' ? [item.prompt] : [])) ?? []

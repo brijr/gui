@@ -4,6 +4,7 @@ import { MAX_FILES, MAX_IMAGES } from '../../../shared/bounded'
 import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-transport'
 import { fileLink, folderPath } from '../../../shared/file-links'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
+import { replyRunning } from '../../../shared/stop-question'
 import {
   type ChatFloat,
   type ChatMeta,
@@ -164,6 +165,15 @@ function setSeen(seen: boolean) {
 /** Puts the keyboard in the message box, as a control that's going away hands it on. */
 export function focusComposer() {
   document.querySelector<HTMLElement>('[data-composer]')?.focus({ preventScroll: true })
+}
+
+/**
+ * A press of New chat. The button goes with the conversation: the new chat's first message starts
+ * in the message box. With a reply running it asks first, and a no goes back to the button.
+ */
+export function startNewChat(meta: ChatMeta) {
+  if (!replyRunning(meta)) focusComposer()
+  gui.newSession()
 }
 
 /**

@@ -11,7 +11,7 @@ import { menuPoint } from '../lib/menu-point'
 import { Banner, Card, Message } from '../lib/surface'
 import { Button, IconButton, PromptButton } from '../lib/ui'
 import { EndGlide } from './end-glide'
-import { setDraft, useChat, waitingCard } from './store'
+import { setDraft, startNewChat, useChat, waitingCard } from './store'
 import { TurnLayout } from './turn-layout'
 import { TurnPresentation, TurnPresentationProvider } from './turn-presentation'
 import { TurnView } from './turn-view'
@@ -137,13 +137,13 @@ function CanvasCommitLine({ offer }: { offer: CanvasCommit }) {
 /** Past this many messages, the transcript suggests starting over (agents lose the thread). */
 const LONG_CHAT = 150
 
-function LongChatHint() {
+function LongChatHint({ meta }: { meta: ChatMeta }) {
   return (
     <Card tone="inset" padding="compact" className="flex items-center gap-2">
       <p className="min-w-0 flex-1 text-small text-muted">
         This chat is long. Agents stay sharper in a fresh one; this one stays in the archive.
       </p>
-      <Button size="sm" icon={SquarePen} onClick={() => gui.newSession()}>
+      <Button size="sm" icon={SquarePen} onClick={() => startNewChat(meta)}>
         New chat
       </Button>
     </Card>
@@ -437,7 +437,7 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
               ))}
             </div>
             {meta.canvasCommit && <CanvasCommitLine offer={meta.canvasCommit} />}
-            {hint && <LongChatHint />}
+            {hint && <LongChatHint meta={meta} />}
           </div>
         </div>
         <div

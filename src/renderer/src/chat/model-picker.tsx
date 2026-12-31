@@ -49,7 +49,7 @@ import {
   shortName,
 } from './model-search'
 import { StopQuestion } from './stop-question'
-import { useChat, whenPanelShown } from './store'
+import { focusComposer, useChat, whenPanelShown } from './store'
 
 /**
  * At most this many frames for the panel to settle before ⇧⌘M opens the picker: the view to
@@ -226,7 +226,10 @@ export function ModelButton({ meta }: { meta: ChatMeta }) {
 
   const close = (refocus: boolean) => {
     setOpen(false)
-    if (refocus) button.current?.focus()
+    if (!refocus) return
+    // Opened with ⇧⌘M, it goes back to the message being written, not to the button.
+    if (instant) focusComposer()
+    else button.current?.focus()
   }
 
   return (
