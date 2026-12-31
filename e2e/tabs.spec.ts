@@ -595,9 +595,21 @@ for (const colorScheme of ['light', 'dark'] as const) {
     )
     await tabStatus(session, second.activeTab, 'idle')
 
-    // Window → Move Tab to New Window: the tab goes on in a window of its own.
+    // Window → Move Tab to New Window: the tab goes on in a window of its own. As on a small
+    // laptop, which that window has to fit.
+    const smallest = () =>
+      session.app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((win) => win.getMinimumSize().join(' × ')),
+      )
+    const before = await smallest()
+    await session.app.evaluate(({ screen }) => {
+      const real = screen.getAllDisplays()
+      screen.getAllDisplays = () =>
+        real.map((one) => ({ ...one, workArea: { x: 0, y: 0, width: 1093, height: 566 } }))
+    })
     await clickMenu(session, 'Move Tab to New Window')
     await waitFor(async () => (await session.windowCount()) === 2, 'a second window')
+    expect((await smallest()).toSorted()).toEqual([...before, '960 × 566'].toSorted())
     const chromes = () =>
       session.app
         .context()
