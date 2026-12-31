@@ -527,9 +527,10 @@ test('after Send, Queue message or New chat is clicked, typing goes on in the me
   await chat.keyboard.type(' one')
   await expect(box).toHaveText('Third one')
 
-  // With none running it starts at once.
+  // With none running it starts at once. (Return: where Stop just stood, a click on Send may still
+  // count as one for Stop, for half a second.)
   release()
-  await press('Send')
+  await chat.keyboard.press('Enter')
   await waitForIdle(session, 1)
   await press('New chat')
   await expect.poll(turns).toBe(0)
