@@ -1870,7 +1870,7 @@ function registerIpc() {
     if (event.sender === tab.chatView.webContents && tab.consumeCatchClick()) return
     // Esc throws away the comment being said first, and only then ends Design mode.
     if (event.sender !== tab.chatView.webContents && tab.cancelVoice()) return
-    void tab.setSelecting(false)
+    void tab.setSelecting(false, true)
   })
   on(Send.pickHover, (tab, at) => (at === null || isPoint(at)) && tab.pickHover(at))
   on(Send.pickElement, (tab, at) => isPoint(at) && tab.pickElement(at))

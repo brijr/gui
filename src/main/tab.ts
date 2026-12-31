@@ -1548,7 +1548,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** The comment being said goes first; Esc again ends Design mode, and Voice mode. */
   private escapePicking() {
-    if (!this.cancelVoice()) void this.setSelecting(false)
+    if (!this.cancelVoice()) void this.setSelecting(false, true)
   }
 
   private newPicker() {
@@ -5003,7 +5003,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Picking ends first; then focus mode. The page gets Esc once neither is on.
       if (this.state.preview.selecting) {
         event.preventDefault()
-        void this.setSelecting(false)
+        void this.setSelecting(false, true)
       } else if (input.isAutoRepeat) {
         // Still held from ending Design mode, which gave the page the keyboard back.
         return
@@ -5324,10 +5324,26 @@ export class ProjectTab implements ChatPanelOwner {
     this.syncOutlined()
   }
 
+  /**
+   * What's typed in the open note goes on its pick, as Return there would put it: for whatever
+   * the user goes on to that isn't Esc. The function given back undoes that, the note open again.
+   */
+  private keepNote() {
+    const draft = this.activeNoteDraft
+    if (!draft) return () => undefined
+    const before = this.currentSelection().find((picked) => picked.id === draft.id)?.note
+    this.setPickNote(draft.id, draft.text)
+    return () => {
+      this.setPickNote(draft.id, before ?? '')
+      this.activeNoteDraft = draft
+    }
+  }
+
   setPickNoteEditing(editing: boolean) {
-    // The popover closed without saving (Esc): what was typed goes with it.
+    // Saved, sent or thrown away (Esc), what was typed is gone from here by now. Else its pick
+    // has no place on the page any more (it loaded again): the pick stays, and so do the words.
     if (!editing) {
-      this.activeNoteDraft = null
+      this.keepNote()
       this.voiceFieldGone()
     }
     this.picker.setNoteEditing(editing)
@@ -5335,7 +5351,9 @@ export class ProjectTab implements ChatPanelOwner {
 
   /** What's typed in the open note popover; null once it closes or saves. */
   setPickNoteDraft(draft: { id: string; text: string } | null) {
-    this.activeNoteDraft = draft
+    // Typed as its pick went (sent, or removed): nothing to keep it for, should that come back.
+    const picked = this.currentSelection().some((each) => each.id === draft?.id)
+    this.activeNoteDraft = picked ? draft : null
     if (draft && this.voicePick !== null && draft.id !== this.voicePick) this.voiceFieldGone()
   }
 
@@ -5564,8 +5582,7 @@ export class ProjectTab implements ChatPanelOwner {
    */
   submitPickFeedback() {
     // Send from the toolbar while a note is open: what's typed goes with it.
-    const draft = this.activeNoteDraft
-    if (draft) this.setPickNote(draft.id, draft.text)
+    this.keepNote()
     const picks = mergeSubmittedPicks([this.currentSelection()])
     if (!picks.length || this.deliveringFeedback) return
     if (this.feedbackWaiters.size > 0) {
@@ -5650,8 +5667,7 @@ export class ProjectTab implements ChatPanelOwner {
     ) {
       return false
     }
-    const draft = this.activeNoteDraft
-    if (draft) this.setPickNote(draft.id, draft.text)
+    this.keepNote()
     const written = this.unsent.draft
     const sent = await this.deliverFeedback(
       [...this.feedbackWaiters],
@@ -5765,9 +5781,11 @@ export class ProjectTab implements ChatPanelOwner {
     }
   }
 
-  async setSelecting(on: boolean) {
+  /** `escaped`: ended with Esc, which throws away a note that's open and not saved */
+  async setSelecting(on: boolean, escaped = false) {
     if (on === (this.picker.picking || (this.showsPhone && this.state.preview.selecting))) return
     if (!on) {
+      if (escaped) this.activeNoteDraft = null
       this.patchPreview({ selecting: false })
       return
     }
@@ -6802,7 +6820,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (
         this.resources.chat === chat &&
         this.resources.stillCurrent(generation) &&
-        chat.send(text, images, clips, followUp, steer)
+        this.sendWithNote(chat, text, images, clips, followUp, steer)
       ) {
         this.unsentSent(draft)
         recordings.retain(ids)
@@ -6816,6 +6834,15 @@ export class ProjectTab implements ChatPanelOwner {
     // The draft stays to be sent again, and with it its images: they'd be saved twice.
     if (board) await discardChatImages(board.root, images).catch(() => undefined)
     return false
+  }
+
+  /** Sends what's picked with the note still open on it, unless the picks stay (/compact). */
+  private sendWithNote(chat: ChatController, ...message: Parameters<ChatController['send']>) {
+    const goes = this.activeNoteDraft && chat.takesImages(message[0])
+    const reopen = goes ? this.keepNote() : null
+    const sent = chat.send(...message)
+    if (!sent) reopen?.()
+    return sent
   }
 
   /**
@@ -9756,7 +9783,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (preview.selecting) this.phonePicking = new AbortController()
     else {
       this.phonePicking.abort()
-      this.activeNoteDraft = null
+      this.keepNote()
       // Where they were outlined, the app may show something else by the next time.
       this.phonePicked.clear()
       this.syncPhonePicks()
