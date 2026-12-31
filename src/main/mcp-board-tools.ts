@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { FRAME_MAX, FRAME_MIN } from '../shared/board'
+import { FRAME_MAX, FRAME_MIN, frameLimit } from '../shared/board'
 import { failure, type ToolServer, text } from './mcp-results'
-import { fenceUntrusted } from './prompt'
+import { type FrameQuery, fenceUntrusted } from './prompt'
 
 /**
  * Tool names for a canvas (main/board-session.ts): its frames' layout is Gui's, so the
@@ -30,8 +30,8 @@ export function boardToolNames(websites: boolean) {
 }
 
 export interface BoardTools {
-  /** Every frame, its file, place and size, which are selected and open, and pages left off */
-  list: () => Promise<string>
+  /** The frames asked for, their files, places and sizes, which are selected and open, and pages left off */
+  list: (query?: FrameQuery) => Promise<string>
   create: (spec: {
     name: string
     width: number
@@ -86,8 +86,8 @@ const edge = z.number().int().min(FRAME_MIN).max(FRAME_MAX)
  */
 export const MAX_FRAME_HTML_BYTES = 1_000_000
 /**
- * How far from the board's origin a frame can be put: 60 frames of the largest size side by
- * side still fit, and nothing ends up where no one would find it.
+ * How far from the board's origin a frame can be put: a full row of frames of the largest size
+ * (`ROW_FRAMES`) still fits, and nothing ends up where no one would find it.
  */
 const BOARD_REACH = 250_000
 const boardCoordinate = z.number().int().min(-BOARD_REACH).max(BOARD_REACH)
@@ -126,11 +126,16 @@ export function registerBoardTools(
     {
       title: BOARD_TOOL_TITLES.canvas_list_frames,
       description:
-        'List all canvas frames (id, name, file, position, size, selected/open), sections, and any unmounted files in frames/. Call before placing or editing frames.',
-      inputSchema: {},
+        'List canvas frames (id, name, file, position, size, selected/open), sections, and any unmounted files in frames/. Call before placing or editing frames. On a canvas of hundreds, narrow it with `find`, `section` or `selected`.',
+      inputSchema: {
+        find: z.string().trim().min(1).max(80).optional().describe('Text in the id or name'),
+        section: sectionIdSchema.optional(),
+        selected: z.boolean().optional().describe('Only what the user selected'),
+        from: z.number().int().min(1).optional().describe('Start here, for more of a long list'),
+      },
       annotations: readOnly,
     },
-    run(() => board.list()),
+    run((query) => board.list(query)),
   )
 
   server.registerTool(
@@ -202,7 +207,7 @@ export function registerBoardTools(
             }),
           )
           .min(1)
-          .max(60),
+          .max(frameLimit()),
       },
       annotations: { ...mutating, idempotentHint: true },
     },
@@ -224,7 +229,9 @@ export function registerBoardTools(
     {
       title: BOARD_TOOL_TITLES.canvas_delete_frames,
       description: 'Delete frames and their HTML files. Only use when the user asks.',
-      inputSchema: { ids: z.array(frameIdSchema).min(1).max(60).describe('Frame ids to delete') },
+      inputSchema: {
+        ids: z.array(frameIdSchema).min(1).max(frameLimit()).describe('Frame ids to delete'),
+      },
       annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     },
     run(({ ids }) => board.remove(ids)),
@@ -343,7 +350,7 @@ export function registerBoardTools(
         frames: z
           .array(frameIdSchema)
           .min(1)
-          .max(60)
+          .max(frameLimit())
           .optional()
           .describe('Frame ids in the section (replaces list on update)'),
       },

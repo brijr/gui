@@ -182,6 +182,7 @@ describe('board asset signature and capture coalescing', () => {
         frames: () => frames,
         frame: (id) => frames.find((frame) => frame.id === id) ?? null,
         url: (id) => `http://localhost/${id}`,
+        view: () => null,
         changed: () => {},
       },
       renderer,
@@ -325,6 +326,32 @@ describe('board hot-path zero-allocation optimizations', () => {
     const tall = frames.find((f) => f.id === 'tall')
     expect(tall).toBeDefined()
     if (tall) expect(scene.named(tall)).toBe(false)
+  })
+
+  test('a name’s room is looked for among the frames near it, not all there are', () => {
+    let read = 0
+    const canvas = (count: number) => {
+      const frames = Array.from({ length: count }, (_, i): BoardFrame => {
+        const x = Math.floor(i / 10) * 1520 - 9000
+        return {
+          ...{ id: `f${i}`, name: `F${i}`, y: (i % 10) * 980 },
+          ...{ width: i % 7 ? 1440 : 4000, height: 900, version: 1, captured: true },
+          rendering: false,
+          get x() {
+            read++
+            return x
+          },
+        }
+      })
+      const camera = { x: -9000, y: 0, zoom: 0.01 }
+      const view = { width: 1400, height: 900 }
+      const { shown, named } = overlayScene(frames, [], camera, view, { frames: [], section: null })
+      expect(shown).toHaveLength(count)
+      read = 0
+      for (const frame of shown) expect(named(frame)).toBe(frame.y === 0)
+      return read / count
+    }
+    expect(canvas(1000)).toBeLessThan(canvas(100) * 2)
   })
 
   test('sameFrameLayout and snapshotFrameLayout detect geometry changes without mutation leaks', () => {

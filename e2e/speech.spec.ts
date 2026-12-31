@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RecordingAttachment } from '../src/shared/types'
 import { waitFor } from './helpers/env'
-import { chooseFromButtonMenu } from './helpers/menus'
-import type { GuiSession } from './helpers/session'
+import { chooseFromButtonMenu, chooseFromGuideMenu } from './helpers/menus'
+import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
 
 // Record with Voice where the system can't write down what's said (Windows): Gui offers to
@@ -209,6 +209,108 @@ test('Record with Voice offers the speech model it needs, then writes down whatâ
   }
 })
 
+/** Gui with the stand-in model in `doors` downloaded before, and Chromium's fake microphone */
+async function launchHearing(
+  launch: (options: LaunchOptions) => Promise<GuiSession>,
+  doors: string,
+) {
+  writeFileSync(join(doors, 'engine.cjs'), ENGINE)
+  const sha256 = createHash('sha256').update(TOKENS).digest('hex')
+  const model = {
+    source: 'http://127.0.0.1:9',
+    files: [{ name: 'tokens.txt', bytes: TOKENS.length, sha256 }],
+    engine: join(doors, 'engine.cjs'),
+    locale: 'en-US',
+  }
+  const session = await launch({
+    fixture: 'vite',
+    args: ['--use-fake-device-for-media-stream'],
+    env: { GUI_E2E_SPEECH_MODEL: JSON.stringify(model) },
+  })
+  const folder = join(session.fixture.userData, 'speech', 'parakeet-tdt-0.6b-v3')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'tokens.txt'), TOKENS)
+  await session.app.evaluate(({ systemPreferences }) => {
+    systemPreferences.getMediaAccessStatus = () => 'granted'
+    // As on a computer with memory to spare, whatever this one has
+    process.getBuiltinModule('os').freemem = () => 8 * 1024 ** 3
+    process.getBuiltinModule('module').syncBuiltinESMExports()
+  })
+  await session.waitForPreview()
+  return session
+}
+
+test('Stop ends what the microphone hears at once, also as the recording begins', async ({
+  launch,
+}) => {
+  const doors = mkdtempSync(join(tmpdir(), 'gui-speech-e2e-'))
+  try {
+    const { app, chat, chrome } = await launchHearing(launch, doors)
+    await chrome.evaluate(() => {
+      const devices = navigator.mediaDevices
+      const open = devices.getUserMedia.bind(devices)
+      devices.getUserMedia = async (options) => {
+        const stream = await open(options)
+        Object.assign(window, { mic: stream.getAudioTracks()[0] })
+        return stream
+      }
+    })
+    for (const after of [0, 1500]) {
+      const attached = chat.evaluate(
+        () =>
+          new Promise<RecordingAttachment>((resolve) => {
+            const off = window.gui.onRecordingAttach((clip) => {
+              off()
+              resolve(clip)
+            })
+          }),
+      )
+      // Clicked in the page itself, and looked at before anything else can run there.
+      await chrome.evaluate((after) => {
+        const watch = new MutationObserver(() => {
+          const stop = document.querySelector<HTMLElement>('[aria-label="Stop preview recording"]')
+          if (!stop) return
+          watch.disconnect()
+          const click = () => {
+            const { mic } = window as unknown as { mic: MediaStreamTrack }
+            const hears = () => mic.readyState === 'live' && mic.enabled
+            const before = hears()
+            const at = performance.now()
+            stop.click()
+            Object.assign(window, { heard: { before, after: hears() }, open: null })
+            const look = setInterval(() => {
+              if (mic.readyState === 'live') return
+              clearInterval(look)
+              Object.assign(window, { open: performance.now() - at })
+            }, 10)
+          }
+          if (after) setTimeout(click, after)
+          else click()
+        })
+        watch.observe(document.body, { subtree: true, childList: true, attributes: true })
+      }, after)
+      const record = chrome.getByRole('button', { name: 'Record preview', exact: true })
+      await chooseFromGuideMenu(app, 'Record with Voice', () => record.click())
+      // The clip isn't lost for it, and the microphone is let go of.
+      const lost = chrome.getByText(/^Couldnâ€™t record/)
+      const clip = await Promise.race([attached, lost.waitFor().then(() => lost.innerText())])
+      expect(clip).toMatchObject({ name: 'Narrated recording' })
+      expect(await chrome.evaluate(() => (window as unknown as { heard: object }).heard)).toEqual({
+        before: true,
+        after: false,
+      })
+      // Muted, it's open until the clip has some video, and not for as long as that may take (3 s):
+      // nothing moves on this page, where a clip with sound gets no picture by itself.
+      expect(
+        await chrome.evaluate(() => (window as unknown as { open: number }).open),
+      ).toBeLessThan(1400)
+      await expect(record).not.toHaveAttribute('aria-disabled')
+    }
+  } finally {
+    rmSync(doors, { recursive: true, force: true })
+  }
+})
+
 // The model loads while they talk (main/speech.ts `prepareSpeech`). Its process has to end with
 // the recording, however that ends: it holds 0.8 GB.
 test('the speech process that waits for a recording ends with its window, and with Gui', async ({
@@ -216,30 +318,8 @@ test('the speech process that waits for a recording ends with its window, and wi
 }) => {
   const doors = mkdtempSync(join(tmpdir(), 'gui-speech-e2e-'))
   try {
-    writeFileSync(join(doors, 'engine.cjs'), ENGINE)
-    const sha256 = createHash('sha256').update(TOKENS).digest('hex')
-    const model = {
-      source: 'http://127.0.0.1:9',
-      files: [{ name: 'tokens.txt', bytes: TOKENS.length, sha256 }],
-      engine: join(doors, 'engine.cjs'),
-      locale: 'en-US',
-    }
     const recording = async () => {
-      const session = await launch({
-        fixture: 'vite',
-        args: ['--use-fake-device-for-media-stream'],
-        env: { GUI_E2E_SPEECH_MODEL: JSON.stringify(model) },
-      })
-      const folder = join(session.fixture.userData, 'speech', 'parakeet-tdt-0.6b-v3')
-      mkdirSync(folder, { recursive: true })
-      writeFileSync(join(folder, 'tokens.txt'), TOKENS)
-      await session.app.evaluate(({ systemPreferences }) => {
-        systemPreferences.getMediaAccessStatus = () => 'granted'
-        // As on a computer with memory to spare, whatever this one has
-        process.getBuiltinModule('os').freemem = () => 8 * 1024 ** 3
-        process.getBuiltinModule('module').syncBuiltinESMExports()
-      })
-      await session.waitForPreview()
+      const session = await launchHearing(launch, doors)
       const record = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
       await chooseFromButtonMenu(session.app, record, 'Record with Voice')
       const stop = session.chrome.getByRole('button', {

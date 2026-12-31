@@ -16,7 +16,7 @@ import {
   trackDrag,
 } from '../src/renderer/src/lib/pointer-drag'
 import { BUBBLE, PANEL_SHADOW_MARGIN, TOOLBAR_HEIGHT } from '../src/shared/layout'
-import type { ChatFloat, Rect } from '../src/shared/types'
+import type { ChatCover, ChatFloat, Rect } from '../src/shared/types'
 import { ELECTRON_EXPORTS } from './electron-stand-in'
 
 let userData = ''
@@ -161,7 +161,8 @@ function createPanelHarness({
     chatVisible: true,
     sidebarWidth: 0,
     sidebarSide: 'left' as const,
-    preview: { selecting },
+    chatCover: null as ChatCover | null,
+    preview: { selecting, visible: false },
   }
 
   const chatResource = {
@@ -771,4 +772,41 @@ test('under a sheet the chat shows for whoever asked, and leaves the sheet its k
   harness.panel.focusChat()
   expect(harness.chatFocused).toBe(true)
   harness.dispose()
+})
+
+// The canvas's cards stay clear of the chat by it (renderer's aside-of-chat.ts).
+test('the chrome is told which corner of the canvas the chat takes, and none over the app’s page', () => {
+  for (const corner of [
+    { x: 'left', y: 'bottom' },
+    { x: 'right', y: 'top' },
+  ] as const) {
+    const harness = createPanelHarness({ selecting: false, corner })
+    const { panel, state } = harness
+    // As far as the drawn panel reaches from the canvas's edges there.
+    const reach = () => ({
+      ...corner,
+      width: PANEL.width + PANEL_MARGIN,
+      height: expect.any(Number),
+    })
+    expect(state.chatCover).toEqual(reach())
+    const box = state.chatCover?.height ?? 0
+    expect(box).toBe(harness.bounds.height - SHADOW * 2 + PANEL_MARGIN)
+    panel.showConversation()
+    expect(state.chatCover).toEqual(reach())
+    expect(state.chatCover?.height).toBeGreaterThan(box)
+    // Laid out again as it was, it says nothing.
+    const told = state.chatCover
+    panel.layoutChat()
+    expect(state.chatCover).toBe(told)
+    state.preview.visible = true
+    panel.layoutChat()
+    expect(state.chatCover).toBeNull()
+    state.preview.visible = false
+    panel.layoutChat()
+    expect(state.chatCover).toEqual(reach())
+    state.chatVisible = false
+    panel.layoutChat()
+    expect(state.chatCover).toBeNull()
+    harness.dispose()
+  }
 })

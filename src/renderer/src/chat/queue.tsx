@@ -128,8 +128,9 @@ function Queue({ meta, running }: { meta: ChatMeta; running: boolean }) {
       <ul
         data-clip
         aria-label="Queued messages"
-        // A slim scrollbar: the rows' controls end 6px in, under the banner's.
-        className="max-h-28 min-h-9 overflow-y-auto scroll-stable scrollbar-slim py-1"
+        // A slim scrollbar: the rows' controls end 6px in, under the banner's. Not one sideways as
+        // well, which the last button's hit area, a pixel past the row, would bring.
+        className="max-h-28 min-h-9 overflow-x-hidden overflow-y-auto scroll-stable scrollbar-slim py-1"
         onDragLeave={(event) => {
           const next = event.relatedTarget
           if (!(next instanceof Node) || !event.currentTarget.contains(next)) setOver(null)

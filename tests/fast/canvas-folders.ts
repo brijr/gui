@@ -1,7 +1,15 @@
 // Isolated process: Electron stubs must not replace modules used by other fast tests.
 import { expect, mock } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -103,6 +111,41 @@ await check(
     expect(own).toMatchObject({ name: 'Own', folder: null, missing: false })
   },
 )
+
+await check('the list looks at a canvas’s own pages, not at all its folder holds', async () => {
+  const folder = canvasFolder(join(scratch, 'crowded'), 'Crowded')
+  const at = (path: string, seconds: number) => utimesSync(join(folder, path), seconds, seconds)
+  const home = { id: 'home', name: 'Home', x: 0, y: 0, width: 1440, height: 900 }
+  const manifest = { version: 1, name: 'Crowded', createdAt: 1, frames: [home], sections: [] }
+  writeFileSync(join(folder, 'canvas.json'), JSON.stringify(manifest))
+  for (const page of ['home.html', 'export-1.png']) writeFileSync(join(folder, 'frames', page), 'a')
+  at('canvas.json', 1000)
+  at('frames/home.html', 3000)
+  at('frames/export-1.png', 4000)
+  at('frames', 2000)
+  const id = await canvasId(folder)
+  const usedAt = async () => (await listBoards()).find((board) => board.id === id)?.usedAt
+  expect(await usedAt()).toBe(3_000_000)
+  at('frames', 5000)
+  expect(await usedAt()).toBe(5_000_000)
+})
+
+await check('a tile shows no frame whose page is missing', async () => {
+  const folder = canvasFolder(join(scratch, 'missing pages'), 'Missing')
+  const ids = ['one', 'two', 'three']
+  const place = { x: 0, y: 0, width: 1440, height: 900 }
+  const frames = ids.map((id) => ({ id, name: id, ...place }))
+  const manifest = { version: 1, name: 'Missing', createdAt: 1, frames, sections: [] }
+  writeFileSync(join(folder, 'canvas.json'), JSON.stringify(manifest))
+  for (const id of ['one', 'three']) writeFileSync(join(folder, 'frames', `${id}.html`), id)
+  const id = await canvasId(folder)
+  const thumbs = join(userData, 'canvas-thumbnails', id ?? '')
+  mkdirSync(thumbs, { recursive: true })
+  for (const id of ids) writeFileSync(join(thumbs, `${id}.jpg`), 'a')
+  const listed = (await listBoards()).find((board) => board.id === id)
+  const pictures = listed?.pictures.map((url) => new URL(url).pathname)
+  expect(pictures).toEqual(['/one.small', '/three.small'])
+})
 
 await check('a git pull that leaves a conflict in canvas.json keeps the canvas', async () => {
   const at = join(scratch, 'pull')

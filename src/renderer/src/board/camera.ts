@@ -1,4 +1,14 @@
-import { type BoardCamera, clampZoom, fitCamera, ZOOM_MAX } from '../../../shared/board'
+import {
+  type BoardCamera,
+  type BoardFrameLayout,
+  type BoardSection,
+  boardBounds,
+  clampZoom,
+  fitCamera,
+  sectionBounds,
+  ZOOM_MAX,
+  ZOOM_MIN,
+} from '../../../shared/board'
 import {
   cameraAt as cameraAtPoint,
   scrollBy as scrollCamera,
@@ -31,9 +41,17 @@ export function cameraAt(point: BoardPoint, at: BoardViewPoint, zoom: number): B
   return cameraAtPoint(point, at, zoom)
 }
 
-/** Zoomed by `factor` (within the board's range) around `at`: what's under it stays under it. */
-export function zoomAbout(camera: BoardCamera, factor: number, at: BoardViewPoint): BoardCamera {
-  return zoomCamera(camera, factor, at)
+/**
+ * Zoomed by `factor` around `at`, no closer than the board goes and no farther out than `min`
+ * (`farthestZoom`): what's under it stays under it.
+ */
+export function zoomAbout(
+  camera: BoardCamera,
+  factor: number,
+  at: BoardViewPoint,
+  min = ZOOM_MIN,
+): BoardCamera {
+  return zoomCamera(camera, factor, at, min)
 }
 
 /** Scrolled by `delta` board-view pixels (a wheel's), at the zoom there is. */
@@ -66,6 +84,21 @@ export function fitIn(bounds: BoardRect | null, area: BoardViewRect, closeUp = f
   return cameraAt(boardPoint(fitted.x, fitted.y), boardViewPoint(area.x, area.y), fitted.zoom)
 }
 
+/** What everything on the board covers, the room its sections take around their frames too. */
+export function boardArea(
+  frames: readonly BoardFrameLayout[],
+  sections: readonly BoardSection[],
+): BoardRect | null {
+  const areas = sections.flatMap((section) => sectionBounds(section, frames) ?? [])
+  const bounds = boardBounds([...frames, ...areas])
+  return bounds && boardRectFrom(bounds)
+}
+
+/** How far out a view of `size` zooms: until the whole board (`area`) shows, or ZOOM_MIN. */
+export function farthestZoom(area: BoardRect | null, size: { width: number; height: number }) {
+  return Math.min(ZOOM_MIN, fitIn(area, boardViewRect(0, 0, size.width, size.height)).zoom)
+}
+
 /** At 100%, about `at`: what's under it stays under it. */
 export function actualSize(camera: BoardCamera, at: BoardViewPoint): BoardCamera {
   return zoomAbout(camera, 1 / camera.zoom, at)
@@ -91,7 +124,7 @@ export function zoomToBox(
 ): BoardCamera {
   // A box with no width (or height) is fitted by its other side.
   const scale = Math.min(size.width / box.width, size.height / box.height)
-  const zoom = clampZoom(camera.zoom * scale)
+  const zoom = clampZoom(camera.zoom * scale, Math.min(ZOOM_MIN, camera.zoom))
   return centreIn(
     boardRectFromBoardView(box, camera),
     boardViewRect(0, 0, size.width, size.height),
@@ -235,14 +268,15 @@ export { PINCH_DELTA_MAX } from '../../../shared/camera'
 
 /**
  * Where a wheel event at `at` takes the camera: scrolling pans; ⌘ or a pinch (which arrives as
- * ⌃-wheel) zooms around the pointer.
+ * ⌃-wheel) zooms around the pointer, out to `min`.
  */
 export function wheelBy(
   camera: BoardCamera,
   wheel: { deltaX: number; deltaY: number; ctrlKey: boolean; metaKey: boolean },
   at: BoardViewPoint,
+  min = ZOOM_MIN,
 ): BoardCamera {
   if (!wheel.ctrlKey && !wheel.metaKey)
     return scrollBy(camera, boardViewPoint(wheel.deltaX, wheel.deltaY))
-  return zoomAbout(camera, wheelZoomFactor(wheel.deltaY, wheel.ctrlKey, wheel.metaKey), at)
+  return zoomAbout(camera, wheelZoomFactor(wheel.deltaY, wheel.ctrlKey, wheel.metaKey), at, min)
 }

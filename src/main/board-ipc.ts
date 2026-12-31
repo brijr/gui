@@ -1,4 +1,10 @@
-import { type BoardCamera, isFramePreset, isSharpRequest, type SharpRequest } from '../shared/board'
+import {
+  type BoardCamera,
+  frameLimit,
+  isFramePreset,
+  isSharpRequest,
+  type SharpRequest,
+} from '../shared/board'
 import { type FrameArrangement, Send } from '../shared/ipc'
 import { type Point, type ViewportPreset, viewportPreset } from '../shared/types'
 import type { ProjectTab } from './tab'
@@ -14,8 +20,9 @@ const point = (value: unknown): value is Point => {
   return number(x) && number(y)
 }
 const place = (value: unknown) => (point(value) ? value : undefined)
+/** Ids of frames, or of sections, which each have a frame: no more than a canvas can hold. */
 const ids = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.length <= 100 && value.every(string)
+  Array.isArray(value) && value.length <= frameLimit() && value.every(string)
 
 function arrangement(value: unknown): value is FrameArrangement {
   if (!value || typeof value !== 'object') return false
@@ -107,7 +114,7 @@ export function registerBoardIpc(
   onBoard(Send.boardSelect, (tab, value) => ids(value) && tab.boardSelect(value))
   onBoard(Send.boardPressed, (tab) => tab.pagePressed())
   onBoard(Send.boardArrange, (tab, frames) => {
-    if (Array.isArray(frames) && frames.length <= 100 && frames.every(arrangement))
+    if (Array.isArray(frames) && frames.length <= frameLimit() && frames.every(arrangement))
       void tab.boardArrange(frames)
   })
   onBoard(Send.boardAddFrame, (tab, preset, at) => {

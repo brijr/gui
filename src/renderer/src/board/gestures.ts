@@ -1,7 +1,23 @@
-import { type BoardCamera, type BoardSection, FRAME_MAX, FRAME_MIN } from '../../../shared/board'
+import {
+  type BoardCamera,
+  type BoardSection,
+  byId,
+  FRAME_MAX,
+  FRAME_MIN,
+  sectionsByFrame,
+} from '../../../shared/board'
 import { type BoardViewPoint, boardRectFrom } from '../../../shared/coords'
 import type { BoardFrame, Point } from '../../../shared/types'
-import { dragFrom, dragOffset, inMarquee, marqueeRect, zoomAbout, zoomToBox } from './camera'
+import {
+  boardArea,
+  dragFrom,
+  dragOffset,
+  farthestZoom,
+  inMarquee,
+  marqueeRect,
+  zoomAbout,
+  zoomToBox,
+} from './camera'
 import type { BoardIntent } from './intents'
 import { ZOOM_STEP } from './keys'
 
@@ -23,6 +39,21 @@ export type Area = Pick<BoardFrame, 'x' | 'y' | 'width' | 'height'>
  * the gesture changes, so its name and thumbnail stay main's.
  */
 export type Override = Partial<Area>
+
+/**
+ * Main's frames with what a gesture drew ahead of it. One without an override stays the object
+ * main sent, and the list too with none, so what hasn't moved isn't drawn again.
+ */
+export function drawnFrames(
+  frames: BoardFrame[],
+  overrides: Readonly<Record<string, Override>>,
+): BoardFrame[] {
+  if (!Object.keys(overrides).length) return frames
+  return frames.map((frame) => {
+    const override = overrides[frame.id]
+    return override ? { ...frame, ...override } : frame
+  })
+}
 
 export type Gesture =
   | {
@@ -206,9 +237,10 @@ export function dragGesture(
     const far = Math.hypot(at.x - current.start.x, at.y - current.start.y) > DRAG_SLOP
     if (!current.moved && !far) return {}
     const overrides: Record<string, Override> = {}
-    for (const frame of frames) {
-      if (!current.ids.includes(frame.id)) continue
-      overrides[frame.id] = { x: Math.round(frame.x + dx), y: Math.round(frame.y + dy) }
+    const on = byId(frames)
+    for (const id of current.ids) {
+      const frame = on.get(id)
+      if (frame) overrides[id] = { x: Math.round(frame.x + dx), y: Math.round(frame.y + dy) }
     }
     return { gesture: current.moved ? undefined : { ...current, moved: true }, overrides }
   }
@@ -248,9 +280,10 @@ export function landed(
   frames: readonly BoardFrame[],
   overrides: Record<string, Override>,
 ): BoardFrame[] {
+  const moved = new Set(ids)
   return frames.flatMap((frame) => {
     const override = overrides[frame.id]
-    if (!override || !ids.includes(frame.id)) return []
+    if (!override || !moved.has(frame.id)) return []
     const next = { ...frame, ...override }
     const same =
       next.x === frame.x &&
@@ -295,12 +328,10 @@ export function endGesture(
   if (done.kind === 'zoom') {
     const box = marqueeRect(done.start, done.now)
     const click = box.width < DRAG_SLOP && box.height < DRAG_SLOP
-    return {
-      camera: click
-        ? zoomAbout(camera, done.out ? 1 / ZOOM_STEP : ZOOM_STEP, done.start)
-        : zoomToBox(camera, box, view),
-      intents: [],
-    }
+    if (!click) return { camera: zoomToBox(camera, box, view), intents: [] }
+    const min = farthestZoom(boardArea(board.drawn, board.sections), view)
+    const factor = done.out ? 1 / ZOOM_STEP : ZOOM_STEP
+    return { camera: zoomAbout(camera, factor, done.start, min), intents: [] }
   }
   if (done.kind === 'move') {
     if (done.moved) {
@@ -314,7 +345,7 @@ export function endGesture(
     }
     if (done.toggle) {
       const frame = done.toggle
-      const owner = board.sections.find((section) => section.frames.includes(frame))
+      const owner = sectionsByFrame(board.sections).get(frame)
       const remaining = board.pickedSections.filter((id) => id !== owner?.id)
       return {
         select: {

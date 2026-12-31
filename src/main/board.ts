@@ -13,7 +13,7 @@ import {
 } from '../shared/board'
 import { MAX_TILE_FRAMES } from '../shared/bounded'
 import type { RecentBoard } from '../shared/types'
-import { readKept, writeFileAtomic } from './atomic-file'
+import { type ReplaceFileOptions, readKept, writeFileAtomic } from './atomic-file'
 import { manifestText } from './canvas-conflict'
 import { forgetCanvasFolder, loadCanvasFolders, rememberCanvasFolder } from './canvas-folders'
 import { shadowRepoName } from './checkpoints'
@@ -78,11 +78,12 @@ export async function readManifest(root: string, fallbackName = 'Untitled canvas
 }
 
 /** Writes the manifest as Gui keeps it; where the board was looking is left out until there is one. */
-export function writeManifest(root: string, manifest: BoardManifest) {
+export function writeManifest(root: string, manifest: BoardManifest, options?: ReplaceFileOptions) {
   const { camera, ...rest } = manifest
   return writeFileAtomic(
     join(root, BOARD_MANIFEST),
     `${JSON.stringify(camera ? manifest : rest, null, 2)}\n`,
+    options,
   )
 }
 
@@ -131,13 +132,14 @@ export async function canvasRoot(id: string): Promise<string | null> {
   return folder?.root ?? boardRoot(id)
 }
 
-/** What Gui keeps of a folder's canvas that's dropped from its list: thumbnails, and view. */
+/** What Gui keeps of a folder's canvas that's dropped from its list: thumbnails, view and layout. */
 const forgetKept = (ids: readonly string[]) =>
   Promise.all(
     ids.map((id) =>
       Promise.all([
         rm(thumbsDir(id), { recursive: true, force: true }),
         rm(viewFile(id), { force: true }),
+        rm(layoutsFile(id), { force: true }),
       ]),
     ),
   )
@@ -170,6 +172,10 @@ const isOwnId = (id: string) => {
  * Gui's data keeps it in its manifest, as it always has.)
  */
 export const viewFile = (id: string) => join(app.getPath('userData'), 'canvas-views', `${id}.json`)
+
+/** Where Gui remembers a canvas's layout past what an older Gui saves of it (board-layouts.ts). */
+export const layoutsFile = (id: string) =>
+  join(app.getPath('userData'), 'canvas-layouts', `${id}.json`)
 
 const emptyManifest = (name: string): BoardManifest => ({
   version: 1,
@@ -237,11 +243,13 @@ async function recentBoard(id: string, root: string, folder: string | null) {
       manifestText(text) ?? text,
       folder ? basename(folder) : 'Untitled canvas',
     )
-    const frames = await readdir(join(root, FRAMES_DIR)).catch(() => [] as string[])
+    // The pages on the board, and the folder for one that came or went: whatever else a folder
+    // of the user's holds, however much, isn't looked at.
+    const pages = [FRAMES_DIR, ...manifest.frames.map(({ id }) => join(FRAMES_DIR, `${id}.html`))]
     const newest = await Promise.all(
-      frames.map((file) =>
-        stat(join(root, FRAMES_DIR, file)).then(
-          (frame) => frame.mtimeMs,
+      pages.map((path) =>
+        stat(join(root, path)).then(
+          ({ mtimeMs }) => mtimeMs,
           () => 0,
         ),
       ),
@@ -249,9 +257,13 @@ async function recentBoard(id: string, root: string, folder: string | null) {
     return {
       id,
       name: manifest.name,
-      usedAt: Math.max(info.mtimeMs, ...newest, lastUsed(id)),
+      usedAt: newest.reduce((a, b) => Math.max(a, b), Math.max(info.mtimeMs, lastUsed(id))),
       open: isOpen(id),
-      pictures: await framePictures(id, manifest.frames),
+      // A frame whose page is missing isn't on the board (board-session.ts).
+      pictures: await framePictures(
+        id,
+        manifest.frames.filter((_, i) => newest[i + 1] > 0),
+      ),
       folder,
       missing: false,
     }
@@ -325,6 +337,7 @@ export async function deleteBoard(id: string) {
   await rm(root, { recursive: true, force: true })
   await Promise.all([
     rm(thumbsDir(id), { recursive: true, force: true }),
+    rm(layoutsFile(id), { force: true }),
     removeNamed(join(data, 'chats'), basename(chats, '.json'), new Set(claimedHistoryFiles())),
     // Its shadow repo and the marker of when it was last pruned.
     removeNamed(join(data, 'checkpoints'), shadowRepoName(real)),

@@ -10,9 +10,15 @@ export interface Voice {
   level(): number
   /** Starts keeping what's said; call as the video recorder starts, so both share time 0. */
   start(): void
-  /** Stops the mic and gives what was said as WAV, or null if nothing was kept. */
-  finish(): Promise<Uint8Array | null>
+  /**
+   * From here on nothing is heard, in the clip or in what's kept. The track goes on, silent: a
+   * clip that has no sound yet when its track ends never gets any video either.
+   */
+  stop(): void
+  /** Lets go of the mic. */
   dispose(): void
+  /** Stops, lets go of the mic and gives what was said as WAV, or null if nothing was kept. */
+  finish(): Promise<Uint8Array | null>
 }
 
 const SAMPLE_RATE = 16_000
@@ -45,11 +51,17 @@ export async function captureVoice(): Promise<Voice> {
   recorder.ondataavailable = (event) => {
     if (event.data.size) chunks.push(event.data)
   }
+  /** Resolves once all that was said is in `chunks`; null before `start` */
+  let kept: Promise<void> | null = null
+  const stop = () => {
+    if (recorder.state !== 'inactive') recorder.stop()
+    for (const each of stream.getTracks()) each.enabled = false
+  }
   let disposed = false
   const dispose = () => {
     if (disposed) return
     disposed = true
-    if (recorder.state !== 'inactive') recorder.stop()
+    stop()
     for (const each of stream.getTracks()) each.stop()
     void context.close().catch(() => undefined)
   }
@@ -64,23 +76,20 @@ export async function captureVoice(): Promise<Voice> {
       return Math.min(1, Math.sqrt(sum / samples.length) * 6)
     },
     start() {
-      if (!disposed && recorder.state === 'inactive') recorder.start(1000)
-    },
-    async finish() {
-      if (disposed || recorder.state === 'inactive') {
-        dispose()
-        return null
-      }
-      const stopped = new Promise<void>((resolve) => {
+      if (disposed || kept) return
+      kept = new Promise((resolve) => {
         recorder.onstop = () => resolve()
       })
-      recorder.stop()
-      await stopped
+      recorder.start(1000)
+    },
+    stop,
+    dispose,
+    async finish() {
       dispose()
+      await kept
       if (!chunks.length) return null
       return toWav(await new Blob(chunks, { type: mimeType }).arrayBuffer())
     },
-    dispose,
   }
 }
 
