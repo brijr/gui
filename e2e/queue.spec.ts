@@ -489,6 +489,29 @@ test('in the smallest window every queued message can be reached, with Send and 
   release()
 })
 
+test('editing a waiting message goes on as the stopped one comes back to the message box', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  const recorded = await useQueueAgent(session, true)
+  holdReplies(session)
+  await startSteerable(session, recorded, 'Stopped')
+  expect(await send(session, 'Waiting')).toBe(true)
+  // The agent takes CANCEL_MS to stop, and its message comes back only then.
+  await session.chat.getByRole('button', { name: 'Stop' }).click()
+  await session.chat.getByRole('button', { name: 'Edit queued message: Waiting' }).click()
+  const edit = session.chat.getByRole('textbox', { name: 'Edit queued message: Waiting' })
+  await session.chat.keyboard.type(' for')
+  const box = session.chat.locator('[data-composer]')
+  await expect(box).toHaveText('')
+  await expect(box).toHaveText('Stopped')
+  await session.chat.keyboard.type(' this')
+  await expect(edit).toHaveValue('Waiting for this')
+  await expect(box).toHaveText('Stopped')
+})
+
 /** The messages steered into `turn`'s reply, in order. */
 const steeredInto = (snapshot: Awaited<ReturnType<GuiSession['chatSnapshot']>>, turn = 0) =>
   snapshot.turns[turn]?.items.flatMap((item) => (item.kind === 'steer' ? [item.prompt] : [])) ?? []

@@ -473,6 +473,25 @@ assert.equal(useChat.getState().turnsById['stop-quick']?.status, 'cancelled')
 assert.equal(message().text, 'Compare')
 media.matches = true
 
+// The box takes the keyboard with it, but not from a waiting message they turned to while the
+// agent was stopping: what they typed on in there would go into the box.
+let boxFocused = 0
+box.focus = () => boxFocused++
+const stopWith = (id: string, activeElement: unknown) => {
+  useChat.setState({ draft: createDraft(), ...empty })
+  Object.assign(document, { activeElement })
+  const stopping = makeRunning(id, 9, 'Try again')
+  publishTurn(stopping)
+  publishTurn({ ...stopping, status: 'cancelled', stoppedByUser: true })
+  assert.equal(message().text, 'Try again')
+}
+stopWith('stop-elsewhere', { closest: () => null })
+assert.equal(boxFocused, 1)
+stopWith('stop-queue', {
+  closest: (selector: string) => (selector === '[data-queue-item]' ? box : null),
+})
+assert.equal(boxFocused, 1)
+
 disconnectAgain()
 await new Promise((resolve) => setTimeout(resolve, 280))
 assert.equal(requests.length, 0)
