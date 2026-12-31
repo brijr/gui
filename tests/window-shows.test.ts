@@ -2,7 +2,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, test } f
 import { EventEmitter } from 'node:events'
 import { readdirSync, readFileSync } from 'node:fs'
 import type { BrowserWindow } from 'electron'
-import { keepOnScreen, PICTURE_MS, whenPictured } from '../src/main/window-presentation'
+import {
+  keepOnScreen,
+  PICTURE_MS,
+  smallestWindow,
+  whenPictured,
+} from '../src/main/window-presentation'
 import { ELECTRON_EXPORTS } from './electron-stand-in'
 
 /** A window that isn't shown yet, whose page and pictures come when the test says so. */
@@ -115,6 +120,26 @@ test('no window waits for its first picture on its own', () => {
       file.endsWith('.ts') && readFileSync(`src/main/${file}`, 'utf8').includes("'ready-to-show'"),
   )
   expect(waiting).toEqual(['window-presentation.ts'])
+})
+
+// Windows opens a window as large as its smallest though the screen is smaller: on a small laptop
+// the message box and Send were under the taskbar.
+test('a window is never kept larger than the screen, without its taskbar', () => {
+  const screens = (...sizes: [number, number][]) =>
+    sizes.map(([width, height]) => ({ workArea: { x: 0, y: 0, width, height } }))
+  const usual = { minWidth: 960, minHeight: 640 }
+  // 1366 × 768 as it is, and 1920 × 1080 at 150%, have room.
+  expect(smallestWindow(screens([1366, 720]))).toEqual(usual)
+  expect(smallestWindow(screens([1280, 672]))).toEqual(usual)
+  // 1366 × 768 at 125% and at 150%.
+  expect(smallestWindow(screens([1093, 566]))).toEqual({ minWidth: 960, minHeight: 566 })
+  expect(smallestWindow(screens([911, 464]))).toEqual({ minWidth: 911, minHeight: 464 })
+  // Opened on a large screen, the window can be moved to the laptop's.
+  expect(smallestWindow(screens([2560, 1392], [1093, 566]))).toEqual({
+    minWidth: 960,
+    minHeight: 566,
+  })
+  expect(smallestWindow([])).toEqual(usual)
 })
 
 describe('Minimize', () => {

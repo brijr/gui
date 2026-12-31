@@ -1,4 +1,4 @@
-import { app, type BrowserWindow } from 'electron'
+import { app, type BrowserWindow, type Display, screen } from 'electron'
 
 /**
  * Unpackaged builds launched with GUI_E2E_BACKGROUND=1 (the end-to-end tests) show their
@@ -91,6 +91,22 @@ export function whenPictured(win: BrowserWindow, show: () => void, platform = pr
   win.once('ready-to-show', once)
   // Loaded or failed to: either way there's nothing more to wait for.
   if (linux) win.webContents.once('did-stop-loading', () => setTimeout(once, PICTURE_MS))
+}
+
+/** The smallest Gui's window gets on a screen with room for it. */
+const SMALLEST = { width: 960, height: 640 }
+
+/**
+ * The smallest Gui's window gets: on a small laptop, no larger than the screen without its
+ * taskbar. Windows makes a window as large as its smallest, though it doesn't fit, so on
+ * 1366 × 768 at 125% the message box and Send were under the taskbar. Of all screens, as the
+ * window can be moved to any of them.
+ */
+export function smallestWindow(screens: Pick<Display, 'workArea'>[] = screen.getAllDisplays()) {
+  return {
+    minWidth: Math.min(SMALLEST.width, ...screens.map(({ workArea }) => workArea.width)),
+    minHeight: Math.min(SMALLEST.height, ...screens.map(({ workArea }) => workArea.height)),
+  }
 }
 
 /** Shows a window, in front and with the keyboard unless Gui runs in the background. */

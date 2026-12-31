@@ -161,6 +161,7 @@ export const noVersions = () => ({
 })
 
 export type Chat = Awaited<ReturnType<typeof open>>
+type Layout = ConstructorParameters<typeof ChatController>[2]['layout']
 
 let folders = 0
 /** One scene: a chat of its own, whose first message has the agent do as `plan` says. */
@@ -168,6 +169,7 @@ export async function scene(
   plan: FakePlan,
   act: (chat: Chat) => Promise<void>,
   checkpoints: (root: string) => object = noVersions,
+  layout?: Layout,
 ) {
   writeFileSync(log, '')
   replan(plan)
@@ -178,7 +180,7 @@ export async function scene(
   await mkdir(root)
   await trust(root)
   setAutoApprove(root, false)
-  const chat = await open(root, checkpoints(root))
+  const chat = await open(root, checkpoints(root), null, layout)
   try {
     await act(chat)
   } catch (error) {
@@ -197,12 +199,18 @@ export async function scene(
   }
 }
 
-export async function open(root: string, checkpoints: object, saved: SavedChat | null = null) {
+export async function open(
+  root: string,
+  checkpoints: object,
+  saved: SavedChat | null = null,
+  layout?: Layout,
+) {
   const file = await history.claimHistoryFile(root)
   const controller = new ChatController(root, checkpoints as never, {
     agentId: FAKE,
     docked: false,
     saved,
+    layout,
     historyFile: file,
     recordings: { retain: noop, attachments: async () => [] } as never,
     toolAccess: () => null,

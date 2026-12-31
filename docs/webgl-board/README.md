@@ -234,29 +234,49 @@ finds; no arithmetic. *Where* (a drag's distance, the marquee against frames, zo
 pointer, fit) is arithmetic, and today it is untyped: `board.tsx` multiplies by `camera.zoom`
 inline in a dozen places. Stage 1 moves that into `camera.ts` behind these types.
 
-### Could `MAX_FRAMES` rise?
+### Why `MAX_FRAMES` is 500
 
-The canvas stops being the reason for it. What it draws and holds is bounded by the view:
-500 and 2,000 frames both drew about 360 quads at the 5% zoom floor in 0.07–0.27 ms, with the
-same 28 MB of textures.
+It was 60 until December 2026, when main was the limit: one message of the whole board for every
+thumbnail made (at 2,000 frames 487 MB of them), thumbnails in the order of the selection, lists
+of over 100 ids dropped, and a zoom that stopped at 5%. What an open canvas costs now follows
+what's in view and what changed, never how many frames there are:
 
-Main is the limit, measured on synthetic boards (the prototype's `GUI_DEV_MAX_FRAMES`):
+- **Messages** carry the frames that changed (`src/shared/board-feed.ts`).
+- **Thumbnails** are made in view first, and the rest while the user does nothing.
+- **Zooming out** goes on until the whole canvas shows. With hundreds of tiles in sight, the tiles
+  aren't positioned boxes: Chromium gives each of those a layer of its own to go through whenever
+  anything moves, which was most of a step's cost.
+- **An agent** is told the list up to 60 frames, and past that how to find what it needs.
 
-| | 60 | 500 | 2,000 |
-| --- | --- | --- | --- |
-| Capturing every thumbnail (one at a time, 55 ms each) | 3.4–3.9 s | 27–30 s | 110–144 s |
-| `state` messages while that happens, each the whole board | 66 × 12 kB | 507 × 66 kB (32 MB) | 2,008 × 254 kB (487 MB) |
-| Main process CPU for it | 1.8–2.2 s | 14–15 s | 55–64 s |
-| Window page CPU for it (React, one commit a message) | 0.3–0.4 s | 3.5–4.4 s | 23–25 s |
+Before and after, on an Apple M5 Max with nothing else heavy running, the windows hidden, four or
+five rounds each in turns (medians). The runs with simple pages, 300-card pages and pages of
+photos came out alike and are together here:
 
-Also: `board-ipc.ts` drops any list over 100 ids (⌘A then Delete does nothing past 100
-frames); capture priority follows the selection, not what is in view; the name rule
-(`hasRoom`) is frames shown × frames, every commit; the 5% zoom floor means a large board
-cannot be seen whole.
+| | 60 before | 60 now | 500 before | 500 now |
+| --- | --- | --- | --- | --- |
+| First open: pictures in view, s | 4.9 | 2.1 | 29.4 | 2.1 |
+| Every thumbnail made, s: nobody at the computer | 5.9 | 5.9 | | |
+| somebody typing for 4 s of it | | | 49 | 52 |
+| One message while they're made, kB | about 13 | 5 | 78 | 5 |
+| Typing meanwhile, slowest 5% of keys, ms | 21 | 6 | 20 | 7 |
+| An agent's edit to a page shown, ms | 354 | 355 | 352 | 366 |
+| Page work a step, ms: the marquee | 1.4 | 1.3 | 5.8 | 2.6 |
+| zooming | 3.5 | 3.1 | 7.0 | 7.4 |
+| dragging every frame | 2.6 | 2.1 | only one moved | 5.6 |
+| Longest frame while moving, any way, ms (60 Hz) | 22 | 21 | 23 | 24 |
+| Opened again: pictures in view, s | 0.09 | 0.08 | | 0.2 |
+| Thumbnails on disk, MB | 4.5–16 | 4.5–16 | 38–136 | 38–136 |
 
-Raising it is its own piece of work in main (send changes, not the board; capture what is in
-view first; lift the list limits), after this move, and a product decision: nothing in the
-prototype argues for a number.
+At 500 the memory at rest, 20 s after all of it was moved, is no more than it was (one round
+each): the page about 86 MB (93 before), main 72 (82) and the GPU process 232 (279).
+
+What grows with the canvas is what it takes once: the time until every thumbnail is made in the
+background, about 0.1 s each, and their disk. 500 is the most of what was measured where every
+movement's work fits a 120 Hz screen's frame (8.3 ms) on this Mac: the most is zooming with
+hundreds of frames in sight, 7.4 ms a step. At 1,000, zooming and dragging them all take 10.
+The pictures in view come as soon at 1,000, in 2 s, and the drawing would do 2,000.
+
+`node scripts/benchmark-canvas.ts` measures it, two builds side by side with `--app`.
 
 ## Architecture
 
@@ -368,7 +388,7 @@ All seven are done (2026-11-10), one commit each. Each leaves main working and r
    to 56.7 kB. The specs pass; the probes were not run again (the audit's and the
    prototype's live on other branches), so the numbers above are still the switch's.
 
-Stages 3 and 5 do not depend on each other. Raising `MAX_FRAMES` is not a stage of this move.
+Stages 3 and 5 do not depend on each other. Raising `MAX_FRAMES` was not a stage of this move.
 
 ## Risks, and what would stop this
 

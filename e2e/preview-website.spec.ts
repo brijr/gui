@@ -6,7 +6,7 @@ import type { Page } from '@playwright/test'
 import type { TraceEntry } from '../src/main/recording-trace'
 import { THIS_COMPUTER } from '../src/shared/platform'
 import type { RecordingAttachment } from '../src/shared/types'
-import { waitFor } from './helpers/env'
+import { sleep, waitFor } from './helpers/env'
 import { chooseFromGuideMenu } from './helpers/menus'
 import type { GuiSession, LaunchOptions } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -1273,26 +1273,72 @@ test('a website can be recorded with nothing typed in any frame, and is itself a
 
 test('a website recording ends with its website', async ({ launch }) => {
   const session = await launchWithSite(launch)
+  // Closed as the recording begins, with its first picture still on its way, and a while later.
+  for (const after of [0, 1000]) {
+    const [opened] = await ask(session, [
+      { name: 'preview_open_website', args: { url: `${site.url}/record` } },
+    ])
+    expect(opened.isError, text(opened)).not.toBe(true)
+    const attached = session.chat.evaluate(
+      () =>
+        new Promise<string>((resolve) => {
+          const off = window.gui.onRecordingAttach((clip) => {
+            off()
+            resolve(clip.name)
+          })
+        }),
+    )
+    // In the page itself: by the time a test sees Stop there, the first picture may be in.
+    await session.chrome.evaluate((after) => {
+      const button = (name: string) =>
+        [...document.querySelectorAll('button')].find(
+          (each) => (each.ariaLabel ?? each.textContent)?.trim() === name,
+        )
+      const watch = new MutationObserver(() => {
+        if (!button('Stop preview recording')) return
+        watch.disconnect()
+        const back = () => button('Back to your app')?.click()
+        if (after) setTimeout(back, after)
+        else back()
+      })
+      watch.observe(document.body, { subtree: true, childList: true, attributes: true })
+    }, after)
+    await chooseFromGuideMenu(session.app, 'Record', () =>
+      session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
+    )
+    // Lost, Gui says so in the toolbar: that ends the wait too.
+    const lost = session.chrome.getByText(/^Couldn’t record/)
+    expect(await Promise.race([attached, lost.waitFor().then(() => lost.innerText())])).toBe(
+      'Website recording',
+    )
+    await waitFor(() => !websiteOpen(session), 'the website to close')
+  }
+})
+
+test('leaving the tab while a website’s recording waits for its first picture ends it', async ({
+  launch,
+}) => {
+  const session = await launchWithSite(launch)
   const [opened] = await ask(session, [
     { name: 'preview_open_website', args: { url: `${site.url}/record` } },
   ])
   expect(opened.isError, text(opened)).not.toBe(true)
-  const attached = session.chat.evaluate(
-    () =>
-      new Promise<string>((resolve) => {
-        const off = window.gui.onRecordingAttach((clip) => {
-          off()
-          resolve(clip.name)
-        })
-      }),
-  )
-  await chooseFromGuideMenu(session.app, 'Record', () =>
-    session.chrome.getByRole('button', { name: 'Record preview', exact: true }).click(),
-  )
-  await expect(
-    session.chrome.getByRole('button', { name: 'Stop preview recording', exact: true }),
-  ).toBeVisible()
-  await session.chrome.getByRole('button', { name: 'Back to your app' }).click()
-  await waitFor(() => !websiteOpen(session), 'the website to close')
-  expect(await attached).toBe('Website recording')
+  const original = (await session.state()).activeTab
+  // No picture is ever seen to come: the wait for one is 10 seconds.
+  await session.chrome.evaluate(() => {
+    HTMLVideoElement.prototype.requestVideoFrameCallback = () => 0
+  })
+  const button = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+  await chooseFromGuideMenu(session.app, 'Record', () => button.click())
+  const clips = () => {
+    const all = join(session.fixture.userData, 'recordings')
+    if (!existsSync(all)) return []
+    return readdirSync(all).flatMap((project) => readdirSync(join(all, project)))
+  }
+  await waitFor(() => clips().length === 1, 'the recording to start')
+  await sleep(1000)
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await waitFor(() => clips().length === 0, 'its files removed', { timeout: 4000 })
+  await session.chrome.evaluate((id) => window.gui.selectTab(id), original)
+  await expect(button).toBeEnabled()
 })

@@ -1,5 +1,6 @@
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Locator } from '@playwright/test'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type QueuedMessage } from '../src/shared/types'
 import { pressWhileComposing } from './helpers/composing'
 import { electronExecutable, holdsIdleSleep, sleep, waitFor } from './helpers/env'
@@ -450,6 +451,16 @@ test('removing queued messages keeps focus in the queue and composer', async ({ 
 })
 
 // The card was squeezed and what didn't fit cut off: no wheel reached the last messages.
+/** A picture to attach, of a single pixel. */
+const picture = (name: string) => ({
+  name,
+  mimeType: 'image/png',
+  buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+})
+
 test('in the smallest window every queued message can be reached, with Send and Stop in sight', async ({
   launch,
 }) => {
@@ -479,6 +490,9 @@ test('in the smallest window every queued message can be reached, with Send and 
   }
   await controlsShow()
   await reachLast()
+  // It scrolls down, not sideways too: that scrollbar would take its height.
+  const across = () => list.evaluate((el) => (el as HTMLElement).offsetHeight - el.clientHeight)
+  expect(await across()).toBe(0)
   // A long message being typed gives way to those two as well, but only after the list has.
   const text = chat.locator('[data-composer]')
   await text.fill('Make the heading larger. '.repeat(30))
@@ -486,7 +500,126 @@ test('in the smallest window every queued message can be reached, with Send and 
   expect((await text.boundingBox())?.height).toBeGreaterThan(60)
   await reachLast()
   await controlsShow()
+  // So do pictures, however many: a row of them stays, and the others scroll.
+  const images = chat.getByRole('list', { name: 'Attached images' })
+  for (const count of [1, 6]) {
+    await chat
+      .locator('input[type="file"]')
+      .setInputFiles(
+        Array.from({ length: count === 1 ? 1 : 5 }, (_, i) => picture(`${count}-${i}.png`)),
+      )
+    await expect(images.getByRole('listitem')).toHaveCount(count)
+    await controlsShow()
+    await expect(images).toBeInViewport({ ratio: 1 })
+    expect((await images.boundingBox())?.height).toBeGreaterThan(60)
+  }
+  const scrolled = await images.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+    return el.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await expect(images.getByRole('listitem').last()).toBeInViewport({ ratio: 0.9 })
+  // With a note above as well, there's no room to give: the message box keeps what's in it.
+  await chat
+    .locator('input[type="file"]')
+    .setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') })
+  await expect(chat.getByRole('status').filter({ hasText: 'attach' })).toBeVisible()
+  await controlsShow()
+  const end = async (part: Locator) => {
+    const rect = await part.boundingBox()
+    return rect ? rect.y + rect.height : Number.NaN
+  }
+  const box = chat.locator('[data-popover-anchor]').filter({ has: text })
+  expect(await end(box)).toBeGreaterThanOrEqual(
+    await end(chat.getByRole('button', { name: 'Queue message', exact: true })),
+  )
+  await reachLast()
+  await controlsShow()
   release()
+})
+
+test('editing a waiting message goes on as the stopped one comes back to the message box', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  const recorded = await useQueueAgent(session, true)
+  holdReplies(session)
+  await startSteerable(session, recorded, 'Stopped')
+  expect(await send(session, 'Waiting')).toBe(true)
+  // The agent takes CANCEL_MS to stop, and its message comes back only then.
+  await session.chat.getByRole('button', { name: 'Stop' }).click()
+  await session.chat.getByRole('button', { name: 'Edit queued message: Waiting' }).click()
+  const edit = session.chat.getByRole('textbox', { name: 'Edit queued message: Waiting' })
+  await session.chat.keyboard.type(' for')
+  const box = session.chat.locator('[data-composer]')
+  await expect(box).toHaveText('')
+  await expect(box).toHaveText('Stopped')
+  await session.chat.keyboard.type(' this')
+  await expect(edit).toHaveValue('Waiting for this')
+  await expect(box).toHaveText('Stopped')
+})
+
+test('an edit goes on in the message box when its waiting message is sent by itself', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  let release = holdReplies(session)
+  const { chat } = session
+  const box = chat.locator('[data-composer]')
+  const edit = async (text: string) => {
+    await chat.getByRole('button', { name: `Edit queued message: ${text}` }).click()
+    await expect(chat.getByRole('textbox', { name: `Edit queued message: ${text}` })).toBeFocused()
+  }
+  const sent = async () => (await session.chatSnapshot()).turns.at(-1)?.prompt
+  await send(session, 'Running')
+  await send(session, 'Make it dark')
+  await edit('Make it dark')
+  await chat.keyboard.type(' or ')
+  release()
+  await expect.poll(sent).toBe('Make it dark')
+  release = holdReplies(session)
+  await expect(chat.locator('[data-queue-item]')).toHaveCount(0)
+  await chat.keyboard.type('blue')
+  await expect(box).toHaveText('Make it dark or blue')
+
+  // Beside those words the next one's edit has no place. Saved in time, it's only the keyboard.
+  await send(session, 'And round')
+  await edit('And round')
+  await chat.keyboard.type('er')
+  await chat.keyboard.press('Enter')
+  await expect.poll(async () => prompts(await queued(session))).toEqual(['And rounder'])
+  release()
+  await expect.poll(sent).toBe('And rounder')
+  await expect(chat.locator('[data-queue-item]')).toHaveCount(0)
+  await chat.keyboard.type('!')
+  await expect(box).toHaveText('Make it dark or blue!')
+})
+
+test('a stopped message comes back to the message box without closing the model picker', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  const recorded = await useQueueAgent(session, true)
+  holdReplies(session)
+  await startSteerable(session, recorded, 'Stopped')
+  const { chat } = session
+  await chat.getByRole('button', { name: 'Stop', exact: true }).click()
+  await chat.getByRole('button', { name: 'Agent: Queue' }).click()
+  const search = chat.getByRole('combobox', { name: 'Search all models' })
+  await expect(search).toBeFocused()
+  await chat.keyboard.type('so')
+  const box = chat.locator('[data-composer]')
+  await expect(box).toHaveText('Stopped')
+  await chat.keyboard.type('nnet')
+  await expect(search).toHaveValue('sonnet')
+  await expect(box).toHaveText('Stopped')
 })
 
 // Each of these buttons goes, or turns off, as it's pressed. The keyboard went with it, and what

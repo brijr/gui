@@ -128,6 +128,28 @@ test('new frames go right of what they follow and never overlap a frame', () => 
   }
 })
 
+test('past a row of 60, new frames go on in rows under the rest, never one endless row', () => {
+  const size = { width: 1440, height: 900 }
+  const frames: { x: number; y: number; width: number; height: number }[] = []
+  for (let i = 0; i < 200; i++) frames.push({ ...placeFrame(frames, size), ...size })
+  // The first 60 stand as they always have: in one row.
+  expect(frames.slice(0, 60).map(({ x, y }) => ({ x, y }))).toEqual(
+    Array.from({ length: 60 }, (_, i) => ({ x: i * (1440 + FRAME_GAP), y: 0 })),
+  )
+  const rows = [...new Set(frames.map((frame) => frame.y))]
+  expect(rows.map((y) => frames.filter((frame) => frame.y === y).length)).toEqual([60, 60, 60, 20])
+  expect(new Set(frames.map(({ x, y }) => `${x} ${y}`)).size).toBe(200)
+  // One asked for beside a frame at the far end is still beside it.
+  const end = frames[59]
+  expect(placeFrame(frames, size, [end])).toEqual({ x: end.x + 1440 + FRAME_GAP, y: 0 })
+  // Copies of a whole row go on under everything too, once they make a row themselves.
+  const copies = [...frames.slice(0, 60)]
+  for (let i = 0; i < 100; i++)
+    copies.push({ ...placeFrame(copies, size, [copies[0], ...copies.slice(60)]), ...size })
+  const { width = 0 } = boardBounds(copies) ?? {}
+  expect(width).toBeLessThan(130 * (1440 + FRAME_GAP))
+})
+
 test('a frame joining a section never grows it onto the next one', () => {
   const size = { width: 400, height: 300 }
   // Section one holds `a`; section two starts right where a frame beside `a` would go.
