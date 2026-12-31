@@ -37,7 +37,6 @@ import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
 import { userActed } from './user-input'
-import { within } from './web-session'
 import {
   focusWindow,
   showWindow,
@@ -45,6 +44,7 @@ import {
   smallestWindow,
   whenPictured,
 } from './window-presentation'
+import { within } from './within'
 
 export {
   focusWindow,

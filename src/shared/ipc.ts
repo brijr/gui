@@ -39,6 +39,7 @@ import type {
   Rect,
   RulerGuide,
   RulersView,
+  ScreenshotResult,
   SentImage,
   SettingsSection,
   SettingsState,
@@ -1072,7 +1073,7 @@ export interface GuiApi {
   onRecordingAttach(cb: (recording: RecordingAttachment) => void): Unsubscribe
   /** An attached clip changed: its transcript came in */
   onRecordingUpdate(cb: (recording: RecordingAttachment) => void): Unsubscribe
-  takeScreenshot(at?: { x: number; y: number }): Promise<'copied' | 'saved' | 'attached' | null>
+  takeScreenshot(at?: { x: number; y: number }): Promise<ScreenshotResult | null>
   /**
    * The toolbar's overflow menu, under `at` in the chrome's page: the tools there wasn't room
    * for. Resolves with the chosen item's id, or null when it closes without a choice.

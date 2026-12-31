@@ -116,6 +116,7 @@ import {
   type RegionContext,
   type RemotePreviewState,
   rotate,
+  type ScreenshotResult,
   type SentImage,
   type SetupConsent,
   type StartCommandInput,
@@ -220,7 +221,7 @@ import { switchPreviewDevice } from './preview-device'
 import type { AgentPointer } from './preview-interactions'
 import { PreviewMorph } from './preview-morph'
 import { PreviewPresence } from './preview-presence'
-import { PreviewTools, SETTLE_MS } from './preview-tools'
+import { copiedPart, PreviewTools, SETTLE_MS } from './preview-tools'
 import { Problems } from './problems'
 import { endOwnProcess } from './process'
 import { dependencyRange, detectProject, exists, LOCKFILES, startFramework } from './project'
@@ -345,10 +346,11 @@ import {
 } from './viewport'
 import { onVoiceAvailability, sendCapture, sendSpoken, VoiceMode, voiceUnavailable } from './voice'
 import { recordTestSound, WaitingNotice } from './waiting-notice'
-import { isPublicWebsite, LOCAL_ADDRESS, within } from './web-session'
+import { isPublicWebsite, LOCAL_ADDRESS } from './web-session'
 import { Website, type WebsiteHooks } from './website'
 import { WebsiteCover } from './website-cover'
 import { focusWindow, showWindow } from './window-presentation'
+import { within } from './within'
 import { lookupProjectSetting, mainWorktreeRoot } from './worktree'
 import { hasOtherWorktree, listWorktrees, worktreeFolder, worktreeName } from './worktrees'
 import { runsInWsl, wslFolder } from './wsl'
@@ -479,7 +481,6 @@ const RESTARTS = {
 }
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
-type ScreenshotResult = 'copied' | 'saved' | 'attached'
 
 let lastTabId = 0
 
@@ -8526,7 +8527,8 @@ export class ProjectTab implements ChatPanelOwner {
   /**
    * Screenshot menu for the preview: copy, copy full page, save, attach to chat. At the
    * pointer, or with its top-left corner at `at` in `sender`'s page (the toolbar's button, for
-   * ⇧⌘S). Resolves with what was done; null when dismissed, cancelled or the capture failed.
+   * ⇧⌘S). Resolves with what was done, or which part of the page was copied when that isn't
+   * all of it; null when dismissed, cancelled or the capture failed.
    */
   async screenshotMenu(
     sender: WebContents | null = null,
@@ -8546,7 +8548,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Inspect mode's hover highlight is drawn into the page, so leave it first.
       if (this.state.preview.selecting) await this.setSelecting(false)
       // At the display's own resolution, and without the selection highlight.
-      const png = await this.captureForUser(tools, action === 'copy-full-page')
+      const { png, part } = await this.captureForUser(tools, action === 'copy-full-page')
       const name = screenshotName(project.name)
       switch (action) {
         case 'copy':
@@ -8554,7 +8556,7 @@ export class ProjectTab implements ChatPanelOwner {
           await clipboard.write([
             new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) }),
           ])
-          return 'copied'
+          return part ?? 'copied'
         case 'save':
           return (await this.saveScreenshot(png, name)) ? 'saved' : null
         case 'attach':
@@ -8571,9 +8573,10 @@ export class ProjectTab implements ChatPanelOwner {
 
   private async captureForUser(tools: PreviewTools, fullPage: boolean) {
     const { device } = this.resources
-    if (this.showsPhone && device) return Buffer.from(await device.screenshot())
+    if (this.showsPhone && device)
+      return { png: Buffer.from(await device.screenshot()), part: null }
     const shot = await tools.screenshot({ fullPage, fullResolution: true })
-    return Buffer.from(shot.data, 'base64')
+    return { png: Buffer.from(shot.data, 'base64'), part: fullPage ? copiedPart(shot) : null }
   }
 
   /**

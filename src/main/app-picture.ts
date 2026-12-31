@@ -1,7 +1,7 @@
 import { type NativeImage, nativeImage } from 'electron'
 import type { PreviewState } from '../shared/types'
 import { pngOf } from './png'
-import { within } from './web-session'
+import { within } from './within'
 
 /**
  * The picture of a project's app on the start screen: the page as the user left it. It's taken

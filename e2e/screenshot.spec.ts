@@ -135,6 +135,12 @@ function pngSize(file: Buffer): Size {
   return { width: file.readUInt32BE(16), height: file.readUInt32BE(20) }
 }
 
+/** Runs in the preview: the page is `html` now, with nothing around it. */
+function showPage(html: string) {
+  document.body.removeAttribute('style')
+  document.body.innerHTML = `<style>html, body { height: 100%; margin: 0 }</style>${html}`
+}
+
 // The native menu can't be clicked from a test, so each case answers it from main (see
 // answerScreenshotMenu) and goes through the real path: window.gui.takeScreenshot() →
 // ProjectWindow.screenshotMenu() → capture → clipboard, file or composer.
@@ -225,6 +231,80 @@ test('screenshots copy, save and attach the preview at full resolution', async (
   await session.chat.evaluate(() => window.gui.cancel())
   const { turn } = await session.waitForTurn(0, 30_000)
   expect(turn.attachments).toEqual([{ name: attached.name, thumbnail: attached.thumbnail }])
+})
+
+// A page longer than one picture can be, or an app that scrolls inside a panel: "Copy Full Page"
+// copies part of it, and the toolbar says which part rather than that it was copied.
+test('a full-page copy that isn’t the whole page says so', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
+  await session.app.evaluate(recordClipboard)
+  const said = session.chrome.getByRole('status').filter({ hasText: 'was copied' })
+  // Sooner than it goes by itself.
+  const soon = { timeout: 4000 }
+  const copyFullPage = async () => {
+    await session.app.evaluate(answerScreenshotMenu, 'Copy Full Page')
+    await session.chrome.getByRole('button', { name: 'Screenshot' }).click()
+  }
+
+  // All of a page that fits: the check, and nothing to read. A short list that scrolls in it
+  // is a part of the page, not what it scrolls in.
+  await preview.evaluate(
+    showPage,
+    '<div style="height: 200px; overflow: auto"><div style="height: 3000px">List</div></div><div style="height: 100px">Text</div>',
+  )
+  await copyFullPage()
+  await expect(session.chrome.getByText('Copied', { exact: true })).toBeAttached()
+  await expect(said).toHaveCount(0, soon)
+
+  // Cut at what one picture takes, on this display.
+  await preview.evaluate(showPage, '<div style="height: 40000px">Long</div>')
+  const { dpr } = await preview.evaluate(previewSize)
+  await copyFullPage()
+  const percent = Math.floor((Math.floor(16_384 / dpr) / 40_000) * 100)
+  await expect(said).toHaveText(`Only the top ${percent}% was copied`)
+  await session.chrome.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(said).toHaveCount(0, soon)
+
+  // An app: a sidebar beside the panel that scrolls.
+  await preview.evaluate(
+    showPage,
+    '<div style="display: flex; height: 100%"><nav style="width: 80px">Menu</nav><main style="flex: 1; overflow-y: auto"><div style="height: 5000px">Text</div></main></div>',
+  )
+  await copyFullPage()
+  await expect(said).toHaveText('Only what’s in view was copied')
+  await session.chrome.keyboard.press('Escape')
+  await expect(said).toHaveCount(0, soon)
+  // The body itself can be the panel.
+  await preview.evaluate(
+    showPage,
+    '<style>html { overflow: hidden } body { overflow: auto }</style><div style="height: 5000px">Text</div>',
+  )
+  expect(await takeScreenshot(session, 'Copy Full Page')).toEqual({ part: 'view' })
+  // Not in a page that itself scrolls: that's copied whole, a tall table in it as it stands.
+  await preview.evaluate(
+    showPage,
+    '<div style="height: 150vh; overflow: auto"><div style="height: 5000px">Table</div></div>',
+  )
+  expect(await takeScreenshot(session, 'Copy Full Page')).toBe('copied')
+
+  // Without room for the Screenshot button, it's said all the same.
+  await preview.evaluate(showPage, '<div style="height: 40000px">Long</div>')
+  await session.chrome.evaluate(() => {
+    const bar = document.querySelector('header')
+    if (bar) bar.style.width = '500px'
+  })
+  await expect(session.chrome.getByRole('button', { name: 'Screenshot' })).toHaveCount(0)
+  await session.app.evaluate(answerScreenshotMenu, 'Copy Full Page')
+  await session.app.evaluate(({ Menu }) => {
+    const items = Menu.getApplicationMenu()?.items.flatMap((menu) => menu.submenu?.items ?? [])
+    const item = items?.find(({ label }) => label === 'Screenshot…')
+    if (!item) throw new Error('No Screenshot item')
+    item.click()
+  })
+  await expect(said).toHaveText(`Only the top ${percent}% was copied`)
 })
 
 /** Runs in main: resizes the window. */

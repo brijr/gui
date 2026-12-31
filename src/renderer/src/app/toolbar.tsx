@@ -1,4 +1,11 @@
-import { type ComponentProps, type FormEvent, useEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type FormEvent,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { DEVICE_NAMES, DEVICE_NOUNS, isDeviceKind } from '../../../shared/device'
 import { fileName } from '../../../shared/file-links'
 import { TOOLBAR_HEIGHT } from '../../../shared/layout'
@@ -11,6 +18,7 @@ import {
 import { TOUCH_DEVICES } from '../../../shared/touch-devices'
 import {
   type BoardState,
+  type CopiedPart,
   type CustomViewport,
   type DeviceViewport,
   frameViewport,
@@ -85,6 +93,7 @@ import { RecordButton } from './record-button'
 import { appUp, serverStatus, turnRunning } from './server-status'
 import { ToolToggle, Unfold } from './tool-toggle'
 import { type FitStep, useToolbarFit } from './toolbar-fit'
+import { NoticeText, ToolbarNotice } from './toolbar-notice'
 
 const VIEWPORT_ICONS: Record<DeviceViewport, IconComponent> = {
   desktop: Monitor,
@@ -101,6 +110,14 @@ const SCREENSHOT_DONE = { copied: 'Copied', saved: 'Saved', attached: 'Attached'
 const FOCUS_FRAMES = 10
 /** How long the screenshot button shows what it did. */
 const DONE_MS = 1500
+/** What to say when a full-page copy isn't the whole page, and (in its tooltip) why. */
+function partCopied(copied: CopiedPart) {
+  const [text, why] =
+    copied.part === 'top'
+      ? [`Only the top ${copied.percent}% was copied`, 'The page is too long for one screenshot.']
+      : ['Only what’s in view was copied', 'The page scrolls inside a panel.']
+  return { text, title: `${text}. ${why}` }
+}
 
 /** Why a tool for the web page is off while a phone is in its place */
 const NOT_ON_PHONE = 'Only the web page has this'
@@ -199,6 +216,7 @@ export function Toolbar({ state }: { state: WindowState }) {
   const tabbed = state.tabs.length > 1
   const { header, padding, sliding } = useBar(state, !tabbed && state.trafficLights)
   const scene = `${state.activeTab}:${project?.root ?? ''}`
+  const takeScreenshot: TakeScreenshot = useRef(null)
   const pullScene = `${scene}:${state.branch?.branch ?? ''}`
   const pull = usePull(project && state.branch, pullScene)
   const { fit, overflowing, instant } = useToolbarFit(header, project ? PROJECT_STEPS : [], {
@@ -340,7 +358,12 @@ export function Toolbar({ state }: { state: WindowState }) {
             )}
             <RemotePicksPill remote={state.remote} {...motion} />
             {/* Mounted while it's in the "…" menu too: ⇧⌘S opens its menu from here. */}
-            <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
+            <ScreenshotButton
+              key={scene}
+              unavailable={uncapturable}
+              hidden={!shown('screenshot')}
+              take={takeScreenshot}
+            />
             <RecordButton
               state={state}
               unavailable={preview.target === 'web' ? unrecordable : NOT_ON_PHONE}
@@ -351,11 +374,11 @@ export function Toolbar({ state }: { state: WindowState }) {
           {overflowing && (
             <MoreButton
               items={more}
-              onChoose={(id, button) => {
+              onChoose={(id) => {
                 if (id === 'select') gui.toggleSelect()
                 else if (id === 'voice') gui.toggleVoice()
                 else if (id === 'rulers') gui.toggleRulers()
-                else if (id === 'screenshot') void screenshotUnder(button)
+                else if (id === 'screenshot') takeScreenshot.current?.()
                 else if (id === 'pull') gui.pullBranch()
                 else chooseViewport(id)
               }}
@@ -704,7 +727,7 @@ function MoreButton({
   onChoose,
 }: {
   items: ToolbarMenuItem[]
-  onChoose: (id: string, button: HTMLElement | null) => void
+  onChoose: (id: string) => void
 }) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
@@ -722,7 +745,7 @@ function MoreButton({
         setOpen(true)
         const id = await gui.showToolbarMenu(items, menuPoint(button.current))
         setOpen(false)
-        if (id) onChoose(id, button.current)
+        if (id) onChoose(id)
       }}
     />
   )
@@ -764,6 +787,7 @@ function BoardToolbar({
   })
   // Another frame or canvas, like another tab, shows its toggles at once.
   const motion = { instant, scene: `${state.activeTab}:${board.id}:${open?.id ?? ''}` }
+  const takeScreenshot: TakeScreenshot = useRef(null)
   const shown = (tool: string) => fit(tool) !== 'hidden'
   useEffect(
     () =>
@@ -861,9 +885,9 @@ function BoardToolbar({
       )
   }
 
-  const choose = (id: string, button: HTMLElement | null) => {
+  const choose = (id: string) => {
     if (id === 'reload') gui.reload()
-    else if (id === 'screenshot') void screenshotUnder(button)
+    else if (id === 'screenshot') takeScreenshot.current?.()
     else if (id === 'select') gui.toggleSelect()
     else if (id === 'voice') gui.toggleVoice()
     else if (id === 'section') gui.boardAddSection(board.selection)
@@ -972,31 +996,31 @@ function BoardToolbar({
               agentChecking={preview.agentViewport}
             />
           )}
-          {(shown('screenshot') || shown('select')) && (
-            <div className="flex shrink-0 items-center gap-1">
-              {shown('select') && (
-                <SelectButton
-                  unavailable={uncapturable}
-                  selecting={preview.selecting}
-                  room={fit('select') === 'full'}
-                  {...motion}
-                />
-              )}
-              {shown('voice') && (
-                <VoiceButton
-                  unavailable={unheard}
-                  on={preview.voice}
-                  room={fit('voice') === 'full'}
-                  {...motion}
-                />
-              )}
-              <ScreenshotButton unavailable={uncapturable} hidden={!shown('screenshot')} />
-            </div>
-          )}
-          {!shown('screenshot') && !shown('select') && (
-            // ⇧⌘S still opens the screenshot menu, under the "…".
-            <ScreenshotButton unavailable={uncapturable} hidden />
-          )}
+          {/* Mounted with all of them in the "…" menu too: ⇧⌘S opens Screenshot's from here. */}
+          <div className="flex shrink-0 items-center gap-1 empty:hidden">
+            {shown('select') && (
+              <SelectButton
+                unavailable={uncapturable}
+                selecting={preview.selecting}
+                room={fit('select') === 'full'}
+                {...motion}
+              />
+            )}
+            {shown('voice') && (
+              <VoiceButton
+                unavailable={unheard}
+                on={preview.voice}
+                room={fit('voice') === 'full'}
+                {...motion}
+              />
+            )}
+            <ScreenshotButton
+              key={motion.scene}
+              unavailable={uncapturable}
+              hidden={!shown('screenshot')}
+              take={takeScreenshot}
+            />
+          </div>
           {overflowing && <MoreButton items={more} onChoose={choose} />}
           {chat}
         </>
@@ -1242,16 +1266,6 @@ function WorktreeButton({ branch }: { branch: string | null }) {
   )
 }
 
-/** Opens the screenshot menu under `button`; resolves with what was done, or null. */
-async function screenshotUnder(button: HTMLElement | null) {
-  const result = await gui.takeScreenshot(button ? menuPoint(button) : undefined)
-  return result && SCREENSHOT_DONE[result]
-}
-
-/**
- * Opens the screenshot menu under itself, from a click or ⇧⌘S; briefly shows a check once
- * something was done.
- */
 /**
  * Why the capture tools (Screenshot, Record, Select) can't be used just now, or null when they
  * can; a phone needs the app `up` (Record has none of a phone). They stay in the tab order then, aria-disabled, with this as their tooltip, so the
@@ -1396,17 +1410,31 @@ function VoiceButton({
   )
 }
 
+/** Opens the screenshot menu, for a "…" menu that holds Screenshot. */
+type TakeScreenshot = RefObject<(() => void) | null>
+
+/**
+ * Opens the screenshot menu under itself, from a click or ⇧⌘S; briefly shows a check once
+ * something was done, and says so when only part of the page was copied.
+ */
 function ScreenshotButton({
   unavailable,
   hidden = false,
+  take,
 }: {
   unavailable: string | null
-  /** In the "…" menu: not drawn, but ⇧⌘S still opens its menu (under the "…", or the window) */
+  /**
+   * In the "…" menu: not drawn, but `take` and ⇧⌘S still open its menu (under the "…", or the
+   * window), and it still says when only part was copied
+   */
   hidden?: boolean
+  take: TakeScreenshot
 }) {
+  const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   // A new object per result, so a second screenshot restarts the timer.
   const [done, setDone] = useState<{ label: string } | null>(null)
+  const [part, setPart] = useState<{ text: string; title: string } | null>(null)
 
   useEffect(() => {
     if (!done) return
@@ -1414,42 +1442,52 @@ function ScreenshotButton({
     return () => clearTimeout(timer)
   }, [done])
 
-  const take = async () => {
-    const label = await screenshotUnder(button.current)
-    if (label) setDone({ label })
-  }
-
   // Main beeps when there's nothing to capture, so this asks even while the button is disabled.
   // Hidden, its menu opens under the "…" that holds it.
-  useEffect(
-    () =>
-      gui.onCommand(async (command) => {
-        if (command !== 'screenshot') return
-        const anchor = button.current ?? document.querySelector<HTMLElement>(`#${MORE_ID}`)
-        const label = await screenshotUnder(anchor)
-        if (label) setDone({ label })
-      }),
-    [],
-  )
+  useEffect(() => {
+    const open = async () => {
+      const anchor = button.current ?? document.querySelector<HTMLElement>(`#${MORE_ID}`)
+      const result = await gui.takeScreenshot(anchor ? menuPoint(anchor) : undefined)
+      if (!result) return
+      const whole = typeof result === 'string'
+      setDone(whole ? { label: SCREENSHOT_DONE[result] } : null)
+      setPart(whole ? null : partCopied(result))
+    }
+    take.current = () => void open()
+    const off = gui.onCommand((command) => {
+      if (command === 'screenshot') void open()
+    })
+    return () => {
+      take.current = null
+      off()
+    }
+  }, [take])
 
-  if (hidden) return null
+  if (hidden && !part) return null
   return (
-    <>
-      <IconButton
-        ref={button}
-        label="Screenshot"
-        shortcut="screenshot"
-        // The tooltip says what it did, for a moment.
-        title={done?.label ?? unavailable ?? undefined}
-        icon={done ? Check : Camera}
-        className={HIT_AREA}
-        aria-disabled={unavailable !== null || undefined}
-        onClick={() => unavailable === null && void take()}
-      />
+    <div ref={root} className="no-drag flex min-w-0 items-center">
+      {!hidden && (
+        <IconButton
+          ref={button}
+          label="Screenshot"
+          shortcut="screenshot"
+          // The tooltip says what it did, for a moment.
+          title={done?.label ?? unavailable ?? undefined}
+          icon={done ? Check : Camera}
+          className={HIT_AREA}
+          aria-disabled={unavailable !== null || undefined}
+          onClick={() => unavailable === null && take.current?.()}
+        />
+      )}
       <span aria-live="polite" className="sr-only">
         {done?.label}
       </span>
-    </>
+      {part && (
+        <ToolbarNotice text={part.text} tool={root} onDismiss={() => setPart(null)}>
+          <NoticeText title={part.title}>{part.text}</NoticeText>
+        </ToolbarNotice>
+      )}
+    </div>
   )
 }
 

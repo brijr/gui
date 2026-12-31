@@ -191,7 +191,7 @@ Claude Code, Codex, Grok Build, Muse Code, and Pi report their own skills. For O
 
 ## Preview tools for the agent
 
-`src/main/mcp-server.ts`, `mcp-preview-tools.ts`, `mcp-app-tools.ts`, `preview-tools.ts`, `preview-interactions.ts`, `preview-motion.ts`, `input-pace.ts`, `app-wait.ts`, `page-arrival.ts`
+`src/main/mcp-server.ts`, `mcp-preview-tools.ts`, `mcp-app-tools.ts`, `preview-tools.ts`, `preview-interactions.ts`, `preview-motion.ts`, `input-pace.ts`, `app-wait.ts`, `page-arrival.ts`, `inner-scroll.ts`
 
 Each tab runs a loopback MCP server (random port, bearer token) passed to every agent session that supports HTTP MCP.
 
