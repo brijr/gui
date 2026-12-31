@@ -5655,8 +5655,9 @@ export class ProjectTab implements ChatPanelOwner {
         ...(remote ? { url: preview.url ?? remote.url } : preview.url ? { url: preview.url } : {}),
         ...(remote?.root ? { root: remote.root } : project?.root ? { root: project.root } : {}),
       }
-      void deliverFeedbackCallback(callback, context, submitted, resources.signal).then(
-        (result) => {
+      this.deliveringFeedback = true
+      void deliverFeedbackCallback(callback, context, submitted, resources.signal)
+        .then((result) => {
           if (this.disposed || !resources.stillCurrent(generation)) return
           if (result.ok) {
             const live = this.currentSelection()
@@ -5669,8 +5670,11 @@ export class ProjectTab implements ChatPanelOwner {
             this.keepPicksForAgent(submitted)
             this.showFeedbackNotice('error', 'Couldn’t reach agent — kept picks', 4000)
           }
-        },
-      )
+        })
+        .finally(() => {
+          this.deliveringFeedback = false
+          if (!this.disposed) this.syncFeedbackListening()
+        })
       return
     }
     this.keepPicksForAgent(picks)
