@@ -786,6 +786,8 @@ test('a click on Send right after "Stop and start new chat" sends the message', 
   const box = chat.locator('[data-composer]')
   await box.fill('New chat')
   await expect(chat.locator('[data-turn-row]')).toHaveCount(1)
+  // While its agent still starts up, New chat doesn't ask.
+  await expect.poll(async () => (await session.chatSnapshot()).meta.status).toBe('working')
   // Pressed by the page itself, as nothing else is as quick on a slow computer.
   await chat.evaluate(() => {
     const button = (name: string) =>
