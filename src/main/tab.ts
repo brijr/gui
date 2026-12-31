@@ -484,6 +484,8 @@ const RESTARTS = {
 
 /** Two frames of the window's: a picture put over the preview is on screen by then. */
 const STILL_SHOWN_MS = 34
+/** The most it stays for the page below it to be drawn; one whose tab was left never is */
+const STILL_LATE_MS = 3000
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
 type ScreenshotResult = 'copied' | 'saved' | 'attached'
@@ -1380,7 +1382,15 @@ export class ProjectTab implements ChatPanelOwner {
     try {
       // The window draws it on its next frame.
       await sleep(STILL_SHOWN_MS)
-      return await act()
+      const done = await act()
+      // The page is as it was, but one that takes long to draw isn't on screen yet: for a capture
+      // of just what's in view, Chromium waits until a new frame is.
+      const drawn = this.inspector
+        .captureScreenshot({ format: 'jpeg', quality: 1, optimizeForSpeed: true })
+        .catch(() => null)
+      await Promise.race([drawn, sleep(STILL_LATE_MS)])
+      await sleep(STILL_SHOWN_MS)
+      return done
     } finally {
       this.dropStill()
       this.dropStill = null
