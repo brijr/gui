@@ -153,8 +153,8 @@ function buildLandingPage() {
       html, body { height: 100% } html { scroll-behavior: smooth } body { margin: 0; background: #fff }
       nav { position: fixed; top: 0; right: 0; z-index: 1 }
       .hero { height: 100vh } .end { height: 20000px } .more { height: 1px }
-      .part { height: 500px; position: relative; background: rgb(20, 90, 200); opacity: 0; transition: opacity .8s }
-      .part.in { opacity: 1 } .part img { display: block; margin-left: 400px }
+      .part { height: 500px; position: relative; background: rgb(20, 90, 200); opacity: 0; translate: 0 30px; transition: opacity .8s, translate .8s }
+      .part.in { opacity: 1; translate: none } .part img { display: block; margin-left: 400px }
       .hover { position: absolute; inset: 0; background: #000; opacity: 0 }
     </style><nav><a>menu</a></nav><div class="hero" id="hero">Hero</div>${[0, 1, 2, 3, 4, 5]
       .map(
@@ -192,9 +192,14 @@ function buildLandingPage() {
 /** Runs in the preview: what of the page a picture may have changed, and what it should show. */
 function landingPage() {
   const parts = [...document.querySelectorAll('.part')]
+  // Where each is once it's in: they slide up to there.
   const at = (el: Element) => {
-    const { left, top } = el.getBoundingClientRect()
-    return { x: Math.round(left + 20), y: Math.round(top + scrollY + 40) }
+    let [x, y] = [20, 40]
+    for (let on: Element | null = el; on instanceof HTMLElement; on = on.offsetParent) {
+      x += on.offsetLeft
+      y += on.offsetTop
+    }
+    return { x, y }
   }
   return {
     // Beside the number in each part, and on each image.

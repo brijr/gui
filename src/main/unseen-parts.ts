@@ -62,7 +62,14 @@ const FIND = (end: number) => `(() => {
 const SQUEEZE = (end: number) => `(async () => {
   const { scrollY: y, innerHeight: height } = window
   const page = document.documentElement.scrollHeight
-  const last = Math.max(...waiting.map((el) => el.getBoundingClientRect().bottom)) + y
+  // Where a part's end is, and where it will be: many slide up as they fade in.
+  const ends = (el) => {
+    const now = el.getBoundingClientRect().bottom + y
+    let laid = el.offsetHeight
+    for (let at = el; at; at = at.offsetParent) laid += at.offsetTop + (at === el ? 0 : at.clientTop)
+    return laid >= 0 ? Math.min(now, laid) : now
+  }
+  const last = Math.max(...waiting.map(ends))
   const reach = Math.max(y + height, Math.min(last, ${end}))
   const cut = Math.floor(reach - 1 - document.body.getBoundingClientRect().top - y)
   globalThis.wokenAt = document.timeline.currentTime
