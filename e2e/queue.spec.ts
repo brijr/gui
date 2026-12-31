@@ -602,7 +602,9 @@ test('an edit goes on in the message box when its waiting message is sent by its
   // The caret is where the user left it by the time the box has the keyboard, not a moment later:
   // a letter typed on in between landed in front of the text.
   const caret = (how: 'handed over' | 'there already') =>
-    box.evaluate((el: HTMLElement, how) => {
+    box.evaluate(async (el: HTMLElement, how) => {
+      // The editor reads the caret the keys moved first.
+      await new Promise((settled) => requestAnimationFrame(() => setTimeout(settled, 50)))
       const selection = getSelection()
       if (!selection) return -1
       if (how === 'handed over') {
