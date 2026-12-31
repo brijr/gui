@@ -766,3 +766,28 @@ for (const scale of [1, 2])
     expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
     expect(await session.app.evaluate(stillsSeen)).toEqual(once)
   })
+
+// For the capture, Chromium makes a device frame as tall as the page, and a hero as tall as the
+// window with it. Half-way down, the page was left near its top.
+test('a full-page picture in a phone’s frame leaves the page where it was', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const preview = await session.previewPage()
+  await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
+  await session.chrome.evaluate(() => window.gui.setViewport('mobile'))
+  await waitFor(() => preview.evaluate(() => innerWidth === 390), 'the phone’s width')
+  await preview.evaluate(buildLandingPage)
+  await preview.evaluate(() => {
+    // A page that watches its own size is laid out half-way through the capture.
+    new ResizeObserver(() => document.body.offsetHeight).observe(document.body)
+    scrollTo({ top: innerHeight + 700, behavior: 'instant' })
+  })
+  await waitFor(
+    () => preview.evaluate(() => document.querySelector('.part.in') !== null),
+    'the part in view',
+  )
+  const { place } = await preview.evaluate(landingPage)
+  expect(place).toBeGreaterThan(1000)
+  expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+  expect((await preview.evaluate(landingPage)).place).toBe(place)
+})

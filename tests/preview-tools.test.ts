@@ -62,6 +62,9 @@ function page(options: {
   present?: () => unknown
   /** How large the page is drawn in its device frame */
   viewScale?: number
+  /** How wide its device frame is, and where Chromium's capture leaves the page */
+  frame?: number
+  leftAt?: number
   /** Custom DOM.getBoxModel border quad for screenshot/inspect tests */
   border?: number[]
   /** Whether CLIPPED_BY_SCROLLER reports the element as clipped by a nested scroller */
@@ -109,6 +112,7 @@ function page(options: {
   /** What a full-page picture does, in order */
   const steps: string[] = []
   let height = 2400
+  let pageY = options.scroll ?? 0
   const wakes = (script: string) => {
     const step = script.includes('getClientRects')
       ? 'find'
@@ -165,13 +169,13 @@ function page(options: {
     'Page.getLayoutMetrics': () => ({
       cssLayoutViewport: {
         pageX: 0,
-        pageY: options.scroll ?? 0,
+        pageY,
         clientWidth: 800,
         clientHeight: 600,
       },
       cssVisualViewport: {
         pageX: 0,
-        pageY: options.scroll ?? 0,
+        pageY,
         clientWidth: 800,
         clientHeight: 600,
       },
@@ -220,6 +224,7 @@ function page(options: {
     captureScreenshot: async (params: Record<string, unknown>) => {
       captures.push(params)
       steps.push('picture')
+      pageY = options.leftAt ?? pageY
       return { data: Buffer.from('img').toString('base64') }
     },
     querySelector: async () => 7,
@@ -277,6 +282,7 @@ function page(options: {
       crop: null,
     }),
     viewScale: () => options.viewScale ?? 1,
+    shownWidth: () => options.frame ?? null,
     restoreViewport: async () => undefined,
     ...(options.waiting
       ? {
@@ -422,6 +428,18 @@ describe('a full-page picture has what waits to be scrolled to', () => {
     const { tools, steps } = page({ waiting: { answer } })
     await tools.shown().screenshot(full)
     expect(steps.slice(-3)).toEqual(['same page?', 'find', 'picture'])
+  })
+
+  test('in a device frame, the page is put back where it was; without one, a scroll goes on', async () => {
+    const put = async (frame?: number) => {
+      const { tools, sent } = page({ waiting: { answer: () => 0 }, scroll: 900, leftAt: 14, frame })
+      await tools.shown().screenshot(full)
+      return sent
+        .map(({ params }) => String(params?.expression ?? ''))
+        .filter((expression) => expression.startsWith('scrollTo('))
+    }
+    expect(await put(800)).toEqual([expect.stringContaining('top: 900')])
+    expect(await put()).toEqual([])
   })
 
   test('other pictures, and a website’s, leave the page alone', async () => {

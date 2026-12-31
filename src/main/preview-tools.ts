@@ -779,6 +779,8 @@ export class PageTools {
     const emulated = width !== null && this.page.shownWidth?.() !== width ? width : null
     const emulatedScheme = options.colorScheme ?? null
     let scrolled = false
+    /** Where the page in a device frame was right before Chromium's capture, which may move it */
+    let placed: LayoutMetrics | null = null
     let restoreScrollers: (() => Promise<void>) | null = null
     try {
       // Inside the try: an override that times out may still apply, and must be cleared.
@@ -862,6 +864,11 @@ export class PageTools {
           cutAt: clip.height < fullHeight ? Math.round(clip.height) : null,
           fullHeight,
         }
+      // A device frame is made as tall as the page for it, and what's as tall as the frame
+      // (`100vh`) with it: half-way down, the page came back somewhere else. Without a frame it
+      // stays, and putting it back would cut short a scroll of the user's.
+      if (options.fullPage && this.page.shownWidth?.())
+        placed = await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
       const { data } = await this.page.inspector.captureScreenshot({
         format: jpeg ? 'jpeg' : 'png',
         quality: jpeg ? 80 : undefined,
@@ -890,7 +897,8 @@ export class PageTools {
         await this.cmd('Emulation.setEmulatedMedia', { features: [] }).catch(() => undefined)
       }
       if (emulated) await this.page.restoreViewport().catch(() => undefined)
-      if (emulated || scrolled) await this.restoreWindowScroll(initial).catch(() => undefined)
+      const place = emulated || scrolled ? initial : placed
+      if (place) await this.restoreWindowScroll(place).catch(() => undefined)
     }
   }
 
