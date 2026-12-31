@@ -358,11 +358,11 @@ function QueuedItem({
           }
           icon={Play}
           aria-disabled={running && !canSteer && index === 0}
-          onClick={(event) => {
+          {...onceDoubleClicked((event) => {
             if (!running || canSteer) focusAfterQueueRemoval(event.currentTarget)
             if (running && canSteer) noteSteerQueued(item.id)
             gui.sendQueued(item.id)
-          }}
+          })}
         />
         <IconButton
           ref={editButton}
@@ -380,9 +380,9 @@ function QueuedItem({
           title={index === 0 ? 'Already first' : 'Move up'}
           icon={ChevronUp}
           aria-disabled={index === 0}
-          onClick={() => {
+          {...onceDoubleClicked(() => {
             if (index > 0) gui.moveQueued(item.id, index - 1)
-          }}
+          })}
         />
         <IconButton
           className={ROW_HIT_AREA}
@@ -391,9 +391,9 @@ function QueuedItem({
           title={index === count - 1 ? 'Already last' : 'Move down'}
           icon={ChevronDown}
           aria-disabled={index === count - 1}
-          onClick={() => {
+          {...onceDoubleClicked(() => {
             if (index < count - 1) gui.moveQueued(item.id, index + 1)
-          }}
+          })}
         />
       </div>
       <IconButton

@@ -870,14 +870,6 @@ html.transparent body {
   animation-timing-function: var(--ease-spring);
 }
 
-::view-transition-old(root) {
-  display: none;
-}
-
-::view-transition-new(root) {
-  animation: none;
-}
-
 /* What only comes or goes (a queued message removed) fades as anything else does, not for as
    long as things take to move. */
 ::view-transition-new(*):only-child {
@@ -888,7 +880,13 @@ html.transparent body {
   animation-duration: var(--motion-exit);
 }
 
-/* Clicks go to the real elements, already where they're going, while things move. */
+/* Clicks go to the real elements, already where they're going, while things move. The page itself
+   is no picture: it would take every click until all has moved. What comes to stand under a
+   double-click keeps clear of its second press by itself (chat/second-press.ts). */
+:root {
+  view-transition-name: none;
+}
+
 ::view-transition {
   pointer-events: none;
 }

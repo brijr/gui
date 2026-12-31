@@ -510,6 +510,51 @@ test('a double-click on Send doesn’t stop the reply, nor one on Remove take tw
   await waitForIdle(session, 1)
 })
 
+test('clicks count while things move, and a double-click still does one thing', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: { chatSidebar: true } })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  const { chat } = session
+  const running = async () => (await session.chatSnapshot()).turns.at(-1)?.status === 'running'
+  const button = (name: string) => chat.getByRole('button', { name, exact: true })
+  // As long as a slow machine takes to press again: everything stays on its way.
+  await chat.addStyleTag({ content: '::view-transition-group(*) { animation-duration: 3s; }' })
+
+  const composer = chat.getByRole('textbox', { name: /^Message / })
+  await composer.fill('HOLD-FOR-CANCEL')
+  await doubleClick(session, button('Send'))
+  await waitFor(running, 'the reply to start')
+  await sleep(500)
+  expect(await running()).toBe(true)
+  // The message still rises: what's typed after a click on the box is there.
+  const box = await composer.boundingBox()
+  if (!box) throw new Error('The message box has no layout box')
+  await chat.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await chat.keyboard.type('Next')
+  await expect(composer).toHaveText('Next')
+  await composer.fill('')
+  await sleep(3000)
+
+  for (const text of ['One', 'Two', 'Three']) await send(session, text)
+  await expect(button('Remove queued message: Three')).toBeVisible()
+  await sleep(3500)
+  // Up by one, not back again.
+  await doubleClick(session, button('Move queued message up: Three'))
+  await sleep(3500)
+  expect(prompts(await queued(session))).toEqual(['One', 'Three', 'Two'])
+
+  const stop = await button('Stop').boundingBox()
+  if (!stop) throw new Error('Stop has no layout box')
+  await button('Remove queued message: Two').click()
+  await waitFor(async () => (await queued(session)).length === 2, 'the message to go')
+  await sleep(100)
+  await chat.mouse.click(stop.x + stop.width / 2, stop.y + stop.height / 2)
+  await waitForIdle(session, 1)
+})
+
 test('in the smallest window every queued message can be reached, with Send and Stop in sight', async ({
   launch,
 }) => {
