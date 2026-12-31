@@ -61,6 +61,7 @@ import {
   draftHasWords,
   FEEDBACK_SENT,
   flushUnsent,
+  focusComposer,
   noteSend,
   removeAttachments,
   removeRecordings,
@@ -238,6 +239,8 @@ export function Composer({
   const submit = async (event?: FormEvent, steer = false) => {
     event?.preventDefault()
     if (!canSend || sending.current) return
+    // Sent with the button, which turns off once the box is empty: the next message starts here.
+    if (event) input.current?.focus({ preventScroll: true })
     // Pieces are numbered in the order the message names them, and the images go in that order
     // (main has the picks in it already: they follow their markers).
     const { text: message, order } = serializeDraft(draft.doc)
@@ -737,7 +740,11 @@ function ProblemsLine({ meta, running }: { meta: ChatMeta; running: boolean }) {
             label="Dismiss errors"
             title="Dismiss"
             icon={X}
-            onClick={() => dismissProblems(meta.problems.map((problem) => problem.id))}
+            onClick={() => {
+              // The line goes: the keyboard moves on to the message box.
+              focusComposer()
+              dismissProblems(meta.problems.map((problem) => problem.id))
+            }}
           />
         </>
       }

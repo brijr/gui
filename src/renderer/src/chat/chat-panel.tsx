@@ -59,6 +59,7 @@ import {
   FEEDBACK_SENT,
   keyedAnswer,
   setNotice,
+  startNewChat,
   useChat,
   waitingCard,
   whenPanelShown,
@@ -750,7 +751,7 @@ function Header({ meta, shaping = false }: { meta: ChatMeta; shaping?: boolean }
               title={withShortcut('New chat (archives this one)', 'newChat')}
               shortcut="newChat"
               icon={SquarePen}
-              onClick={() => gui.newSession()}
+              onClick={() => startNewChat(meta)}
             />
             {!meta.popped && (
               <IconButton

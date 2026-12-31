@@ -6,7 +6,7 @@ import { motionMs, usePresence } from '../lib/motion'
 import { Popover, type PopoverPlacement, placePopover } from '../lib/surface'
 import { whenSettled } from './model-picker'
 import { StopQuestion } from './stop-question'
-import { useChat, whenPanelShown } from './store'
+import { focusComposer, useChat, whenPanelShown } from './store'
 
 /**
  * New chat (its button, the menu, ⇧⌘K) while a reply is running: main asks the chat to ask
@@ -109,7 +109,9 @@ export function NewChatQuestion({ meta }: { meta: ChatMeta }) {
               onCancel={() => close(true)}
               onConfirm={() => {
                 gui.newSession(undefined, true)
-                close(true)
+                // What asked goes with the old chat: the new one starts in the message box.
+                close(false)
+                focusComposer()
               }}
             />
           </Popover>,
