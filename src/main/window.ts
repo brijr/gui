@@ -34,7 +34,13 @@ import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
 import { within } from './web-session'
-import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
+import {
+  focusWindow,
+  showWindow,
+  showWindowInactive,
+  smallestWindow,
+  whenPictured,
+} from './window-presentation'
 
 export {
   focusWindow,
@@ -162,8 +168,7 @@ export class ProjectWindow implements TabHost {
     this.win = new BrowserWindow({
       width: 1440,
       height: 920,
-      minWidth: 960,
-      minHeight: 640,
+      ...smallestWindow(),
       show: false,
       title: 'Gui',
       ...windowChrome(),
