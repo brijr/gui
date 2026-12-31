@@ -101,6 +101,13 @@ const hex = (bytes: ArrayBuffer) =>
   Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, '0')).join('')
 const hash = async (value: string) =>
   hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
+const equalSecret = (a: string, b: string) => {
+  const x = new TextEncoder().encode(a)
+  const y = new TextEncoder().encode(b)
+  let diff = x.length ^ y.length
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0)
+  return diff === 0
+}
 const SESSION_SECONDS = 180 * 86400
 const ATTEMPT_SECONDS = 15 * 60
 /** How long Gui has to trade the one-time code once the browser comes back. */
@@ -389,6 +396,8 @@ async function accountFor(env: Env, identity: Identity, linkTo?: string | null):
     .bind(identity.provider, identity.subject)
     .first<{ account_id: string }>()
   if (!owner) throw new HttpError(500, 'Could not save the sign-in. Try again.')
+  if (linkTo && owner.account_id !== linkTo)
+    throw new HttpError(409, 'This sign-in already belongs to another Gui account.')
   if (created && owner.account_id !== id)
     await env.DB.prepare('DELETE FROM accounts WHERE id = ?').bind(id).run()
   await env.DB.prepare(
@@ -432,7 +441,8 @@ async function saveConnection(
     env.DB.prepare(`INSERT INTO users (github_id, account_id, login, name, email, created_at, last_login_at, github_token, refresh_token, token_expires_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(github_id) DO UPDATE SET account_id=excluded.account_id, login=excluded.login, name=excluded.name, email=excluded.email,
-      last_login_at=excluded.last_login_at, github_token=excluded.github_token, refresh_token=excluded.refresh_token, token_expires_at=excluded.token_expires_at`).bind(
+      last_login_at=excluded.last_login_at, github_token=excluded.github_token, refresh_token=excluded.refresh_token, token_expires_at=excluded.token_expires_at
+      WHERE users.account_id = excluded.account_id`).bind(
       user.id,
       accountId,
       user.login,
@@ -782,7 +792,7 @@ async function signInRoute(
     const body = (await request.json().catch(() => ({}))) as { code?: unknown }
     if (typeof body.code !== 'string' || !attempt.account_id || !attempt.exchange_hash)
       throw new HttpError(401, 'Sign-in did not finish. Try again.')
-    if ((await hash(body.code)) !== attempt.exchange_hash)
+    if (!equalSecret(await hash(body.code), attempt.exchange_hash))
       throw new HttpError(401, 'Sign-in did not finish. Try again.')
     // Once only: replaying the code finds nothing.
     const consumed = await env.DB.prepare('DELETE FROM auth_attempts WHERE token_hash = ?')
@@ -838,7 +848,7 @@ async function route(request: Request, env: Env, diagnostic: { stage: string }):
     })
   }
   if (path === '/account/updates' && request.method === 'POST') {
-    const body = (await request.json()) as { updates?: unknown }
+    const body = (await request.json().catch(() => ({}))) as { updates?: unknown }
     if (typeof body.updates !== 'boolean')
       throw new HttpError(400, 'Choose whether to receive product updates.')
     if (body.updates && !account.email)
