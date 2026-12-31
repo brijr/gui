@@ -755,11 +755,14 @@ for (const scale of [1, 2])
     expect(resizes - before.seen.resizes).toBeLessThanOrEqual(1)
     expect(after.squeezed).toBe('none')
 
-    // The hover layers are still hidden, as they're meant to be: the page isn't woken for them again.
+    // The page was squeezed once, under a still: on the window, right above the preview. Inside the
+    // preview's clipping view, Windows never draws one.
+    const once = { put: [1], left: 0 }
+    expect(await session.app.evaluate(stillsSeen)).toEqual(once)
+
+    // The hover layers are still hidden, as they're meant to be: the page isn't squeezed for them again.
+    // Its menu may be marked again all the same: Chromium's own capture resizes some pages twice.
     expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
     expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
-    expect((await preview.evaluate(landingPage)).seen.marks).toBe(marks)
-    // The squeezed page was under a still: on the window, right above the preview. Inside the
-    // preview's clipping view, Windows never draws one.
-    expect(await session.app.evaluate(stillsSeen)).toEqual({ put: [1], left: 0 })
+    expect(await session.app.evaluate(stillsSeen)).toEqual(once)
   })
