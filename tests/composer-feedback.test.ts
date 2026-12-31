@@ -331,3 +331,46 @@ test('picks sent without a message to an agent that just gave up go to the next 
   expect(await wait()).toContain('Pick IDs: [Selection 1] a, [Selection 2] b')
   expect(meta.selection).toEqual([])
 })
+
+test('a second submit while a feedbackUrl webhook is in flight sends nothing twice', async () => {
+  let posts = 0
+  let release = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const server = createServer((_request, response) => {
+    posts++
+    void held.then(() => {
+      response.writeHead(200)
+      response.end()
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    const { tab, meta } = await served()
+    Object.assign(tab, {
+      id: 'tab-1',
+      disposed: false,
+      state: { preview: { url: 'http://127.0.0.1:5173/' } },
+      feedbackCallback: {
+        url: `http://127.0.0.1:${port}/hook`,
+        origin: `http://127.0.0.1:${port}`,
+      },
+      showFeedbackNotice() {},
+      syncFeedbackListening() {},
+    })
+    tab.submitPickFeedback()
+    tab.submitPickFeedback()
+    await until(() => posts >= 1)
+    await sleep(40)
+    expect(posts).toBe(1)
+    release()
+    await until(() => meta.selection.length === 0)
+    expect(posts).toBe(1)
+  } finally {
+    release()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
