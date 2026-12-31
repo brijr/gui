@@ -982,6 +982,8 @@ export interface WindowState {
    */
   sidebarWidth: number
   sidebarSide: 'left' | 'right'
+  /** What the floating chat covers of the canvas, for a card there to stay clear of it */
+  chatCover: ChatCover | null
   drawer: DrawerState
   /** Null until read, so the start screen doesn't draw without it and then jump */
   recent: RecentProject[] | null
@@ -1120,6 +1122,15 @@ export function isPanelEdge(value: unknown): value is PanelEdge {
 export interface PanelCorner {
   x: 'left' | 'right'
   y: 'top' | 'bottom'
+}
+
+/**
+ * The corner of the canvas the floating chat takes: how far it reaches from the canvas's edges
+ * there, its margin included. Null with none, or with the app's page on screen.
+ */
+export interface ChatCover extends PanelCorner {
+  width: number
+  height: number
 }
 
 /**

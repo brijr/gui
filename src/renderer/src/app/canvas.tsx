@@ -4,6 +4,7 @@ import {
   type MouseEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -21,6 +22,7 @@ import type { StartForm } from '../../../shared/ipc'
 import { IS_MAC, THIS_COMPUTER, YOUR_COMPUTER } from '../../../shared/platform'
 import {
   ANSWER_AFTER_MS,
+  type ChatCover,
   type ConsentLine,
   type DevServerState,
   frameLabel,
@@ -75,6 +77,7 @@ import { Banner, Card, List, ListRow, Message } from '../lib/surface'
 import { Button, Code, IconButton, SegmentedControl, TIGHT_HIT_AREA } from '../lib/ui'
 import { needsSignIn, useAccount } from '../lib/use-account'
 import { useAction } from '../settings/use-action'
+import { asideOfChat } from './aside-of-chat'
 import { DeviceFrame } from './device-frame'
 import { DeviceScreen } from './device-screen'
 import { FixStartupButton } from './fix-startup'
@@ -148,7 +151,7 @@ export function Canvas({ state }: { state: WindowState }) {
         )}
         {state.board.open ? (
           preview.error && (
-            <MessageColumn>
+            <MessageColumn chat={state.chatCover}>
               <SetupCard
                 icon={TriangleAlert}
                 tone="danger"
@@ -187,7 +190,7 @@ export function Canvas({ state }: { state: WindowState }) {
       {still && !preview.visible && <Still src={still} frame={preview.frame} />}
       <OverStill value={!!still && !preview.visible}>
         {/* Without a project the column has the window to itself, clear of its title bar. */}
-        <MessageColumn roomy={!state.project}>
+        <MessageColumn roomy={!state.project} chat={state.chatCover}>
           <OnTyping value={setTyping}>
             <CanvasMessage state={state} typing={typing} />
           </OnTyping>
@@ -313,8 +316,44 @@ const OnTyping = createContext<(typing: boolean) => void>(() => undefined)
  * more. `roomy`: the start screen's, sign-in's and an outside agent's question, alone in the
  * window, kept clear of its title bar above and as far from the bottom. With no message (the app
  * is on screen) it has no fade, which would be painted again at every size of a window resized.
+ * Where the floating chat (`chat`) would cover some of it, it stands in the middle of the rest.
  */
-function MessageColumn({ roomy = false, children }: { roomy?: boolean; children: ReactNode }) {
+function MessageColumn({
+  roomy = false,
+  chat,
+  children,
+}: {
+  roomy?: boolean
+  chat: ChatCover | null
+  children: ReactNode
+}) {
+  const column = useRef<HTMLDivElement>(null)
+  const [{ aside, glides }, setPlace] = useState({ aside: 0, glides: false })
+  const last = useRef({ chat, card: false })
+  const place = useCallback(() => {
+    const el = column.current
+    const card = el?.firstElementChild
+    const { chat, card: had } = last.current
+    last.current.card = card instanceof HTMLElement
+    if (!el?.parentElement || !(card instanceof HTMLElement)) return
+    const { offsetWidth: width, clientHeight: height } = el.parentElement
+    const size = { width: card.offsetWidth, height: card.offsetHeight }
+    const next = asideOfChat({ width, height }, el.offsetWidth, size, chat)
+    // The chat growing or going takes the card along. One that has only just come is in its place.
+    setPlace((now) => (now.aside === next ? now : { aside: next, glides: had }))
+  }, [])
+  useLayoutEffect(() => {
+    last.current.chat = chat
+    place()
+  })
+  useLayoutEffect(() => {
+    const el = column.current
+    if (!el?.parentElement) return
+    const observer = new ResizeObserver(place)
+    observer.observe(el)
+    observer.observe(el.parentElement)
+    return () => observer.disconnect()
+  }, [place])
   return (
     <div
       className={cn(
@@ -322,7 +361,17 @@ function MessageColumn({ roomy = false, children }: { roomy?: boolean; children:
         roomy ? 'px-8 py-20' : 'p-8',
       )}
     >
-      <div className="m-auto flex w-full justify-center">{children}</div>
+      <div
+        ref={column}
+        style={chat?.x === 'right' ? { paddingRight: aside } : { paddingLeft: aside }}
+        className={cn(
+          'm-auto flex w-full justify-center',
+          glides &&
+            'ease-spring motion-safe:transition-[padding] motion-safe:duration-(--motion-spring)',
+        )}
+      >
+        {children}
+      </div>
     </div>
   )
 }
