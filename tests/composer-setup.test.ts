@@ -13,5 +13,5 @@ test('the message box while its agent is being set up, with a stand-in page', as
   // The whole report, so a failure in there is shown here.
   const report = `${result.stdout}${result.stderr}`
   expect(report).toContain('\n 0 fail\n')
-  expect(report).toContain('\n 2 pass\n')
+  expect(report).toContain('\n 3 pass\n')
 }, 20_000)

@@ -143,6 +143,7 @@ import {
   stringRequestArgs,
 } from './ipc-handler'
 import { stopKeepAwake, watchKeepAwake } from './keep-awake'
+import { flushLastUsedSync } from './last-used'
 import { type ParsedLaunchArgs, parseLaunchArgs } from './launch-args'
 import { trustAfterRefusal, trustThisComputer } from './local-certificate'
 import { isLoopback, nextDevOrigin } from './loopback'
@@ -185,7 +186,7 @@ import {
 import { finishEndingSync } from './process-groups'
 import { findWorkspaceRoot } from './project'
 import { isInside } from './project-canvases'
-import { loadRecent, onRecentMoved, withChats } from './recent'
+import { loadRecent, onRecentMoved, tidyPictures, withChats } from './recent'
 import { type Recordings, registerRecordingProtocol } from './recordings'
 import { parseRemotePreviewUrl } from './remote-url'
 import { isAppContents } from './renderer'
@@ -611,7 +612,7 @@ async function newProject(
   if (folder) openSafely(target, await createProject(name, folder, template))
 }
 
-/** A canvas by its id, as Recent canvases and the start screen name it. */
+/** A canvas by its id, as the start screen names it. */
 async function openBoardIn(target: ProjectWindow | undefined, id: string, into?: ProjectTab) {
   const root = await canvasRoot(id)
   if (root) await openCanvasAt(target, root, into)
@@ -692,7 +693,7 @@ async function openExistingCanvas(target: ProjectWindow) {
   await openCanvasAt(target, root)
 }
 
-/** A canvas in a folder of the user's isn't there any more; it can leave Recent canvases. */
+/** A canvas in a folder of the user's isn't there any more; it can leave Recent. */
 async function canvasGone(target: ProjectWindow | undefined, id: string, root: string) {
   const options = {
     type: 'warning' as const,
@@ -832,6 +833,35 @@ async function showRecentBoardMenu(win: ProjectWindow, id: string, at?: { x: num
       },
     ],
     { window: win.win, ...pos },
+  )
+}
+
+/**
+ * The start screen's menu for a project: open it, show its folder, put its chat in its archive, or
+ * take it off the list. The folder and its chats stay as they are.
+ */
+async function showRecentProjectMenu(
+  win: ProjectWindow,
+  root: string,
+  at?: { x: number; y: number },
+) {
+  // As in openRecent: only what's on the list.
+  const recent = await withChats(await loadRecent())
+  const project = recent.find((each) => each.root === root)
+  if (!project) return
+  const said = (title: string) => (error: unknown) =>
+    dialog.showErrorBox(title, error instanceof Error ? error.message : String(error))
+  const archive = () => void archiveRecentChat(root).catch(said('Couldn’t archive the chat'))
+  const remove = () => void removeRecent(root).catch(said('Couldn’t remove it from Recents'))
+  popupMenu(
+    [
+      { label: 'Open', click: () => openSafely(win, root) },
+      { label: REVEAL_IN_FILES, click: () => shell.showItemInFolder(root) },
+      { type: 'separator' },
+      ...(project.chat ? [{ label: 'Archive Chat', click: archive }] : []),
+      { label: 'Remove from Recents', click: remove },
+    ],
+    { window: win.win, ...(at && { x: Math.round(at.x), y: Math.round(at.y) }) },
   )
 }
 
@@ -1579,6 +1609,11 @@ function registerIpc() {
     if (isPoint(at)) void win.activeTab.showWorktreeMenu((root) => void openOrShow(root, win), at)
   })
   on(Send.pullBranch, (tab) => void tab.pullBranch(allTabs))
+  onWindow(
+    Send.showRecentProjectMenu,
+    (win, root, at) =>
+      isString(root) && void showRecentProjectMenu(win, root, isPoint(at) ? at : undefined),
+  )
   on(Send.setAgent, (tab, agentId) => isAgentId(agentId) && tab.setAgent(agentId))
   registerBoardIpc(onWindow, {
     create: newBoard,
@@ -1686,14 +1721,6 @@ function registerIpc() {
     isString(root) ? resetStartCommand(root) : undefined,
   )
   handleSettings(Invoke.clearRecent, () => clearRecent())
-  handleLegacy(Invoke.removeRecent, (event, root: unknown) =>
-    fromAppUi(event) && isString(root) ? removeRecent(root) : undefined,
-  )
-  handleLegacy(Invoke.archiveRecentChat, (event, root: unknown) =>
-    reportError(async () => {
-      if (fromAppUi(event) && isString(root)) await archiveRecentChat(root)
-    }),
-  )
   handleSettings(Invoke.clearStorage, (_event, kind) =>
     STORAGE_KINDS.includes(kind as StorageKind) ? confirmAndClear(kind as StorageKind) : false,
   )
@@ -2932,6 +2959,8 @@ function shutdown() {
   for (const win of allWindows()) win.destroy()
   // Terminals and dev servers stop in the background; nothing runs after this to finish it.
   finishEndingSync()
+  // Its tabs were just left.
+  flushLastUsedSync()
   // A copy from GitHub not done yet is stopped, and its folder removed.
   endHalfCopies()
   flushHistorySync()
@@ -3079,6 +3108,7 @@ if (!app.requestSingleInstanceLock()) {
       startUpdates({ outsideAgentsBusy })
       startAnalytics()
       preloadMcpSdk()
+      void tidyPictures()
     })
   })
 

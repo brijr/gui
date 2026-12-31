@@ -89,80 +89,78 @@ export class BoardMutations {
   }
 }
 
-interface Snapshot {
-  text: string
-  manifest: BoardManifest
-}
+/**
+ * A manifest as text to compare, whatever order its fields came in: Gui's own file is read back in
+ * another than some of it was made in.
+ */
+const textOf = ({ name, large, camera, frames, sections }: BoardManifest) =>
+  JSON.stringify([
+    name,
+    large,
+    camera && [camera.x, camera.y, camera.zoom],
+    frames.map(({ id, name, x, y, width, height }) => [id, name, x, y, width, height]),
+    sections.map(({ id, name, frames }) => [id, name, frames]),
+  ])
 
-/** Atomic replacement needs ordering too: one write, followed by the newest pending state. */
-export class BoardManifestWriter {
-  private written = ''
-  private pending: Snapshot | null = null
-  private writing: Snapshot | null = null
-  private running: Promise<void> | null = null
-  private revision = 0
+/**
+ * A canvas's `canvas.json`. Git, the agent, a sync and another Gui write it too, so nothing is
+ * saved over one that hasn't been read: `save` looks once more as it puts the new one in place.
+ */
+export class ManifestFile {
+  private text = ''
+  private manifest: BoardManifest = parseManifest(null, '')
+  /** What's there isn't a manifest, or git left a conflict in it: a good copy goes over it. */
+  private damaged = false
+  /** None is there. */
+  gone = false
 
-  constructor(private readonly write: (manifest: BoardManifest) => Promise<void>) {}
+  constructor(
+    private readonly root: string,
+    private readonly write: (
+      manifest: BoardManifest,
+      options: { shouldCommit: () => Promise<boolean> },
+    ) => Promise<unknown>,
+  ) {}
 
-  get generation() {
-    return this.revision
+  /** As last read or saved */
+  get known() {
+    return this.manifest
   }
 
-  invalidate() {
-    if (this.running) throw new Error('Cannot invalidate a manifest during a write')
-    this.written = ''
-  }
-
-  /** The actual file just read, before a camera or file reconciliation changes it. */
+  /** `manifest` is what the file holds. */
   observe(manifest: BoardManifest) {
-    if (this.running) throw new Error('Cannot adopt a manifest during a write')
-    this.written = JSON.stringify(manifest)
-    this.pending = null
-    this.revision++
+    this.manifest = manifest
+    this.text = textOf(manifest)
   }
 
-  owns(manifest: BoardManifest) {
-    const text = JSON.stringify(manifest)
-    return text === this.written || text === this.writing?.text
+  holds(manifest: BoardManifest) {
+    return !this.damaged && textOf(manifest) === this.text
   }
 
-  idle(): Promise<void> {
-    return this.running ?? Promise.resolve()
+  /** What someone else wrote since; null when nobody did. Throws while it can't be read. */
+  async read(): Promise<BoardManifest | null> {
+    const text = await readKept(join(this.root, BOARD_MANIFEST))
+    // Pulled into a conflict, both versions are on the board.
+    const good = manifestText(text) ?? text
+    this.gone = text === null
+    this.damaged = good !== text || (good !== null && !isReadableManifest(good))
+    if (good === null || !isReadableManifest(good)) return null
+    const manifest = parseManifest(good, this.manifest.name)
+    return textOf(manifest) === this.text ? null : manifest
   }
 
-  save(manifest: BoardManifest): Promise<void> {
-    const text = JSON.stringify(manifest)
-    if (!this.running && !this.pending && text === this.written) return Promise.resolve()
-    // This small snapshot (at most 60 frame layouts) cannot change under an in-flight write.
-    this.pending = { text, manifest: JSON.parse(text) as BoardManifest }
-    if (!this.running) {
-      this.running = Promise.resolve().then(() => this.flush())
-    }
-    return this.running
-  }
-
-  private async flush() {
-    try {
-      while (this.pending) {
-        const snapshot = this.pending
-        this.pending = null
-        if (snapshot.text === this.written) continue
-        this.writing = snapshot
-        try {
-          await this.write(snapshot.manifest)
-          this.written = snapshot.text
-          this.revision++
-        } catch (error) {
-          // Retain the newest requested state. An unchanged retry must still write it.
-          this.pending ??= snapshot
-          throw error
-        } finally {
-          this.writing = null
-        }
-      }
-    } finally {
-      // Clear ownership before resolving: a save in a completion callback starts a new drain.
-      this.running = null
-    }
+  /** False, with nothing saved, when someone else wrote it in the meantime. */
+  async save(manifest: BoardManifest): Promise<boolean> {
+    let theirs = false
+    await this.write(manifest, {
+      shouldCommit: async () => {
+        theirs = (await this.read()) !== null
+        return !theirs
+      },
+    })
+    if (theirs) return false
+    this.observe(manifest)
+    this.gone = this.damaged = false
+    return true
   }
 }

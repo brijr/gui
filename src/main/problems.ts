@@ -101,25 +101,31 @@ export class Problems extends EventEmitter<{ change: [problems: Problem[]] }> {
     return this.messages.slice()
   }
 
-  addConsole(level: 'info' | 'warning' | 'error' | 'debug', message: string, source: string) {
+  /** True when it says that a hot update changed the page. */
+  addConsole(
+    level: 'info' | 'warning' | 'error' | 'debug',
+    message: string,
+    source: string,
+  ): boolean {
     // HMR clients log at info/debug, so check before dropping those levels.
     if (HMR_STARTED.test(message)) {
       this.hmrStart = this.tick()
-      return
+      return false
     }
     if (HMR_APPLIED.test(message)) {
       this.clearConsoleErrors(this.hmrStart ?? this.tick())
       this.hmrStart = null
-      return
+      return true
     }
-    if (level !== 'warning' && level !== 'error') return
+    if (level !== 'warning' && level !== 'error') return false
     const text = message.slice(0, MAX_TEXT)
     const last = this.messages.at(-1)
     // React and HMR clients often repeat the same message; keep one.
-    if (last && last.level === level && last.message === text) return
+    if (last && last.level === level && last.message === text) return false
     this.messages.push({ level, message: text, source, at: this.tick() })
     if (this.messages.length > MAX_MESSAGES) this.messages.shift()
     if (level === 'error') this.changed()
+    return false
   }
 
   addServerLine(line: string) {

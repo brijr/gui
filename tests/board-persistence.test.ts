@@ -2,13 +2,14 @@ import { expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { type ReplaceFileOptions, writeFileAtomic } from '../src/main/atomic-file'
 import {
-  BoardManifestWriter,
   BoardMutations,
   leadsOutside,
+  ManifestFile,
   openManifest,
 } from '../src/main/board-persistence'
-import type { BoardManifest } from '../src/shared/board'
+import { type BoardManifest, cleanName, frameId, sectionId } from '../src/shared/board'
 import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
 const manifest = (name: string): BoardManifest => ({
@@ -30,81 +31,89 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
-test('a slow older manifest cannot replace the newest acknowledged state', async () => {
-  const writes: { name: string; gate: ReturnType<typeof deferred> }[] = []
-  let disk = ''
-  const writer = new BoardManifestWriter(async (value) => {
-    const gate = deferred()
-    writes.push({ name: value.name, gate })
-    await gate.promise
-    disk = value.name
-  })
-  const older = writer.save(manifest('Older'))
-  await Promise.resolve()
-  const skipped = writer.save(manifest('Intermediate'))
-  const newer = writer.save(manifest('Newer'))
-  expect(writes.map((write) => write.name)).toEqual(['Older'])
-  expect(writer.owns(manifest('Newer'))).toBe(false)
-  writes[0].gate.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-  expect(writes.map((write) => write.name)).toEqual(['Older', 'Newer'])
-  writes[1].gate.resolve()
-  await Promise.all([older, skipped, newer])
-  expect(disk).toBe('Newer')
-  expect(writer.owns(manifest('Newer'))).toBe(true)
-  await writer.save(manifest('Newer'))
-  expect(writes).toHaveLength(2)
-})
+/** A canvas's file in a folder of its own, written as Gui does. */
+async function withFile(run: (file: ManifestFile, path: string) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), 'gui-manifest-file-'))
+  const path = join(root, 'canvas.json')
+  const write = (manifest: BoardManifest, options: ReplaceFileOptions) =>
+    writeFileAtomic(path, JSON.stringify(manifest), options)
+  try {
+    await run(new ManifestFile(root, write), path)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+const frame = { id: 'a', name: 'A', x: 1, y: 2, width: 400, height: 300 }
 
-test('failed manifest writes retain the latest dirty state for an unchanged retry', async () => {
-  const gate = deferred()
-  const attempts: string[] = []
-  const writer = new BoardManifestWriter(async (value) => {
-    attempts.push(value.name)
-    if (attempts.length === 1) await gate.promise
-  })
-  writer.observe(manifest('Saved'))
-  const first = writer.save(manifest('Failed'))
-  await Promise.resolve()
-  const latest = writer.save(manifest('Newest'))
-  gate.reject(new Error('Disk failed'))
-  const failures = await Promise.allSettled([first, latest])
-  expect(failures.every((result) => result.status === 'rejected')).toBe(true)
-  expect(writer.owns(manifest('Newest'))).toBe(false)
-  expect(writer.owns(manifest('Saved'))).toBe(true)
-  await writer.save(manifest('Newest'))
-  expect(attempts).toEqual(['Failed', 'Newest'])
-  expect(writer.owns(manifest('Newest'))).toBe(true)
-})
+test('Gui’s own file is its own whatever order its fields were made in', () =>
+  withFile(async (file) => {
+    const { x, y, ...rest } = frame
+    const made = { ...manifest('Mine'), frames: [{ ...rest, y, x }] }
+    expect(await file.save(made)).toBe(true)
+    expect(await file.read()).toBe(null)
+    expect(file.holds({ ...manifest('Mine'), frames: [frame] })).toBe(true)
+    expect(file.holds({ ...manifest('Mine'), frames: [{ ...frame, x: 3 }] })).toBe(false)
+  }))
 
-test('returning to saved state while another write runs still restores that state', async () => {
-  const gate = deferred()
-  const written: string[] = []
-  const writer = new BoardManifestWriter(async (value) => {
-    if (!written.length) await gate.promise
-    written.push(value.name)
-  })
-  writer.observe(manifest('Original'))
-  const changing = writer.save(manifest('Changed'))
-  await Promise.resolve()
-  const undoing = writer.save(manifest('Original'))
-  gate.resolve()
-  await Promise.all([changing, undoing])
-  expect(written).toEqual(['Changed', 'Original'])
-})
+test('whatever a frame, a section and a canvas are called, Gui reads back what it saved', () =>
+  withFile(async (file) => {
+    const letters = ['x', ' ', '-', 'é', '👩‍👩‍👧', '\n']
+    const names = letters.flatMap((letter) =>
+      [1, 39, 63, 64, 79, 80].map((at) => `${'a'.repeat(at)}${letter}${'b'.repeat(90)}`),
+    )
+    const [frames, sections] = [new Set<string>(), new Set<string>()]
+    for (const given of [...names, ...names]) {
+      const name = cleanName(given) ?? ''
+      const id = frameId(name, frames)
+      frames.add(id)
+      const section = { id: sectionId(name, sections), name, frames: [id] }
+      sections.add(section.id)
+      const made = { ...manifest(name), frames: [{ ...frame, id, name }], sections: [section] }
+      expect(await file.save(made)).toBe(true)
+      expect(await file.read()).toBe(null)
+    }
+  }))
 
-test('an adopted external manifest has its actual camera and supersedes failed pending state', async () => {
-  const writer = new BoardManifestWriter(async () => {
-    throw new Error('Read only')
-  })
-  await writer.save(manifest('Local')).catch(() => undefined)
-  const external = { ...manifest('External'), camera: { x: 8, y: 9, zoom: 0.5 } }
-  writer.observe(external)
-  expect(writer.owns(external)).toBe(true)
-  expect(writer.owns({ ...external, camera: null })).toBe(false)
-  await writer.save(external)
-})
+test('nothing is saved over what someone else wrote until it has been read', () =>
+  withFile(async (file, path) => {
+    expect(await file.save(manifest('Mine'))).toBe(true)
+    const theirs = JSON.stringify(manifest('Theirs'))
+    await writeFile(path, theirs)
+    expect(await file.save(manifest('Mine, changed'))).toBe(false)
+    expect(await readFile(path, 'utf8')).toBe(theirs)
+    const read = await file.read()
+    expect(read?.name).toBe('Theirs')
+    if (read) file.observe(read)
+    expect(file.holds(manifest('Theirs'))).toBe(true)
+    expect(await file.save(manifest('Both'))).toBe(true)
+    expect(JSON.parse(await readFile(path, 'utf8')).name).toBe('Both')
+    expect((await readdir(join(path, '..'))).length).toBe(1)
+  }))
+
+test('a failed save is still to be made, and one gone or broken is known as that', () =>
+  withFile(async (file, path) => {
+    let fails = true
+    const failing = new ManifestFile(join(path, '..'), async (manifest) => {
+      if (fails) throw new Error('Disk failed')
+      await writeFile(path, JSON.stringify(manifest))
+    })
+    await expect(failing.save(manifest('Mine'))).rejects.toThrow('Disk failed')
+    expect(failing.holds(manifest('Mine'))).toBe(false)
+    fails = false
+    expect(await failing.save(manifest('Mine'))).toBe(true)
+    expect(failing.holds(manifest('Mine'))).toBe(true)
+
+    await rm(path)
+    expect(await file.save(manifest('Mine'))).toBe(true)
+    await writeFile(path, '{ "frames": [')
+    expect(await file.read()).toBe(null)
+    expect(file.holds(manifest('Mine'))).toBe(false)
+    expect(await file.save(manifest('Mine'))).toBe(true)
+    expect(file.holds(manifest('Mine'))).toBe(true)
+    await rm(path)
+    expect(await file.read()).toBe(null)
+    expect(file.gone).toBe(true)
+  }))
 
 test('closing mutations waits for accepted work and one failure does not poison the lane', async () => {
   const mutations = new BoardMutations()

@@ -2,7 +2,7 @@
 // own: the renderer's modules keep the stand-in page they were loaded with.
 import { expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { AgentHealth, ChatMeta } from '../../src/shared/types'
+import type { AgentHealth, ChatFloat, ChatMeta } from '../../src/shared/types'
 
 // The renderer's modules look at the page as they load; provide a minimal stand-in.
 const matchMedia = () => ({ matches: false, addEventListener: () => undefined })
@@ -16,6 +16,8 @@ const page = {
 Object.assign(globalThis, page)
 
 const { Composer } = await import('../../src/renderer/src/chat/composer')
+const { composerRoom } = await import('../../src/renderer/src/chat/chat-panel')
+const { useChat } = await import('../../src/renderer/src/chat/store')
 
 /** The message box of a first chat, with its agent as `health` says. */
 function box(health: Partial<AgentHealth>, more: Partial<ChatMeta> = {}) {
@@ -63,4 +65,28 @@ test('once it is ready, the hint is there', () => {
   expect(box({ status: 'ready' })).toContain('Point something out')
   expect(box({ status: 'checking' })).toContain('Point something out')
   expect(box({ status: 'error' })).toContain('Point something out')
+})
+
+// Three fifths of the smallest window's panel cut Send off under the card.
+test('before the first message, the message box has the whole panel', () => {
+  const room = (panelHeight: number, collapsed: boolean, first: boolean) =>
+    composerRoom({ panelHeight, collapsed } as ChatFloat, first)
+  // The panel of a 960x640 window: its borders, and the header once that shows, are not the box's.
+  expect(room(360, true, true)).toBe(358)
+  expect(room(360, false, true)).toBe(322)
+  // With a conversation, and before the panel's height is known, it's as it was.
+  expect(room(360, true, false)).toBe(216)
+  expect(room(360, false, false)).toBe(216)
+  expect(room(0, true, true)).toBeUndefined()
+  // Beside the preview, where the panel's height is the window's.
+  const form = () =>
+    box({ status: 'too-old' })
+      .match(/<form class="([^"]*)"/)?.[1]
+      ?.split(' ')
+  expect(form()).toContain('shrink')
+  expect(form()).not.toContain('max-h-3/5')
+  // What a render to text reads the chat from.
+  Object.assign(useChat.getInitialState(), { turnIds: ['first'] })
+  expect(form()).toContain('max-h-3/5')
+  expect(form()).not.toContain('shrink')
 })

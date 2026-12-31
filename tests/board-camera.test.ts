@@ -1,12 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import {
   actualSize,
+  boardArea,
   CLEAR_MIN_WIDTH,
   cameraAt,
   centreIn,
   clearArea,
   dragFrom,
   dragOffset,
+  farthestZoom,
   fitAround,
   fitIn,
   inMarquee,
@@ -19,7 +21,7 @@ import {
   zoomAbout,
   zoomToBox,
 } from '../src/renderer/src/board/camera'
-import { fitCamera, ZOOM_MAX, ZOOM_MIN } from '../src/shared/board'
+import { BOARD_ZOOM_MIN, fitCamera, ZOOM_MAX, ZOOM_MIN } from '../src/shared/board'
 import {
   boardFromBoardView,
   boardPoint,
@@ -92,10 +94,38 @@ describe('the board camera', () => {
     const close = fitIn(small, area, true)
     expect(close.zoom).toBe(ZOOM_MAX)
     expect(boardViewFromBoard(boardPoint(600, 550), close)).toEqual(boardViewPoint(600, 400))
-    // A big one shrinks to fit either way, and never past the board's farthest zoom.
+    // A big one shrinks to fit either way, and never past any board's farthest zoom.
     const big = boardRect(0, 0, 3000, 900)
     expect(fitIn(big, area, true)).toEqual(fitIn(big, area))
-    expect(fitIn(boardRect(0, 0, 1e7, 1e7), area, true).zoom).toBe(ZOOM_MIN)
+    expect(fitIn(boardRect(0, 0, 1e7, 1e7), area, true).zoom).toBe(BOARD_ZOOM_MIN)
+  })
+
+  test('zooming out stops at 5%, or where a larger board is all in sight', () => {
+    const size = { width: 1200, height: 800 }
+    const all = boardViewRect(0, 0, size.width, size.height)
+    const at = boardViewPoint(600, 400)
+    const row = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `f${i}`,
+        name: `F${i}`,
+        ...{ x: i * 1520, y: 0, width: 1440, height: 900 },
+      }))
+    expect(farthestZoom(boardArea(row(4), []), size)).toBe(ZOOM_MIN)
+    expect(farthestZoom(null, size)).toBe(ZOOM_MIN)
+    const area = boardArea(row(40), [])
+    const min = farthestZoom(area, size)
+    expect(min).toBe(fitIn(area, all).zoom)
+    expect(min).toBeLessThan(ZOOM_MIN)
+    // By the wheel and by steps; and what's fitted shows whole.
+    expect(zoomAbout(camera, 0.001, at, min).zoom).toBe(min)
+    const out = { deltaX: 0, deltaY: 100, ctrlKey: false, metaKey: true }
+    expect(wheelBy({ ...camera, zoom: min }, out, at, min).zoom).toBe(min)
+    const shown = boardViewRectFromBoard(boardRect(0, 0, 40 * 1520 - 80, 900), fitIn(area, all))
+    expect(shown.x).toBeGreaterThanOrEqual(0)
+    expect(shown.x + shown.width).toBeLessThanOrEqual(size.width)
+    // Out past it already (frames went): it stays there, and comes in from there.
+    expect(zoomAbout({ ...camera, zoom: 0.02 }, 0.5, at).zoom).toBe(0.02)
+    expect(zoomAbout({ ...camera, zoom: 0.02 }, 1.25, at).zoom).toBeCloseTo(0.025)
   })
 
   test('100% keeps the board point under the middle where it is', () => {

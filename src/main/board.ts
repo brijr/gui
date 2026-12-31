@@ -11,12 +11,15 @@ import {
   isFrameId,
   parseManifest,
 } from '../shared/board'
+import { MAX_TILE_FRAMES } from '../shared/bounded'
 import type { RecentBoard } from '../shared/types'
-import { readKept, writeFileAtomic } from './atomic-file'
+import { type ReplaceFileOptions, readKept, writeFileAtomic } from './atomic-file'
 import { manifestText } from './canvas-conflict'
 import { forgetCanvasFolder, loadCanvasFolders, rememberCanvasFolder } from './canvas-folders'
 import { shadowRepoName } from './checkpoints'
 import { claimedHistoryFiles, historyFile } from './history'
+import { forgetLastUsed, isOpen, lastUsed, lastUsedRead } from './last-used'
+import { PICTURES_HOST, readPicture } from './recent-pictures'
 import { recordingProjectKey } from './recordings'
 import { trust } from './trust'
 
@@ -75,11 +78,12 @@ export async function readManifest(root: string, fallbackName = 'Untitled canvas
 }
 
 /** Writes the manifest as Gui keeps it; where the board was looking is left out until there is one. */
-export function writeManifest(root: string, manifest: BoardManifest) {
+export function writeManifest(root: string, manifest: BoardManifest, options?: ReplaceFileOptions) {
   const { camera, ...rest } = manifest
   return writeFileAtomic(
     join(root, BOARD_MANIFEST),
     `${JSON.stringify(camera ? manifest : rest, null, 2)}\n`,
+    options,
   )
 }
 
@@ -128,19 +132,20 @@ export async function canvasRoot(id: string): Promise<string | null> {
   return folder?.root ?? boardRoot(id)
 }
 
-/** What Gui keeps of a folder's canvas that's dropped from its list: thumbnails, and view. */
+/** What Gui keeps of a folder's canvas that's dropped from its list: thumbnails, view and layout. */
 const forgetKept = (ids: readonly string[]) =>
   Promise.all(
     ids.map((id) =>
       Promise.all([
         rm(thumbsDir(id), { recursive: true, force: true }),
         rm(viewFile(id), { force: true }),
+        rm(layoutsFile(id), { force: true }),
       ]),
     ),
   )
 
 /**
- * The id of the canvas at `root` (as `canvasAt` gives it), remembered under Recent canvases;
+ * The id of the canvas at `root` (as `canvasAt` gives it), remembered under Recent;
  * null when it isn't one. A folder of the user's gets one the first time it opens.
  */
 export async function canvasId(root: string): Promise<string | null> {
@@ -167,6 +172,10 @@ const isOwnId = (id: string) => {
  * Gui's data keeps it in its manifest, as it always has.)
  */
 export const viewFile = (id: string) => join(app.getPath('userData'), 'canvas-views', `${id}.json`)
+
+/** Where Gui remembers a canvas's layout past what an older Gui saves of it (board-layouts.ts). */
+export const layoutsFile = (id: string) =>
+  join(app.getPath('userData'), 'canvas-layouts', `${id}.json`)
 
 const emptyManifest = (name: string): BoardManifest => ({
   version: 1,
@@ -210,7 +219,18 @@ export async function createCanvasFolder(path: string, name: string): Promise<st
   return root
 }
 
-/** A canvas as Recent canvases lists it; null when its manifest can't be read. */
+/** Where a tile loads the canvas's first frames from: those that have a thumbnail by now. */
+async function framePictures(id: string, frames: readonly { id: string }[]) {
+  const pictures = await Promise.all(
+    frames.slice(0, MAX_TILE_FRAMES).map(async (frame) => {
+      const info = await stat(join(thumbsDir(id), `${frame.id}.jpg`)).catch(() => null)
+      return info && `${thumbsUrl(id)}/${frame.id}.small?v=${Math.round(info.mtimeMs)}`
+    }),
+  )
+  return pictures.filter((picture) => picture !== null)
+}
+
+/** A canvas as the start screen lists it; null when its manifest can't be read. */
 async function recentBoard(id: string, root: string, folder: string | null) {
   try {
     const manifestPath = join(root, BOARD_MANIFEST)
@@ -223,11 +243,13 @@ async function recentBoard(id: string, root: string, folder: string | null) {
       manifestText(text) ?? text,
       folder ? basename(folder) : 'Untitled canvas',
     )
-    const frames = await readdir(join(root, FRAMES_DIR)).catch(() => [] as string[])
+    // The pages on the board, and the folder for one that came or went: whatever else a folder
+    // of the user's holds, however much, isn't looked at.
+    const pages = [FRAMES_DIR, ...manifest.frames.map(({ id }) => join(FRAMES_DIR, `${id}.html`))]
     const newest = await Promise.all(
-      frames.map((file) =>
-        stat(join(root, FRAMES_DIR, file)).then(
-          (frame) => frame.mtimeMs,
+      pages.map((path) =>
+        stat(join(root, path)).then(
+          ({ mtimeMs }) => mtimeMs,
           () => 0,
         ),
       ),
@@ -235,8 +257,13 @@ async function recentBoard(id: string, root: string, folder: string | null) {
     return {
       id,
       name: manifest.name,
-      frames: manifest.frames.length,
-      editedAt: Math.max(info.mtimeMs, ...newest),
+      usedAt: newest.reduce((a, b) => Math.max(a, b), Math.max(info.mtimeMs, lastUsed(id))),
+      open: isOpen(id),
+      // A frame whose page is missing isn't on the board (board-session.ts).
+      pictures: await framePictures(
+        id,
+        manifest.frames.filter((_, i) => newest[i + 1] > 0),
+      ),
       folder,
       missing: false,
     }
@@ -246,13 +273,13 @@ async function recentBoard(id: string, root: string, folder: string | null) {
 }
 
 /**
- * Every canvas, last edited first: Gui's own, and the user's folders it has opened. One of
+ * Every canvas, last used first (open or edited): Gui's own, and the user's folders it has opened. One of
  * theirs that's no longer there (moved, deleted, or its manifest gone) stays listed as missing,
  * named for its folder, so opening it can say so.
  */
 export async function listBoards(): Promise<RecentBoard[]> {
   const ids = (await readdir(boardsDir()).catch(() => [] as string[])).filter(isBoardId)
-  const folders = await loadCanvasFolders(foldersFile())
+  const [folders] = await Promise.all([loadCanvasFolders(foldersFile()), lastUsedRead()])
   const boards = await Promise.all([
     ...ids.map((id) => recentBoard(id, boardRoot(id), null)),
     ...folders.map(
@@ -260,8 +287,9 @@ export async function listBoards(): Promise<RecentBoard[]> {
         (await recentBoard(id, root, root)) || {
           id,
           name: basename(root),
-          frames: 0,
-          editedAt: openedAt,
+          usedAt: Math.max(openedAt, lastUsed(id)),
+          open: isOpen(id),
+          pictures: [],
           folder: root,
           missing: true,
         },
@@ -269,11 +297,12 @@ export async function listBoards(): Promise<RecentBoard[]> {
   ])
   return boards
     .filter((board): board is RecentBoard => board !== null)
-    .sort((a, b) => b.editedAt - a.editedAt)
+    .sort((a, b) => b.usedAt - a.usedAt)
 }
 
-/** Off Recent canvases, with what Gui kept of it; a folder of the user's stays as it is. */
+/** Off the start screen, with what Gui kept of it; a folder of the user's stays as it is. */
 export async function forgetCanvas(id: string) {
+  forgetLastUsed([id])
   await forgetCanvasFolder(foldersFile(), id)
   await forgetKept([id])
 }
@@ -304,9 +333,11 @@ export async function deleteBoard(id: string) {
   const data = app.getPath('userData')
   // The chat file, numbered ones beside it, their summaries and the archive folder.
   const chats = await historyFile(root)
+  forgetLastUsed([id])
   await rm(root, { recursive: true, force: true })
   await Promise.all([
     rm(thumbsDir(id), { recursive: true, force: true }),
+    rm(layoutsFile(id), { force: true }),
     removeNamed(join(data, 'chats'), basename(chats, '.json'), new Set(claimedHistoryFiles())),
     // Its shadow repo and the marker of when it was last pruned.
     removeNamed(join(data, 'checkpoints'), shadowRepoName(real)),
@@ -324,8 +355,8 @@ export const thumbsDir = (id: string) => join(app.getPath('userData'), 'canvas-t
 export const thumbsUrl = (id: string) => `gui-thumb://${id}`
 
 /**
- * Serves frame thumbnails to Gui's own pages, `gui-thumb://<canvas>/<frame>`. Only Gui's UI
- * session has the protocol; previewed pages can't read them. So any origin may read one's
+ * Serves frame thumbnails to Gui's own pages, `gui-thumb://<canvas>/<frame>`, and recent
+ * projects' pictures (recent-pictures.ts). Only Gui's UI session has the protocol; previewed pages can't read them. So any origin may read one's
  * pixels (CORS): the only pages that can ask are Gui's own.
  */
 export function registerThumbProtocol() {
@@ -333,14 +364,11 @@ export function registerThumbProtocol() {
     try {
       const url = new URL(request.url)
       const name = url.pathname.slice(1)
-      const frame = name.replace(/\.(small|mid)$/, '')
-      if (!isBoardId(url.hostname) || !isFrameId(frame)) return new Response(null, { status: 404 })
-      const dir = thumbsDir(url.hostname)
-      // A thumbnail made before its smaller copies existed has none until it's made again.
-      const image = await readFile(join(dir, `${name}.jpg`)).catch(() =>
-        readFile(join(dir, `${frame}.jpg`)),
-      )
-      return new Response(image, {
+      const image = await (url.hostname === PICTURES_HOST
+        ? readPicture(name)
+        : readThumbnail(url.hostname, name))
+      if (!image) return new Response(null, { status: 404 })
+      return new Response(new Uint8Array(image), {
         headers: {
           'Content-Type': 'image/jpeg',
           'Cache-Control': 'no-store',
@@ -351,4 +379,13 @@ export function registerThumbProtocol() {
       return new Response(null, { status: 404 })
     }
   })
+}
+
+/** A frame's thumbnail, or its smaller copy (`<frame>.small`); null for a name no frame has. */
+function readThumbnail(id: string, name: string) {
+  const frame = name.replace(/\.(small|mid)$/, '')
+  if (!isBoardId(id) || !isFrameId(frame)) return null
+  const dir = thumbsDir(id)
+  // A thumbnail made before its smaller copies existed has none until it's made again.
+  return readFile(join(dir, `${name}.jpg`)).catch(() => readFile(join(dir, `${frame}.jpg`)))
 }

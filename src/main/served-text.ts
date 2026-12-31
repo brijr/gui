@@ -1,6 +1,8 @@
 import { readFile, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { MAX_PREVIEW_TEXT } from '../shared/preview-text'
 import type { SourceLocation } from '../shared/types'
+import { savedAs } from './site-watch'
 import { sourceLines } from './source-place'
 import { resolveEditableSource } from './tab-helpers'
 import { collapseText } from './text-edit'
@@ -122,14 +124,17 @@ export async function findServed(
   const words = collapseText(before)
   if (!words) return null
   const served = record(await ask(SERVED_BY))
-  const [, name, saved] = /^(\S{1,8000}) ([\d.]{1,40})$/.exec(String(served?.by ?? '')) ?? []
+  const [, name, saved, start] =
+    /^(\S{1,8000}) ([\d.:]{1,60})(?: (\S{1,8000}))?$/.exec(String(served?.by ?? '')) ?? []
   if (!name) return null
   const file = decoded(name)
+  // The page's addresses start in this folder of the project, not in the project's own.
+  const folder = start ? decoded(start) : ''
   const path = file && (await resolveEditableSource(root, file))
-  if (!file || !path || !/\.html?$/i.test(path)) return null
+  if (!file || !path || folder === null || !/\.html?$/i.test(path)) return null
   const unchanged = async () => {
     const info = await stat(path).catch(() => null)
-    return info !== null && String(info.ctimeMs) === saved && info.size <= MAX_SOURCE_BYTES
+    return info !== null && savedAs(info) === saved && info.size <= MAX_SOURCE_BYTES
   }
   if (!(await unchanged())) return null
   const source = await readFile(path, 'utf8')
@@ -149,7 +154,7 @@ export async function findServed(
   const texts = [String(found.scripts ?? '')]
   for (const script of scripts) {
     const from = decoded(String(script))?.slice(1)
-    const lines = from ? await sourceLines(root, from) : null
+    const lines = from ? await sourceLines(root, join(folder, from)) : null
     if (lines) texts.push(lines.join('\n'))
   }
   if (texts.some((text) => said.test(text))) return null

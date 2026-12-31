@@ -1,10 +1,5 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import {
-  type BoardCamera,
-  type BoardSection,
-  boardBounds,
-  sectionBounds,
-} from '../../../shared/board'
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type BoardCamera, type BoardSection, boardBounds } from '../../../shared/board'
 import {
   type BoardViewPoint,
   boardPoint,
@@ -19,8 +14,10 @@ import type { BoardFrame } from '../../../shared/types'
 import { onFrames, prefersReducedMotion } from '../lib/motion'
 import {
   actualSize,
+  boardArea,
   centreIn,
   clearArea,
+  farthestZoom,
   fitAround,
   shownShare,
   wheelBy,
@@ -194,18 +191,21 @@ export function useBoardCamera({
     })
   }
 
+  /** The board as a whole, or as far as any board goes out */
+  const farthest = useMemo(
+    () => farthestZoom(boardArea(frames, sections), size),
+    [frames, sections, size],
+  )
   // The latest of what the camera's listeners read, without subscribing them again each render.
-  const latest = useRef({ frames, sections, camera, size })
-  latest.current = { frames, sections, camera: live.current, size }
+  const latest = useRef({ frames, sections, camera, size, farthest })
+  latest.current = { frames, sections, camera: live.current, size, farthest }
   // Everything in sight, none of it under the floating chat when it covers part of the board.
   const fit = () => {
     const el = board.current
     if (!el) return
     void chatOver(el).then((cover) => {
       const { frames, sections, size } = latest.current
-      const areas = sections.flatMap((section) => sectionBounds(section, frames) ?? [])
-      const bounds = boardBounds([...frames, ...areas])
-      setCamera(fitAround(bounds && boardRectFrom(bounds), size, cover))
+      setCamera(fitAround(boardArea(frames, sections), size, cover))
     })
   }
   /** `area` (the selection, around it) as large as it shows clear of the floating chat. */
@@ -217,7 +217,7 @@ export function useBoardCamera({
     )
   }
   const zoomAt = (factor: number, at: BoardViewPoint) =>
-    moveCamera((current) => current && zoomAbout(current, factor, at))
+    moveCamera((current) => current && zoomAbout(current, factor, at, latest.current.farthest))
   const centre = () => {
     const { size } = latest.current
     return boardViewPoint(size.width / 2, size.height / 2)
@@ -340,7 +340,7 @@ export function useBoardCamera({
         event.clientX - origin.current.left,
         event.clientY - origin.current.top,
       )
-      moveCamera((current) => current && wheelBy(current, event, at))
+      moveCamera((current) => current && wheelBy(current, event, at, latest.current.farthest))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)

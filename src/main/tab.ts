@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -23,7 +23,6 @@ import {
   type WebFrameMain,
 } from 'electron'
 import {
-  BOARD_MANIFEST,
   type BoardCamera,
   type BoardFrameLayout,
   exportPaths,
@@ -33,7 +32,6 @@ import {
   type FramePreset,
   frameId,
   isFrameId,
-  parseManifest,
 } from '../shared/board'
 import {
   MAX_FEEDBACK_MESSAGE,
@@ -144,18 +142,20 @@ import { declaresOwnPermissions } from './agents'
 import { track } from './analytics'
 import type { AppStartCause, AppStartFailure } from './analytics-queue'
 import { portOf } from './app-address'
+import { type AppInSight, AppPicture, showsApp } from './app-picture'
 import { AppWait, nothingAnswered } from './app-wait'
 import { type AppChange, AppWatch } from './app-watch'
 import { isAutoApprove, setAutoApprove as saveAutoApprove } from './auto-approve'
-import { boardIdOf, canvasId, listBoards, viewFile, writeManifest } from './board'
+import { boardIdOf, canvasId, layoutsFile, listBoards, viewFile } from './board'
 import { copyFrames, pastedFrames } from './board-clipboard'
 import { renderAndSave } from './board-export'
 import { BoardSession } from './board-session'
 import { createBoardTools } from './board-tool-workflow'
 import { branchStatus, followBranch } from './branch'
 import { CanvasGit, type CommitOutcome, commitMessage } from './canvas-git'
-import { mergeLayout, nextFrameName, sameLayout } from './canvas-layout'
-import { availableModels, type BoardLayout, ChatController } from './chat'
+import { nextFrameName } from './canvas-layout'
+import { boardLayout } from './canvas-undo'
+import { availableModels, ChatController } from './chat'
 import { discardChatImages, saveChatImages } from './chat-image-assets'
 import { listedModels, modelsUnder, offersChoice, pickerFields } from './chat-models'
 import { Checkpoints, holdCheckout, inCheckout } from './checkpoints'
@@ -188,6 +188,7 @@ import {
 } from './history'
 import { Inspector } from './inspector'
 import { recordInstall } from './install-state'
+import { inUse } from './last-used'
 import { crashFailure, loadFailure } from './load-failure'
 import { isSecureHere } from './local-certificate'
 import { sameLoopbackOrigin } from './loopback'
@@ -204,7 +205,7 @@ import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedba
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { nameIn, nameRefusal } from './own-names'
-import { setPageBounds, setPageShown } from './page-capture'
+import { setPageBounds, setPageShown, showsErrorScreen } from './page-capture'
 import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
@@ -229,7 +230,7 @@ import { type AskedFor, ProjectNames } from './project-names'
 import { ProjectResources } from './project-resources'
 import type { PromptBoard, PromptGuides, PromptViewport } from './prompt'
 import { checkRemote, type PullOutcome, pullFastForward, upstreamStatus } from './pull'
-import { addRecent, loadRecent, recentSoFar, withChats } from './recent'
+import { addRecent, keepPicture, loadRecent, recentSoFar, withChats } from './recent'
 import { type CursorFrame, CursorTrack } from './recording-cursor'
 import { RecordingTrace, recordedAddress } from './recording-trace'
 import { Recordings } from './recordings'
@@ -328,6 +329,7 @@ import {
 } from './trust'
 import { EMPTY, readUnsent, UnsentFile } from './unsent-file'
 import { currentOffer, updateOffer } from './updates'
+import { userActed } from './user-input'
 import { Variations } from './variations'
 import {
   actualSizePreviewCamera,
@@ -358,6 +360,9 @@ export interface OpeningOptions {
   /** Without a chat until the user shows it: an agent outside Gui opened it (outside-open.ts) */
   holdChat?: boolean
 }
+
+/** Input that does something, in the page or anywhere in Gui: a click, a key, a scroll, never a move */
+const DOES_SOMETHING = /Down$|^(mouseWheel|gestureScrollBegin|touchStart)$/
 
 /** Wait for hot reload to apply before re-finding the element a turn edited. */
 const REHIGHLIGHT_DELAY_MS = 900
@@ -434,8 +439,6 @@ const FRAME_LOAD_CHECK_MS = 4000
 const FRAME_ANSWER_MS = 1500
 /** How long opening a frame looks for a page that's there but for parts that may never load */
 const FRAME_WAIT_MS = 30_000
-/** Undoing a turn waits up to this long for the board to take in the pages it put back. */
-const BOARD_SETTLE_MS = 3000
 /** A press that selected a frame, then a second one opening it: one double-click. */
 const OPEN_GESTURE_MS = 600
 /** What a frame that kept the preview busy shows once Gui stopped it. */
@@ -570,77 +573,6 @@ const remoteProject = (origin: string, name: string): ProjectInfo => ({
   productionScript: null,
   expo: null,
 })
-
-/**
- * A canvas's `canvas.json` in undo and redo (chat.ts `BoardLayout`): read
- * at each checkpoint, merged onto the board as it is (`mergeLayout`), and written once the
- * board has taken in the pages the restore put back, so its own sync can't write over it.
- */
-function boardLayout(
-  board: BoardSession,
-  checkpoints: Checkpoints,
-  current: () => boolean,
-): BoardLayout {
-  const at = async (sha: string) => {
-    const text = await checkpoints.read(sha, BOARD_MANIFEST)
-    return text === null ? null : parseManifest(text, board.name)
-  }
-  return {
-    path: BOARD_MANIFEST,
-    changed: async (from, to) => !sameLayout(...(await Promise.all([at(from), at(to)]))),
-    restore: async (from, to) => {
-      const [before, after] = await Promise.all([at(from), at(to)])
-      if (!after || !current()) return
-      await boardSettled(board)
-      if (!current()) return
-      // Pending moves and pans land first, so they're in `now` rather than written over it.
-      await board.save()
-      const text = await readFile(join(board.root, BOARD_MANIFEST), 'utf8').catch(() => null)
-      const now = {
-        ...parseManifest(text, board.name),
-        name: board.name,
-        frames: [...board.frames],
-        sections: [...board.sections],
-      }
-      const merged = mergeLayout(now, before ?? { ...now, frames: [], sections: [] }, after)
-      if (!sameLayout(merged, now) && current()) await writeManifest(board.root, merged)
-    },
-  }
-}
-
-/**
- * Resolves once the board's frames are the pages in its folder (a restore just removed or put
- * some back, which it takes in a moment later), or after BOARD_SETTLE_MS.
- */
-async function boardSettled(board: BoardSession) {
-  const pages = async () => {
-    const files = await readdir(join(board.root, FRAMES_DIR)).catch(() => [] as string[])
-    return files.flatMap((file) => {
-      const id = file.endsWith('.html') ? file.slice(0, -'.html'.length) : ''
-      return isFrameId(id) ? [id] : []
-    })
-  }
-  const deadline = Date.now() + BOARD_SETTLE_MS
-  while (Date.now() < deadline) {
-    const want = (await pages()).sort().join()
-    if (
-      board.frames
-        .map((frame) => frame.id)
-        .sort()
-        .join() === want
-    )
-      return
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        board.off('change', done)
-        resolve()
-      }
-      const timer = setTimeout(done, 250)
-      board.on('change', done)
-    })
-  }
-}
 
 /** Whether `rect` reaches more than a rounded pixel past `area`. */
 function reachesPast(rect: Rect, area: Rect) {
@@ -1056,6 +988,17 @@ export class ProjectTab implements ChatPanelOwner {
   private readonly externalOpens = new ExternalOpens()
   /** The page the preview last committed (`did-navigate`), so a canvas knows which frame shows. */
   private committedUrl: string | null = null
+  /** The HTTP status it came with */
+  private pageStatus = 0
+  /** The app as it was left, for its tile on the start screen (app-picture.ts) */
+  private readonly picture = new AppPicture(
+    // In the background it stays as it was left, whatever an agent does to it.
+    (leaving) => (leaving || this.host.isActive(this) ? this.appInSight() : null),
+    (root, jpeg) => {
+      const kept = keepPicture(root, jpeg).then((kept) => (kept ? this.shareRecent() : undefined))
+      kept.catch((error: unknown) => console.error('[gui] couldn’t keep the app’s picture', error))
+    },
+  )
   /**
    * A canvas frame on its way into the preview: until its page commits, what the page it
    * replaces does (a late in-page navigation) doesn't say which frame is open.
@@ -1271,7 +1214,10 @@ export class ProjectTab implements ChatPanelOwner {
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.keyboardLeft())
     this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
-    this.chatView.webContents.on('input-event', (_event, input) => this.touched(input.type))
+    this.chatView.webContents.on('input-event', (_event, input) => {
+      userActed()
+      this.touched(input.type)
+    })
     loadRenderer(this.chatView.webContents, 'chat').catch((error) =>
       console.error('[gui] failed to load chat', error),
     )
@@ -1494,7 +1440,7 @@ export class ProjectTab implements ChatPanelOwner {
    * never a mere move. What the preview shows stays, for this start (`DevServer.untouched`).
    */
   touched(input = 'keyDown') {
-    if (/Down$|^(mouseWheel|gestureScrollBegin|touchStart)$/.test(input)) this.opened = null
+    if (DOES_SOMETHING.test(input)) this.opened = null
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -1560,6 +1506,7 @@ export class ProjectTab implements ChatPanelOwner {
     if (this.panel.looking) this.noticeSeen?.()
     void this.refreshBranch()
     this.listenToChrome()
+    this.picture.shown()
   }
 
   /**
@@ -1623,6 +1570,8 @@ export class ProjectTab implements ChatPanelOwner {
    * running; only picking an element, which needs the page on screen, ends.
    */
   deactivate() {
+    // As it's left, before anything below lays it out again.
+    this.picture.leaving()
     // The agent's viewport doesn't outlast the tab in sight: the user's, back as they left it.
     this.agentViewport.restore(false)
     if (this.state.preview.selecting) void this.setSelecting(false)
@@ -1671,6 +1620,11 @@ export class ProjectTab implements ChatPanelOwner {
 
   setRecentBoards(recentBoards: RecentBoard[]) {
     this.patch({ recentBoards })
+  }
+
+  /** Every start screen lists the projects as they are now. */
+  private async shareRecent() {
+    this.host.shareRecent(await withChats(await loadRecent()))
   }
 
   getLogs() {
@@ -1904,6 +1858,7 @@ export class ProjectTab implements ChatPanelOwner {
       terminals.on('change', () => this.patchDrawer({ terminals: terminals.list() }))
       this.resources.terminals = terminals
 
+      resources.left = inUse(root, () => void this.shareRecent())
       this.patch({ project, setup, devServer: devServer.state, drawer: closedDrawer(), branch })
       this.showSavedTarget()
       this.layout()
@@ -1963,7 +1918,11 @@ export class ProjectTab implements ChatPanelOwner {
       if (!current()) return
       const file = await claimHistoryFile(root)
       if (!resources.claim(file) || !current()) return
-      const board = new BoardSession(root, id, boardIdOf(root) ? {} : { view: viewFile(id) })
+      const board = new BoardSession(root, id, {
+        ...(boardIdOf(root) ? {} : { view: viewFile(id) }),
+        layouts: layoutsFile(id),
+        size: () => this.host.canvas,
+      })
       resources.board = board
       const [saved] = await Promise.all([loadHistory(file), board.open()])
       if (!current()) return
@@ -1981,6 +1940,8 @@ export class ProjectTab implements ChatPanelOwner {
         if (this.frameLoading !== board.frameUrl(frame)) this.preview.webContents.reload()
       })
       if (!(await this.attachChat(root, file, saved, resources, current, board, holdChat))) return
+      const share = () => void listBoards().then((boards) => this.host.shareBoards(boards))
+      resources.left = inUse(id, share)
       this.patch({
         project: boardProject(root, board.name),
         setup: null,
@@ -1989,7 +1950,7 @@ export class ProjectTab implements ChatPanelOwner {
         board: board.state(),
       })
       this.layout()
-      void listBoards().then((boards) => this.host.shareBoards(boards))
+      share()
       void this.offerCanvasCommit(null)
     } catch (error) {
       if (current()) void this.closeProject()
@@ -2340,8 +2301,7 @@ export class ProjectTab implements ChatPanelOwner {
       const copied = await copyFrames(board, ids, { image: !cut, scale: FRAME_EXPORT_SCALE })
       if (copied && cut) await board.remove(ids)
     } catch (error) {
-      console.error('[gui] copying frames failed', error)
-      shell.beep()
+      this.frameAdditionError(board, `Couldn’t ${cut ? 'cut' : 'copy'} the selection`, error)
     }
   }
 
@@ -2505,6 +2465,9 @@ export class ProjectTab implements ChatPanelOwner {
     const board = this.resources.board
     if (!board) return false
     const state = board.state()
+    // Pages the agent wrote since are the last change, and leave what the user did before them.
+    const agents = direction === 'undo' && !board.openId && state.canUndo
+    if (agents && this.resources.chat?.changedSince(board.changedAt)) return false
     if (direction === 'undo' ? state.canUndo : state.canRedo) {
       // The agent's change in the meantime left nothing of the user's to take back.
       if (!(await (direction === 'undo' ? board.undo() : board.redo()))) shell.beep()
@@ -3151,6 +3114,8 @@ export class ProjectTab implements ChatPanelOwner {
       this.resources.fixWatch?.look()
       // The agent may have switched branches itself.
       void this.refreshBranch()
+      // Its app may look different now, a phone's too, which doesn't say when it updates.
+      this.picture.changed()
       if (!this.presence.outsideActive) {
         this.syncPresenceHold()
         // No next step is coming from this turn.
@@ -3502,6 +3467,7 @@ export class ProjectTab implements ChatPanelOwner {
 
   private disposeProjectResources() {
     const root = this.projectRoot
+    this.picture.stop()
     this.dropVoice()
     this.stopSelecting()
     this.agentViewport.restore(false)
@@ -3908,6 +3874,39 @@ export class ProjectTab implements ChatPanelOwner {
     const { visible, website } = this.state.preview
     const url = this.preview.webContents.getURL()
     return visible && !website && !this.resources.board && this.isAllowedPreviewUrl(url)
+  }
+
+  /** The project's own app, for a picture of it (app-picture.ts); null when it isn't in sight. */
+  private appInSight(): AppInSight | null {
+    const { resources } = this
+    const { generation, device } = resources
+    const root = this.projectRoot
+    if (!root || resources.board || this.state.remote) return null
+    if (this.showsPhone) {
+      // Until the app is open on it, it's the phone's own start.
+      if (!device || device.openingPage || !this.phoneShown || this.state.preview.selecting)
+        return null
+      return {
+        root,
+        take: async () => nativeImage.createFromBuffer(Buffer.from(await device.screenshot())),
+        covered: async () => false,
+        current: () => resources.stillCurrent(generation) && resources.device === device,
+        phone: true,
+      }
+    }
+    const wc = this.preview.webContents
+    const url = wc.getURL()
+    const page = { own: this.isAppPage(url), status: this.pageStatus }
+    if (!showsApp(this.state.preview, page) || this.inspector.outlines) return null
+    const crop = this.previewVisibleRegion()?.crop
+    if (!crop) return null
+    return {
+      root,
+      take: () => wc.capturePage(crop, { stayHidden: true }),
+      covered: () => showsErrorScreen(this.inspector),
+      current: () => resources.stillCurrent(generation) && !wc.isDestroyed() && wc.getURL() === url,
+      phone: false,
+    }
   }
 
   /** Restart, from the UI: from the top, so changed scripts, packages and settings are used. */
@@ -4330,9 +4329,10 @@ export class ProjectTab implements ChatPanelOwner {
     const { target } = this.state.preview
     if (target === 'web' || resources.device || !resources.active) return
     const changed = (state: DeviceState, { id }: DeviceSession) => {
-      if (!this.disposed) this.patchPreview({ device: state, deviceSession: id, still: null })
+      if (this.disposed) return
+      this.patchPreview({ device: state, deviceSession: id, still: null })
     }
-    const open: OpenApp = async (url, phone) => {
+    const openApp: OpenApp = async (url, phone) => {
       const { project } = this.state
       if (this.isOwnName(url)) {
         const refused = nameRefusal(url, await nameGuard.leads(url))
@@ -4349,6 +4349,10 @@ export class ProjectTab implements ChatPanelOwner {
         resources.expoViews = views = opened
       }
       views.open(Number(new URL(url).port) || 80, device, target)
+    }
+    const open: OpenApp = async (url, phone) => {
+      await openApp(url, phone)
+      if (!phone.signal.aborted) this.picture.changed()
     }
     showDevice(resources, target, createDriver(target), changed, track, open)
   }
@@ -4433,6 +4437,7 @@ export class ProjectTab implements ChatPanelOwner {
   deviceInput(session: string, input: DeviceInput) {
     const { device } = this.resources
     if (device?.id !== session) return
+    this.picture.changed()
     // Using the app: the floating chat gets out of its way, as it does for the page's.
     if (input.kind === 'text') this.panel.leftChat(true)
     else if (input.kind === 'touch' && input.phase === 'down') {
@@ -4830,6 +4835,7 @@ export class ProjectTab implements ChatPanelOwner {
       // The open frame's page loaded: it didn't hang the preview on its way in.
       const board = this.resources.board
       if (board?.openId && board.frameAt(this.committedUrl) === board.openId) this.clearFrameCheck()
+      this.picture.changed()
     })
     // A new document is on its way: whatever failed before is behind it. (Same-document
     // navigations, such as HMR's and the router's, keep the page they're on.)
@@ -4851,6 +4857,7 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('input-event', (_event, input) => {
       if (!activeWc()) return
       this.touched(input.type)
+      if (DOES_SOMETHING.test(input.type)) this.picture.changed()
       // The agent's own clicks and keys (preview_click and the rest) aren't the user's.
       const gesture = USER_GESTURES.has(input.type)
       if (gesture && this.agentInput) this.externalOpens.agentInput()
@@ -4887,6 +4894,7 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('did-navigate', (_event, url, status) => {
       if (!activeWc()) return
       this.committedUrl = url
+      this.pageStatus = status
       if (this.opened) {
         // Its first page may be where the address leads to (Supabase's Studio, a sign-in).
         const first = this.opened.status === 0 && originOf(url) === originOf(this.opened.url)
@@ -4906,10 +4914,12 @@ export class ProjectTab implements ChatPanelOwner {
     wc.on('console-message', (event) => {
       if (!activeWc() || !this.isAppFrame(event.frame)) return
       const where = event.sourceId ? `${event.sourceId}:${event.lineNumber}` : ''
-      this.problems.addConsole(event.level, event.message, where)
+      if (this.problems.addConsole(event.level, event.message, where)) this.picture.changed()
     })
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (activeWc() && isMainFrame) this.onNavigated(url)
+      if (!activeWc() || !isMainFrame) return
+      this.onNavigated(url)
+      this.picture.changed()
     })
     wc.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
       // -3 is ERR_ABORTED, which fires for superseded navigations.
@@ -5581,8 +5591,9 @@ export class ProjectTab implements ChatPanelOwner {
         ...(remote ? { url: preview.url ?? remote.url } : preview.url ? { url: preview.url } : {}),
         ...(remote?.root ? { root: remote.root } : project?.root ? { root: project.root } : {}),
       }
-      void deliverFeedbackCallback(callback, context, submitted, resources.signal).then(
-        (result) => {
+      this.deliveringFeedback = true
+      void deliverFeedbackCallback(callback, context, submitted, resources.signal)
+        .then((result) => {
           if (this.disposed || !resources.stillCurrent(generation)) return
           if (result.ok) {
             const live = this.currentSelection()
@@ -5595,8 +5606,11 @@ export class ProjectTab implements ChatPanelOwner {
             this.keepPicksForAgent(submitted)
             this.showFeedbackNotice('error', 'Couldn’t reach agent — kept picks', 4000)
           }
-        },
-      )
+        })
+        .finally(() => {
+          this.deliveringFeedback = false
+          if (!this.disposed) this.syncFeedbackListening()
+        })
       return
     }
     this.keepPicksForAgent(picks)
@@ -7085,7 +7099,7 @@ export class ProjectTab implements ChatPanelOwner {
         if (devServer !== this.resources.devServer) return
         const watching = this.watchStartFiles(project)
         if (!(await this.startsFrom(project, devServer, read, watching))) return
-        await devServer.startStatic(appRoot(project), project.staticPage)
+        await devServer.startStatic(appRoot(project), project.staticPage, project.root)
         return
       }
       let address = project.expo ? null : (project.custom?.url ?? null)

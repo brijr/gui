@@ -47,6 +47,8 @@ export class ProjectResources {
   pulling: Promise<unknown> | null = null
   historyFile: string | null = null
   historyRoot: string | null = null
+  /** Says that it's no longer open (last-used.ts), once it is */
+  left: (() => void) | null = null
   /**
    * Starts this opening's chat, for an opening that began without one (an agent outside Gui
    * opened it, outside-open.ts): the user showing the chat runs it, once.
@@ -148,6 +150,7 @@ export class ProjectResources {
       startWatch,
       fixWatch,
       pulling,
+      left,
       claimedFile,
       historyFile,
       historyRoot,
@@ -158,6 +161,7 @@ export class ProjectResources {
     this.startWatch = null
     this.fixWatch = null
     this.pulling = null
+    this.left = null
     this.terminals = null
     this.chat = null
     this.unsent = null
@@ -175,6 +179,7 @@ export class ProjectResources {
         console.error('[gui] project resource teardown failed', error)
       }
     }
+    safely(() => left?.())
     safely(() => this.popUps.close())
     safely(() => names?.close())
     safely(() => this.closeDevice())

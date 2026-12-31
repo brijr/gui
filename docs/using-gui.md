@@ -93,6 +93,10 @@ Nothing runs until you approve it. The first time you open a project, Gui shows 
 - If your dev server restarts while the page is loading, Gui waits and loads the page once your app answers.
 - Any app on a local dev server works. For React, Next.js, Svelte, SvelteKit, Preact, Astro, and Expo, Gui also maps each element back to its source file and line. For Vue and Nuxt it finds the file, and the line when that's certain.
 
+### Recent projects and canvases
+
+The start screen shows your projects and canvases, the last one you used first. A project shows its app as you left it: Gui keeps one small picture of each in its app data folder on your computer. Until there is one, the tile shows the last message in its chat. **More** on a tile, or a right-click, archives the chat, shows the folder, or removes the project from the list, and its picture with it.
+
 ### Tabs and notifications
 
 Each project opens in its own tab (⌘T for a new tab, ⌘1 to ⌘8 by position, ⌘9 for the last tab, ⌘N for a new window). Background tabs keep running their dev server and agent, and the tab strip shows when an agent is working, waiting for you, or failed.

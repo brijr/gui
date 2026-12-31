@@ -13,8 +13,6 @@ export interface AllIpcRequests {
   [Invoke.getChat]: Contract<'getChat'>
   [Invoke.openProject]: Contract<'openProject'>
   [Invoke.openRecent]: Contract<'openRecent'>
-  [Invoke.removeRecent]: Contract<'removeRecent'>
-  [Invoke.archiveRecentChat]: Contract<'archiveRecentChat'>
   [Invoke.cloneProject]: Contract<'cloneProject'>
   [Invoke.accountState]: Contract<'getAccount'>
   [Invoke.accountProfile]: Contract<'getAccountProfile'>
@@ -138,7 +136,6 @@ export function createRequestInvoker(
 
 /** Existing wire replies remain stable while their handlers migrate feature by feature. */
 export type LegacyErrorChannel =
-  | typeof Invoke.archiveRecentChat
   | typeof Invoke.cloneProject
   | typeof Invoke.newProject
   | typeof Invoke.setStartCommand

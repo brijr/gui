@@ -29,6 +29,18 @@ function fixture() {
 }
 
 describe('project lifetime', () => {
+  test('a project is left at once as it closes, once', () => {
+    const { resources } = fixture()
+    let left = 0
+    resources.left = () => {
+      left++
+    }
+    // Nothing is waited for: Gui may be quitting.
+    void resources.dispose()
+    void resources.dispose()
+    expect(left).toBe(1)
+  })
+
   test('completion waits for the canvas final save and repeated disposal shares it', async () => {
     const { resources, events } = fixture()
     let finishBoard!: () => void

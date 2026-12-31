@@ -11,6 +11,7 @@ import {
 } from '../src/main/board-capture'
 import { BoardCaptureQueue, CAPTURE_PRIORITY } from '../src/main/board-capture-queue'
 import { type BoardFrameLayout, FRAME_MAX } from '../src/shared/board'
+import { type BoardRect, boardRect } from '../src/shared/coords'
 import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
 const roots: string[] = []
@@ -58,6 +59,8 @@ async function fixture(ids = ['a', 'b']) {
   )
   for (const id of ids) await writeFile(join(root, 'frames', `${id}.html`), `<h1>${id}</h1>`)
   const changed: string[] = []
+  /** The part of the board in the window; null when it isn't known */
+  const seen: { view: BoardRect | null } = { view: null }
   const create = (renderer: TestRenderer, queue = new BoardCaptureQueue()) => {
     const owner = new BoardCaptures(
       {
@@ -66,6 +69,7 @@ async function fixture(ids = ['a', 'b']) {
         frames: () => [...frames.values()],
         frame: (id) => frames.get(id) ?? null,
         url: (id) => `http://board/frames/${id}.html`,
+        view: () => seen.view,
         changed: (id) => changed.push(id),
       },
       { region: async () => null, pdf: async () => null, ...renderer },
@@ -74,7 +78,7 @@ async function fixture(ids = ['a', 'b']) {
     owners.push(owner)
     return owner
   }
-  return { root, thumbs, frames, changed, create }
+  return { root, thumbs, frames, changed, seen, create }
 }
 
 test('interactive screenshots overtake queued thumbnails and active stale results are discarded', async () => {
@@ -195,6 +199,123 @@ test('the shared capture budget is bounded and waiting visible work can be promo
   expect(peak).toBe(1)
   expect(events).toEqual(['board one', 'screenshot', 'visible', 'board two'])
   expect(await cancelled.done).toBeNull()
+})
+
+test('thumbnails in view come first, then a page just rewritten, then the rest by how near', async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => `f${i}`)
+  const f = await fixture(ids)
+  for (const [i, id] of ids.entries()) {
+    const frame = f.frames.get(id)
+    if (frame) frame.x = i * 500
+  }
+  const rendered: string[] = []
+  let gate = deferred()
+  gate.resolve()
+  const owner = f.create({
+    render: async (frame) => {
+      rendered.push(frame.id)
+      await gate.promise
+      return image(frame.id)
+    },
+    dispose: () => gate.resolve(),
+  })
+  // Looking at f6 and f7; the first is picked before anything moves.
+  f.seen.view = boardRect(2950, 0, 1000, 600)
+  await owner.open()
+  await until(() => f.changed.length === 12)
+  expect(rendered).toEqual([
+    'f6',
+    'f7',
+    'f5',
+    'f8',
+    'f4',
+    'f9',
+    'f3',
+    'f10',
+    'f2',
+    'f11',
+    'f1',
+    'f0',
+  ])
+
+  // Where the user looks as each is picked counts, not where they looked as it was asked for.
+  rendered.length = 0
+  gate = deferred()
+  for (const id of ids) void owner.thumbnail(id)
+  await until(() => rendered.length === 1)
+  void owner.refresh('f11')
+  f.seen.view = boardRect(0, 0, 450, 600)
+  gate.resolve()
+  await until(() => rendered.length === 12)
+  expect(rendered.slice(1, 5)).toEqual(['f0', 'f11', 'f1', 'f2'])
+})
+
+test('a thumbnail nobody is looking at waits while the user is doing something', async () => {
+  const f = await fixture(['near', 'far'])
+  const far = f.frames.get('far')
+  if (far) far.x = 9000
+  f.seen.view = boardRect(0, 0, 800, 600)
+  let quietIn = 20
+  const rendered: string[] = []
+  const owner = f.create(
+    {
+      render: async (frame) => {
+        rendered.push(frame.id)
+        return image(frame.id)
+      },
+      dispose: () => undefined,
+    },
+    new BoardCaptureQueue(1, () => quietIn),
+  )
+  await owner.open()
+  await until(() => f.changed.length === 1)
+  await new Promise((done) => setTimeout(done, 50))
+  expect(rendered).toEqual(['near'])
+  // What they ask for doesn't wait.
+  await owner.screenshot('near')
+  expect(rendered).toEqual(['near', 'near'])
+  quietIn = 0
+  await until(() => rendered.includes('far'))
+})
+
+test('a page written again just as it was keeps its thumbnail, also once Gui opens again', async () => {
+  const b = await using({ a: [], b: [] })
+  await b.open()
+  await b.captured()
+  const again = async (id: string, text: string) => {
+    await new Promise((done) => setTimeout(done, 5))
+    await b.put(`frames/${id}.html`, text)
+  }
+  await again('a', '<h1>a</h1>')
+  expect(await b.owner().shows('a')).toBe(true)
+  await again('b', '<h1>Another</h1>')
+  expect(await b.owner().shows('b')).toBe(false)
+  await b.owner().dispose()
+  await again('a', '<h1>a</h1>')
+  await b.open()
+  expect(await b.captured()).toEqual(['b'])
+})
+
+test('the list of thumbnails is written a few times, not once for each of them', async () => {
+  const ids = Array.from({ length: 40 }, (_, i) => `f${i}`)
+  const f = await fixture(ids)
+  const cachePath = join(f.thumbs, 'cache.json')
+  const written = new Set<string>()
+  const owner = f.create({
+    render: async (frame) => {
+      // Slower than the list's own debounce would let 40 writes merge into one.
+      await new Promise((done) => setTimeout(done, 15))
+      const text = await readFile(cachePath, 'utf8').catch(() => null)
+      if (text) written.add(text)
+      return image(frame.id)
+    },
+    dispose: () => undefined,
+  })
+  await owner.open()
+  await until(() => f.changed.length === 40)
+  expect(written.size).toBe(0)
+  await owner.dispose()
+  expect(Object.keys(JSON.parse(await readFile(cachePath, 'utf8')))).toHaveLength(40)
 })
 
 test('shared CSS edits invalidate the thumbnails of all pages that use it and cache metadata remains fresh across reopen', async () => {

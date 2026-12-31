@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
   type BoardFrameLayout,
+  byId,
   FRAME_MAX,
   FRAMES_DIR,
   isSharpRequest,
@@ -16,8 +17,15 @@ import {
   thumbScaleOf,
   thumbWidthOf,
 } from '../shared/board'
+import type { BoardRect } from '../shared/coords'
 import { replaceFile, writeFileAtomic } from './atomic-file'
-import { boardAssetSignature, isBoardAsset, pageSignature, UsedAssets } from './board-assets'
+import {
+  boardAssetSignature,
+  isBoardAsset,
+  pageSignature,
+  pageText,
+  UsedAssets,
+} from './board-assets'
 import {
   type BoardCaptureQueue,
   boardCaptureQueue,
@@ -88,6 +96,8 @@ interface CaptureHost {
   frames(): readonly BoardFrameLayout[]
   frame(id: string): BoardFrameLayout | null
   url(id: string): string
+  /** The part of the board in the window, as last known; null when it isn't, or all of it shows */
+  view(): BoardRect | null
   changed(id: string): void
 }
 
@@ -95,6 +105,11 @@ interface CaptureHost {
 const CAPTURE_VERSION = 2
 /** Coalesce burst thumbnail metadata writes to one atomic flush per burst (and on dispose). */
 const CACHE_WRITE_DEBOUNCE_MS = 250
+/**
+ * While more captures wait, it's written this seldom: it holds every frame, so one write for each
+ * of hundreds would write it hundreds of times over. Lost in a crash, those are made again.
+ */
+const CACHE_WRITE_BUSY_MS = 5000
 
 const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
@@ -105,6 +120,8 @@ interface CachedThumbnail {
   /** The signature of those files, or of all of them */
   assets: string
   page: string
+  /** The page's text, hashed: written again as it was (a git checkout), it needs no new one */
+  text?: string
   width: number
   height: number
   /** THUMB_WIDTH when it was made; thumbnails from a smaller limit are made again */
@@ -159,7 +176,6 @@ export class BoardCaptures {
   private revisions = new Map<string, number>()
   private thumbnails = new Map<string, ThumbnailRequest>()
   private jobs = new Set<CaptureJob<unknown>>()
-  private visible = new Set<string>()
   private disposed = false
   private completion: Promise<void> | null = null
   private cacheDirty = false
@@ -232,6 +248,61 @@ export class BoardCaptures {
     else if (!dest || dest === 'empty' || dest.endsWith('worker')) this.kept.add(path)
   }
 
+  /**
+   * How much a frame's thumbnail matters, as it's its turn: those in view first, then pages just
+   * rewritten, then the rest by how near they are.
+   */
+  private priority(id: string): number {
+    const frame = this.host.frame(id)
+    const view = this.host.view()
+    if (!frame || !view) return CAPTURE_PRIORITY.visible
+    const beyond = (at: number, size: number, from: number, across: number) =>
+      Math.max(0, from - (at + size), at - (from + across))
+    const away = Math.hypot(
+      beyond(frame.x, frame.width, view.x, view.width),
+      beyond(frame.y, frame.height, view.y, view.height),
+    )
+    if (away === 0) return CAPTURE_PRIORITY.visible
+    if (this.refreshing.has(id)) return CAPTURE_PRIORITY.rewritten
+    return CAPTURE_PRIORITY.background - away / (away + FRAME_MAX)
+  }
+
+  private pagePath(id: string) {
+    return join(this.host.root, FRAMES_DIR, `${id}.html`)
+  }
+
+  /** Whether `cached` is of a frame this size, made as they're made now, from these shared files. */
+  private madeAsNow(cached: CachedThumbnail | undefined, frame: BoardFrameLayout) {
+    return (
+      cached?.captureVersion === CAPTURE_VERSION &&
+      cached.assets === this.signature(cached.uses) &&
+      cached.width === frame.width &&
+      cached.height === frame.height &&
+      cached.thumbWidth === THUMB_WIDTH &&
+      cached.smallWidth === SMALL_THUMB_WIDTH &&
+      cached.midWidth === MID_THUMB_WIDTH &&
+      cached.density === THUMB_DENSITY
+    )
+  }
+
+  /**
+   * Whether the frame's thumbnail is of its page as it is now. A page written again with the same
+   * text (switching branches and back, an agent's rewrite that changed nothing) still is.
+   */
+  async shows(id: string): Promise<boolean> {
+    const frame = this.host.frame(id)
+    const cached = this.cache[id]
+    if (!frame || !cached || this.due.has(id) || !this.madeAsNow(cached, frame)) return false
+    const page = await pageSignature(this.pagePath(id))
+    if (!page) return false
+    if (page === cached.page) return true
+    if (!cached.text || cached.text !== (await pageText(this.pagePath(id)))) return false
+    if (this.disposed || this.cache[id] !== cached) return false
+    this.cache[id] = { ...cached, page }
+    this.scheduleCacheWrite()
+    return true
+  }
+
   /** The shared files as they are now: those with these names, or all of them. */
   private signature(uses: string[] | undefined) {
     if (!Array.isArray(uses)) return this.assets
@@ -253,58 +324,40 @@ export class BoardCaptures {
     } catch {
       // Missing or damaged cache metadata only means recapturing thumbnails.
     }
-    await this.sweep()
+    const files = await this.sweep()
     if (this.disposed) return
-    await Promise.all(
-      this.host.frames().map(async (frame) => {
-        const [page, thumb, small, mid] = await Promise.all([
-          pageSignature(join(this.host.root, FRAMES_DIR, `${frame.id}.html`)),
-          stat(this.path(frame.id)).catch(() => null),
-          stat(this.smallPath(frame.id)).catch(() => null),
-          thumbWidthOf(frame.width) > MID_THUMB_WIDTH
-            ? stat(this.midPath(frame.id)).catch(() => null)
-            : true,
-        ])
-        if (this.disposed) return
-        if (thumb) this.captured.add(frame.id)
-        const cached = this.cache[frame.id]
-        if (
-          !thumb ||
-          !small ||
-          !mid ||
-          !page ||
-          cached?.captureVersion !== CAPTURE_VERSION ||
-          cached.assets !== this.signature(cached.uses) ||
-          cached.page !== page ||
-          cached.width !== frame.width ||
-          cached.height !== frame.height ||
-          cached.thumbWidth !== THUMB_WIDTH ||
-          cached.smallWidth !== SMALL_THUMB_WIDTH ||
-          cached.midWidth !== MID_THUMB_WIDTH ||
-          cached.density !== THUMB_DENSITY
-        )
-          void this.thumbnail(frame.id)
+    const frames = this.host.frames()
+    const fresh = await Promise.all(
+      frames.map((frame) => {
+        if (!files.has(`${frame.id}.jpg`)) return false
+        this.captured.add(frame.id)
+        const mid = thumbWidthOf(frame.width) <= MID_THUMB_WIDTH || files.has(`${frame.id}.mid.jpg`)
+        return mid && files.has(`${frame.id}.small.jpg`) && this.shows(frame.id)
       }),
     )
+    if (this.disposed) return
+    for (const [i, frame] of frames.entries()) if (!fresh[i]) void this.thumbnail(frame.id)
   }
 
-  /** Thumbnails of frames no longer on the board (deleted while it was closed), and temp files. */
+  /**
+   * The thumbnails there are, without those of frames no longer on the board (deleted while it
+   * was closed) and temp files: those are deleted.
+   */
   private async sweep() {
-    const frames = new Set(this.host.frames().map((frame) => frame.id))
-    const files = await readdir(this.host.thumbs).catch(() => [] as string[])
+    const frames = byId(this.host.frames())
+    const files = new Set(await readdir(this.host.thumbs).catch(() => [] as string[]))
     const owner = (file: string) => file.replace(/(\.small|\.mid)?\.jpg$/, '')
-    await Promise.all(
-      files
-        .filter(
-          (file) => file.endsWith('.tmp') || (file.endsWith('.jpg') && !frames.has(owner(file))),
-        )
-        .map((file) => rm(join(this.host.thumbs, file), { force: true }).catch(() => undefined)),
+    const stale = [...files].filter(
+      (file) => file.endsWith('.tmp') || (file.endsWith('.jpg') && !frames.has(owner(file))),
     )
-  }
-
-  prioritize(ids: readonly string[]) {
-    this.visible = new Set(ids)
-    for (const id of ids) this.thumbnails.get(id)?.job.promote(CAPTURE_PRIORITY.visible)
+    await Promise.all(
+      stale.map((file) => {
+        files.delete(file)
+        return rm(join(this.host.thumbs, file), { force: true }).catch(() => undefined)
+      }),
+    )
+    for (const id of Object.keys(this.cache)) if (!frames.has(id)) delete this.cache[id]
+    return files
   }
 
   /** Coalesce waiting work, but invalidate an active render and queue its replacement. */
@@ -312,24 +365,22 @@ export class BoardCaptures {
     if (this.disposed || !this.host.frame(id)) return Promise.resolve()
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1)
     this.due.add(id)
-    const priority = interactive
-      ? CAPTURE_PRIORITY.interactive
-      : this.visible.has(id)
-        ? CAPTURE_PRIORITY.visible
-        : CAPTURE_PRIORITY.background
     const existing = this.thumbnails.get(id)
     if (existing && !existing.started) {
-      existing.job.promote(priority)
+      if (interactive) existing.job.promote(CAPTURE_PRIORITY.interactive)
       return existing.job.done.catch(() => undefined).then(() => undefined)
     }
     const request: ThumbnailRequest = {
       started: false,
       page: null,
       again: false,
-      job: this.queue.schedule(priority, async (signal) => {
-        request.started = true
-        await this.capture(id, signal, request)
-      }),
+      job: this.queue.schedule(
+        interactive ? CAPTURE_PRIORITY.interactive : () => this.priority(id),
+        async (signal) => {
+          request.started = true
+          await this.capture(id, signal, request)
+        },
+      ),
     }
     this.thumbnails.set(id, request)
     this.track(request.job)
@@ -349,7 +400,7 @@ export class BoardCaptures {
    * it's made again only if that was of another page or failed.
    */
   async written(id: string) {
-    const page = await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`))
+    const page = await pageSignature(this.pagePath(id))
     const request = this.thumbnails.get(id)
     if (request && !request.started) return
     // One yet to look at its page checks it again once rendered.
@@ -434,7 +485,7 @@ export class BoardCaptures {
     const job = this.queue.schedule(CAPTURE_PRIORITY.interactive, async (signal) => {
       const frame = this.host.frame(request.id)
       if (!frame || this.disposed || signal.aborted || !isSharpRequest(request, frame)) return null
-      const page = await pageSignature(join(this.host.root, FRAMES_DIR, `${frame.id}.html`))
+      const page = await pageSignature(this.pagePath(frame.id))
       if (!page || this.disposed || signal.aborted) return null
       const attempt = `${this.assets}\n${page}`
       if (this.hung.get(frame.id) === attempt) return null
@@ -473,12 +524,13 @@ export class BoardCaptures {
     if (!frame || this.disposed || signal.aborted) return
     const revision = this.revisions.get(id)
     const assets = this.assets
-    const page = await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`))
+    const page = await pageSignature(this.pagePath(id))
     if (!page || this.disposed || signal.aborted) return
     request.page = page
     // A page that hung would hold the queue again for nothing; it's tried once it changes.
     const attempt = `${assets}\n${page}`
     if (this.hung.get(id) === attempt) return
+    const text = await pageText(this.pagePath(id))
     const current = () =>
       !this.disposed &&
       !signal.aborted &&
@@ -508,7 +560,7 @@ export class BoardCaptures {
       this.rendering.delete(rendering)
     }
     if (!image || !current()) return
-    if (page !== (await pageSignature(join(this.host.root, FRAMES_DIR, `${id}.html`)))) {
+    if (page !== (await pageSignature(this.pagePath(id)))) {
       void this.thumbnail(id)
       return
     }
@@ -556,6 +608,7 @@ export class BoardCaptures {
         uses: names,
         assets: this.signature(names),
         page,
+        text: text ?? undefined,
         width: frame.width,
         height: frame.height,
         thumbWidth: THUMB_WIDTH,
@@ -577,11 +630,17 @@ export class BoardCaptures {
 
   private scheduleCacheWrite() {
     this.cacheDirty = true
-    if (this.cacheTimer) return
-    this.cacheTimer = setTimeout(() => {
-      this.cacheTimer = null
-      void this.flushCache()
-    }, CACHE_WRITE_DEBOUNCE_MS)
+    // The last of them is written soon, and what was waiting with it.
+    const busy = this.thumbnails.size > 1
+    if (this.cacheTimer && busy) return
+    if (this.cacheTimer) clearTimeout(this.cacheTimer)
+    this.cacheTimer = setTimeout(
+      () => {
+        this.cacheTimer = null
+        void this.flushCache()
+      },
+      busy ? CACHE_WRITE_BUSY_MS : CACHE_WRITE_DEBOUNCE_MS,
+    )
   }
 
   private flushCache(): Promise<void> {

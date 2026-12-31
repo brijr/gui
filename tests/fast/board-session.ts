@@ -24,6 +24,9 @@ let heldManifest: { path: string; reads: number; skip?: number } | null = null
 let writing: ((root: string, manifest: BoardManifest) => Promise<void>) | null = null
 let competingPage: { path: string; html: string } | null = null
 let failedPage: string | null = null
+/** A page that can't be read, and how many files were being read at once at most */
+let unreadablePage: string | null = null
+const reads = { now: 0, most: 0 }
 let frameWrite: { path: string; gate: Promise<void>; calls: number } | null = null
 let unreadableFrames: string | null = null
 /** Stands in for a page being captured; null is one that couldn't be */
@@ -71,7 +74,12 @@ mock.module('node:fs/promises', () => ({
       throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
     }
     if (manifestRead && path === join(manifestRead.root, 'canvas.json')) await manifestRead.gate
-    return nativeFs.readFile(...args)
+    if (path === unreadablePage)
+      throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
+    reads.most = Math.max(reads.most, ++reads.now)
+    return nativeFs.readFile(...args).finally(() => {
+      reads.now--
+    })
   }) as typeof fs.readFile,
   writeFile: (async (path, data, options) => {
     if (frameWrite?.path === path) {
@@ -427,6 +435,7 @@ try {
       emitWatch(value.root, changed)
     await until(() => value.has('c') && !value.has('b'))
     await value.dispose()
+    assert.equal(value.frames.map((frame) => frame.id).join(), 'a,c')
     return { frames: value.frames, saved: await nativeFs.readFile(file, 'utf8') }
   }
   const theirs5000 = manifest([layoutAt('a', 5000), layoutAt('c', 9000)])
@@ -440,14 +449,118 @@ try {
   ])
   assert.equal(switched.saved, theirText, 'The layout git wrote must stay as git wrote it')
   assert.deepEqual(switched.frames, theirs5000.frames)
-  // Pulled into a conflict: both sides, less the page that's gone.
-  assert.deepEqual(JSON.parse(pulled.saved).frames, [layoutAt('a', 5), layoutAt('c', 9000)])
+  // Pulled into a conflict: both sides. One whose page is gone isn't on the board, and stays.
+  assert.deepEqual(JSON.parse(pulled.saved).frames, [
+    layoutAt('a', 5),
+    layoutAt('b', 480),
+    layoutAt('c', 9000),
+  ])
   // Gone or cut short, there is no layout to take: the board keeps its own.
   for (const { saved: text } of [gone, cut]) {
     const { frames } = JSON.parse(text) as BoardManifest
     assert.deepEqual(frames[0], layoutAt('a', 5))
-    assert.equal(frames.map((frame) => frame.id).join(), 'a,c')
+    assert.equal(frames.map((frame) => frame.id).join(), 'a,b,c')
   }
+
+  // One whose page can't be kept for ⌘Z isn't deleted.
+  const locked = await board('locked', [layoutAt('a', 0), layoutAt('b', 480)])
+  unreadablePage = locked.framePath('b')
+  await assert.rejects(locked.remove(['a', 'b']), /can’t read the page of “b”.*nothing was deleted/)
+  unreadablePage = null
+  assert.equal(locked.frames.length, 2)
+  assert.ok(await exists(locked.framePath('b')))
+  await locked.dispose()
+
+  // Someone else's change that Gui hasn't looked at yet: what it does next is done to theirs too.
+  const meanwhile = async (
+    value: InstanceType<typeof BoardSession>,
+    x: number,
+    more: string[] = [],
+  ) => {
+    const { frames } = await persisted(value.root)
+    const theirs = [layoutAt('a', x), ...frames.slice(1), ...more.map((id) => layoutAt(id, 9000))]
+    for (const id of more) await nativeFs.writeFile(value.framePath(id), '<h1>Theirs</h1>')
+    await nativeFs.writeFile(join(value.root, 'canvas.json'), JSON.stringify(manifest(theirs)))
+  }
+  const ids = (value: InstanceType<typeof BoardSession>) => value.frames.map(({ id }) => id).join()
+  // Copies that can't be saved are taken off again, and nothing else is.
+  const noRoom = await board('no-room', [layoutAt('a', 0), layoutAt('b', 480)])
+  await meanwhile(noRoom, 5000, ['theirs'])
+  writing = async () => {
+    throw new Error('No room on the disk')
+  }
+  await assert.rejects(noRoom.duplicate(['a', 'b']), /No room on the disk/)
+  writing = null
+  assert.equal(ids(noRoom), 'a,b,theirs')
+  assert.equal(await nativeFs.readFile(noRoom.framePath('theirs'), 'utf8'), '<h1>Theirs</h1>')
+  assert.equal((await nativeFs.readdir(join(noRoom.root, 'frames'))).length, 3)
+  await noRoom.dispose()
+  assert.equal((await persisted(noRoom.root)).frames.length, 3)
+
+  // A frame deleted, or taken back, right after someone else saved isn't gone for good.
+  const justSaved = await board('just-saved', [layoutAt('a', 0), layoutAt('b', 480)])
+  await meanwhile(justSaved, 5000)
+  await justSaved.remove(['b'])
+  assert.equal(ids(justSaved), 'a')
+  assert.equal(await justSaved.undo(), true)
+  assert.equal(await nativeFs.readFile(justSaved.framePath('b'), 'utf8'), '<h1>Saved</h1>')
+  assert.deepEqual([justSaved.frame('a')?.x, justSaved.frame('b')?.x], [5000, 480])
+  await meanwhile(justSaved, 6000)
+  if (await justSaved.redo()) await justSaved.undo()
+  assert.equal(await nativeFs.readFile(justSaved.framePath('b'), 'utf8'), '<h1>Saved</h1>')
+  const mine = await justSaved.create({ name: 'Mine', width: 400, height: 300, html: 'Mine' })
+  await meanwhile(justSaved, 7000)
+  if (await justSaved.undo()) await justSaved.redo()
+  assert.equal(await nativeFs.readFile(justSaved.framePath(mine.id), 'utf8'), 'Mine')
+  assert.equal(justSaved.frame('a')?.x, 7000)
+  // Where nothing is deleted it goes back all the same, with what they changed.
+  await justSaved.arrange([{ id: 'b', x: 960 }])
+  await justSaved.save()
+  await meanwhile(justSaved, 8000)
+  assert.equal(await justSaved.undo(), true)
+  assert.deepEqual([justSaved.frame('a')?.x, justSaved.frame('b')?.x], [8000, 480])
+  await justSaved.dispose()
+
+  // While canvas.json can't be read, a change is saved a little later, without another one.
+  const held = await board('held', [layoutAt('a', 0)])
+  const heldPath = join(held.root, 'canvas.json')
+  const later = await quietly(async () => {
+    heldManifest = { path: heldPath, reads: 8 }
+    await held.arrange([{ id: 'a', x: 777 }])
+    // Nor is a frame that's there said not to be.
+    await held.create({ name: 'Made then', width: 400, height: 300 })
+    assert.equal((await persisted(held.root)).frames.length, 1)
+    await until(async () => (await persisted(held.root)).frames.length === 2)
+  })
+  assert.match(later.logged.join(), /canvas\.json/)
+  heldManifest = null
+  assert.equal((await persisted(held.root)).frames[0]?.x, 777)
+  // It tries for a while, less and less often, and again from the next change on.
+  const { setTimeout: realTimeout } = globalThis
+  const waits: number[] = []
+  globalThis.setTimeout = ((run: () => void, ms = 0) => {
+    if (ms >= 500) waits.push(ms)
+    return realTimeout(run, ms >= 500 ? 0 : ms)
+  }) as typeof setTimeout
+  let tries = 0
+  writing = async () => {
+    tries++
+    throw new Error('No room on the disk')
+  }
+  await quietly(async () => {
+    for (const x of [1, 2]) {
+      tries = waits.length = 0
+      await held.arrange([{ id: 'a', x }])
+      await until(() => tries === 8)
+      await new Promise((done) => realTimeout(done, 20))
+      assert.equal(tries, 8)
+      assert.deepEqual(waits, [500, 1000, 2000, 4000, 8000, 16_000, 32_000])
+    }
+  })
+  globalThis.setTimeout = realTimeout
+  writing = null
+  await held.dispose()
+  assert.equal((await persisted(held.root)).frames[0]?.x, 2)
 
   // Only a page is new: a move that couldn't be saved yet stays, and is saved with it.
   const unsaved = await board('unsaved-move', [layoutAt('a', 0)])
@@ -858,6 +971,18 @@ try {
   assert.equal(await nearFull.undo(), true, 'The failed copy leaves no undo step of its own')
   assert.equal(nearFull.frame('frame-0')?.x, 0)
   assert.equal(await nearFull.undo(), false)
+
+  // Many are copied without as many files open; when one can't be read, none are, and it's said.
+  const everyId = nearFull.frames.map((frame) => frame.id)
+  await until(() => reads.now === 0)
+  reads.most = 0
+  assert.equal((await nearFull.copyable(everyId)).length, everyId.length)
+  assert.ok(reads.most <= 16, `${reads.most} files were read at once`)
+  unreadablePage = nearFull.framePath('frame-1')
+  await assert.rejects(nearFull.copyable(everyId), /can’t read the page of “Frame”/)
+  await assert.rejects(nearFull.duplicate(['frame-0', 'frame-1']), /can’t read the page of “Frame”/)
+  unreadablePage = null
+  assert.equal(nearFull.frames.length, MAX_FRAMES - 2, 'Nor is there a starter page in its place')
   await nearFull.dispose()
 
   // Undo never deletes or overwrites a page someone else wrote before the watcher settled.
@@ -1025,10 +1150,11 @@ try {
   const leadsOut = /frames folder is a link that leads out of the canvas/
   await assert.rejects(linkedOut.create({ name: 'New', width: 400, height: 300 }), leadsOut)
   await assert.rejects(linkedOut.remove(['index']), leadsOut)
-  await assert.rejects(linkedOut.duplicate(['index']), leadsOut)
+  const unread = /can’t read the page of “[^”]+”, so nothing was copied/
+  await assert.rejects(linkedOut.duplicate(['index']), unread)
   await assert.rejects(linkedOut.paste(copied, null), leadsOut)
   await assert.rejects(linkedOut.ownPage('index'), /leads out of the canvas/)
-  assert.deepEqual(await linkedOut.copyable(['index']), [])
+  await assert.rejects(linkedOut.copyable(['index']), unread)
   assert.deepEqual(await linkedOut.ignoredPages(), [])
   assert.deepEqual(
     linkedOut.frames.map((frame) => frame.id),
@@ -1096,9 +1222,8 @@ try {
     await nativeFs.symlink('../../their-site/index.html', join(page.root, 'frames', 'index.html'))
     emitWatch(page.root, 'frames/index.html')
     await until(() => page.has('index'))
-    assert.deepEqual(await page.copyable(['index']), [])
-    const [copy] = await page.duplicate(['index'])
-    assert.notEqual(await nativeFs.readFile(page.framePath(copy.id), 'utf8'), 'their only copy')
+    await assert.rejects(page.copyable(['index']), unread)
+    await assert.rejects(page.duplicate(['index']), unread)
     await page.remove(['index'])
     assert.equal(await exists(page.framePath('index')), false)
     // A link put where an undo writes a deleted page back, to a file that isn't there yet

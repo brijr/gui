@@ -136,10 +136,19 @@ const shortcuts = [
 
   <h3>Connect an agent</h3>
   <p>
-    When Gui opens, it shows your current agent with its next step. <strong>Install</strong> sets
-    up Claude Code or Codex for you, and <strong>Sign in</strong> signs you in right inside Gui.
-    For other agents, Gui opens their install page and runs login in your terminal. If you install
-    or sign in to an agent in a terminal yourself, Gui notices when you come back.
+    The first time you open Gui, it asks which agent you use. With exactly one installed, it picks
+    that one without asking. Change it any time in <strong>Settings&nbsp;→ Agents</strong>.
+  </p>
+  <p>
+    From then on, the start screen shows your current agent with its next step.{' '}
+    <strong>Install</strong> sets up Claude Code or Codex for you, and <strong>Sign in</strong>{' '}
+    signs you in right inside Gui. For other agents, Gui opens their install page and runs login in
+    your terminal. If you install or sign in to an agent in a terminal yourself, Gui notices when
+    you come back.
+  </p>
+  <p>
+    When an update of Gui needs a newer Claude Code or Codex than the one Gui installed, Gui fetches
+    it by itself, and the one you have works meanwhile.
   </p>
   <p>
     On a company or school network, <strong>Install</strong> also works through your computer’s
@@ -148,7 +157,7 @@ const shortcuts = [
   </p>
   <p>
     Gui also works with Cursor, OpenCode (1.0.0+), Amp, Grok Build, Kiro, Devin, Pi, Muse Code,
-    fx, jcode, and Antigravity CLI, plus any custom agent that speaks ACP. Switch agents on or off,
+    fx, jcode, and Antigravity CLI (Gemini), plus any custom agent that speaks ACP. Switch agents on or off,
     or add your own, in <strong>Settings&nbsp;→ Agents</strong>.
   </p>
 
@@ -165,7 +174,7 @@ const shortcuts = [
       widths={docWidths}
       sizes={docSizes}
       eager
-      alt="Gui start screen showing Open project, New project, New canvas, and Clone buttons above recent canvases and Claude Code marked Ready."
+      alt="Gui start screen showing Open project, New project, New canvas, and Clone buttons above pictures of recent projects and canvases, and Claude Code marked Ready."
     />
   </figure>
   <ul>
@@ -209,15 +218,21 @@ const shortcuts = [
       anything else, click <strong>Set</strong> and type the command.
     </li>
     <li>
-      Already run your dev server yourself, in a terminal or in Docker? Click <strong>Set</strong>{' '}
-      or <strong>Change</strong> next to <strong>Dev server command</strong>, choose{' '}
-      <strong>Already running</strong>, and enter its address. If Gui is running your app, stop it
-      first to see the card. Gui never starts or stops your server.
+      Already run your app yourself, in a terminal, in Docker, or in a virtual machine? Click{' '}
+      <strong>Enter address</strong> next to <strong>Start dev server</strong>, type where it’s
+      running, and click <strong>Connect</strong>. That also tells Gui that you trust the project
+      and that the address is your own app, so it asks nothing more, and next time it just connects.
+      Gui never starts or stops your server.
+    </li>
+    <li>
+      To change that later, click <strong>Change</strong> or <strong>Set</strong> next to{' '}
+      <strong>Dev server command</strong> and choose <strong>Already running</strong>. If Gui is
+      running your app, stop it first to see the card.
     </li>
     <li>
       An app at an address like <code>https://myapp.test</code> (Laravel Herd, Valet, DDEV, or your
-      own hosts file) works too: enter the address the same way, or type it in the address bar. Gui
-      asks once whether it’s your own app; change your answer in{' '}
+      own hosts file) works too: enter the address the same way. If you type it in the address bar
+      instead, Gui asks once whether it’s your own app; change your answer in{' '}
       <strong>Settings&nbsp;→ Projects&nbsp;→ App addresses</strong>. The address has to lead to
       your own computer or to a virtual machine on it. On your computer itself, an https one needs a
       certificate your computer trusts.
@@ -226,7 +241,9 @@ const shortcuts = [
       An app in a virtual machine or container on your computer (Parallels, VMware, VirtualBox, UTM,
       Multipass, Lima, OrbStack) opens the same way, by name or by number, such as{' '}
       <code>http://192.168.64.3:3000</code>. Start the machine first, and set its network to{' '}
-      <strong>Shared</strong> or <strong>NAT</strong>, not <strong>Bridged</strong>.
+      <strong>Shared</strong> or <strong>NAT</strong>, not <strong>Bridged</strong>. The app has to
+      listen on all addresses in there (<code>--host 0.0.0.0</code> for Vite). A certificate the
+      machine made itself is fine.
     </li>
     <li>
       An app served over https on <code>localhost</code> opens like any other, even with a
@@ -248,6 +265,13 @@ const shortcuts = [
       Mobile app (Expo on Mac), or Blank.
     </li>
   </ul>
+
+  <h3>Recent projects and canvases</h3>
+  <p>
+    The start screen shows your projects and canvases, the last one you used first. A project shows
+    its app as you left it, from a small picture that stays on your computer. Right-click one to
+    archive its chat or remove it from the list.
+  </p>
 
   <h3>Tabs and notifications</h3>
   <p>

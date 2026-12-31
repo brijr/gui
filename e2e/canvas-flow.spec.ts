@@ -214,6 +214,42 @@ test('undo on a canvas: the user’s own change first, never the agent’s turn 
   expect(asked).toEqual([])
 })
 
+test('⌘Z takes back pages the agent wrote and deleted before the user’s older move', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  await openCanvas(session)
+  await installToolAgent(session)
+  await session.acceptConsentDialogs()
+  const size = { width: 390, height: 844 }
+  await ask(session, [
+    { name: 'canvas_create_frame', args: { name: 'One', ...size, html: page('One') } },
+    { name: 'canvas_create_frame', args: { name: 'Two', ...size, html: page('Two') } },
+    { name: 'canvas_arrange_frames', args: { frames: [{ id: 'one', x: 6000, y: 2000 }] } },
+  ])
+  const before = await board(session)
+  await session.chrome.evaluate(() => window.gui.boardArrange([{ id: 'two', x: 9000, y: 3000 }]))
+  await waitFor(async () => frameOf(await board(session), 'two')?.x === 9000, 'the user’s move')
+
+  // The turn ends as soon as the page is gone, before the board has looked.
+  await ask(session, [
+    { write: { path: 'frames/notes.html', text: page('Notes') } },
+    { remove: 'frames/one.html' },
+  ])
+  const ids = async () => (await board(session)).frames.map((frame) => frame.id).sort()
+  await waitFor(async () => (await ids()).join() === 'notes,two', 'the agent’s pages')
+  await undo(session)
+  await waitFor(async () => (await ids()).join() === 'one,two', 'the turn undone')
+  const one = frameOf(before, 'one')
+  const place = async (id: string) => {
+    const { name, x, y, width, height } = frameOf(await board(session), id) ?? {}
+    return { name, x, y, width, height }
+  }
+  await waitFor(async () => (await place('one')).x === one?.x, 'its frame where it was')
+  expect(await place('one')).toEqual({ name: 'One', x: 6000, y: 2000, ...size })
+  expect((await place('two')).x).toBe(9000)
+})
+
 test('a link between frames opens the other frame, and preview_navigate opens frames only', async ({
   launch,
 }) => {

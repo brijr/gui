@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type PanelCorner, type Rect } from '../src/shared/types'
+import { clickAnswer } from './helpers/answer'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -430,7 +431,7 @@ test('the bubble shows a running turn, and a permission card waits behind it', a
   expect(restored.chat).toEqual(panel.chat)
   await expect(session.chat.getByRole('button', { name: 'Don’t allow' })).toBeVisible()
   await shot(session, 'bubble-card')
-  await session.chat.getByRole('button', { name: 'Don’t allow' }).click()
+  await clickAnswer(session.chat.getByRole('button', { name: 'Don’t allow' }))
   expect((await session.waitForTurn(1)).turn.status).toBe('done')
 })
 
@@ -474,7 +475,7 @@ test('the floating chat is its message box until there is a conversation, and ag
   expect(await send(session.chat, ASK)).toBe(true)
   const open = await chatWhere(session, 'the panel', (chat) => chat.height > box.chat.height + 100)
   expect(open.chat.y + open.chat.height).toBe(box.chat.y + box.chat.height)
-  await session.chat.getByRole('button', { name: 'Don’t allow' }).click()
+  await clickAnswer(session.chat.getByRole('button', { name: 'Don’t allow' }))
   expect((await session.waitForTurn(0)).turn.status).toBe('done')
   await expect.poll(() => panel.evaluate((el) => (el as HTMLElement).style.clipPath)).toBe('')
   const motion = await heights.evaluate(({ samples, observer }) => {

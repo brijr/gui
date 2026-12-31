@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { chooseFromChatMenu } from './helpers/menus'
+import { chooseFromChatMenu, chooseFromGuideMenu } from './helpers/menus'
 import { expect, test } from './helpers/test'
 
 /** Writes a project's own chat, as Gui saves it, with a turn for each prompt. */
@@ -91,16 +91,20 @@ test('new chat and agent switches archive the chat, which can be reopened', asyn
   expect(await list()).toEqual([])
 })
 
-// The start screen's recent chats archive instead of disappearing.
+// A recent project's chat archives from its tile's menu, and the project stays on the list.
 test('a recent chat archives from the start screen', async ({ launch }) => {
   const session = await launch({ fixture: 'vite', open: 'recent' })
   const { root, userData } = session.fixture
   const folder = seedChat(userData, root, ['Make the header sticky'])
   // A new tab reads the recent list, and the chats with it, afresh.
   await session.chrome.evaluate(() => window.gui.newTab())
-  await session.chrome.getByRole('button', { name: 'Archive chat: Make the header sticky' }).click()
-  await expect(session.chrome.getByRole('heading', { name: 'Recent chats' })).toBeHidden()
+  const said = session.chrome.getByRole('listitem').getByText('Make the header sticky')
+  await expect(said).toBeVisible()
+  const more = session.chrome.getByRole('button', { name: /^More for / })
+  await chooseFromGuideMenu(session.app, 'Archive Chat', () => more.click())
+  await expect(said).toBeHidden()
   await expect(session.chrome.getByRole('heading', { name: 'Recent' })).toBeVisible()
+  await expect(more).toHaveCount(1)
   expect(existsSync(`${folder}.json`)).toBe(false)
   expect(existsSync(`${folder}.summary.json`)).toBe(false)
   expect(readdirSync(folder).filter((name) => name !== 'index.json')).toHaveLength(1)

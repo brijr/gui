@@ -127,7 +127,8 @@ export function useCommandMenu({
       // Focus stays in the message box; clicks mustn't take it.
       onMouseDown={(event) => event.preventDefault()}
       style={{ transformOrigin: '0 100%' }}
-      className="max-h-56 shrink-0"
+      // Short of room, the list gives way, down to one row, not the message box under it.
+      className="max-h-56 min-h-10.5"
     >
       {rows.length > 0 ? (
         <div id={listId} role="listbox" aria-label="Commands" className={POPOVER_LIST}>

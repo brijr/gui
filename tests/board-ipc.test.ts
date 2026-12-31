@@ -3,6 +3,7 @@ import { registerBoardIpc } from '../src/main/board-ipc'
 import { createWindowMessageRegistrar } from '../src/main/ipc-handler'
 import type { ProjectTab } from '../src/main/tab'
 import type { ProjectWindow } from '../src/main/window'
+import { MAX_FRAMES } from '../src/shared/board'
 import { Send } from '../src/shared/ipc'
 
 test('board messages only act from their owning chrome and validate before changing a board', () => {
@@ -22,6 +23,12 @@ test('board messages only act from their owning chrome and validate before chang
     },
     boardAddPresetFrame: (...args: unknown[]) => {
       calls.push(args)
+    },
+    boardSelect: (ids: string[]) => {
+      calls.push(ids.length)
+    },
+    boardArrange: (frames: unknown[]) => {
+      calls.push(frames.length)
     },
   } as unknown as ProjectTab
   const presets: unknown[] = []
@@ -71,4 +78,17 @@ test('board messages only act from their owning chrome and validate before chang
   const banner = { name: 'Banner', viewport: '1200x628' }
   expect(presets).toEqual([banner])
   expect(calls).toEqual([['desktop', null], [{ x: 0, y: 0, zoom: 1 }], [banner]])
+
+  // Everything on a full canvas at once, and never more than one holds.
+  const select = listeners.get(Send.boardSelect)
+  const arrange = listeners.get(Send.boardArrange)
+  if (!select || !arrange) throw new Error('Selection handlers missing')
+  const all = (count: number) => Array.from({ length: count }, (_, i) => `f${i}`)
+  const moves = (count: number) => all(count).map((id) => ({ id, x: 1, y: 1 }))
+  calls.length = 0
+  for (const count of [MAX_FRAMES, MAX_FRAMES + 1]) {
+    select({ sender: chrome, window: true }, all(count))
+    arrange({ sender: chrome, window: true }, moves(count))
+  }
+  expect(calls).toEqual([MAX_FRAMES, MAX_FRAMES])
 })

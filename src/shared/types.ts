@@ -1,4 +1,5 @@
 import type { BoardCamera, BoardFrameLayout, BoardSection } from './board'
+import type { BoardNews } from './board-feed'
 import type { DeviceKind, DeviceState, PreviewTarget } from './device'
 import type { ShortcutId } from './shortcuts'
 import type { SketchStroke } from './sketch'
@@ -378,6 +379,12 @@ export interface RecentProject {
   openedAt: number
   /** Its chat's last message and when it was sent; absent with no chat (or in the saved list) */
   chat?: { prompt: string; at: number } | null
+  /** When it was last in use; absent in the saved list, as are the next two */
+  usedAt?: number
+  /** A tab has it open now */
+  open?: boolean
+  /** Where its app's picture loads from, as it was left; absent without one */
+  picture?: string
 }
 
 /** The branch a project is on, read from Git's HEAD file, and how far behind its upstream it is. */
@@ -997,6 +1004,8 @@ export interface WindowState {
   tabs: TabInfo[]
   /** The canvas this tab shows, when it's a canvas rather than a project; null otherwise */
   board: BoardState | null
+  /** Which message about the window this is as of: what the next one says changed, changed since */
+  seq: number
   /** Canvases for the start screen, last edited first; null until read */
   recentBoards: RecentBoard[] | null
   /** Id of the tab this state is for, the one the window shows */
@@ -1031,6 +1040,11 @@ export interface WindowState {
   viewportSheetOpen: boolean
   /** The sheet that offers Record with Voice's speech model, open over the window; null otherwise */
   speechSheet: SpeechModelState | null
+}
+
+/** The window's state as main sends it on every change: of its canvas, only what changed. */
+export interface WindowNews extends Omit<WindowState, 'board'> {
+  board: BoardNews
 }
 
 /** A frame on a canvas, as the board draws it. */
@@ -1068,8 +1082,12 @@ export interface BoardState {
 export interface RecentBoard {
   id: string
   name: string
-  frames: number
-  editedAt: number
+  /** When it was last open or edited, whichever is later */
+  usedAt: number
+  /** A tab has it open now */
+  open: boolean
+  /** Where its first frames' thumbnails load from; none on an empty canvas */
+  pictures: string[]
   /** The user's folder it's kept in; null for one in Gui's own data */
   folder: string | null
   /** That folder isn't a canvas any more: moved or deleted outside Gui */

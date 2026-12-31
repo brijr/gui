@@ -14,6 +14,8 @@ import {
 import { agentHomes, agentPath } from './agent-homes'
 import { electronExecutable, REPO_ROOT, sleep, waitFor } from './env'
 import type { FixtureCopy, FixtureName } from './fixtures'
+import { evaluateInTurn } from './in-turn'
+import { mainThread, whereItStands, whereSilent } from './silent-app'
 
 const TRUSTED_FILE = 'trusted-projects.json'
 const RECENT_FILE = 'recent-projects.json'
@@ -594,8 +596,22 @@ export class GuiSession {
     await this.testInfo.attach(name, { path: file, contentType: 'image/png' })
   }
 
-  /** Everything worth reading after a failure: screenshot, dev-server log, app output. */
+  /**
+   * Everything worth reading after a failure: screenshot, dev-server log, app output. Of a main
+   * process that no longer answers, only where it stands: in the log too, as a test that passes
+   * when tried again leaves no report. Then it's ended, and says so.
+   */
   async captureDiagnostics(): Promise<void> {
+    const stands = await whereSilent(this.app)
+    if (stands !== null) {
+      await this.attach('main-process.txt', stands)
+      await this.attach('app-output.log', this.output.join(''))
+      console.log(
+        `[e2e] Gui's main process no longer answers. It stands at:\n${mainThread(stands)}`,
+      )
+      await endApp(this.app)
+      throw new Error('Gui’s main process no longer answered, and was ended')
+    }
     await this.shot('failure', true).catch(() => undefined)
     const logs = await this.chrome
       .evaluate(async () => (await window.gui.getLogs()).data)
@@ -639,16 +655,22 @@ export async function closeApp(app: ElectronApplication): Promise<void> {
   const closed = inTurn.catch(() => undefined).then(() => app.close())
   await Promise.race([closed.catch(() => undefined), sleep(20_000)])
   if (child.exitCode === null && child.signalCode === null) {
-    // With all it started in its group: one left with its output open holds up the whole run's end.
-    try {
-      if (process.platform === 'win32' || !child.pid) child.kill('SIGKILL')
-      else process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      child.kill('SIGKILL')
-    }
-    await sleep(500)
+    console.log(`[e2e] Gui does not quit. It stands at:\n${mainThread(whereItStands(child.pid))}`)
+    await endApp(app)
     throw new Error('Gui had not quit after 20 s, and was ended')
   }
+}
+
+/** Ends it with all it started in its group: one left with its output open holds up the whole run's end. */
+async function endApp(app: ElectronApplication): Promise<void> {
+  const child = app.process()
+  try {
+    if (process.platform === 'win32' || !child.pid) child.kill('SIGKILL')
+    else process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    child.kill('SIGKILL')
+  }
+  await sleep(500)
 }
 
 function launchEnv(extra: Record<string, string>): Record<string, string> {
@@ -724,6 +746,7 @@ export async function launchGui(
     colorScheme: options.colorScheme ?? 'light',
     timeout: 60_000,
   })
+  evaluateInTurn(app)
   const output: string[] = []
   const collect = (chunk: Buffer) => {
     output.push(chunk.toString())

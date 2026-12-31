@@ -53,6 +53,7 @@ import type {
   Viewport,
   ViewportFrame,
   WhileWorking,
+  WindowNews,
   WindowState,
 } from './types'
 import type { PickVoice, VoiceAction, VoiceCapture, VoiceCaptureFailure } from './voice'
@@ -66,8 +67,6 @@ export const Invoke = {
   getChat: 'chat:get',
   openProject: 'project:open',
   openRecent: 'project:open-recent',
-  removeRecent: 'project:remove-recent',
-  archiveRecentChat: 'project:archive-chat',
   cloneProject: 'project:clone',
   accountState: 'account:state',
   accountProfile: 'account:profile',
@@ -296,6 +295,7 @@ export const Send = {
   newBoard: 'board:new',
   openBoard: 'board:open',
   showRecentBoardMenu: 'board:recent-menu',
+  showRecentProjectMenu: 'project:recent-menu',
   showBoardMenu: 'board:menu',
   showFrameMenu: 'board:frame-menu',
   showAddFrameMenu: 'board:add-frame-menu',
@@ -444,7 +444,8 @@ export type StartForm = 'newProject' | 'cloneRepo'
 export interface GuiApi {
   getSymbols(): Promise<SymbolImages>
   getState(): Promise<WindowState>
-  onState(cb: (state: WindowState) => void): Unsubscribe
+  /** The window's state after each change, with only what changed of its canvas (`followState`) */
+  onState(cb: (news: WindowNews) => void): Unsubscribe
   /** All main keeps of the dev server's output, to draw it from */
   getLogs(): Promise<OutputChunk>
   onLogs(cb: (chunk: OutputChunk) => void): Unsubscribe
@@ -463,10 +464,8 @@ export interface GuiApi {
 
   openProject(): Promise<void>
   openRecent(root: string): Promise<void>
-  /** Removes a startup history entry, keeping project files and saved chats. */
-  removeRecent(root: string): Promise<void>
-  /** Archives a recent chat, so its project shows under recent projects; it can be reopened. */
-  archiveRecentChat(root: string): Promise<void>
+  /** The start screen's menu for a project: open, reveal, archive its chat, take it off the list */
+  showRecentProjectMenu(root: string, at?: Point): void
   /**
    * Clones a GitHub repo (`owner/repo`, its address, or an SSH remote) into a folder the user
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.

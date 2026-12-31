@@ -66,6 +66,7 @@ class FakeElement extends EventTarget {
   marks = new Map<number, Mark[]>()
   style: Record<string, string> = {}
   firstChild: FakeElement | null = null
+  childNodes: FakeElement[] = []
   breaks: { remove: () => void }[] = []
   width = 0
   height = 0
@@ -147,6 +148,8 @@ const getComputedStyle = () => ({
           ? '0'
           : '#123456',
 })
+/** What's selected in the page. */
+const selection = { type: 'None', collapse: mock((_node: unknown, _offset: number) => {}) }
 const stubs = {
   ...clock,
   window: { ...clock, getComputedStyle, devicePixelRatio: 2 },
@@ -176,6 +179,7 @@ const stubs = {
   Range: class {
     selectNodeContents() {}
   },
+  getSelection: () => selection,
   Highlight: class {},
   CSS: { highlights: new Map<string, object>() },
   WheelEvent: { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 },
@@ -926,4 +930,21 @@ test('another program that sets the terminal’s text leaves it as it was, and t
   childrenChanged()
   expect(replaceChildren).toHaveBeenCalledTimes(2)
   expect(watching.size).toBe(0)
+})
+
+// Edit → Select All selects the canvas in the page: a word composed then took its place, which
+// ended Gui's window.
+test('a word composed after Select All goes after the canvas, not in its place', () => {
+  page.childNodes = [parts.canvas, new FakeElement()]
+  // A caret alone stays where it is, as does what's selected while a word is composed.
+  selection.type = 'Caret'
+  page.dispatchEvent(new Event('compositionstart'))
+  selection.type = 'Range'
+  page.dispatchEvent(new Event('input'))
+  page.dispatchEvent(Object.assign(new Event('compositionend'), { data: '日本' }))
+  expect(selection.collapse).not.toHaveBeenCalled()
+
+  page.dispatchEvent(new Event('compositionstart'))
+  expect(selection.collapse.mock.calls).toEqual([[page, 2]])
+  selection.type = 'None'
 })

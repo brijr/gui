@@ -90,7 +90,13 @@ function Queue({ meta, running }: { meta: ChatMeta; running: boolean }) {
     gui.clearQueued()
   }
   return (
-    <Card tone="inset" padding="none" className={cn(arrive, 'overflow-hidden')}>
+    // Short of room, the list gives way down to one message, then all of the card scrolls: every
+    // message and button stays within reach, and Send and Stop in sight.
+    <Card
+      tone="inset"
+      padding="none"
+      className={cn(arrive, 'scrollbar-slim flex min-h-10 shrink-[1000] flex-col overflow-y-auto')}
+    >
       {/* The reason can be long ("Paused: the agent hit its output limit"): it wraps. */}
       <Banner
         actions={
@@ -123,7 +129,7 @@ function Queue({ meta, running }: { meta: ChatMeta; running: boolean }) {
         data-clip
         aria-label="Queued messages"
         // A slim scrollbar: the rows' controls end 6px in, under the banner's.
-        className="max-h-28 overflow-y-auto scroll-stable scrollbar-slim py-1"
+        className="max-h-28 min-h-9 overflow-y-auto scroll-stable scrollbar-slim py-1"
         onDragLeave={(event) => {
           const next = event.relatedTarget
           if (!(next instanceof Node) || !event.currentTarget.contains(next)) setOver(null)

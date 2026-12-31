@@ -1520,6 +1520,11 @@ export class Inspector extends EventEmitter<InspectorEvents> {
     }
   }
 
+  /** An element of the page is outlined, in the page itself. */
+  get outlines() {
+    return this.highlighted !== null
+  }
+
   private async withoutHighlight<T>(fn: () => Promise<T>): Promise<T> {
     if (this.highlighted === null) return fn()
     await this.hideOverlay()

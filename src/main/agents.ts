@@ -241,6 +241,8 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     },
     // pi never asks; its adapter's modes are thinking levels.
     ownPermissions: true,
+    // Pi writes a session's file at its first message (_persist in its session-manager.js).
+    startsEarly: true,
   },
   antigravity: {
     // Each session in a worker process of its own: only then does `agy acp` take HTTP MCP

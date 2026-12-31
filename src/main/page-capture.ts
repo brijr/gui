@@ -174,6 +174,21 @@ export async function ownScriptsCame(inspector: Commands): Promise<boolean> {
   return result.value === true
 }
 
+/** The error screens dev servers lay over the app's page: Vite's, Nuxt's, webpack's and Next.js's */
+const ERROR_SCREEN = `!!document.querySelector('vite-error-overlay, nuxt-error-overlay, #webpack-dev-server-client-overlay') ||
+  [...document.querySelectorAll('nextjs-portal')].some((portal) =>
+    portal.shadowRoot?.querySelector('[data-nextjs-dialog], [data-nextjs-dialog-overlay]'))`
+
+/** Whether the page's dev server has laid an error over it. */
+export async function showsErrorScreen(inspector: Commands): Promise<boolean> {
+  const { result } = await inspector.command<{ result: { value?: unknown } }>('Runtime.evaluate', {
+    expression: ERROR_SCREEN,
+    contextId: await guiWorld(inspector),
+    returnByValue: true,
+  })
+  return result.value === true
+}
+
 /**
  * Waits for the page to draw two more frames, so a change made before (a scroll, a style, our
  * highlight hidden) is on screen; false when it doesn't within DRAWN_TIMEOUT_MS (out of sight,

@@ -37,7 +37,10 @@ export function chooseFromButtonMenu(
   return chooseFromMenu(app, label, 'the menu', () => button.click(), submenu)
 }
 
-/** Chooses `label` from a ruler guide's menu, which `open` (a right-click on it) shows. */
+/**
+ * Chooses `label` from a menu Gui draws itself on Linux, which `open` shows: a ruler guide's, by a
+ * right-click on it, or a start screen tile's.
+ */
 export function chooseFromGuideMenu(
   app: ElectronApplication,
   label: string,
@@ -45,7 +48,7 @@ export function chooseFromGuideMenu(
 ) {
   return process.platform === 'linux'
     ? chooseFromLinuxMenu(app, label, open)
-    : chooseFromMenu(app, label, "the guide's menu", open)
+    : chooseFromMenu(app, label, 'the menu', open)
 }
 
 /** Clicks `label` in the menu Gui draws itself on Linux (main/popup-menu.ts), once `open` shows it. */
