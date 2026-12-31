@@ -1,3 +1,4 @@
+import type { Node } from 'prosemirror-model'
 import type { EditorState, Transaction } from 'prosemirror-state'
 import { create } from 'zustand'
 import { MAX_FILES, MAX_IMAGES } from '../../../shared/bounded'
@@ -32,6 +33,7 @@ import {
   schema,
   serializeDraft,
   setText,
+  typedBehind,
 } from './draft'
 import { type DraftImage, ImageError, isImageFile, prepareImage } from './images'
 import { applyInOrder, forgetSeen, type Move, markSeen, rowKeys, transition } from './transitions'
@@ -627,6 +629,8 @@ export async function sendFeedback(requestId: string, draft: EditorState) {
 
 interface Sent {
   prompt: string
+  /** The box as it went out, to tell from it what's typed before it clears */
+  doc: Node
   images: string[]
   picks: string[]
   recordings: string[]
@@ -655,7 +659,8 @@ export function noteSend(
   recordings: string[] = [],
   followUp: string | null = null,
 ) {
-  sent = { prompt: text, images, picks, recordings, followUp, at: performance.now() }
+  const { doc } = useChat.getState().draft
+  sent = { prompt: text, doc, images, picks, recordings, followUp, at: performance.now() }
   sendingWith(picks)
 }
 
@@ -682,14 +687,12 @@ export function settleSend(
     pending.fallback = setTimeout(() => {
       if (sent !== pending) return
       sent = null
-      applyInOrder(() =>
-        clearSent(pending.prompt, pending.images, pending.recordings, pending.followUp),
-      )
+      applyInOrder(() => clearSent(pending))
     }, SENT_CLEAR_MS)
     return
   }
   // Already risen (or rising, its update about to apply): this only finds it done.
-  applyInOrder(() => clearSent(text, images, recordings, followUp))
+  applyInOrder(() => clearSent({ prompt: text, images, recordings, followUp }))
 }
 
 /** Takes the sent message if `prompt` is it, still fresh. */
@@ -704,15 +707,24 @@ function takeSent(prompt: string) {
   return taken
 }
 
-/** Empties the composer of what was sent, unless the user has typed since. */
-function clearSent(
-  prompt: string,
-  images: string[],
-  recordings: string[],
-  followUp: string | null,
-) {
+/**
+ * Empties the composer of what was sent. Typed on behind it before it cleared, only what's new
+ * stays: with the message still in front of it, that would go out a second time. Changed any
+ * other way since, the composer keeps it all.
+ */
+function clearSent({
+  prompt,
+  doc,
+  images,
+  recordings,
+  followUp,
+}: Pick<Sent, 'prompt' | 'images' | 'recordings' | 'followUp'> & { doc?: Node }) {
   const { draft } = useChat.getState()
   if (serializeDraft(draft.doc).text === prompt) clearDraft()
+  else if (doc && serializeDraft(doc).text === prompt) {
+    const rest = typedBehind(draft, doc)
+    if (rest) useChat.setState({ draft: createDraft(rest, pieceAttached) })
+  }
   if (followUp && useChat.getState().followUp === followUp) setFollowUp(null)
   removeAttachments(images)
   removeRecordings(recordings)
@@ -829,7 +841,7 @@ function onMeta(meta: ChatMeta) {
     transition(
       () => {
         apply()
-        clearSent(message.prompt, message.images, message.recordings, message.followUp)
+        clearSent(message)
       },
       moves,
       [`queue:${newest.id}`],
@@ -956,7 +968,7 @@ function applyTurn(turn: Turn) {
       transition(
         () => {
           upsertTurn(turn)
-          clearSent(message.prompt, message.images, message.recordings, message.followUp)
+          clearSent(message)
         },
         [{ name: 'chat-message', from: composerInput, to: userMessage(turn.id), reflow: true }],
         [`${turn.id}:user`],
@@ -1007,7 +1019,7 @@ function applyTurn(turn: Turn) {
     transition(
       () => {
         upsertTurn(turn)
-        clearSent(message.prompt, message.images, message.recordings, message.followUp)
+        clearSent(message)
       },
       [{ name: 'chat-message', from: composerInput, to: steerMessage(fresh.id), reflow: true }],
       [fresh.id],

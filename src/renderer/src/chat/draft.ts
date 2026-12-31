@@ -392,5 +392,12 @@ export function setText(state: EditorState, text: string): Transaction {
   return closed(tr)
 }
 
+/** What was typed behind `sent`, all the draft held a moment ago; null when anything else changed. */
+export function typedBehind(state: EditorState, sent: Node): Node | null {
+  const end = Selection.atEnd(sent).to
+  if (state.doc.content.findDiffStart(sent.content) !== end) return null
+  return state.tr.delete(1, end).doc
+}
+
 /** A change from outside the editor is its own step in the undo history. */
 const closed = (tr: Transaction) => closeHistory(tr)
