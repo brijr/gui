@@ -313,7 +313,7 @@ import type { TabHost, TabState } from './tab-host'
 import { Terminals } from './terminals'
 import { collapseText, losesSpace, rewriteText, writtenAt } from './text-edit'
 import { openAsText } from './text-editor'
-import { thumbnail } from './thumbnail'
+import { type LargePicture, largePicture, thumbnail } from './thumbnail'
 import { hideWindowTooltip, windowTooltip } from './tooltip'
 import {
   agreeTo,
@@ -3190,6 +3190,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (this.appWatcher) void this.checkForApp()
       void this.lookForRunningApp()
       const shown = primaryPick(turn.context)
+      const before = chat.takeBefore(turn.id)
       if (turn.status === 'done' && shown && turn.changes?.length) {
         const selector = isRegion(shown) ? undefined : shown.selector
         if (this.rehighlightTimer) clearTimeout(this.rehighlightTimer)
@@ -3200,7 +3201,7 @@ export class ProjectTab implements ChatPanelOwner {
           // a pick that started meanwhile still gets this turn's "after", just no highlight,
           // unless that turn has already started on tools: the preview may show its changes.
           if (chat.activeTurnUsedTools()) return
-          void this.captureAfter(chat, turn.id, shown).then(() => {
+          void this.captureAfter(chat, turn.id, shown, before).then(() => {
             if (generation === this.rehighlightGeneration) void this.highlightSelector(selector)
           })
         }, REHIGHLIGHT_DELAY_MS)
@@ -8267,10 +8268,15 @@ export class ProjectTab implements ChatPanelOwner {
    * like the pick's crop, so the two line up (see `matchingArea`). An area is the same part
    * of the page again, or of the phone's screen. On a phone, anything else is its whole screen.
    */
-  private async captureAfter(chat: ChatController, turnId: string, shown: Picked) {
+  private async captureAfter(
+    chat: ChatController,
+    turnId: string,
+    shown: Picked,
+    before: string | null,
+  ) {
     const tools = this.resources.previewTools
     if (!tools || chat !== this.resources.chat) return
-    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown)
+    if (this.showsPhone) return this.captureAfterOnPhone(chat, turnId, shown, before)
     // Wait for any in-flight static-site reload (and scroll restore) so the after image
     // shows the updated page rather than the pre-reload one.
     while (this.staticReload) {
@@ -8293,9 +8299,32 @@ export class ProjectTab implements ChatPanelOwner {
     const frame =
       shot && crop && !(otherFrame && isRegion(shown)) ? previewFrame(crop.area, shot.area) : null
     chat.setPreviewAfter(turnId, thumbnail(shot?.picture ?? null), frame)
+    void this.keepLarge(chat, turnId, before, shot?.picture ?? null)
   }
 
-  private async captureAfterOnPhone(chat: ChatController, turnId: string, shown: Picked) {
+  /** With the change shown in the chat, its images are made again for the view over the window. */
+  private async keepLarge(
+    chat: ChatController,
+    turnId: string,
+    before: string | null,
+    after: Parameters<typeof largePicture>[0],
+  ) {
+    const preview = chat.previewOf(turnId)
+    if (!preview?.after) return
+    try {
+      const large = { after: await largePicture(after), before: await largePicture(before) }
+      this.largeShots.set(preview, large)
+    } catch (error) {
+      console.warn('[gui] the before and after stay small', error)
+    }
+  }
+
+  private async captureAfterOnPhone(
+    chat: ChatController,
+    turnId: string,
+    shown: Picked,
+    before: string | null,
+  ) {
     const { device } = this.resources
     if (!device || !this.phoneShown || device.state.status !== 'running') return
     const { screen, scale } = device.state
@@ -8317,7 +8346,9 @@ export class ProjectTab implements ChatPanelOwner {
       same && shown.crop
         ? onScreenRect(deviceRectFromPoints(viewRectFrom(shown.crop.area), scale), screen)
         : whole
-    chat.setPreviewAfter(turnId, thumbnail(cropScreen(png, area, screen)), null)
+    const shot = cropScreen(png, area, screen)
+    chat.setPreviewAfter(turnId, thumbnail(shot), null)
+    void this.keepLarge(chat, turnId, before, shot)
   }
 
   /**
@@ -8382,15 +8413,26 @@ export class ProjectTab implements ChatPanelOwner {
     this.panel.expandChat()
   }
 
+  /**
+   * A change's before and after for the view over the window, by its small ones (`Turn.preview`):
+   * they stay here, as the chat's page gets each turn again with every change to it, and go
+   * when the turn does.
+   */
+  private readonly largeShots = new WeakMap<
+    NonNullable<Turn['preview']>,
+    { before: LargePicture | null; after: LargePicture | null }
+  >()
+
   /** A turn's before and after images, over the window, starting with `show` (the one clicked). */
   openComparison(turnId: string, show: ComparisonSide) {
     const preview = this.resources.chat?.previewOf(turnId)
     if (!preview?.after || !this.host.isActive(this)) return
+    const large = this.largeShots.get(preview)
     this.host.openComparison({
       show,
-      before: preview.before,
-      after: preview.after,
-      size: preview.size ?? null,
+      before: large?.before?.src ?? preview.before,
+      after: large?.after?.src ?? preview.after,
+      size: large?.after?.size ?? preview.size ?? null,
       frame: preview.frame ?? null,
       fill: preview.fill ?? null,
     })

@@ -83,6 +83,27 @@ async function compareVariant(variantTop: number) {
       expect(images.blueMenu).toBe(true)
       const ratio = variantTop ? images.before.width / images.before.height : 390 / 844
       expect(images.after.width / images.after.height).toBeCloseTo(ratio, 1)
+      // Opened over the window, both have the pixels to be drawn larger. They're made once the
+      // chat shows the small ones.
+      const { id } = (await session.chatSnapshot()).turns[1]
+      const large = await waitFor(
+        async () => {
+          await session.chat.evaluate((turn) => window.gui.openComparison(turn, 'after'), id)
+          const shown = (await session.state()).comparison
+          return shown?.before && shown.after !== comparison.after ? shown : null
+        },
+        'the before and after in full',
+        { timeout: 8_000 },
+      )
+      const sizes = await session.app.evaluate(
+        ({ nativeImage }, urls) => urls.map((url) => nativeImage.createFromDataURL(url).getSize()),
+        [large.before ?? '', large.after],
+      )
+      expect(sizes[0].width).toBeGreaterThan(images.before.width * 1.5)
+      expect(sizes[1].width).toBeGreaterThan(images.after.width * 1.5)
+      expect(sizes[1]).toEqual(large.size)
+      // The chat keeps the small ones.
+      expect((await session.chatSnapshot()).turns[1].preview?.after).toBe(comparison.after)
     } finally {
       await session.close()
     }
