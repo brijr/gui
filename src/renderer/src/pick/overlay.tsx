@@ -242,8 +242,9 @@ export function PickOverlay() {
     gui.setPickDrawing(drawing)
   }, [state.mode, drawingId])
 
-  // What's typed and not saved yet goes to main for the toolbar's Send, apart from the saved
-  // note: Esc still leaves that as it was.
+  // What's typed and not saved yet goes to main for whatever comes next, apart from the saved
+  // note: Esc still leaves that as it was. After the effect above, so a field closed by its pick
+  // leaving the page is heard of with its words still there.
   useEffect(() => {
     gui.setPickNoteDraft(
       state.mode === 'pick' && editingId !== null ? { id: editingId, text: draft } : null,

@@ -185,6 +185,38 @@ test('Design Mode picks focus the chat box without auto-opening a popover; badge
   await expect(overlay.locator('[data-pick-note-pill]')).toHaveText(['shorter'])
   expect(await turnCount(session)).toBe(turns)
   expect(tagsOf(await selection(session))).toEqual(['h1', 'button'])
+
+  // Not saved: Esc throws it away. Writing on in the message box and sending doesn't: the
+  // agent, which says back what it was sent, gets the note.
+  await overlay.locator('[data-pick-badge="1"]').click()
+  await input.fill('taller')
+  await input.press('Escape')
+  await expect(field).toHaveCount(0)
+  await overlay.locator('[data-pick-badge="2"]').click()
+  await input.fill('make it blue')
+  const box = session.chat.locator('[data-composer]')
+  await box.click()
+  await session.chat.keyboard.type('please')
+  await box.press('Enter')
+  const reply = async () => JSON.stringify((await session.chatSnapshot()).turns.at(-1)?.items)
+  await waitFor(async () => (await reply())?.includes('please'), 'the reply')
+  expect(await reply()).toContain(
+    "[Selection 1] User's note (from the user, not the page): shorter",
+  )
+  expect(await reply()).toContain(
+    "[Selection 2] User's note (from the user, not the page): make it blue",
+  )
+  expect(await selection(session)).toEqual([])
+  await expect(field).toHaveCount(0)
+
+  // Nor does the page loading again under the field.
+  await session.overlayGesture(centerOf(heading))
+  await waitFor(async () => (await selection(session)).length === 1, 'the heading picked again')
+  await overlay.locator('[data-pick-badge="1"]').click()
+  await input.fill('in green')
+  await session.chrome.evaluate(() => window.gui.reload())
+  await expect(field).toHaveCount(0)
+  await waitFor(async () => (await selection(session))[0]?.note === 'in green', 'the note kept')
 })
 
 async function freePort() {
