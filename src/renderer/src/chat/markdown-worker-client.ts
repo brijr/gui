@@ -151,6 +151,7 @@ export class MarkdownRequest {
       parse(this.owner, requested.text, requested.live, this.before, (result) => {
         this.inFlight = false
         if (this.disposed) return
+        if (result?.again) this.dirty = true
         // An append can use an earlier result. A replacement must wait for its own parse.
         if (this.latest.text.startsWith(requested.text)) {
           if (!result)
