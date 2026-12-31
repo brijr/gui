@@ -161,7 +161,7 @@ function buildLandingPage() {
         (n) =>
           `<section class="part" id="part${n}">${n}<img loading="lazy" width="80" height="80" src="${dot}#${n}"><div class="hover"></div></section>`,
       )
-      .join('')}<div class="end"></div><div class="more"></div>`
+      .join('')}<div class="more"></div><div class="end"></div><div class="more"></div>`
   const link = document.querySelector('nav a')
   const marked = new IntersectionObserver((entries) => {
     store.seen.marks++
@@ -178,13 +178,13 @@ function buildLandingPage() {
     },
     { rootMargin: '-60px', threshold: 0.2 },
   )
-  const more = new IntersectionObserver(([entry]) => {
-    if (entry?.isIntersecting) store.seen.batches++
+  // Lists that load more once their end is seen: one right below the parts, one at the page's end.
+  const more = new IntersectionObserver((entries) => {
+    for (const { isIntersecting } of entries) if (isIntersecting) store.seen.batches++
   })
   for (const part of document.querySelectorAll('.part')) shown.observe(part)
   for (const part of document.querySelectorAll('.hero, .part')) marked.observe(part)
-  const end = document.querySelector('.more')
-  if (end) more.observe(end)
+  for (const end of document.querySelectorAll('.more')) more.observe(end)
   addEventListener('scroll', () => store.seen.scrolls++)
   addEventListener('resize', () => store.seen.resizes++)
 }
@@ -690,35 +690,39 @@ test('the chat panel resizes from its edges and corners and remembers the size',
   expect(widest.preview.width).toBeGreaterThan(0)
 })
 
-// They were blank: a full-page picture is drawn without a scroll, and nobody was told.
-test('a full-page picture has the parts that wait to be scrolled to, and leaves the page as it was', async ({
-  launch,
-}) => {
-  const session = await launch({ fixture: 'vite' })
-  await session.waitForPreview()
-  const preview = await session.previewPage()
-  await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
-  await preview.evaluate(buildLandingPage)
-  // Half-way down: the page stays there, and its menu says so.
-  await preview.evaluate(() => scrollTo({ top: innerHeight + 600, behavior: 'instant' }))
-  await waitFor(
-    () => preview.evaluate(() => document.querySelector('.part.in') !== null),
-    'the part in view',
-  )
-  const before = await preview.evaluate(landingPage)
-  await session.app.evaluate(drawnBlue, before)
+// They were blank: a full-page picture is drawn without a scroll, and nobody was told. A picture
+// is cut at so many pixels of the screen: at 1x, it goes twice as far down the page as at 2x.
+for (const scale of [1, 2])
+  test(`a full-page picture has the parts that wait to be scrolled to, and leaves the page as it was, at ${scale}x`, async ({
+    launch,
+  }) => {
+    const args = [`--force-device-scale-factor=${scale}`]
+    const session = await launch({ fixture: 'vite', args })
+    await session.waitForPreview()
+    const preview = await session.previewPage()
+    await expect(preview.locator('h1')).toBeVisible({ timeout: 30_000 })
+    expect(await preview.evaluate(() => devicePixelRatio)).toBe(scale)
+    await preview.evaluate(buildLandingPage)
+    // Half-way down: the page stays there, and its menu says so.
+    await preview.evaluate(() => scrollTo({ top: innerHeight + 600, behavior: 'instant' }))
+    await waitFor(
+      () => preview.evaluate(() => document.querySelector('.part.in') !== null),
+      'the part in view',
+    )
+    const before = await preview.evaluate(landingPage)
+    await session.app.evaluate(drawnBlue, before)
 
-  expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
-  expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
-  const after = await preview.evaluate(landingPage)
-  // Chromium's own capture is one resize for the page, with or without anything waiting.
-  const { marks, resizes } = after.seen
-  expect(after).toEqual({ ...before, seen: { ...before.seen, marks, resizes } })
-  expect(resizes - before.seen.resizes).toBeLessThanOrEqual(1)
-  expect(after.squeezed).toBe('none')
+    expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+    expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
+    const after = await preview.evaluate(landingPage)
+    // Chromium's own capture is one resize for the page, with or without anything waiting.
+    const { marks, resizes } = after.seen
+    expect(after).toEqual({ ...before, seen: { ...before.seen, marks, resizes } })
+    expect(resizes - before.seen.resizes).toBeLessThanOrEqual(1)
+    expect(after.squeezed).toBe('none')
 
-  // The hover layers are still hidden, as they're meant to be: the page isn't woken for them again.
-  expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
-  expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
-  expect((await preview.evaluate(landingPage)).seen.marks).toBe(marks)
-})
+    // The hover layers are still hidden, as they're meant to be: the page isn't woken for them again.
+    expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
+    expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
+    expect((await preview.evaluate(landingPage)).seen.marks).toBe(marks)
+  })

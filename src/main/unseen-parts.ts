@@ -48,8 +48,12 @@ const FIND = (end: number) => `(() => {
 })()`
 
 /**
- * Squeezes the first `end` pixels into the middle half of the viewport, so an observer that
- * wants its element some way in (a rootMargin) is content too. Ends with the page drawn as it was.
+ * Squeezes the page, down to the last part that waits, into the middle half of the viewport, so
+ * an observer that wants its element some way in (a rootMargin) is content too. Ends with the page
+ * drawn as it was.
+ *
+ * What's below that part is cut off meanwhile, so it doesn't come into view: a list that loads more
+ * once its end is seen would grow. A pixel short, for an end right at the part's edge.
  *
  * What's in view stays in view, so nothing there leaves and comes back. But a menu that marks the
  * section you're at now marks the last that came in: when something in view was marked anew, the
@@ -58,6 +62,9 @@ const FIND = (end: number) => `(() => {
 const SQUEEZE = (end: number) => `(async () => {
   const { scrollY: y, innerHeight: height } = window
   const page = document.documentElement.scrollHeight
+  const last = Math.max(...waiting.map((el) => el.getBoundingClientRect().bottom)) + y
+  const reach = Math.max(y + height, Math.min(last, ${end}))
+  const cut = Math.floor(reach - 1 - document.body.getBoundingClientRect().top - y)
   globalThis.wokenAt = document.timeline.currentTime
   const sheet = new CSSStyleSheet()
   document.adoptedStyleSheets.push(sheet)
@@ -75,7 +82,8 @@ const SQUEEZE = (end: number) => `(async () => {
   const back = () => put('')
   const move = (top, scale) => put(\`
     html { min-height: \${page}px !important; scroll-snap-type: none !important; overflow-anchor: none !important }
-    body { transition: none !important; transform-origin: 0 0 !important; translate: 0 \${top}px !important; scale: 1 \${scale} !important }\`)
+    body { transition: none !important; transform-origin: 0 0 !important; translate: 0 \${top}px !important; scale: 1 \${scale} !important;
+      clip-path: inset(-99999px -99999px calc(100% - \${cut}px) -99999px) !important }\`)
   const marks = new Map()
   const note = (records) => {
     for (const { target, attributeName, oldValue } of records) {
@@ -89,7 +97,7 @@ const SQUEEZE = (end: number) => `(async () => {
     attributeFilter: ['class', 'aria-current', 'aria-selected', 'data-active', 'data-state'],
   })
   try {
-    move(y + height / 4, height / 2 / Math.min(page, ${end}))
+    move(y + height / 4, height / 2 / reach)
     await drawn()
     back()
     await drawn()
