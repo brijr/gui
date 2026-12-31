@@ -36,7 +36,7 @@ const worker = new BackgroundWorker<HistoryWriteRequest, HistoryWriteResult>(
 const writers = new Set<HistoryWriter>()
 
 /** From this size on, a chat isn't written whole for every save of a streaming reply… */
-const TAIL_FROM_BYTES = 1_000_000
+const TAIL_FROM_BYTES = 100_000
 /** …but only this often: about what a crash can cost in an older Gui, which doesn't read tails. */
 const WHOLE_EVERY_MS = 15_000
 /** After a save that failed, the next try, if nothing in the chat changes sooner. */
