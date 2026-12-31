@@ -374,6 +374,32 @@ test('a page where nothing moves is recorded, also when its first picture is los
   expect(frameCount).toBeLessThan(5)
 })
 
+// On a busy computer the first video can take seconds, and a recorder stopped before that has none.
+test('a recording that ended before its first video was made waits for it', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await animate(session)
+  await session.chrome.evaluate(() => {
+    type Generator = MediaStreamTrack & { writable: WritableStream<VideoFrame> }
+    const { MediaStreamTrackGenerator } = window as unknown as {
+      MediaStreamTrackGenerator: new (options: { kind: 'video' }) => Generator
+    }
+    // The clip's pictures reach the recorder only once this long has passed.
+    HTMLCanvasElement.prototype.captureStream = function () {
+      const track = new MediaStreamTrackGenerator({ kind: 'video' })
+      const pictures = track.writable.getWriter()
+      const began = performance.now()
+      const timer = setInterval(() => {
+        if (track.readyState === 'ended') clearInterval(timer)
+        else if (performance.now() > began + 4000)
+          void pictures.write(new VideoFrame(this, { timestamp: performance.now() * 1000 }))
+      }, 1000 / 30)
+      return new MediaStream([track])
+    }
+  })
+  expect((await record(session)).frameCount).toBeGreaterThan(0)
+})
+
 test('switching tabs stops capture and attaches the clip to its original project', async ({
   launch,
 }) => {
