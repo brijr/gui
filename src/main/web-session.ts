@@ -8,6 +8,7 @@ import {
   standInWebsite,
 } from './public-address'
 import { type PublicProxy, startPublicProxy } from './public-proxy'
+import { within } from './within'
 
 /**
  * Browser sessions for public websites the agent looks at: canvas_screenshot_url's hidden
@@ -47,23 +48,6 @@ const STAND_IN_SLOW_MS = 3000
 export const LOCAL_ADDRESS = `Gui only opens public websites, not addresses on ${THIS_COMPUTER} or the local network.`
 
 const CLOSE_TIMEOUT_MS = 3000
-
-/** The task's result, or null when it fails or takes longer than `ms`. */
-export function within<T>(task: Promise<T>, ms: number): Promise<T | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), ms)
-    task.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      () => {
-        clearTimeout(timer)
-        resolve(null)
-      },
-    )
-  })
-}
 
 /** The stand-in's own name, or its slow one; null for any other. */
 function standInName(hostname: string) {

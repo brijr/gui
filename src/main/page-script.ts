@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron'
-import { within } from './web-session'
+import { within } from './within'
 
 /*
  * Scripts Gui runs in a page the user is looking at. `webContents.executeJavaScript` and

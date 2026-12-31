@@ -7,8 +7,8 @@ import {
   isPublicWebsite,
   LOCAL_ADDRESS,
   takeWebSession,
-  within,
 } from './web-session'
+import { within } from './within'
 
 /**
  * Screenshots of public websites, for the canvas agent to look at for reference. Each capture

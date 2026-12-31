@@ -33,8 +33,8 @@ import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
-import { within } from './web-session'
 import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
+import { within } from './within'
 
 export {
   focusWindow,

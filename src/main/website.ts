@@ -18,8 +18,8 @@ import {
   LOCAL_ADDRESS,
   takeWebSession,
   type WebSession,
-  within,
 } from './web-session'
+import { within } from './within'
 
 /**
  * A website the agent opened in the preview, to use it like a user and report how it works
