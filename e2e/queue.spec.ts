@@ -461,6 +461,55 @@ const picture = (name: string) => ({
   ),
 })
 
+/** Presses there twice, as a double-click: the second says it's the second, wherever it lands. */
+async function doubleClick(session: GuiSession, button: Locator) {
+  await expect(button).toBeEnabled()
+  const box = await button.boundingBox()
+  if (!box) throw new Error('The button has no layout box')
+  const { mouse } = session.chat
+  await mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await sleep(180)
+  await mouse.down({ clickCount: 2 })
+  await mouse.up({ clickCount: 2 })
+}
+
+test('a double-click on Send doesn’t stop the reply, nor one on Remove take two messages', async ({
+  launch,
+}) => {
+  // With nothing gliding, what comes to stand there takes the second press. Docked, or the panel
+  // would grow with the first message and move Stop.
+  const session = await launch({
+    fixture: 'vite',
+    reducedMotion: 'reduce',
+    prefs: { chatSidebar: true },
+  })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  const { chat } = session
+  const running = async () => (await session.chatSnapshot()).turns.at(-1)?.status === 'running'
+  const button = (name: string) => chat.getByRole('button', { name, exact: true })
+  const composer = chat.getByRole('textbox', { name: /^Message / })
+
+  await composer.fill('HOLD-FOR-CANCEL')
+  await doubleClick(session, button('Send'))
+  await waitFor(running, 'the reply to start')
+  await sleep(500)
+  expect(await running()).toBe(true)
+  // The keyboard is still in the message box.
+  await expect(composer).toBeFocused()
+
+  for (const text of ['One', 'Two', 'Three', 'Four']) await send(session, text)
+  await expect(button('Remove queued message: Four')).toBeVisible()
+  await doubleClick(session, button('Remove queued message: Four'))
+  await sleep(500)
+  expect(prompts(await queued(session))).toEqual(['One', 'Two', 'Three'])
+
+  // A click of its own stops it.
+  await button('Stop').click()
+  await waitForIdle(session, 1)
+})
+
 test('in the smallest window every queued message can be reached, with Send and Stop in sight', async ({
   launch,
 }) => {

@@ -18,6 +18,7 @@ import {
 import { Banner, Card } from '../lib/surface'
 import { Button, IconButton } from '../lib/ui'
 import { useArrive } from './arrive'
+import { onceDoubleClicked } from './second-press'
 import { leaveQueued, noteRemoveQueued, noteSteerQueued } from './store'
 import { isNewRow, markSeen } from './transitions'
 import { PromptText, textEditLabel } from './turn-view'
@@ -401,11 +402,11 @@ function QueuedItem({
         label={`Remove queued message: ${name}`}
         title="Remove"
         icon={X}
-        onClick={(event) => {
+        {...onceDoubleClicked((event) => {
           focusAfterQueueRemoval(event.currentTarget)
           noteRemoveQueued(item.id)
           gui.removeQueued(item.id)
-        }}
+        })}
       />
     </li>
   )
