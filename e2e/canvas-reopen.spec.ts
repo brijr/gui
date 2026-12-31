@@ -145,3 +145,39 @@ test('a canvas.json opened while Gui is minimized brings its window back', async
   await openMinimized('brand')
   await openMinimized('landing')
 })
+
+test('a canvas whose id is a number has its pictures, on the start screen and open', async ({
+  launch,
+}) => {
+  // As a browser reads them, the first is no address at all and the second is 0.0.0.1's.
+  const ids = ['553878247648', '000000000001']
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { chrome } = session
+  for (const id of ids) {
+    writeCanvas(join(session.fixture.userData, 'canvases', id), `Number ${id}`)
+    await chrome.evaluate((id) => window.gui.openBoard(id), id)
+    await waitFor(async () => (await session.state()).board?.name === `Number ${id}`, 'the canvas')
+    // The width of the picture the board drew the frame with, 0 for none.
+    await waitFor(
+      () =>
+        chrome.evaluate(
+          () =>
+            Number(document.querySelector<HTMLElement>('[data-frame="home"]')?.dataset.thumb) > 0,
+        ),
+      'the frame’s picture',
+    )
+    await chrome.evaluate(() => window.gui.newTab())
+    await waitFor(async () => !(await session.state()).board, 'the start screen')
+    await waitFor(
+      () =>
+        chrome.evaluate(
+          (id) =>
+            [...document.querySelectorAll<HTMLImageElement>('img[src^="gui-thumb:"]')].some(
+              (image) => image.src.includes(id) && image.naturalWidth > 0,
+            ),
+          id,
+        ),
+      'its picture on the start screen',
+    )
+  }
+})

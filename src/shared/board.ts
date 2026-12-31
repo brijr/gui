@@ -184,6 +184,16 @@ export function isBoardId(value: unknown): value is string {
   return typeof value === 'string' && BOARD_ID.test(value)
 }
 
+/**
+ * The host of a canvas's thumbnail addresses: its id, but for one that's a number (1 in 281 of
+ * Gui's are digits alone). Browsers take such a host for an IPv4 address, and refuse it or go to
+ * another, so it gets a prefix that no id can have.
+ */
+export const thumbsHost = (id: string) => (/^(?:\d+|0x[\da-f]*)$/.test(id) ? `c-${id}` : id)
+
+/** The id of the canvas whose `thumbsHost` this is */
+export const idOfThumbsHost = (host: string) => host.replace(/^c-/, '')
+
 const FRAME_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 export function isFrameId(value: unknown): value is string {
