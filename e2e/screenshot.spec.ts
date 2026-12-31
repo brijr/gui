@@ -214,6 +214,34 @@ function landingPage() {
   }
 }
 
+/** Runs in main: notes how far above the preview each still over it is put, in the window. */
+function watchStills({ BrowserWindow, ImageView, WebContentsView }: typeof import('electron')) {
+  const store = globalThis as unknown as { guiStills?: number[] }
+  const stills: number[] = []
+  store.guiStills = stills
+  const root = BrowserWindow.getAllWindows()[0]?.contentView
+  if (!root) throw new Error('No window')
+  const add = root.addChildView.bind(root)
+  const isPreview = (view: Electron.View) =>
+    view instanceof WebContentsView && view.webContents.getURL().startsWith('http')
+  root.addChildView = (view, index) => {
+    add(view, index)
+    if (view instanceof ImageView)
+      stills.push(
+        root.children.indexOf(view) - root.children.findIndex((v) => v.children.some(isPreview)),
+      )
+  }
+}
+
+/** Runs in main: those, and how many are still there. */
+function stillsSeen({ BrowserWindow, ImageView }: typeof import('electron')) {
+  const children = BrowserWindow.getAllWindows()[0]?.contentView.children ?? []
+  return {
+    put: (globalThis as unknown as { guiStills?: number[] }).guiStills,
+    left: children.filter((view) => view instanceof ImageView).length,
+  }
+}
+
 /** Runs in main: how many of `spots` (page pixels) are blue in the picture copied last. */
 async function drawnBlue(
   { clipboard, nativeImage }: typeof import('electron'),
@@ -716,6 +744,7 @@ for (const scale of [1, 2])
     )
     const before = await preview.evaluate(landingPage)
     await session.app.evaluate(drawnBlue, before)
+    await session.app.evaluate(watchStills)
 
     expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
     expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
@@ -730,4 +759,7 @@ for (const scale of [1, 2])
     expect(await takeScreenshot(session, 'Copy Full Page')).not.toBeNull()
     expect(await session.app.evaluate(drawnBlue, before)).toBe(12)
     expect((await preview.evaluate(landingPage)).seen.marks).toBe(marks)
+    // The squeezed page was under a still: on the window, right above the preview. Inside the
+    // preview's clipping view, Windows never draws one.
+    expect(await session.app.evaluate(stillsSeen)).toEqual({ put: [1], left: 0 })
   })
