@@ -1152,7 +1152,9 @@ function registerIpc() {
     if (
       tab.recordings !== store ||
       captures.has(event.sender.id) ||
-      tab.recordingWebsite !== website
+      tab.recordingWebsite !== website ||
+      // Left meanwhile. Asking for a hidden page would hold up the next recording for 10 seconds.
+      tabFor(event) !== tab
     ) {
       await store.discard(id)
       throw new Error('Project closed.')

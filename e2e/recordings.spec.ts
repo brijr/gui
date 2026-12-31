@@ -440,6 +440,110 @@ test('switching tabs stops capture and attaches the clip to its original project
   ).toBeEnabled()
 })
 
+// Chromium captures a hidden page only once it's shown again.
+test('leaving the tab while a recording is starting ends it, and the next one records', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await animate(session)
+  const original = (await session.state()).activeTab
+  // The folder of the first recording takes until `made` is called.
+  await session.app.evaluate(() => {
+    const files = process.getBuiltinModule('node:fs/promises')
+    const { mkdir } = files
+    const sync = process.getBuiltinModule('node:module').syncBuiltinESMExports
+    files.mkdir = (async (...args: Parameters<typeof mkdir>) => {
+      if (/recordings.[a-f0-9]{32}.[a-f0-9-]{36}$/.test(String(args[0])))
+        await new Promise<void>((made) => {
+          Object.assign(globalThis, { made })
+          files.mkdir = mkdir
+          sync()
+        })
+      return mkdir(...args)
+    }) as typeof mkdir
+    sync()
+  })
+  await session.chrome.evaluate(() => {
+    const devices = navigator.mediaDevices
+    const capture = devices.getDisplayMedia.bind(devices)
+    const captured: MediaStreamTrack[] = []
+    let arrive = () => {}
+    const back = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    Object.assign(window, { asked: 0 })
+    devices.getDisplayMedia = async (options) => {
+      ;(window as unknown as { asked: number }).asked++
+      const stream = await capture(options)
+      captured.push(...stream.getTracks())
+      await back
+      return stream
+    }
+    Object.assign(window, { captured, arrive })
+  })
+  const button = session.chrome.getByRole('button', { name: 'Record preview', exact: true })
+  const clips = () => {
+    const all = join(session.fixture.userData, 'recordings')
+    return readdirSync(all).flatMap((project) => readdirSync(join(all, project)))
+  }
+
+  // Left before there's a capture to ask for: none is.
+  await chooseFromButtonMenu(session.app, button, 'Record')
+  await waitFor(() => session.app.evaluate(() => 'made' in globalThis), 'its folder to be made')
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await expect(button).toHaveCount(0)
+  await session.app.evaluate(() => (globalThis as unknown as { made: () => void }).made())
+  await waitFor(() => clips().length === 0, 'its files removed')
+  await session.chrome.evaluate((id) => window.gui.selectTab(id), original)
+  await expect(button).toBeEnabled()
+  const captured = () =>
+    session.chrome.evaluate(
+      () => (window as unknown as { captured: MediaStreamTrack[] }).captured.length,
+    )
+  expect(await session.chrome.evaluate(() => (window as unknown as { asked: number }).asked)).toBe(
+    0,
+  )
+
+  // Left while its capture is on the way.
+  await chooseFromButtonMenu(session.app, button, 'Record')
+  await waitFor(async () => (await captured()) === 1, 'its capture')
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await expect(button).toHaveCount(0)
+  await waitFor(() => clips().length === 0, 'its files removed')
+  await session.chrome.evaluate((id) => window.gui.selectTab(id), original)
+  await expect(button).toBeEnabled()
+  await session.chrome.evaluate(() => (window as unknown as { arrive: () => void }).arrive())
+  await waitFor(
+    () =>
+      session.chrome.evaluate(() => {
+        const { captured } = window as unknown as { captured: MediaStreamTrack[] }
+        return captured.every((track) => track.readyState === 'ended')
+      }),
+    'its capture let go',
+  )
+
+  // Left while its first picture is on the way, which a hidden page doesn't send.
+  await session.chrome.evaluate(() => {
+    const { play } = HTMLVideoElement.prototype
+    HTMLVideoElement.prototype.play = () => {
+      HTMLVideoElement.prototype.play = play
+      return new Promise(() => undefined)
+    }
+  })
+  await chooseFromButtonMenu(session.app, button, 'Record')
+  await waitFor(async () => (await captured()) === 2, 'its capture')
+  await sleep(200)
+  await session.chrome.evaluate(() => window.gui.newTab())
+  await expect(button).toHaveCount(0)
+  await waitFor(() => clips().length === 0, 'its files removed')
+  await session.chrome.evaluate((id) => window.gui.selectTab(id), original)
+  await expect(button).toBeEnabled()
+
+  expect((await record(session)).frameCount).toBeGreaterThan(0)
+  expect(clips()).toHaveLength(1)
+})
+
 test('a finished recording is let go at once, and ends once, however it ends', async ({
   launch,
 }) => {

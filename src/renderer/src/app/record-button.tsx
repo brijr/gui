@@ -149,12 +149,20 @@ export function RecordButton({
     let deadline: ReturnType<typeof setTimeout> | undefined
     let offs: (() => void)[] = []
     let failure: string | null = null
+    // Leaving the tab takes this button away, and a start ends with it. A hidden page is only
+    // captured once it's shown again: the start went on then, with no button to show or stop it.
+    const left = new Promise<never>((_, reject) => {
+      stop.current = () => reject(new Error('Preview changed while recording was starting.'))
+    })
+    left.catch(() => undefined)
+    const unlessLeft = <T,>(step: Promise<T>) => Promise.race([left, step])
     try {
       const armed = await gui.startRecording(narrate)
       if (!armed) {
         // The speech model isn't here: a sheet offers it, and "Start recording" there comes back
         // here. Until then ⌥⌘R records without your voice, rather than asking each time.
         remember(false)
+        stop.current = null
         busy.current = false
         setPhase('idle')
         return
@@ -163,7 +171,11 @@ export function RecordButton({
       const recordingId = id
       const onWebsite = armed.website
       if (armed.notice) setVoiceNotice(armed.notice)
-      stream = await navigator.mediaDevices.getDisplayMedia(captureOptions)
+      const capture = navigator.mediaDevices.getDisplayMedia(captureOptions)
+      stream = await unlessLeft(capture).catch((cause: unknown) => {
+        void capture.then(releaseCapture, () => undefined)
+        throw cause
+      })
       if (armed.narrated) {
         voice = await captureVoice().catch((cause: unknown) => {
           setVoiceNotice(
@@ -182,7 +194,7 @@ export function RecordButton({
       video.srcObject = stream
       const [picture] = stream.getVideoTracks()
       repeatPicture(picture, true)
-      await video.play()
+      await unlessLeft(video.play())
       repeatPicture(picture, false)
       const canvas = document.createElement('canvas')
       // The page's frames with the pointer drawn on top: the clip records this canvas.
@@ -193,7 +205,7 @@ export function RecordButton({
       const website = onWebsite
         ? new CoveredPicture(video, canvas, () => gui.recordingCovered(recordingId))
         : null
-      const ready = !website || (await website.first(WEBSITE_LOAD_MS))
+      const ready = !website || (await unlessLeft(website.first(WEBSITE_LOAD_MS)))
       const current = await gui.getState()
       if (
         current.activeTab !== state.activeTab ||
@@ -412,6 +424,7 @@ export function RecordButton({
       releaseCapture(stream)
       voice?.dispose()
       if (id) await gui.discardRecording(id).catch(() => undefined)
+      stop.current = null
       busy.current = false
       setLive(null)
       setPhase('idle')
