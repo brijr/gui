@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { type AgentId, CUSTOM_AGENT_PREFIX, type TurnItem } from '../src/shared/types'
+import { clickAnswer } from './helpers/answer'
 import { electronExecutable, waitFor } from './helpers/env'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -507,7 +508,7 @@ test('after two requests answered by hand in Ask, the third card offers to turn 
 
   // Clicking it turns Auto on for the project, as the Auto pill does: Gui answers the card it's
   // on and the request after it, and the turn carries on.
-  await hint.click()
+  await clickAnswer(hint)
   await autoModeIs(session, true)
   await expect(autoChip(chat)).toHaveAttribute('aria-pressed', 'true')
   const done = await session.waitForTurn(0)
@@ -573,7 +574,7 @@ test("Allow on Claude's plan goes on in Claude's own Auto, and in Ask it asks ab
     const { card } = await openCard(session, index, 'switch_mode')
     const plan = chat.locator(`[data-permission="${card.id}"]`)
     await expect(plan.getByRole('button')).toHaveText([/^Don’t allow/, /^Allow/])
-    await plan.getByRole('button', { name: /^Allow/ }).click()
+    await clickAnswer(plan.getByRole('button', { name: /^Allow/ }))
     return plan
   }
 
@@ -665,7 +666,7 @@ test("an agent's question shows each choice in full on its own line, with what i
   expect(shown.at(-1)?.top).toBeGreaterThan(rows.at(-1)?.top ?? 0)
 
   // Answering sends the choice's value; the card keeps the answer's label.
-  await card.getByRole('button', { name: 'Remove the page and its route' }).click()
+  await clickAnswer(card.getByRole('button', { name: 'Remove the page and its route' }))
   const done = await session.waitForTurn(0)
   expect(done.turn.status).toBe('done')
   expect(agent.outcomes(0)).toEqual([

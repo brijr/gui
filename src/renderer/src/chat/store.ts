@@ -864,7 +864,8 @@ function restoreStopped(turn: Turn) {
   const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length })
   if (!text) return
   setDraft(text)
-  focusComposer()
+  // The agent can take seconds to stop. Busy with a waiting message by then, they keep the keyboard.
+  if (!document.activeElement?.closest('[data-queue-item]')) focusComposer()
 }
 
 /**

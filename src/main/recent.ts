@@ -3,6 +3,8 @@ import { app } from 'electron'
 import type { RecentProject } from '../shared/types'
 import { readKept, writeFileAtomic } from './atomic-file'
 import { lastMessageAt } from './history'
+import { forgetLastUsed, isOpen, lastUsed, lastUsedRead } from './last-used'
+import { keepPictures, pictureUrl, writePicture } from './recent-pictures'
 import { canonical } from './root-store'
 
 const MAX_RECENT = 12
@@ -11,8 +13,16 @@ let pendingWrite: Promise<unknown> = Promise.resolve()
 
 function updateRecent(update: (recent: RecentProject[]) => RecentProject[]) {
   const task = pendingWrite.then(async () => {
-    const next = update(await readRecent())
+    const before = await readRecent()
+    const next = update(before)
     await writeFileAtomic(file(), JSON.stringify(next, null, 2))
+    // Off the list, nothing of it stays: not when it was used, nor its picture.
+    const kept = new Set(next.map((project) => project.root))
+    const gone = before.filter((project) => !kept.has(project.root))
+    if (gone.length > 0) forgetLastUsed(gone.map((project) => project.root))
+    await keepPictures([...kept]).catch((error: unknown) =>
+      console.error('[gui] couldn’t delete the pictures of projects off the list', error),
+    )
     return next
   })
   pendingWrite = task.catch(() => undefined)
@@ -79,16 +89,24 @@ async function checkFolders(recent: RecentProject[]) {
 }
 
 /**
- * The list with each project's last message, for the start screen's recent chats. Never waits
- * for a project's own folder, which can be on a drive that doesn't answer (`checkFolders`).
+ * The list as the start screen shows it: with each project's last message, when it was last used
+ * and its app's picture. Never waits for a project's own folder, which can be on a drive that
+ * doesn't answer (`checkFolders`).
  */
 export async function withChats(recent: RecentProject[]): Promise<RecentProject[]> {
   const shown = recent.slice(0, MAX_RECENT)
+  await lastUsedRead()
   lastWithChats = await Promise.all(
-    shown.map(async (project) => ({
-      ...project,
-      chat: await lastMessageAt(moved.get(project.root) ?? project.root),
-    })),
+    shown.map(async (project) => {
+      const { root, openedAt } = project
+      const [chat, picture] = await Promise.all([
+        lastMessageAt(moved.get(root) ?? root),
+        pictureUrl(root),
+      ])
+      // One from before Gui kept the time it was left: its last message says more than its opening.
+      const usedAt = Math.max(openedAt || 0, chat?.at ?? 0, lastUsed(root))
+      return { ...project, chat, picture, usedAt, open: isOpen(root) }
+    }),
   )
   // After the list, so what this finds is never overwritten by it.
   void checkFolders(shown)
@@ -113,12 +131,49 @@ export async function addRecent(
   project: Omit<RecentProject, 'openedAt'>,
   renamedFrom: string | null = null,
 ) {
+  await lastUsedRead()
+  const usedAt = (p: RecentProject) => Math.max(p.openedAt || 0, lastUsed(p.root))
   const next = await updateRecent((recent) =>
     [
       { root: project.root, name: project.name, openedAt: Date.now() },
-      ...recent.filter((p) => p.root !== project.root && p.root !== renamedFrom),
+      // The one not used for the longest falls off, not the one opened first.
+      ...recent
+        .filter((p) => p.root !== project.root && p.root !== renamedFrom)
+        .sort((a, b) => usedAt(b) - usedAt(a)),
     ].slice(0, MAX_RECENT),
   )
   app.addRecentDocument(project.root)
   return next
+}
+
+/**
+ * Keeps `jpeg` as the picture of the project's app, in the last one's place. False when the project
+ * is off the list by now, as one still open in a tab can be: then none is kept.
+ */
+export function keepPicture(root: string, jpeg: Buffer): Promise<boolean> {
+  const task = pendingWrite.then(async () => {
+    if (!(await readRecent()).some((project) => project.root === root)) return false
+    await writePicture(root, jpeg)
+    return true
+  })
+  pendingWrite = task.catch(() => undefined)
+  return task
+}
+
+/**
+ * Deletes the pictures of projects off the list that couldn't be deleted as they left it: once,
+ * after Gui started. Only by a list that's whole. One that's missing, damaged or can't be read
+ * doesn't say which projects are on it, so then every picture stays, and so does the list.
+ */
+export function tidyPictures(): Promise<void> {
+  const task = pendingWrite.then(async () => {
+    const text = await readKept(file())
+    const list: unknown = text === null ? null : JSON.parse(text)
+    if (Array.isArray(list) && list.every(isRecent)) await keepPictures(list.map((p) => p.root))
+  })
+  const settled = task.catch((error: unknown) =>
+    console.error('[gui] couldn’t look for pictures of projects off the list', error),
+  )
+  pendingWrite = settled
+  return settled
 }

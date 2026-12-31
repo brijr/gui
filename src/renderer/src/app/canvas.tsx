@@ -54,9 +54,7 @@ import { GitHubMark } from '../lib/github-mark'
 import { GuiMark } from '../lib/gui-mark'
 import {
   AppWindow,
-  Archive,
   ChevronRight,
-  Ellipsis,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -72,10 +70,8 @@ import {
   Wrench,
   X,
 } from '../lib/icons'
-import { menuPoint } from '../lib/menu-point'
 import { displayPath, PathText } from '../lib/path-text'
-import { Banner, Card, GroupLabel, List, ListRow, Message } from '../lib/surface'
-import { timeAgo } from '../lib/time'
+import { Banner, Card, List, ListRow, Message } from '../lib/surface'
 import { Button, Code, IconButton, SegmentedControl, TIGHT_HIT_AREA } from '../lib/ui'
 import { needsSignIn, useAccount } from '../lib/use-account'
 import { useAction } from '../settings/use-action'
@@ -84,11 +80,12 @@ import { DeviceScreen } from './device-screen'
 import { FixStartupButton } from './fix-startup'
 import { cloneError, GitHubRepositories, matchRepository, useGitHub } from './github-repositories'
 import { useMorphDrawsFrame } from './layout-morph'
+import { RecentTiles } from './recent-tiles'
+import { recents } from './recents'
 import { Rulers } from './rulers'
 import { appUp, crashed, stoppedOutside, turnRunning } from './server-status'
 import { useStillsShown } from './sheet-stills'
 import { SignIn } from './sign-in'
-import { DetailPair, StartRow, StartRows } from './start-row'
 import { focusAddressBar } from './toolbar'
 
 /**
@@ -1872,22 +1869,23 @@ type FormButtons = Partial<Record<StartForm, HTMLButtonElement | null>>
 
 /**
  * The ways in, in one row as wide as their words, wrapping in a narrow window: Open project,
- * the one primary (soft too while an agent is still to connect), then New project, New canvas
- * and Clone. New project and Clone open their form in the screen's place.
+ * the one primary (soft too with something recent to go back to, or while an agent is still to
+ * connect), then New project, New canvas and Clone. New project and Clone open their form in the screen's place.
  */
 function OpenActions({
-  connect,
+  soft,
   buttons,
   onForm,
 }: {
-  connect: boolean
+  /** Something else on the screen comes first */
+  soft: boolean
   buttons: RefObject<FormButtons>
   onForm: (form: StartForm, pointer: boolean) => void
 }) {
   return (
     <div className="flex flex-wrap gap-2">
       <Button
-        variant={connect ? 'secondary' : 'primary'}
+        variant={soft ? 'secondary' : 'primary'}
         size="lg"
         icon={FolderOpen}
         onClick={() => void gui.openProject()}
@@ -2092,7 +2090,7 @@ function ProjectForm({
 
 /**
  * The start screen: what Gui does, opening a project (or a recent one), and the agent that
- * will do the work, and once there are any, recent chats and projects.
+ * will do the work, and once there are any, recent projects and canvases.
  */
 function EmptyState({ state }: { state: WindowState }) {
   const account = useAccount()
@@ -2152,8 +2150,8 @@ function OpenRequestCard({
 }
 
 /**
- * The start screen: what Gui does, the ways in, recent chats, canvases and projects, and the
- * agent that will do the work. New project and Clone take its place with their form (Esc or
+ * The start screen: the ways in, the projects and canvases last used, and the agent that will do
+ * the work; with nothing recent yet, what Gui does. New project and Clone take its place with their form (Esc or
  * Cancel brings it back, the keyboard on the button the form came from).
  */
 function StartScreen({ state }: { state: WindowState }) {
@@ -2224,40 +2222,38 @@ function StartScreen({ state }: { state: WindowState }) {
   // Until the recent list is read: drawn without it, the screen would jump once it came.
   if (!state.recent) return null
   const fade = view.fade ? 'animate-fade-in motion-reduce:animate-row-fade' : undefined
+  const items = recents(state)
+  const firstRun = items.length === 0
+  // The pictures take more room than words do.
+  const column = cn('w-full', firstRun ? 'max-w-lg' : 'max-w-xl')
   if (view.form) {
     const form = view.form
     return (
-      <ProjectForm
-        key={form}
-        form={form}
-        devices={state.preview.devices}
-        field={field}
-        className={fade}
-        onClose={(pointer) => {
-          closed.current = form
-          setView({ form: null, fade: pointer })
-        }}
-      />
+      <div className={column}>
+        <ProjectForm
+          key={form}
+          form={form}
+          devices={state.preview.devices}
+          field={field}
+          className={fade}
+          onClose={(pointer) => {
+            closed.current = form
+            setView({ form: null, fade: pointer })
+          }}
+        />
+      </div>
     )
   }
 
-  // A project with a chat shows under Recent chats, by its last message; the rest by name.
-  const chats = state.recent
-    .flatMap((project) => (project.chat ? [{ ...project, chat: project.chat }] : []))
-    .sort((a, b) => b.chat.at - a.chat.at)
-    .slice(0, 5)
-  const projects = state.recent.filter((project) => !project.chat).slice(0, 5)
-  const boards = (state.recentBoards ?? []).slice(0, 5)
-  const firstRun = state.recent.length === 0 && boards.length === 0
   const actions = (
     <OpenActions
-      connect={connect}
+      soft={connect || !firstRun}
       buttons={buttons}
       onForm={(form, pointer) => setView({ form, fade: pointer })}
     />
   )
   return (
-    <div className={cn('flex w-full max-w-lg flex-col gap-7', fade)}>
+    <div className={cn('flex flex-col gap-7', column, fade)}>
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-1">
           <GuiMark className="mb-4" />
@@ -2274,100 +2270,7 @@ function StartScreen({ state }: { state: WindowState }) {
       </div>
       {connect && actions}
 
-      {chats.length > 0 && (
-        <section aria-labelledby="recent-chats" className="flex flex-col gap-2">
-          <GroupLabel id="recent-chats" as="h2" tabIndex={-1}>
-            Recent chats
-          </GroupLabel>
-          <StartRows>
-            {chats.map((project) => {
-              const title = project.chat.prompt.trim() || 'Untitled chat'
-              return (
-                <RecentRow
-                  key={project.root}
-                  root={project.root}
-                  kind="chat"
-                  title={title}
-                  tooltip={`${title}\n${displayPath(project.root, state.home)}`}
-                  detail={<DetailPair first={project.name} second={timeAgo(project.chat.at)} />}
-                />
-              )
-            })}
-          </StartRows>
-        </section>
-      )}
-
-      {boards.length > 0 && (
-        <section aria-labelledby="recent-canvases" className="flex flex-col gap-2">
-          <GroupLabel id="recent-canvases" as="h2">
-            Recent canvases
-          </GroupLabel>
-          <StartRows>
-            {boards.map((board) => {
-              const name = board.name.trim() || 'Untitled canvas'
-              // Kept in a folder of the user's: where, as for a project.
-              const folder = board.missing ? null : board.folder
-              return (
-                <StartRow
-                  key={board.id}
-                  name={name}
-                  quiet={board.missing}
-                  yields={folder ? 'detail' : 'name'}
-                  title={folder ? `${name}\n${displayPath(folder, state.home)}` : name}
-                  detail={
-                    board.missing ? (
-                      'Moved or deleted'
-                    ) : folder ? (
-                      <PathText path={folder} home={state.home} className="justify-end" />
-                    ) : (
-                      [
-                        board.frames === 1 ? '1 frame' : `${board.frames.toLocaleString()} frames`,
-                        timeAgo(board.editedAt),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')
-                    )
-                  }
-                  onClick={() => gui.openBoard(board.id)}
-                  action={
-                    <IconButton
-                      label={`More for ${name}`}
-                      icon={Ellipsis}
-                      size="sm"
-                      aria-haspopup="menu"
-                      className={TIGHT_HIT_AREA}
-                      onClick={(event) =>
-                        gui.showRecentBoardMenu(board.id, menuPoint(event.currentTarget))
-                      }
-                    />
-                  }
-                />
-              )
-            })}
-          </StartRows>
-        </section>
-      )}
-
-      {projects.length > 0 && (
-        <section aria-labelledby="recent-projects" className="flex flex-col gap-2">
-          <GroupLabel id="recent-projects" as="h2" tabIndex={-1}>
-            {chats.length > 0 ? 'Recent projects' : 'Recent'}
-          </GroupLabel>
-          <StartRows>
-            {projects.map((project) => (
-              <RecentRow
-                key={project.root}
-                root={project.root}
-                kind="project"
-                title={project.name}
-                tooltip={`${project.name}\n${displayPath(project.root, state.home)}`}
-                detail={<PathText path={project.root} home={state.home} className="justify-end" />}
-                yields="detail"
-              />
-            ))}
-          </StartRows>
-        </section>
-      )}
+      <RecentTiles items={items} onEmptied={() => buttons.current.newProject?.focus()} />
 
       {/* While connecting is offered, it's the one way to set an agent up */}
       {!connect && (
@@ -2408,74 +2311,5 @@ function AgentPlace({
         </div>
       )}
     </div>
-  )
-}
-
-/** A recent chat or project: opening it, and archiving or removing it from the list. */
-function RecentRow({
-  root,
-  kind,
-  title,
-  tooltip,
-  detail,
-  yields,
-}: {
-  root: string
-  kind: 'chat' | 'project'
-  title: string
-  tooltip: string
-  detail: ReactNode
-  yields?: 'name' | 'detail'
-}) {
-  const remove = useAction()
-  const row = useRef<HTMLLIElement>(null)
-  const removeRow = (action: () => Promise<unknown>) =>
-    remove.run(async () => {
-      const element = row.current
-      const neighbor = element?.nextElementSibling ?? element?.previousElementSibling
-      const target =
-        neighbor?.querySelector<HTMLElement>('button') ??
-        element?.closest('section')?.querySelector<HTMLElement>('h2')
-      await action()
-      requestAnimationFrame(() => {
-        const fallback =
-          document.querySelector<HTMLElement>('#recent-projects, #recent-chats') ??
-          document.querySelector<HTMLElement>('button:not(:disabled)')
-        ;(target?.isConnected ? target : fallback)?.focus({ preventScroll: true })
-      })
-    })
-  return (
-    <StartRow
-      ref={row}
-      name={title}
-      detail={detail}
-      yields={yields}
-      title={tooltip}
-      disabled={remove.pending}
-      onClick={() => void gui.openRecent(root)}
-      action={
-        // A chat goes to its project's archive, and the project shows under recent ones.
-        <IconButton
-          {...(kind === 'chat'
-            ? {
-                label: `Archive chat: ${title}`,
-                title: 'Archive chat',
-                icon: Archive,
-                onClick: () => void removeRow(() => gui.archiveRecentChat(root)),
-              }
-            : {
-                label: `Remove recent project: ${title}`,
-                title: 'Remove from recents',
-                icon: X,
-                onClick: () => void removeRow(() => gui.removeRecent(root)),
-              })}
-          size="sm"
-          aria-disabled={remove.pending}
-          className={TIGHT_HIT_AREA}
-        />
-      }
-    >
-      {remove.error && <InlineError className="px-2 pb-2">{remove.error}</InlineError>}
-    </StartRow>
   )
 }

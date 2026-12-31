@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Locator, Page } from '@playwright/test'
 import { PANEL_SHADOW_MARGIN } from '../src/shared/layout'
+import { untilSeen } from './helpers/answer'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -364,6 +365,7 @@ test('an answered permission card collapses into its line; new rows fade up once
   const reject = chat.getByRole('button', { name: 'Don’t allow' })
   await expect(reject).toBeVisible()
   await transitionsOver(chat, 1)
+  await untilSeen(reject)
   await press(chat, reject)
   await expect(chat.getByText('Not allowed')).toBeVisible()
   // Read once it has played its part (see transitionAt).

@@ -197,4 +197,25 @@ test('a first chat with a too-old Claude Code has its card and Send in sight, se
   expect(await chat.evaluate(() => window.gui.send('Make the title bigger'))).toBe(true)
   await expect(chat.getByText('Sends once your agent is set up')).toBeInViewport()
   await fits()
+  // The message that waits as well, and in the smallest window there is.
+  const waiting = chat.getByRole('list', { name: 'Queued messages' }).getByRole('listitem')
+  await expect(waiting).toBeInViewport({ ratio: 1 })
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(960, 640))
+  await expect.poll(() => chrome.evaluate(() => window.innerWidth)).toBe(960)
+  await fits()
+  await expect(waiting).toBeInViewport({ ratio: 1 })
+  // More than fit there: the rest is a scroll away.
+  for (const more of ['Then the text', 'And the footer'])
+    expect(await chat.evaluate((text) => window.gui.send(text), more)).toBe(true)
+  await expect(waiting).toHaveCount(3)
+  await fits()
+  await waiting.first().hover({ position: { x: 60, y: 8 } })
+  await expect(async () => {
+    await chat.mouse.wheel(0, 400)
+    await expect(waiting.last()).toBeInViewport({ ratio: 0.95, timeout: 250 })
+  }).toPass({ timeout: 10_000 })
+  await fits()
+  // Nor does a long message being typed push Send out.
+  await chat.locator('[data-composer]').fill('Make the heading larger. '.repeat(30))
+  await fits()
 })

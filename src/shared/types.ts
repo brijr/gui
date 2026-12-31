@@ -378,6 +378,12 @@ export interface RecentProject {
   openedAt: number
   /** Its chat's last message and when it was sent; absent with no chat (or in the saved list) */
   chat?: { prompt: string; at: number } | null
+  /** When it was last in use; absent in the saved list, as are the next two */
+  usedAt?: number
+  /** A tab has it open now */
+  open?: boolean
+  /** Where its app's picture loads from, as it was left; absent without one */
+  picture?: string
 }
 
 /** The branch a project is on, read from Git's HEAD file, and how far behind its upstream it is. */
@@ -1068,8 +1074,12 @@ export interface BoardState {
 export interface RecentBoard {
   id: string
   name: string
-  frames: number
-  editedAt: number
+  /** When it was last open or edited, whichever is later */
+  usedAt: number
+  /** A tab has it open now */
+  open: boolean
+  /** Where its first frames' thumbnails load from; none on an empty canvas */
+  pictures: string[]
   /** The user's folder it's kept in; null for one in Gui's own data */
   folder: string | null
   /** That folder isn't a canvas any more: moved or deleted outside Gui */

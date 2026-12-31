@@ -217,6 +217,22 @@ test('⌘J opens a terminal at the project root; it takes keys, copy and paste, 
     "the terminal's selection to include the output",
     { timeout: 10_000 },
   )
+  // A word composed then, as Japanese is, goes to the shell: it used to end Gui's page. The menu's
+  // Select All is the page's own, which a key pressed by Playwright doesn't reach.
+  await session.app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]?.webContents.selectAll()
+  })
+  const selected = () => session.chrome.evaluate(() => window.getSelection()?.type)
+  await expect.poll(selected).toBe('Range')
+  await devtools.send('Input.imeSetComposition', {
+    text: 'に',
+    selectionStart: 1,
+    selectionEnd: 1,
+  })
+  await devtools.send('Input.insertText', { text: ' : 日本' })
+  await session.chrome.keyboard.press('Enter')
+  await waitForOutput(session, first, / : 日本/, 'the word composed over the selection')
+  await waitForFocus(session, first)
   await session.app.evaluate(({ BrowserWindow, clipboard }) => {
     clipboard.writeText(' echo pasted-$((6*7))')
     BrowserWindow.getAllWindows()[0]?.webContents.paste()

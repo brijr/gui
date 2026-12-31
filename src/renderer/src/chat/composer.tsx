@@ -49,6 +49,7 @@ import { AutoToggle } from './auto-toggle'
 import { useCommandMenu } from './command-menu'
 import { caretOffset, draftText, inTextOrder, serializeDraft } from './draft'
 import { sentAsset, transferredFiles } from './images'
+import { useLateStop } from './late-stop'
 import { ModelButton } from './model-picker'
 import { NewChatQuestion } from './new-chat-question'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
@@ -128,7 +129,10 @@ interface ComposerProps {
   running: boolean
   /** The form, for the floating panel to measure */
   formRef?: Ref<HTMLFormElement>
-  /** Its tallest, in px, with the rest scrolling; otherwise three fifths of the panel */
+  /**
+   * Its tallest, in px, with the rest scrolling; otherwise three fifths of the panel, or before
+   * the first message what the header leaves
+   */
   maxHeight?: number
   /**
    * While it's alone with a conversation to show: a quiet control in the message box's top
@@ -223,6 +227,8 @@ export function Composer({
   // Between a reply and the queued message that goes next, it's still at work: what says so
   // stays rather than blink.
   const working = running || (meta.queue.length > 0 && !meta.queuePaused)
+  const stop = useRef<HTMLSpanElement>(null)
+  const lateStop = useLateStop(stop, working)
 
   /** A send awaiting main; main queues while busy, so a repeat Enter would queue it twice. */
   const sending = useRef(false)
@@ -366,8 +372,9 @@ export function Composer({
         style={maxHeight ? { maxHeight } : undefined}
         // No line above it: the transcript fades out at its bottom edge instead (scroll-fade).
         className={cn(
+          // guard-ok scrolls-its-hidden-words: the setup card's are first in it, so never below its end
           'flex min-h-0 shrink-0 flex-col gap-2 overflow-y-auto p-2',
-          !maxHeight && 'max-h-3/5',
+          !maxHeight && (firstMessage ? 'shrink' : 'max-h-3/5'),
           onGrab && 'cursor-grab active:cursor-grabbing *:cursor-auto',
         )}
       >
@@ -447,7 +454,12 @@ export function Composer({
           (data-popover-anchor), not over it. */}
         <div
           data-popover-anchor=""
-          className="relative rounded-lg border-hairline border-transparent bg-fill transition-colors focus-within:border-line-strong"
+          className={cn(
+            'relative flex flex-col rounded-lg border-hairline border-transparent bg-fill transition-colors focus-within:border-line-strong',
+            // Short of room once the waiting messages have given theirs (queue.tsx), a long text
+            // scrolls in less, down to one line, and then a note does: Send and Stop stay in sight.
+            attachments.length + pending + recordings.length === 0 ? 'min-h-17.75' : 'shrink-0',
+          )}
         >
           {onShowConversation && (
             // Centered on the same line as Send below it, level with the first line of text.
@@ -534,7 +546,7 @@ export function Composer({
                   : `Ask ${meta.agentName}…`
             }
             className={cn(
-              'block max-h-40 min-h-8.5 w-full overflow-y-auto bg-transparent pt-1.5 pb-1 pl-2.5 scroll-stable-2.5 text-fg',
+              'block max-h-40 min-h-8.5 w-full shrink-[1000] overflow-y-auto bg-transparent pt-1.5 pb-1 pl-2.5 scroll-stable-2.5 text-fg',
               // Clear of Show conversation only where it sits: on the first line.
               onShowConversation &&
                 attachments.length + pending + recordings.length === 0 &&
@@ -544,7 +556,7 @@ export function Composer({
           {/* Said in full once, before the first message with Auto on; then the Auto control's
             tooltip says it. */}
           {firstMessage && meta.autoApprove && !meta.ownPermissions && !meta.autoNoteSeen && (
-            <p className="px-2.5 pb-2 text-caption text-muted">
+            <p className="overflow-y-auto scrollbar-slim px-2.5 pb-2 text-caption text-muted">
               Auto is on: your agent edits files, runs commands and reads anywhere without asking.
               It still asks you its own questions. Turn Auto off to review its requests.
             </p>
@@ -552,7 +564,10 @@ export function Composer({
           {/* Said once per chat, until the next message: the agent can't use Gui's own tools,
             or didn't connect to them (tool-reach.ts). */}
           {meta.toolNotice && (
-            <p data-tool-notice="" className="px-2.5 pb-2 text-caption text-muted">
+            <p
+              data-tool-notice=""
+              className="overflow-y-auto scrollbar-slim px-2.5 pb-2 text-caption text-muted"
+            >
               {withCode(meta.toolNotice)}
             </p>
           )}
@@ -600,8 +615,10 @@ export function Composer({
               }
               icon={ArrowUp}
               disabled={!canSend}
+              {...lateStop}
             />
             <StopButton
+              ref={stop}
               working={working}
               onStop={() => {
                 // Stop goes once the agent has stopped: the keyboard stays in the message box.
@@ -621,12 +638,28 @@ export function Composer({
  * off it, out as Send comes back over it. Every reply starts and ends with this, so nothing
  * jumps under the pointer.
  */
-function StopButton({ working, onStop }: { working: boolean; onStop: () => void }) {
+function StopButton({
+  working,
+  ...props
+}: {
+  ref: Ref<HTMLSpanElement>
+  working: boolean
+  onStop: () => void
+}) {
   const present = usePresence(working, motionMs('--motion-panel'))
-  return present && <Stop leaving={!working} onStop={onStop} />
+  return present && <Stop leaving={!working} {...props} />
 }
 
-function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
+function Stop({
+  ref,
+  leaving,
+  onStop,
+}: {
+  /** Around the button, as large as it */
+  ref: Ref<HTMLSpanElement>
+  leaving: boolean
+  onStop: () => void
+}) {
   const arrives = useArrives()
   return (
     // Out, its margin takes back the room it adds (28px and the gap), and that's what moves
@@ -640,6 +673,7 @@ function Stop({ leaving, onStop }: { leaving: boolean; onStop: () => void }) {
       )}
     >
       <span
+        ref={ref}
         className={cn(
           'block transition-opacity',
           leaving

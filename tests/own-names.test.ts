@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, mock, setSystemTime, test } from 'bun:test'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from 'bun:test'
 import {
   mkdirSync,
   mkdtempSync,
@@ -250,9 +259,6 @@ async function opened(root: string, guard = guarded().guard, { shows = true } = 
     },
   }
 }
-
-/** A certificate as a tool in a machine makes one for itself, trusted nowhere */
-const pem = (name: string) => certificate([name]).cert.toString()
 
 /** Lets a question that was asked come up: the look-up before it is done by then. */
 const settled = () => new Promise<void>((resolve) => setImmediate(() => setImmediate(resolve)))
@@ -1049,6 +1055,13 @@ describe('every request to such a name', () => {
 // finds that out, and has tests of its own.
 describe('an app in a virtual machine on this computer', () => {
   const url = 'https://vm.test/'
+  /** Certificates as a tool in a machine makes one for itself, trusted nowhere */
+  const pems = { own: '', other: '', stranger: '' }
+  // Not in a test's five seconds: the first start of openssl alone has taken Windows that long.
+  beforeAll(() => {
+    for (const name of ['own', 'other', 'stranger'] as const)
+      pems[name] = certificate([name]).cert.toString()
+  }, 60_000)
   beforeEach(() => {
     setSystemTime(new Date(Date.UTC(2026, 0, 1)))
     leads['vm.test'] = ['192.168.64.3']
@@ -1247,7 +1260,7 @@ describe('an app in a virtual machine on this computer', () => {
   })
 
   test('its own certificate is taken, exactly the one the machine shows, and no other', async () => {
-    const [own, other] = [pem('own'), pem('other')]
+    const { own, other, stranger } = pems
     certificates = { '192.168.64.3:443': own, '192.168.64.3:8443': other }
     const { guard, request, shown } = guarded(['vm.test'], { vm: true })
     await guard.ready()
@@ -1255,7 +1268,7 @@ describe('an app in a virtual machine on this computer', () => {
     expect(await guard.vouches('vm.test', own)).toBe(true)
     expect(shown).toEqual(['vm.test at 192.168.64.3:443'])
     // Somebody else's for the same name, and one that can't be read.
-    expect(await guard.vouches('vm.test', pem('stranger'))).toBe(false)
+    expect(await guard.vouches('vm.test', stranger)).toBe(false)
     expect(await guard.vouches('vm.test', 'no certificate')).toBe(false)
     // At another port only once a request went there.
     expect(await guard.vouches('vm.test', other)).toBe(false)
@@ -1270,7 +1283,7 @@ describe('an app in a virtual machine on this computer', () => {
   })
 
   test('nobody else’s is: a website’s, a machine’s without a yes, a name’s on this computer', async () => {
-    const own = pem('own')
+    const { own } = pems
     certificates = { '192.168.64.3:443': own, '127.0.0.1:443': own }
     const { guard, request, shown } = guarded(['myapp.test'])
     await guard.ready()

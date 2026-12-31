@@ -11,7 +11,7 @@ import { ask, installToolAgent } from './helpers/tool-agent'
 const GIT_ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
 
 // A canvas kept in a folder of the user's, outside Gui's data (inside a project's repo here):
-// made there with New Canvas, listed under Recent canvases, opened again from there and with
+// made there with New Canvas, listed under Recent, opened again from there and with
 // File › Open, and told apart when it's moved away outside Gui.
 
 /** New Canvas's sheet, answered with `path` as if the user picked it and pressed Create. */
@@ -48,7 +48,7 @@ const listed = (session: GuiSession, folder: string) =>
   waitFor(
     async () =>
       (await session.state()).recentBoards?.find((entry: RecentBoard) => entry.folder === folder),
-    'the canvas under Recent canvases',
+    'the canvas under Recent',
   )
 
 test('a canvas made in a folder of the user’s holds only its own files, and opens again from Recents and File › Open', async ({

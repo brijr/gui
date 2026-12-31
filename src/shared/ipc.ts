@@ -66,8 +66,6 @@ export const Invoke = {
   getChat: 'chat:get',
   openProject: 'project:open',
   openRecent: 'project:open-recent',
-  removeRecent: 'project:remove-recent',
-  archiveRecentChat: 'project:archive-chat',
   cloneProject: 'project:clone',
   accountState: 'account:state',
   accountProfile: 'account:profile',
@@ -296,6 +294,7 @@ export const Send = {
   newBoard: 'board:new',
   openBoard: 'board:open',
   showRecentBoardMenu: 'board:recent-menu',
+  showRecentProjectMenu: 'project:recent-menu',
   showBoardMenu: 'board:menu',
   showFrameMenu: 'board:frame-menu',
   showAddFrameMenu: 'board:add-frame-menu',
@@ -463,10 +462,8 @@ export interface GuiApi {
 
   openProject(): Promise<void>
   openRecent(root: string): Promise<void>
-  /** Removes a startup history entry, keeping project files and saved chats. */
-  removeRecent(root: string): Promise<void>
-  /** Archives a recent chat, so its project shows under recent projects; it can be reopened. */
-  archiveRecentChat(root: string): Promise<void>
+  /** The start screen's menu for a project: open, reveal, archive its chat, take it off the list */
+  showRecentProjectMenu(root: string, at?: Point): void
   /**
    * Clones a GitHub repo (`owner/repo`, its address, or an SSH remote) into a folder the user
    * picks, then opens it. Rejects with a message to show; resolves if they cancel the picker.

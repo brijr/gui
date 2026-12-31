@@ -449,6 +449,69 @@ test('removing queued messages keeps focus in the queue and composer', async ({ 
   await expect(session.chat.locator('[data-composer]')).toBeFocused()
 })
 
+// The card was squeezed and what didn't fit cut off: no wheel reached the last messages.
+test('in the smallest window every queued message can be reached, with Send and Stop in sight', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  const release = holdReplies(session)
+  const { app, chat, chrome } = session
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(960, 640))
+  await expect.poll(() => chrome.evaluate(() => window.innerWidth)).toBe(960)
+  await send(session, 'Room running')
+  for (let i = 1; i <= 5; i++) await send(session, `Room ${i}`)
+  const list = chat.getByRole('list', { name: 'Queued messages' })
+  const rows = list.getByRole('listitem')
+  await expect(rows).toHaveCount(5)
+  const controlsShow = async () => {
+    for (const name of ['Queue message', 'Stop'])
+      await expect(chat.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 })
+  }
+  const reachLast = async () => {
+    await list.locator('..').hover()
+    await expect(async () => {
+      await chat.mouse.wheel(0, 400)
+      await expect(rows.last()).toBeInViewport({ ratio: 0.9, timeout: 250 })
+    }).toPass({ timeout: 10_000 })
+  }
+  await controlsShow()
+  await reachLast()
+  // A long message being typed gives way to those two as well, but only after the list has.
+  const text = chat.locator('[data-composer]')
+  await text.fill('Make the heading larger. '.repeat(30))
+  await controlsShow()
+  expect((await text.boundingBox())?.height).toBeGreaterThan(60)
+  await reachLast()
+  await controlsShow()
+  release()
+})
+
+test('editing a waiting message goes on as the stopped one comes back to the message box', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  const recorded = await useQueueAgent(session, true)
+  holdReplies(session)
+  await startSteerable(session, recorded, 'Stopped')
+  expect(await send(session, 'Waiting')).toBe(true)
+  // The agent takes CANCEL_MS to stop, and its message comes back only then.
+  await session.chat.getByRole('button', { name: 'Stop' }).click()
+  await session.chat.getByRole('button', { name: 'Edit queued message: Waiting' }).click()
+  const edit = session.chat.getByRole('textbox', { name: 'Edit queued message: Waiting' })
+  await session.chat.keyboard.type(' for')
+  const box = session.chat.locator('[data-composer]')
+  await expect(box).toHaveText('')
+  await expect(box).toHaveText('Stopped')
+  await session.chat.keyboard.type(' this')
+  await expect(edit).toHaveValue('Waiting for this')
+  await expect(box).toHaveText('Stopped')
+})
+
 /** The messages steered into `turn`'s reply, in order. */
 const steeredInto = (snapshot: Awaited<ReturnType<GuiSession['chatSnapshot']>>, turn = 0) =>
   snapshot.turns[turn]?.items.flatMap((item) => (item.kind === 'steer' ? [item.prompt] : [])) ?? []

@@ -418,7 +418,7 @@ test('projects open as tabs, each with its own preview, chat and dev server', as
   await session.shot('new-tab')
   // The start screen's column stands in the middle of the window.
   const column = await session.chrome.evaluate(() => {
-    const box = document.querySelector('.max-w-lg')?.getBoundingClientRect()
+    const box = document.querySelector('.max-w-xl')?.getBoundingClientRect()
     return box && { left: box.left, right: innerWidth - box.right }
   })
   expect(column?.left).toBeGreaterThan(0)

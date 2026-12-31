@@ -65,7 +65,9 @@ try {
 
   writeFileSync(file, JSON.stringify([null, { root: 5 }, 'x', good]))
   // What a new tab does for its start screen (tab.ts): it threw on the null entry.
-  assert.deepEqual(await withChats(await loadRecent()), [{ ...good, chat: null }])
+  assert.deepEqual(await withChats(await loadRecent()), [
+    { ...good, chat: null, picture: undefined, usedAt: 1, open: false },
+  ])
   // Opening a project threw the same way; now it leaves a clean file behind.
   const next = await addRecent({ root: '/projects/blog', name: 'blog' })
   assert.deepEqual(

@@ -472,6 +472,12 @@ describe('Android input translation and metadata parsing', () => {
 })
 
 describe('Android DeviceDriver lifecycle', () => {
+  const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+  /** Waits for what has to happen, which on a busy machine takes longer than any fixed time. */
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 400 && !done(); i++) await wait(5)
+  }
+
   function makeHarness(
     options: {
       installedVersion?: string | null
@@ -714,7 +720,8 @@ describe('Android DeviceDriver lifecycle', () => {
     // Asked for a key frame, it starts the stream again, once however often it's asked.
     h.driver.refresh()
     h.driver.refresh()
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await until(() => h.streamCount > 1)
+    await wait(25)
     expect(h.streamCount).toBe(2)
 
     // API 35 uses continuous `--time-limit 0` screenrecord capture.
@@ -750,10 +757,14 @@ describe('Android DeviceDriver lifecycle', () => {
     const h = makeHarness({ streams: (n) => (n === 1 ? SPLIT_DELTA : undefined) })
     const frames: DeviceFrame[] = []
     await h.driver.start({ state: () => {}, frame: (frame) => frames.push(frame) })
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    await until(() => frames.length > 1)
+    // Not yet: that it was cut short only shows once the rest comes.
+    await wait(40)
     expect(frames.map((frame) => frame.kind === 'h264' && frame.key)).toEqual([true, false])
+    expect(h.streamCount).toBe(1)
     h.streams[0]?.push(DELTA.subarray(6))
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await until(() => frames.length > 2)
+    await wait(20)
     expect(h.streamCount).toBe(2)
     expect(frames[2]).toMatchObject({ kind: 'h264', key: true })
     await h.driver.dispose()
@@ -850,7 +861,8 @@ describe('Android DeviceDriver lifecycle', () => {
     await new Promise((resolve) => setTimeout(resolve, 2))
     await phone.dispose()
     await started
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await until(() => given > 0)
+    await wait(20)
     expect(given).toBe(1)
   })
 
@@ -979,7 +991,8 @@ describe('Android DeviceDriver lifecycle', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect(h.adbCalls.filter((call) => call[2] === 'reverse')).toEqual([])
     h.streams.at(-1)?.exit()
-    await new Promise((r) => setTimeout(r, 20))
+    await until(() => h.adbCalls.some((call) => call[2] === 'reverse'))
+    await wait(20)
     expect(h.adbCalls.filter((call) => call[2] === 'reverse')).toEqual([
       ['-s', 'emulator-5560', 'reverse', 'tcp:5173', 'tcp:5173'],
     ])

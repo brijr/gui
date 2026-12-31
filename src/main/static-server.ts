@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseRange } from './byte-range'
-import { SiteWatch } from './site-watch'
+import { SiteWatch, savedAs } from './site-watch'
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -38,9 +38,14 @@ const CONTENT_TYPES: Record<string, string> = {
   '.wasm': 'application/wasm',
 }
 
-/** Tells the page, and so Gui, which file it is, as saved when (read by served-text.ts). */
-function servedAs(file: string, info: Stats) {
-  return { 'Server-Timing': `gui;desc="${encodeURIComponent(file)} ${info.ctimeMs}"` }
+/**
+ * Tells the page, and so Gui, which file of the project it is, as saved when, and the `folder`
+ * its addresses start in when that isn't the project's own (read by served-text.ts).
+ */
+function servedAs(folder: string, file: string, info: Stats) {
+  const name = encodeURIComponent(folder ? `${folder}/${file}` : file)
+  const start = folder && ` ${encodeURIComponent(folder)}`
+  return { 'Server-Timing': `gui;desc="${name} ${savedAs(info)}${start}"` }
 }
 
 export interface StaticServerOptions {
@@ -50,6 +55,8 @@ export interface StaticServerOptions {
   debounceMs?: number
   /** The page at the root's own address while there's no index.html there. */
   page?: string
+  /** The project, when the served root is a folder in it (`public`). */
+  project?: string
 }
 
 type StaticReply =
@@ -132,6 +139,8 @@ export class StaticServer {
 
   private constructor(
     private readonly rootReal: string,
+    /** Where that is in the project, as `/` paths; empty for the project itself */
+    private readonly folder: string,
     private readonly server: Server,
     port: number,
     options: StaticServerOptions,
@@ -146,6 +155,8 @@ export class StaticServer {
 
   static async start(root: string, options: StaticServerOptions = {}): Promise<StaticServer> {
     const rootReal = await realpath(root)
+    const project = options.project ? await realpath(options.project) : rootReal
+    const folder = relative(project, rootReal).split(sep).join('/')
     let instance: StaticServer | null = null
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       if (!instance) {
@@ -163,7 +174,7 @@ export class StaticServer {
       server.listen(0, '127.0.0.1', () => done())
     })
     const { port } = server.address() as AddressInfo
-    instance = new StaticServer(rootReal, server, port, options)
+    instance = new StaticServer(rootReal, folder, server, port, options)
     return instance
   }
 
@@ -301,7 +312,7 @@ export class StaticServer {
 
     const type = CONTENT_TYPES[extname(file.path).toLowerCase()] ?? 'application/octet-stream'
     const name = relative(this.rootReal, file.path).split(sep).join('/')
-    const page = type.startsWith('text/html') ? servedAs(name, file.info) : {}
+    const page = type.startsWith('text/html') ? servedAs(this.folder, name, file.info) : {}
     return { kind: 'file', path: file.path, info: file.info, type, rangeHeader, page }
   }
 

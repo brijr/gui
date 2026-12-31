@@ -541,11 +541,53 @@ export function killProcessTreeSync(pid: number) {
 }
 
 /**
- * Kills what's left of every stopped tracked group, and utility processes, now. Quitting can't wait out the grace
- * period: the timer that would send SIGKILL dies with the app.
+ * How long a stopped agent has once Gui has quit. Claude Code needs 1.5 s for a command that
+ * ignores the first signal, and Codex takes 2 s to go; the rest is for a slow computer.
+ */
+const LAST_GRACE_MS = 5000
+const LOOK_EVERY_MS = 200
+
+/**
+ * Kills the process groups it's given once their time is up. One that's gone is dropped at the
+ * next look, before its number can belong to anything else.
+ */
+const KILL_LATER = `
+looks=${LAST_GRACE_MS / LOOK_EVERY_MS}
+while [ $looks -gt 0 ]; do
+  left=
+  for group in "$@"; do kill -s 0 -- "-$group" && left="$left $group"; done
+  [ -n "$left" ] || exit 0
+  set -- $left
+  sleep ${LOOK_EVERY_MS / 1000}
+  looks=$((looks - 1))
+done
+for group in "$@"; do kill -s KILL -- "-$group"; done
+`
+
+/** Has a shell that outlives Gui run KILL_LATER; false when it can't be started. */
+function killLater(groups: number[]) {
+  try {
+    const args = ['-c', KILL_LATER, 'gui-quit', ...groups.map(String)]
+    const shell = spawnProcess('/bin/sh', args, { cwd: '/', detached: true, stdio: 'ignore' })
+    shell.on('error', () => undefined)
+    return shell.pid !== undefined
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Quitting: sees to every agent told to stop and still there, and ends utility processes.
+ * An agent runs its commands in process groups of their own, so only the agent can end them, and
+ * it needs a moment for it. Killed at once it would leave them running for good. Quitting doesn't
+ * wait for it, and a timer dies with Gui, so a shell kills what doesn't go by itself.
  */
 export function killLeftoverProcesses() {
-  for (const pid of liveGroups) killProcessGroup(pid, 'SIGKILL', false)
+  const groups = [...liveGroups]
   liveGroups.clear()
+  // Windows: stopping an agent ended its commands with it (killProcessTree).
+  if (!IS_WINDOWS && groups.length > 0 && !killLater(groups)) {
+    for (const pid of groups) killProcessGroup(pid, 'SIGKILL', false)
+  }
   for (const child of utilities) killUtility(child)
 }

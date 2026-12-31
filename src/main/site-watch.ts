@@ -35,6 +35,14 @@ function versionOf(info: Stats): string | null {
 }
 
 /**
+ * The same for a page, as told to it and compared when its text is edited (served-text.ts). Where
+ * the version can't be told, any mark on the file counts: the page reloads for those as well.
+ */
+export function savedAs(info: Stats): string {
+  return versionOf(info) ?? String(info.ctimeMs)
+}
+
+/**
  * Watches a folder and everything below it, and calls `onChange` once a burst of changes to
  * its visible files has settled. A file whose contents are the ones the page has isn't a change:
  * OneDrive and the like mark each file some seconds after it was saved, once it's uploaded.

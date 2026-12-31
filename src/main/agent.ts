@@ -1255,10 +1255,7 @@ export class AgentSession {
   }
 }
 
-/**
- * Kills what's left of every stopped agent's group now. Quitting can't wait out the grace
- * period: the timer that would send SIGKILL dies with the app.
- */
+/** Gui is quitting: agents told to stop get to end their commands, and are killed if they don't go. */
 export function killStoppedAgents() {
   killLeftoverProcesses()
 }

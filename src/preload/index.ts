@@ -54,8 +54,7 @@ const api: GuiApi = {
 
   openProject: () => legacyInvoke(Invoke.openProject),
   openRecent: (root) => legacyInvoke(Invoke.openRecent, root),
-  removeRecent: (root) => legacyInvoke(Invoke.removeRecent, root),
-  archiveRecentChat: (root) => invokeOrThrow(Invoke.archiveRecentChat, root),
+  showRecentProjectMenu: send(Send.showRecentProjectMenu),
   cloneProject: (repo) => invokeOrThrow(Invoke.cloneProject, repo),
   cancelClone: send(Send.cancelClone),
   getAccount: () => request(Invoke.accountState),

@@ -451,6 +451,10 @@ function composeAtCursor(el: HTMLElement, term: Terminal) {
   }
   const begin = () => {
     composing = true
+    // Edit → Select All selects the canvas in the page too, and the word would take its place, which
+    // ends the page. What's selected in the terminal is Ghostty's to keep.
+    const selected = getSelection()
+    if (selected?.type === 'Range') selected.collapse(el, el.childNodes.length)
     // As a key does, once the shell answers it.
     term.scrollToBottom()
     place()

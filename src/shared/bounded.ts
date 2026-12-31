@@ -107,6 +107,17 @@ export const MAX_TOOL_LOCATIONS = 100
 /** One of those paths; macOS has none longer. */
 export const MAX_TOOL_LOCATION = 1024
 
+/**
+ * When projects and canvases were last used (main/last-used.ts): how many of them are remembered,
+ * the oldest going first. And a recent project's picture (main/recent-pictures.ts), which is 640
+ * by 400 at most and usually under 60 KB: a bigger one isn't kept.
+ */
+export const MAX_LAST_USED = 200
+export const MAX_RECENT_PICTURE_BYTES = 512 * 1024
+
+/** Frames' thumbnails a canvas's tile on the start screen shows, its first ones. */
+export const MAX_TILE_FRAMES = 6
+
 /** Models the picker's Recent remembers, across agents (prefs.json); past it the oldest go. */
 export const MAX_RECENT_MODELS = 8
 /**
