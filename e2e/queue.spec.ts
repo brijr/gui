@@ -510,6 +510,25 @@ test('a double-click on Send doesn’t stop the reply, nor one on Remove take tw
   await waitForIdle(session, 1)
 })
 
+/** Whether something slides in the chat, and whether the browser is still taking its pictures. */
+const slide = (session: GuiSession) =>
+  session.chat.evaluate(() => {
+    const sliding = document
+      .getAnimations()
+      .some(({ effect }) =>
+        (effect as KeyframeEffect | null)?.pseudoElement?.startsWith('::view-transition'),
+      )
+    const middle = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+    return { sliding, pictures: !sliding && middle === document.documentElement }
+  })
+
+/**
+ * Until a press reaches the chat. While the browser takes its pictures it gives each one to the page
+ * itself: for a frame or two, or 0.2 s on a busy machine.
+ */
+const untilPictured = (session: GuiSession) =>
+  waitFor(async () => !(await slide(session)).pictures, 'the slide to begin', { interval: 20 })
+
 test('clicks count while things move, and a double-click still does one thing', async ({
   launch,
 }) => {
@@ -529,6 +548,7 @@ test('clicks count while things move, and a double-click still does one thing', 
   await waitFor(running, 'the reply to start')
   await sleep(500)
   expect(await running()).toBe(true)
+  await untilPictured(session)
   // The message still rises: what's typed after a click on the box is there.
   const box = await composer.boundingBox()
   if (!box) throw new Error('The message box has no layout box')
@@ -536,21 +556,24 @@ test('clicks count while things move, and a double-click still does one thing', 
   await chat.keyboard.type('Next')
   await expect(composer).toHaveText('Next')
   await composer.fill('')
-  await sleep(3000)
+  const still = async () => !(await slide(session)).sliding
+  await waitFor(still, 'the message to be there')
 
   for (const text of ['One', 'Two', 'Three']) await send(session, text)
   await expect(button('Remove queued message: Three')).toBeVisible()
   await sleep(3500)
+  await waitFor(still, 'the messages to be there')
   // Up by one, not back again.
   await doubleClick(session, button('Move queued message up: Three'))
   await sleep(3500)
+  await waitFor(still, 'the message to be moved')
   expect(prompts(await queued(session))).toEqual(['One', 'Three', 'Two'])
 
   const stop = await button('Stop').boundingBox()
   if (!stop) throw new Error('Stop has no layout box')
   await button('Remove queued message: Two').click()
-  await waitFor(async () => (await queued(session)).length === 2, 'the message to go')
-  await sleep(100)
+  await expect(button('Remove queued message: Two')).toHaveCount(0)
+  await untilPictured(session)
   await chat.mouse.click(stop.x + stop.width / 2, stop.y + stop.height / 2)
   await waitForIdle(session, 1)
 })
