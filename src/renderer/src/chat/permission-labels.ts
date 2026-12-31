@@ -42,3 +42,17 @@ export function permissionQuestion(toolKind: string, locations: string[]) {
       return 'Use a tool?'
   }
 }
+
+/** Past this many characters, an option won't fit half a narrow card. */
+const LONG_OPTION = 24
+
+/**
+ * How a card lays out its options, so that every word on them shows: two to a line while it's
+ * narrow (`halves`), one to a line while it's narrow (`narrow-lines`: the keys that answer it are
+ * long, as Ctrl+Backspace is beside ⌘⌫), or always one to a line (`lines`: the words are long).
+ */
+export function placeOptions(options: { label: string; keys: string }[]) {
+  if (options.some(({ label }) => label.length > LONG_OPTION)) return 'lines'
+  const long = options.some(({ label, keys }) => label.length + keys.length > LONG_OPTION)
+  return long ? 'narrow-lines' : 'halves'
+}

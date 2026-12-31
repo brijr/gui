@@ -367,6 +367,8 @@ export function Button({
         // aria-keyshortcuts says them.
         <Kbd
           aria-hidden="true"
+          // Whole, whatever the room: squeezed, the keys would run out of their box.
+          className="shrink-0"
           tone={variant === 'primary' || variant === 'danger' ? 'inherit' : 'muted'}
         >
           {shortcutText(shortcut)}
