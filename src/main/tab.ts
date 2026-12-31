@@ -11,6 +11,7 @@ import {
   dialog,
   type Event,
   type HandlerDetails,
+  ImageView,
   type Input,
   type MenuItemConstructorOptions,
   type MessageBoxOptions,
@@ -206,7 +207,7 @@ import { deliverFeedbackCallback, type FeedbackCallback } from './outside-feedba
 import type { OutsideTarget } from './outside-mcp'
 import type { RemoteOpenSpec } from './outside-open'
 import { nameIn, nameRefusal } from './own-names'
-import { setPageBounds, setPageShown, showsErrorScreen } from './page-capture'
+import { onScreen, setPageBounds, setPageShown, showsErrorScreen } from './page-capture'
 import { inPage } from './page-script'
 import type { ShownPhone } from './phone-tools'
 import { dedupeElementPick, FeedbackTracker, mergeSubmittedPicks } from './pick-selection'
@@ -479,6 +480,9 @@ const RESTARTS = {
   leave:
     'Your project’s setup keeps changing, so Gui has stopped restarting your app by itself. Restart it to use the latest changes.',
 }
+
+/** Two frames of the window's: a picture put over the preview is on screen by then. */
+const STILL_SHOWN_MS = 34
 
 type ScreenshotAction = 'copy' | 'copy-full-page' | 'save' | 'attach'
 type ScreenshotResult = 'copied' | 'saved' | 'attached'
@@ -1339,6 +1343,40 @@ export class ProjectTab implements ChatPanelOwner {
   /** The view in the window that holds the preview: always the clipping View. */
   private previewHost(): View {
     return this.previewClip
+  }
+
+  /**
+   * Runs `act` with a picture of the preview, as it is, over it: what the page draws meanwhile
+   * stays out of sight. As it is when there's nothing to see.
+   */
+  private async underStill<T>(act: () => Promise<T>): Promise<T> {
+    const { preview, previewClip } = this
+    const picture = onScreen(preview.webContents)
+      ? await preview.webContents.capturePage().catch(() => null)
+      : null
+    if (!picture || picture.isEmpty()) return act()
+    const bounds = preview.getBounds()
+    const { width, height } = picture.getSize()
+    const still = new ImageView()
+    // Copied at the screen's pixels, and shown at that many to a point: else twice as large.
+    still.setImage(
+      nativeImage.createFromBitmap(picture.toBitmap(), {
+        width,
+        height,
+        scaleFactor: width / bounds.width,
+      }),
+    )
+    still.setBounds(bounds)
+    // Gives it a layer of its own: without one it's drawn below the page, which has one.
+    still.setBackgroundBlur(0)
+    previewClip.addChildView(still)
+    try {
+      // The window draws it on its next frame.
+      await sleep(STILL_SHOWN_MS)
+      return await act()
+    } finally {
+      previewClip.removeChildView(still)
+    }
   }
 
   /** Shows or hides the preview (and its clipping View). */
@@ -2790,6 +2828,7 @@ export class ProjectTab implements ChatPanelOwner {
       restoreViewport: () => this.emulation.restore(),
       atWidth: (width, run) => this.atWidth(width, run, current),
       shownWidth: () => this.emulation.width,
+      covered: (act) => this.underStill(act),
       // A canvas lists none of the dev server tools (mcp-preview-tools.ts PROJECT_ONLY).
       serverStatus: () => describeServer(this.state),
       restartServer: () => this.restartForAgent(),

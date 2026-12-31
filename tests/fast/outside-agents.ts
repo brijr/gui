@@ -36,6 +36,8 @@ mock.module('electron', () => ({
       copied = value
     },
   },
+  // Imported on the way to the preview's tools, never used here.
+  session: {},
 }))
 mock.module('../../src/main/account', () => ({ mustSignIn: () => false }))
 mock.module('../../src/main/prefs', () => ({

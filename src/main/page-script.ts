@@ -18,7 +18,8 @@ interface Commands {
 /**
  * What `expression` gives in Gui's own world in the page's main frame, loading or not: it
  * shares the DOM, but the page's scripts can't patch what Gui's run on. Throws when it does.
- * `worldName` keeps its globals apart; asked for again, the same world answers.
+ * `worldName` keeps its globals apart; asked for again, the same world answers. A promise is
+ * waited for.
  */
 export async function inGuiWorld(
   inspector: Commands,
@@ -35,6 +36,7 @@ export async function inGuiWorld(
   const { result, exceptionDetails } = (await inspector.command('Runtime.evaluate', {
     expression,
     contextId: executionContextId,
+    awaitPromise: true,
     returnByValue: true,
   })) as {
     result: { value?: unknown }

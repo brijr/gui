@@ -39,6 +39,7 @@ import type { Problems } from './problems'
 import { navigationTarget } from './public-address'
 import { isAllowedAppUrl } from './remote-url'
 import { logTail } from './startup'
+import { wakeUnseen } from './unseen-parts'
 import type { VariationsInput } from './variations'
 
 const MAX_FULL_PAGE_HEIGHT = 8000
@@ -167,6 +168,11 @@ export interface PageDeps {
    * as it is when it can't (the preview is out of sight). The user's app only.
    */
   atWidth?: <T>(width: number, run: () => Promise<T>) => Promise<T>
+  /**
+   * Runs `act` with a picture of the page as it is over it, for the user not to see what goes on
+   * underneath (unseen-parts.ts). The user's app only: a website is pictured as it is.
+   */
+  covered?: <T>(act: () => Promise<T>) => Promise<T>
   /** Inside the inspector's lock: the width the page's viewport lays out at; null filling the view */
   shownWidth?: () => number | null
   /**
@@ -787,6 +793,9 @@ export class PageTools {
       const metrics = emulated ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics') : initial
       const viewportWidth = metrics.cssLayoutViewport.clientWidth
       const dpr = await this.devicePixelRatio()
+      const maxHeight = options.fullResolution
+        ? Math.floor(MAX_CAPTURE_PIXELS / dpr)
+        : MAX_FULL_PAGE_HEIGHT
       let clip: Clip
       let visible = visibleRect(metrics)
       if (options.selector) {
@@ -821,16 +830,19 @@ export class PageTools {
         const page = { x: 0, y: 0, ...metrics.cssContentSize }
         clip = options.fallbackToVisible && !contains(page, options.area) ? visible : options.area
       } else if (options.fullPage) {
-        clip = { x: 0, y: 0, ...metrics.cssContentSize }
+        const { wc, inspector, covered } = this.page
+        const woke = covered && (await wakeUnseen({ wc, inspector, covered }, maxHeight))
+        // Images that came in may have made it taller.
+        const { cssContentSize } = woke
+          ? await this.cmd<LayoutMetrics>('Page.getLayoutMetrics')
+          : metrics
+        clip = { x: 0, y: 0, ...cssContentSize }
       } else {
         clip = visible
       }
       // A tall element is cut like a full page: past this, the image is too squeezed to read
       // (or, at full resolution, the compositor repeats the page).
       const fullHeight = clip.height
-      const maxHeight = options.fullResolution
-        ? Math.floor(MAX_CAPTURE_PIXELS / dpr)
-        : MAX_FULL_PAGE_HEIGHT
       if (!options.area && clip.height > maxHeight) clip = { ...clip, height: maxHeight }
       const scale = options.fullResolution
         ? 1
