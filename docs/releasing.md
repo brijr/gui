@@ -17,6 +17,7 @@ Builds from source are yours: they do not ask for a Gui account (you can still s
 
 What `bun run release` automates:
 
+- Deletes `node_modules` in the root, `accounts/` and `www/` and installs what each `bun.lock` lists, so the Mac app has the same packages as the Windows and Linux ones.
 - Runs `bun run check`, builds the app, and verifies with `scripts/check-packaged-app.sh` that the packaged binary loads its agent adapters and main modules.
 - Verifies code signing, notarization, and Gatekeeper, then notarizes the DMG.
 - Uploads artifacts to the `gui-releases` R2 bucket and reads the update feed back from `usegui.com/releases`.

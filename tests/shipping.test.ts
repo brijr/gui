@@ -111,6 +111,17 @@ describe('scripts/release.sh', () => {
     inOrder('git merge-base --is-ancestor', 'bun run build')
   })
 
+  test('starts from a clean install of what bun.lock says, before it commits, checks or builds', () => {
+    inOrder(
+      'for dir in . accounts www; do',
+      'rm -rf "$dir/node_modules"',
+      'GIT_CONFIG=/dev/null bun install --frozen-lockfile',
+      'git commit',
+      'bun run check',
+      'bun run build',
+    )
+  })
+
   test('uploads only an app that has all its modules', () => {
     inOrder('bun run build', 'scripts/check-packaged-app.sh', '\nput "')
   })

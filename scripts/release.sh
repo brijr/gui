@@ -65,6 +65,17 @@ else
     fail "Notarization profile $APPLE_KEYCHAIN_PROFILE doesn't work (Apple's answer is above). An agreement is accepted at developer.apple.com, under Account; for credentials, see the top of this script."
   fi
 fi
+
+# The Windows and Linux apps are made from a clean install on GitHub, so this one is too: exactly
+# what bun.lock and patches/ say. An install over the old packages would leave an old copy inside
+# one that's still needed, and electron-builder would pack it. GIT_CONFIG is for package.json's
+# postinstall, which would otherwise change this repository's core.hooksPath.
+for dir in . accounts www; do
+  rm -rf "$dir/node_modules"
+  (cd "$dir" && GIT_CONFIG=/dev/null bun install --frozen-lockfile) ||
+    fail "Couldn't install the packages $dir/bun.lock lists (the reason is above). Nothing is committed or built. $dir/node_modules stays incomplete until this is run again."
+done
+
 (cd www && bunx wrangler r2 bucket info "$bucket" >/dev/null 2>&1) ||
   fail "Wrangler can't reach the $bucket R2 bucket. Run: cd www && bunx wrangler login"
 gh auth status >/dev/null 2>&1 || fail "gh isn't signed in to GitHub. Run: gh auth login"
