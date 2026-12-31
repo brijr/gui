@@ -1374,7 +1374,11 @@ function AutoHint() {
       <TextButton
         title={withShortcut('Turn on Auto', 'autoMode')}
         aria-keyshortcuts={ariaShortcut('autoMode')}
-        onClick={() => gui.setAutoApprove(true)}
+        onClick={() => {
+          // Its card is answered, and goes: the keyboard moves on to the message box.
+          focusComposer()
+          gui.setAutoApprove(true)
+        }}
       >
         Turn on Auto
       </TextButton>

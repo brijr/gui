@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { BrowserWindow, nativeTheme, shell, type WebContents } from 'electron'
+import { boardNews } from '../shared/board-feed'
 import { type FindAction, type FindCommand, type FindContext, findArea } from '../shared/find'
 import { Events, type StartForm } from '../shared/ipc'
 import {
@@ -14,11 +15,13 @@ import {
 import { IS_LINUX, IS_MAC } from '../shared/platform'
 import { type Place, placeIndex } from '../shared/shortcuts'
 import type {
+  BoardState,
   ComparisonView,
   RecentBoard,
   RecentProject,
   Rect,
   TabInfo,
+  WindowNews,
   WindowState,
 } from '../shared/types'
 import { type ClosedTab, ClosedTabs, reopenIndex } from './closed-tabs'
@@ -33,7 +36,14 @@ import { speechModel } from './speech-model'
 import { ProjectTab, type TabHost } from './tab'
 import { followSurface, surfaceColor } from './theme'
 import { hideWindowTooltip } from './tooltip'
-import { focusWindow, showWindow, showWindowInactive, whenPictured } from './window-presentation'
+import { userActed } from './user-input'
+import {
+  focusWindow,
+  showWindow,
+  showWindowInactive,
+  smallestWindow,
+  whenPictured,
+} from './window-presentation'
 import { within } from './within'
 
 export {
@@ -120,6 +130,10 @@ export class ProjectWindow implements TabHost {
   private active: ProjectTab
   /** The tab strip as last sent to the chrome, so a tab's status change resends it once. */
   private sentTabs = ''
+  /** The canvas as the chrome last heard of it: a message says only what changed since. */
+  private sentBoard: BoardState | null = null
+  /** How many messages about its state the chrome has been sent (WindowState.seq) */
+  private seq = 0
   /** Where the traffic lights are: the toolbar's, the tab row's or focus mode's spot. */
   private lights: { x: number; y: number } = TRAFFIC_LIGHTS
   /** Focus mode (WindowState.focusMode). */
@@ -162,8 +176,7 @@ export class ProjectWindow implements TabHost {
     this.win = new BrowserWindow({
       width: 1440,
       height: 920,
-      minWidth: 960,
-      minHeight: 640,
+      ...smallestWindow(),
       show: false,
       title: 'Gui',
       ...windowChrome(),
@@ -172,7 +185,10 @@ export class ProjectWindow implements TabHost {
     })
     followSurface(this.win)
     guardAppContents(this.win.webContents)
-    this.win.webContents.on('input-event', (_event, input) => this.active?.touched(input.type))
+    this.win.webContents.on('input-event', (_event, input) => {
+      userActed()
+      this.active?.touched(input.type)
+    })
     this.stills = new SheetStills(this.win.webContents)
     nativeTheme.on('updated', this.themeChanged)
     this.win.on('resize', () => this.active.layout())
@@ -298,10 +314,18 @@ export class ProjectWindow implements TabHost {
     if (chrome.getBackgroundThrottling() !== rests) chrome.setBackgroundThrottling(rests)
   }
 
-  /** The active tab's state, with the tab strip. */
+  /** The window's state, whole, for a page that asks: the next message it's sent builds on it. */
   getState(): WindowState {
+    // A canvas changed since the last message goes in one first, for the page that had that.
+    if (this.active.getState().board !== this.sentBoard) this.sendState()
+    return this.currentState()
+  }
+
+  /** The active tab's state, with the tab strip. */
+  private currentState(): WindowState {
     return {
       ...this.active.getState(),
+      seq: this.seq,
       tabs: this.tabInfos(),
       activeTab: this.active.id,
       focusMode: this.focus,
@@ -782,9 +806,12 @@ export class ProjectWindow implements TabHost {
   }
 
   private sendState() {
-    const state = this.getState()
+    this.seq++
+    const state = this.currentState()
     this.sentTabs = JSON.stringify(state.tabs)
-    this.send(Events.state, state)
+    const news: WindowNews = { ...state, board: boardNews(this.sentBoard, state.board) }
+    this.sentBoard = state.board
+    this.send(Events.state, news)
   }
 
   private send(channel: string, payload: unknown) {

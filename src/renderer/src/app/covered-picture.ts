@@ -1,3 +1,21 @@
+/** At most this many pictures a second, and this large */
+const CAPTURE = { frameRate: { max: 30 }, width: { max: 1920 }, height: { max: 1920 } }
+
+/** What Gui's own page asks of the preview it records */
+export const captureOptions: DisplayMediaStreamOptions = { video: CAPTURE, audio: false }
+
+/**
+ * Has Chromium send the picture again and again, or only as the page draws. A picture that comes
+ * before the video listens, or less than 27 ms after another, is dropped. Where nothing moves no
+ * other follows, so whatever waits for one asks for this meanwhile.
+ */
+export function repeatPicture(track: MediaStreamTrack | undefined, on: boolean) {
+  // Left out, `min` stays what it was.
+  const frameRate = { ...CAPTURE.frameRate, min: on ? 20 : 0 }
+  // The capture may have ended.
+  track?.applyConstraints({ ...CAPTURE, frameRate }).catch(() => undefined)
+}
+
 /** A canvas of the clip's size, and its context */
 function surface(width: number, height: number) {
   const canvas = document.createElement('canvas')
@@ -23,6 +41,7 @@ export class CoveredPicture {
   /** When the video's latest frame was captured */
   private captured = 0
   private asking = false
+  private repeating = false
   private track
 
   constructor(
@@ -59,12 +78,13 @@ export class CoveredPicture {
     this.asking = false
     if (now !== null && now === page) {
       ;[this.shown, this.next] = [this.next, this.shown]
+      this.repeat(false)
       return true
     }
     this.page = now
     this.since = now === null ? Infinity : performance.now()
     // A page where nothing moves sends no frame by itself.
-    if (now !== null) void this.refresh()
+    if (now !== null) this.repeat(true)
     return false
   }
 
@@ -78,12 +98,8 @@ export class CoveredPicture {
     return false
   }
 
-  private async refresh() {
-    try {
-      const frame = await new ImageCapture(this.track).grabFrame()
-      frame.close()
-    } catch {
-      // The capture ended.
-    }
+  private repeat(on: boolean) {
+    if (on !== this.repeating) repeatPicture(this.track, on)
+    this.repeating = on
   }
 }

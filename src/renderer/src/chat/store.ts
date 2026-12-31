@@ -2,8 +2,9 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { create } from 'zustand'
 import { MAX_FILES, MAX_IMAGES } from '../../../shared/bounded'
 import { applyTurnUpdate, type ChatTurnUpdate } from '../../../shared/chat-transport'
-import { fileLink, folderPath } from '../../../shared/file-links'
+import { fileLink, folderPath, fullFileLinks } from '../../../shared/file-links'
 import { withoutMessageRefs, wordlessPrompt } from '../../../shared/image-refs'
+import { replyRunning } from '../../../shared/stop-question'
 import {
   type ChatFloat,
   type ChatMeta,
@@ -164,6 +165,15 @@ function setSeen(seen: boolean) {
 /** Puts the keyboard in the message box, as a control that's going away hands it on. */
 export function focusComposer() {
   document.querySelector<HTMLElement>('[data-composer]')?.focus({ preventScroll: true })
+}
+
+/**
+ * A press of New chat. The button goes with the conversation: the new chat's first message starts
+ * in the message box. With a reply running it asks first, and a no goes back to the button.
+ */
+export function startNewChat(meta: ChatMeta) {
+  if (!replyRunning(meta)) focusComposer()
+  gui.newSession()
 }
 
 /**
@@ -864,6 +874,44 @@ function restoreStopped(turn: Turn) {
   const text = withoutMessageRefs(turn.prompt, { images, picks: turn.context.length })
   if (!text) return
   setDraft(text)
+  // The agent can take seconds to stop. Busy with a waiting message by then, or in the model picker
+  // or the archive, they keep the keyboard.
+  if (!document.activeElement?.closest('[data-queue-item], [role="dialog"]')) focusComposer()
+}
+
+/**
+ * The row of the waiting message they were on is going: it went out by itself. An edit it went
+ * without (`edited`, its field) goes on in the box, with the caret where it was: its last words alone
+ * would make no message. Beside something else written there they'd be sent with that, so then the
+ * box stays as it is.
+ */
+export function leaveQueued(
+  item: QueuedMessage,
+  edited: { value: string; selectionEnd: number } | null,
+) {
+  const { draft, attachments, recordings, followUp, meta } = useChat.getState()
+  // Still waiting: only the list around it is drawn anew.
+  if (meta?.queue.some((one) => one.id === item.id)) return
+  const busy =
+    draftText(draft.doc) || attachments.length > 0 || recordings.length > 0 || followUp !== null
+  if (edited && busy) return
+  const words = edited && fullFileLinks(edited.value, item.prompt)
+  // Unless nothing was changed yet: all of it has gone out.
+  if (edited && words && words !== item.prompt) {
+    // What it carried has gone with it.
+    const text = withoutMessageRefs(words, {
+      images: item.attachments.length,
+      picks: item.context.length,
+    })
+    setDraft(text + (/\s+$/.exec(edited.value)?.[0] ?? ''))
+    const after = edited.value.slice(edited.selectionEnd)
+    // A label or a file after the caret is of another length in the box: it stays at the end.
+    if (after && !after.includes('['))
+      editDraft((now) => {
+        const all = draftText(now.doc)
+        return replaceText(now, all, Math.max(0, all.length - after.length))
+      })
+  }
   focusComposer()
 }
 

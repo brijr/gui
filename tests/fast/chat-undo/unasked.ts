@@ -47,14 +47,23 @@ await checkHistories('Changes between messages that Undo doesn’t ask about', [
 
 // On a canvas, moving frames is Gui's own to keep: never a change made outside it.
 await check('Moving frames between messages', async () => {
-  const layout = { path: 'canvas.json', changed: async () => true, restore: async () => {} }
+  const nothing = async () => {}
+  const layout = {
+    path: 'canvas.json',
+    save: nothing,
+    changed: async () => true,
+    restore: nothing,
+  }
   const start = { 'canvas.json': '0', 'frames/a.html': '0' }
   const tab = await open('canvas', start, null, layout)
   const first = await tab.turn({ 'canvas.json': '1', 'frames/a.html': '1' })
   tab.put({ 'canvas.json': 'moved' })
   await tab.turn({ 'frames/b.html': '2' })
+  // ⌘Z takes back whichever was last: the message, or what the user did on the board.
+  assert.deepEqual([tab.chat.changedSince(0), tab.chat.changedSince(Date.now())], [true, false])
   await tab.chat.restoreTurn(first)
   assert.deepEqual(dialogs.asked, [])
+  assert.equal(tab.chat.changedSince(0), false)
   tab.has({ 'canvas.json': 'moved', 'frames/a.html': '0', 'frames/b.html': null })
   await tab.close()
 })

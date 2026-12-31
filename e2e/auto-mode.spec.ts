@@ -510,6 +510,8 @@ test('after two requests answered by hand in Ask, the third card offers to turn 
   // on and the request after it, and the turn carries on.
   await clickAnswer(hint)
   await autoModeIs(session, true)
+  // The card goes, with the button: what's typed next is for the agent.
+  await expect(chat.locator('[data-composer]')).toBeFocused()
   await expect(autoChip(chat)).toHaveAttribute('aria-pressed', 'true')
   const done = await session.waitForTurn(0)
   expect(done.turn.status).toBe('done')

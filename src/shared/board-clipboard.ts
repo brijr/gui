@@ -1,4 +1,4 @@
-import { boardBounds, MAX_FRAMES, placeFrame } from './board'
+import { boardBounds, frameLimit, placeFrame } from './board'
 import { MAX_COPIED_FRAMES_BYTES } from './bounded'
 
 /*
@@ -46,7 +46,7 @@ export function parseCopiedFrames(text: string): CopiedFrames | null {
   if (!value || typeof value !== 'object') return null
   const { version, canvas, frames } = value as Record<string, unknown>
   if (version !== 1 || typeof canvas !== 'string' || !Array.isArray(frames)) return null
-  if (!frames.length || frames.length > MAX_FRAMES || !frames.every(isCopiedFrame)) return null
+  if (!frames.length || frames.length > frameLimit() || !frames.every(isCopiedFrame)) return null
   return {
     version,
     canvas,

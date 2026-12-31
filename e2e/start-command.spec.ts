@@ -58,7 +58,19 @@ test('a failed start offers the agent, and a start command set in Gui starts the
   await expect(command).toHaveValue('bun run dev')
   await command.fill('bun run dev:real')
   await session.shot('start-command-form')
-  await session.chrome.getByRole('button', { name: 'Save and start' }).click()
+  // In the smallest window the chat covered part of the form, its button with it on the left.
+  // The form stands beside the chat there.
+  const { app, chrome } = session
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(960, 640))
+  await expect(async () => {
+    expect(await chrome.evaluate(() => window.innerWidth)).toBe(960)
+    const cover = (await session.state()).chatCover
+    const field = await command.boundingBox()
+    if (!cover || !field) throw new Error('No chat, or no form')
+    const beside = cover.x === 'left' ? field.x : 960 - field.x - field.width
+    expect(beside).toBeGreaterThan(cover.width)
+  }).toPass({ timeout: 10_000 })
+  await chrome.getByRole('button', { name: 'Save and start' }).click()
 
   // Until the old run is cleared away, the state still says it crashed.
   await waitFor(async () => {

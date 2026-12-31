@@ -4,7 +4,8 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { DOUBLE_CLICK_MS } from '../src/renderer/src/board/gestures'
-import { MAX_FRAMES, SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
+import { SMALL_THUMB_WIDTH, THUMB_WIDTH } from '../src/shared/board'
+import { MAX_COPIED_FRAMES_BYTES } from '../src/shared/bounded'
 import type { BoardState } from '../src/shared/types'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
@@ -942,26 +943,33 @@ function stubClipboard({ clipboard }: typeof import('electron')) {
     )
 }
 
+/** What a canvas holds in the test below */
+const FULL = 12
 test('a full canvas explains the frame limit and accepts a new frame once there is room', async ({
   launch,
 }) => {
-  const session = await launch({ fixture: 'vite', open: 'recent' })
+  // A canvas really full takes minutes of thumbnails: this Gui's is full sooner.
+  const session = await launch({
+    fixture: 'vite',
+    open: 'recent',
+    env: { GUI_DEV_MAX_FRAMES: String(FULL) },
+  })
   const { chrome } = session
   await openCanvas(session)
   await session.acceptConsentDialogs()
   await session.app.evaluate(stubClipboard)
   const dir = join((await session.state()).project?.root ?? '', 'frames')
-  for (let i = 0; i < MAX_FRAMES - 1; i++) {
+  for (let i = 0; i < FULL - 1; i++) {
     writeFileSync(join(dir, `frame-${i}.html`), '<p>Frame</p>')
   }
   const count = async () => (await board(session)).frames.length
-  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  await expect.poll(count).toBe(FULL - 1)
   const add = () => chrome.evaluate(() => window.gui.boardAddFrame('mobile', null))
   const messages = async () => (await session.consentPrompts()).map((prompt) => prompt.detail)
   await add()
-  await expect.poll(count).toBe(MAX_FRAMES)
+  await expect.poll(count).toBe(FULL)
   await add()
-  await expect.poll(messages).toEqual([expect.stringContaining(`${MAX_FRAMES} frames`)])
+  await expect.poll(messages).toEqual([expect.stringContaining(`${FULL} frames`)])
   await chrome.evaluate(() => window.gui.boardCopy(['frame-0']))
   await waitFor(
     () =>
@@ -973,13 +981,18 @@ test('a full canvas explains the frame limit and accepts a new frame once there 
   await chrome.evaluate(() => window.gui.boardPaste())
   await expect.poll(messages).toHaveLength(2)
   await chrome.evaluate(() => window.gui.boardDelete(['frame-1']))
-  await expect.poll(count).toBe(MAX_FRAMES - 1)
+  await expect.poll(count).toBe(FULL - 1)
   await chrome.evaluate(() => window.gui.boardDuplicate(['frame-0', 'frame-2']))
   await expect.poll(async () => (await messages())[2]).toContain('room for 1 more')
-  expect(await count()).toBe(MAX_FRAMES - 1)
+  expect(await count()).toBe(FULL - 1)
   await add()
-  await expect.poll(count).toBe(MAX_FRAMES)
-  expect(readdirSync(dir).filter((name) => name.endsWith('.html'))).toHaveLength(MAX_FRAMES)
+  await expect.poll(count).toBe(FULL)
+  expect(readdirSync(dir).filter((name) => name.endsWith('.html'))).toHaveLength(FULL)
+  // More than the clipboard is given at once: it says so.
+  const big = `<!-- ${'x'.repeat(MAX_COPIED_FRAMES_BYTES / 2)} -->`
+  for (const id of ['frame-0', 'frame-2']) writeFileSync(join(dir, `${id}.html`), big)
+  await chrome.evaluate(() => window.gui.boardCopy(['frame-0', 'frame-2']))
+  await expect.poll(async () => (await messages())[3]).toContain('Copy fewer at a time')
 })
 
 test('Shift-click selects sections by name and drags them together, and a box lights up the frames it touches', async ({

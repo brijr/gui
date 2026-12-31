@@ -366,6 +366,13 @@ describe('the Zoom tool (Z held)', () => {
     const outward = end(zoom({ x: 11, y: 11 }, true))
     expect(outward.camera?.zoom).toBeCloseTo(1 / ZOOM_STEP)
     expect(boardFromBoardView(at, outward.camera ?? camera).x).toBeCloseTo(at.x)
+    // Past 5% only as far as a larger board takes to show whole.
+    const far = { ...camera, zoom: 0.05 }
+    const wide = frames.map((frame, i) => ({ ...frame, x: i * 40_000 }))
+    const out = (on: BoardFrame[]) =>
+      endGesture(zoom(at, true), board([], on), {}, far, view, null, 0).camera?.zoom
+    expect(out(frames)).toBe(0.05)
+    expect(out(wide)).toBeLessThan(0.05)
   })
 
   test('a drag zooms to fit its box, with ⌥ too', () => {
@@ -400,4 +407,42 @@ describe('a right-click', () => {
     expect(contextMenu({}, 'b', sections)).toEqual({ intent: { type: 'frameMenu', id: 'b' } })
     expect(contextMenu({}, undefined, sections)).toBeNull()
   })
+})
+
+test('dragging everything looks at each frame a few times, however many there are', () => {
+  /** How often a drag of `count` frames, all of them selected, reads a frame's id */
+  const reads = (count: number) => {
+    let read = 0
+    const many = Array.from({ length: count }, (_, i) =>
+      Object.defineProperty(frame(`f${i}`, i * 200), 'id', {
+        enumerable: true,
+        get: () => {
+          read++
+          return `f${i}`
+        },
+      }),
+    )
+    const ids = Array.from({ length: count }, (_, i) => `f${i}`)
+    // A Set or a Map asks its keys once each; a list asked for each frame compares them all.
+    const list = new Proxy(ids, {
+      get: (target, key) => {
+        if (key === 'includes' || key === 'indexOf') read += count * count
+        return Reflect.get(target, key)
+      },
+    })
+    const gesture: Gesture = {
+      kind: 'move',
+      start: at,
+      ids: list,
+      hit: null,
+      narrow: false,
+      moved: true,
+      toggle: null,
+    }
+    const { overrides = {} } = dragGesture(gesture, boardViewPoint(60, 10), camera, many)
+    expect(Object.keys(overrides)).toHaveLength(count)
+    expect(landed(list, many, overrides)).toHaveLength(count)
+    return read / count
+  }
+  expect(reads(1000)).toBe(reads(10))
 })

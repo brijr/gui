@@ -23,7 +23,7 @@ and 2,000 desktop frames.
 - **Pixels:** the same. Nine views (fitted, dark, selected, a marquee, sharp tiles at 200%,
   small thumbnails at 5%, mip levels mid-pinch, display scale 1, a section) differed by at
   most 2 of 255 on antialiased edges, with no pixel more than 8 apart.
-- **At 60 frames** (`MAX_FRAMES`, all users can have): the same memory (page and GPU process
+- **At 60 frames** (all a canvas could hold then): the same memory (page and GPU process
   within 7 MB), 60 frames a second both ways, a draw's script time under 0.2 ms both ways.
 - **What WebGPU cost:** 23–36% more GPU-process CPU while the board pans or zooms, at every
   size; its first frame 8–13 ms later, since it starts asynchronously.

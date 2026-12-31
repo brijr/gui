@@ -15,7 +15,7 @@ export interface Camera {
 export const ZOOM_MIN = 0.05
 export const ZOOM_MAX = 2
 
-export const clampZoom = (zoom: number) => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom))
+export const clampZoom = (zoom: number, min = ZOOM_MIN) => Math.min(ZOOM_MAX, Math.max(min, zoom))
 
 /** Each + or − step, with ⌘ or without. */
 export const ZOOM_STEP = 1.25
@@ -42,10 +42,18 @@ export function cameraAt<P extends { x: number; y: number }, A extends { x: numb
   return { x: point.x - at.x / zoom, y: point.y - at.y / zoom, zoom }
 }
 
-/** Zoomed by `factor` (within the range) around `at`: what's under it stays under it. */
-export function zoomAbout(camera: Camera, factor: number, at: { x: number; y: number }): Camera {
+/**
+ * Zoomed by `factor` (out to `min` at the farthest, or to where it is already) around `at`:
+ * what's under it stays under it.
+ */
+export function zoomAbout(
+  camera: Camera,
+  factor: number,
+  at: { x: number; y: number },
+  min = ZOOM_MIN,
+): Camera {
   const point = { x: camera.x + at.x / camera.zoom, y: camera.y + at.y / camera.zoom }
-  return cameraAt(point, at, clampZoom(camera.zoom * factor))
+  return cameraAt(point, at, clampZoom(camera.zoom * factor, Math.min(min, camera.zoom)))
 }
 
 /** Panned by `delta` view pixels: the camera moves the other way, at the zoom there is. */

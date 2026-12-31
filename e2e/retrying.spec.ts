@@ -109,9 +109,11 @@ test('the Working line says that the agent asks a failing server again', async (
       const view = document.querySelector('[data-transcript]')
       const rows = view?.querySelectorAll('[data-turn-row]')
       const spinner = rows?.[rows.length - 1].querySelector('svg.animate-spin, .animate-spin')
+      const box = spinner?.getBoundingClientRect()
       return {
         fromEnd: view && Math.round(view.scrollHeight - view.scrollTop - view.clientHeight),
-        spinner: Math.round(spinner?.getBoundingClientRect().left ?? -1),
+        // Twice its middle: its edges go in and out as it turns, once a second, like the polls.
+        spinner: box ? Math.round(box.left + box.right) : -1,
       }
     })
   await expect.poll(async () => (await place()).fromEnd, 'the new message to glide in').toBe(0)

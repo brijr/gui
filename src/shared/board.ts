@@ -12,8 +12,11 @@ export const BOARD_MANIFEST = 'canvas.json'
 export const FRAMES_DIR = 'frames'
 /** Where main saved a chat's attached image on a canvas: a plain file in assets/. */
 export const SAVED_ASSET = /^assets\/[a-z0-9_-]+\.(jpg|png)$/
-/** The most frames a canvas holds; more would make its thumbnails slow to keep current. */
-export const MAX_FRAMES = 60
+/**
+ * The most frames a canvas holds. Nothing slows at this many (docs/webgl-board/README.md has the
+ * numbers); at 1,000, zooming and dragging all of it no longer keep up with a 120 Hz screen.
+ */
+export const MAX_FRAMES = 500
 
 let frameCap = MAX_FRAMES
 /** The most frames a canvas holds in this process: MAX_FRAMES, unless a development run raised it. */
@@ -159,9 +162,20 @@ export interface BoardManifest {
   frames: BoardFrameLayout[]
   sections: BoardSection[]
   camera: BoardCamera | null
+  /**
+   * Written by a Gui that holds more than 60 frames, on a canvas that has had that many. An older
+   * one drops it as it saves, which tells that it left frames out (`LayoutMemory`).
+   */
+  large?: true
 }
 
 export { clampZoom, ZOOM_MAX, ZOOM_MIN } from './camera'
+
+/**
+ * How far out a canvas goes to show all of itself, where ZOOM_MIN shows only part of it: a
+ * desktop frame is some 14 pixels wide there, still one to find and click.
+ */
+export const BOARD_ZOOM_MIN = 0.01
 
 /** A canvas's id: its folder's name in Gui's data, or the one Gui gave a folder of the user's */
 const BOARD_ID = /^[a-z0-9]{12}$/
@@ -185,7 +199,7 @@ export const clampEdge = (value: number) =>
 /** A name for a frame or canvas: one line, trimmed, cut short; null when nothing's left. */
 export function cleanName(value: unknown, max = 80): string | null {
   if (typeof value !== 'string') return null
-  const name = value.replace(/\s+/g, ' ').trim().slice(0, max)
+  const name = value.replace(/\s+/g, ' ').trim().slice(0, max).trimEnd()
   return name || null
 }
 
@@ -222,7 +236,7 @@ export function parseCamera(value: unknown): BoardCamera | null {
   if (!value || typeof value !== 'object') return null
   const camera = value as Record<string, unknown>
   return finite(camera.x) && finite(camera.y) && finite(camera.zoom)
-    ? { x: camera.x, y: camera.y, zoom: clampZoom(camera.zoom) }
+    ? { x: camera.x, y: camera.y, zoom: clampZoom(camera.zoom, BOARD_ZOOM_MIN) }
     : null
 }
 
@@ -274,6 +288,7 @@ export function parseManifest(text: string | null, fallbackName: string): BoardM
     frames,
     sections: cleanSections(sections, frames),
     camera: parseCamera(raw.camera),
+    ...(raw.large === true ? { large: true } : {}),
   }
 }
 
@@ -290,28 +305,43 @@ export const overlaps = (a: Box, b: Box, gap: number) =>
   a.y < b.y + b.height + gap &&
   b.y < a.y + a.height + gap
 
+/** How many frames stand in one row before new ones, placed by Gui, go in a row under them all. */
+export const ROW_FRAMES = 60
+/** As wide as such a row gets, in board pixels: ROW_FRAMES desktop frames. */
+const ROW_WIDTH = ROW_FRAMES * (1440 + FRAME_GAP)
+
 /**
  * Where a new frame of `size` goes: right of `after` (the frames it follows, such as the
  * ones selected) at their top, or right of everything; moved further right past any frame
- * it would overlap, so frames never land on each other.
+ * it would overlap, so frames never land on each other. On a board of many, a row that got
+ * long goes on in one under everything, so the board can still be seen whole.
  */
 export function placeFrame(
   frames: readonly Box[],
   size: { width: number; height: number },
   after: readonly Box[] = [],
 ): { x: number; y: number } {
-  if (!frames.length) return { x: 0, y: 0 }
-  const anchor = after.length ? after : frames
-  const right = Math.max(...anchor.map((frame) => frame.x + frame.width))
-  const top = Math.min(...anchor.map((frame) => frame.y))
-  const spot = { x: right + FRAME_GAP, y: top, ...size }
-  // Each pass moves past one frame in the way, so this ends after at most one per frame.
-  for (let i = 0; i <= frames.length; i++) {
-    const hit = frames.find((frame) => overlaps(spot, frame, FRAME_GAP - 1))
-    if (!hit) break
-    spot.x = hit.x + hit.width + FRAME_GAP
+  const all = boardBounds(frames)
+  if (!all) return { x: 0, y: 0 }
+  /** Right of `anchor`, and whether that makes a longer row of it than there's meant to be */
+  const beside = (anchor: readonly Box[]) => {
+    const area = boardBounds(anchor) ?? all
+    const spot = { x: area.x + area.width + FRAME_GAP, y: area.y, ...size }
+    // Left to right, each frame in the way moves it past itself: none before it is ever again.
+    const inRow = frames
+      .filter((frame) => overlaps({ ...spot, x: frame.x }, frame, FRAME_GAP - 1))
+      .sort((a, b) => a.x - b.x)
+    for (const frame of inRow)
+      if (overlaps(spot, frame, FRAME_GAP - 1)) spot.x = frame.x + frame.width + FRAME_GAP
+    return { at: { x: spot.x, y: spot.y }, long: spot.x + size.width - area.x > ROW_WIDTH }
   }
-  return { x: spot.x, y: spot.y }
+  const spot = beside(after.length ? after : frames)
+  if (frames.length < ROW_FRAMES || !spot.long) return spot.at
+  // The lowest row, which may be one begun this way.
+  let lowest = Number.NEGATIVE_INFINITY
+  for (const frame of frames) lowest = Math.max(lowest, frame.y)
+  const next = beside(frames.filter((frame) => frame.y === lowest))
+  return next.long ? { x: all.x, y: all.y + all.height + FRAME_GAP } : next.at
 }
 
 /** A section's area around `frames`, its members: with room above them for its name. */
@@ -339,8 +369,9 @@ export function placeInSection(
   size: { width: number; height: number },
   after: readonly Box[],
 ): { x: number; y: number } | null {
+  const area = boardBounds(members)
   const fits = (spot: Box) => {
-    const grown = sectionArea([...members, spot])
+    const grown = sectionArea(area ? [area, spot] : [spot])
     return !!grown && !others.some((area) => overlaps(grown, area, 0))
   }
   const hit = (spot: Box) => frames.find((frame) => overlaps(spot, frame, FRAME_GAP - 1))
@@ -353,7 +384,6 @@ export function placeInSection(
     }
     if (!hit(beside) && fits(beside)) return { x: beside.x, y: beside.y }
   }
-  const area = boardBounds(members)
   if (!area) return null
   const left = area.x
   let top = area.y + area.height + FRAME_GAP
@@ -416,17 +446,38 @@ export function cleanSections(
   return clean
 }
 
+const indexes = new WeakMap<readonly { id: string }[], ReadonlyMap<string, unknown>>()
+
+/**
+ * A list of frames by id. Kept as long as the list is, which is never changed in place: a board's
+ * frames are looked up many times between two changes, and there can be hundreds.
+ */
+export function byId<T extends { id: string }>(frames: readonly T[]): ReadonlyMap<string, T> {
+  let index = indexes.get(frames) as ReadonlyMap<string, T> | undefined
+  if (!index) {
+    index = new Map(frames.map((frame) => [frame.id, frame]))
+    indexes.set(frames, index)
+  }
+  return index
+}
+
 /** The area a section covers: around its frames, with room above them for its name. */
 export function sectionBounds(
   section: BoardSection,
   frames: readonly (Box & { id: string })[],
 ): Box | null {
-  return sectionArea(frames.filter((frame) => section.frames.includes(frame.id)))
+  const on = byId(frames)
+  return sectionArea(section.frames.flatMap((id) => on.get(id) ?? []))
 }
 
-/** The section a frame is in, if any. */
-export function sectionOf(sections: readonly BoardSection[], id: string) {
-  return sections.find((section) => section.frames.includes(id)) ?? null
+/** Which section each frame is in, by the frame's id; none for a frame in none. */
+export function sectionsByFrame(
+  sections: readonly BoardSection[],
+): ReadonlyMap<string, BoardSection> {
+  const homes = new Map<string, BoardSection>()
+  for (const section of sections)
+    for (const id of section.frames) if (!homes.has(id)) homes.set(id, section)
+  return homes
 }
 
 /** A section id from its name, unique among `taken` (sections' ids are their own). */
@@ -464,14 +515,23 @@ export function regroupSections(
       frames,
     ),
   }))
-  const next = sections.map((section) => ({ ...section, frames: [...section.frames] }))
+  const homes = sectionsByFrame(sections)
+  const at = byId(frames)
+  // Where each section was, looked at once however many of its frames were dragged.
+  const areas = new Map<string, Box | null>()
+  const areaBefore = (section: BoardSection) => {
+    if (!areas.has(section.id)) areas.set(section.id, sectionBounds(section, before))
+    return areas.get(section.id)
+  }
+  const left = new Set<string>()
+  const joined = new Map<string, string[]>()
   for (const id of moved) {
-    const own = sectionOf(sections, id)
+    const own = homes.get(id)
     if (own && whole.has(own.id)) continue
-    const frame = frames.find((f) => f.id === id)
+    const frame = at.get(id)
     if (!frame) continue
     const center = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 }
-    const home = own && sectionBounds(own, before)
+    const home = own && areaBefore(own)
     if (home && contains(home, center)) continue
     const target = staying.find(
       ({ section, box }) => box && section.id !== own?.id && contains(box, center),
@@ -479,9 +539,13 @@ export function regroupSections(
     const into = target?.section.id ?? null
     // Out of its own section only when it has others left to stay without it.
     if (!into && own && !staying.find((entry) => entry.section.id === own.id)?.box) continue
-    for (const section of next) section.frames = section.frames.filter((f) => f !== id)
-    if (into) next.find((section) => section.id === into)?.frames.push(id)
+    left.add(id)
+    if (into) joined.set(into, [...(joined.get(into) ?? []), id])
   }
+  const next = sections.map((section) => ({
+    ...section,
+    frames: [...section.frames.filter((id) => !left.has(id)), ...(joined.get(section.id) ?? [])],
+  }))
   return cleanSections(next, frames)
 }
 
@@ -507,14 +571,16 @@ export function exportPaths(
   extension = 'png',
   suffix = '',
 ): { id: string; path: string }[] {
-  const chosen = frames.filter((frame) => ids.includes(frame.id))
-  const groups = new Set(chosen.map((frame) => sectionOf(sections, frame.id)?.id ?? null))
+  const wanted = new Set(ids)
+  const homes = sectionsByFrame(sections)
+  const chosen = frames.filter((frame) => wanted.has(frame.id))
+  const groups = new Set(chosen.map((frame) => homes.get(frame.id)?.id ?? null))
   const nested = groups.size > 1
   const folders = new Map<string | null, string>()
   const takenFolders = new Set<string>()
   const taken = new Map<string, Set<string>>()
   return chosen.map((frame) => {
-    const section = nested ? sectionOf(sections, frame.id) : null
+    const section = nested ? homes.get(frame.id) : null
     let folder = ''
     if (section) {
       folder = folders.get(section.id) ?? frameId(section.name, takenFolders)
@@ -536,10 +602,13 @@ export function exportPaths(
 /** The board area around every frame, for "zoom to fit"; null for an empty board. */
 export function boardBounds(frames: readonly Box[]): Box | null {
   if (!frames.length) return null
-  const left = Math.min(...frames.map((frame) => frame.x))
-  const top = Math.min(...frames.map((frame) => frame.y))
-  const right = Math.max(...frames.map((frame) => frame.x + frame.width))
-  const bottom = Math.max(...frames.map((frame) => frame.y + frame.height))
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity]
+  for (const frame of frames) {
+    left = Math.min(left, frame.x)
+    top = Math.min(top, frame.y)
+    right = Math.max(right, frame.x + frame.width)
+    bottom = Math.max(bottom, frame.y + frame.height)
+  }
   return { x: left, y: top, width: right - left, height: bottom - top }
 }
 
@@ -560,6 +629,7 @@ export function fitCamera(
       (view.width - margin * 2) / Math.max(1, area.width),
       (view.height - margin * 2) / Math.max(1, area.height),
     ),
+    BOARD_ZOOM_MIN,
   )
   return {
     x: area.x + area.width / 2 - view.width / 2 / zoom,
