@@ -512,6 +512,67 @@ test('editing a waiting message goes on as the stopped one comes back to the mes
   await expect(box).toHaveText('Stopped')
 })
 
+test('an edit goes on in the message box when its waiting message is sent by itself', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  await useQueueAgent(session)
+  let release = holdReplies(session)
+  const { chat } = session
+  const box = chat.locator('[data-composer]')
+  const edit = async (text: string) => {
+    await chat.getByRole('button', { name: `Edit queued message: ${text}` }).click()
+    await expect(chat.getByRole('textbox', { name: `Edit queued message: ${text}` })).toBeFocused()
+  }
+  const sent = async () => (await session.chatSnapshot()).turns.at(-1)?.prompt
+  await send(session, 'Running')
+  await send(session, 'Make it dark')
+  await edit('Make it dark')
+  await chat.keyboard.type(' or ')
+  release()
+  await expect.poll(sent).toBe('Make it dark')
+  release = holdReplies(session)
+  await expect(chat.locator('[data-queue-item]')).toHaveCount(0)
+  await chat.keyboard.type('blue')
+  await expect(box).toHaveText('Make it dark or blue')
+
+  // Beside those words the next one's edit has no place. Saved in time, it's only the keyboard.
+  await send(session, 'And round')
+  await edit('And round')
+  await chat.keyboard.type('er')
+  await chat.keyboard.press('Enter')
+  await expect.poll(async () => prompts(await queued(session))).toEqual(['And rounder'])
+  release()
+  await expect.poll(sent).toBe('And rounder')
+  await expect(chat.locator('[data-queue-item]')).toHaveCount(0)
+  await chat.keyboard.type('!')
+  await expect(box).toHaveText('Make it dark or blue!')
+})
+
+test('a stopped message comes back to the message box without closing the model picker', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await waitFor(async () => (await session.state()).project !== null, 'the project to open')
+  const recorded = await useQueueAgent(session, true)
+  holdReplies(session)
+  await startSteerable(session, recorded, 'Stopped')
+  const { chat } = session
+  await chat.getByRole('button', { name: 'Stop', exact: true }).click()
+  await chat.getByRole('button', { name: 'Agent: Queue' }).click()
+  const search = chat.getByRole('combobox', { name: 'Search all models' })
+  await expect(search).toBeFocused()
+  await chat.keyboard.type('so')
+  const box = chat.locator('[data-composer]')
+  await expect(box).toHaveText('Stopped')
+  await chat.keyboard.type('nnet')
+  await expect(search).toHaveValue('sonnet')
+  await expect(box).toHaveText('Stopped')
+})
+
 /** The messages steered into `turn`'s reply, in order. */
 const steeredInto = (snapshot: Awaited<ReturnType<GuiSession['chatSnapshot']>>, turn = 0) =>
   snapshot.turns[turn]?.items.flatMap((item) => (item.kind === 'steer' ? [item.prompt] : [])) ?? []
