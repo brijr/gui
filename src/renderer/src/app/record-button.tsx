@@ -11,13 +11,14 @@ import { gui } from '../lib/api'
 import { cn } from '../lib/cn'
 import { readableError } from '../lib/errors'
 import { InlineError } from '../lib/field'
-import { CircleDot, Mic, Square, X } from '../lib/icons'
+import { CircleDot, Mic, Square } from '../lib/icons'
 import { menuPoint } from '../lib/menu-point'
-import { Button, filledTo, HIT_AREA, IconButton, TIGHT_HIT_AREA } from '../lib/ui'
+import { Button, filledTo, HIT_AREA } from '../lib/ui'
 import { CoveredPicture } from './covered-picture'
 import { PointerOverlay } from './recording-pointer'
 import { captureVoice, type Voice } from './recording-voice'
 import { Unfold } from './tool-toggle'
+import { NoticeText, ToolbarNotice } from './toolbar-notice'
 
 /** Frames for the agent are at most this many pixels on their longer side. */
 const FRAME_SIZE = 1568
@@ -91,28 +92,6 @@ export function RecordButton({
     setError(null)
     setVoiceNotice(null)
   }
-  useEffect(() => {
-    if (!shown) return
-    const clear = () => {
-      setError(null)
-      setVoiceNotice(null)
-    }
-    const timer = setTimeout(clear, 8000)
-    // Like a notice, it goes with Esc or a click anywhere else.
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing) clear()
-    }
-    const onPointerDown = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) clear()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('pointerdown', onPointerDown)
-    return () => {
-      clearTimeout(timer)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('pointerdown', onPointerDown)
-    }
-  }, [shown])
 
   const remember = (next: boolean) => {
     setNarrate(next)
@@ -464,27 +443,16 @@ export function RecordButton({
           {live?.voice && <Level voice={live.voice} />}
         </Unfold>
       </div>
-      {/* In the toolbar itself: anything hanging below it would sit under the preview, a
-          native view drawn over this page. A long reason is cut short; its tooltip has it all. */}
       {shown && (
-        <div className="ml-1.5 flex min-w-0 max-w-80 items-center gap-0.5 transition-opacity duration-(--motion-fade) starting:opacity-0">
+        <ToolbarNotice text={shown} tool={root} onDismiss={dismiss}>
           {error ? (
             <InlineError className="truncate">
               <span title={error}>Couldn’t record: {error}</span>
             </InlineError>
           ) : (
-            <p role="status" title={shown} className="select-text truncate text-small text-warning">
-              {shown}
-            </p>
+            <NoticeText title={shown}>{shown}</NoticeText>
           )}
-          <IconButton
-            className={TIGHT_HIT_AREA}
-            size="sm"
-            icon={X}
-            label="Dismiss"
-            onClick={dismiss}
-          />
-        </div>
+        </ToolbarNotice>
       )}
     </div>
   )

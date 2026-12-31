@@ -853,6 +853,16 @@ export type MorphEvent =
  */
 export type SidebarSlide = { left: number; right: number } | null
 
+/** What of the page a "Copy Full Page" copied, when that isn't all of it */
+export type CopiedPart =
+  /** Its top: it's longer than one screenshot can be */
+  | { part: 'top'; percent: number }
+  /** What was in view: the page scrolls inside a panel, not as a whole */
+  | { part: 'view' }
+
+/** What the screenshot menu did */
+export type ScreenshotResult = 'copied' | 'saved' | 'attached' | CopiedPart
+
 /**
  * An item in the toolbar's overflow ("…") menu: a tool that gave up its place in the toolbar
  * for want of room. Main shows them as a native menu and answers with the chosen `id`.
