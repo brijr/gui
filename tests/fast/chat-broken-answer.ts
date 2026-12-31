@@ -26,6 +26,7 @@ try {
     [
       ASKS,
       'writes:a=one ',
+      'wait:more',
       'writes:a=two ',
       FAILS,
       'wait:go',
@@ -37,10 +38,15 @@ try {
       let page: Turn | undefined
       let revision: number | undefined
       controller.on('turnUpdate', (update) => {
-        page = applyTurnUpdate(page, revision, update) ?? assert.fail('The page lost track')
+        // A copy, as the window gets: the chat goes on writing in the turn it hands over.
+        const got = structuredClone(update)
+        page = applyTurnUpdate(page, revision, got) ?? assert.fail('The page lost track')
         revision = update.revision
       })
       controller.send('Count')
+      // In two updates, the second of which adds to the first.
+      await until('the page has the start', () => texts(page).join() === 'one ')
+      end('more')
       // Until then it stays, however long that takes.
       await until('it broke off', () => texts(turn()).join() === 'one two ')
       await until('the page has it', () => texts(page).join() === 'one two ')
