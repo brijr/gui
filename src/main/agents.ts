@@ -132,7 +132,6 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     },
     signIn: 'Sign in from Settings → Agents, or run `cursor-agent login` in a terminal.',
     inAppSignIn: false,
-    installUrl: 'https://cursor.com/docs/cli/installation',
     terminalSignIn: {
       command: 'cursor-agent login',
       hint: 'Continue in your browser to sign in.',

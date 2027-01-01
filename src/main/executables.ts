@@ -82,8 +82,15 @@ export interface CommandFallback {
 }
 
 /**
+ * Grok's program, by its real path. On Linux its installer gives it the name `cursor-agent` too,
+ * where nothing has that.
+ */
+const GROK = /[\\/]agent-host[^\\/]*$/
+
+/**
  * Finds an agent's CLI on PATH: `command`, else `fallback` if that resolves to the
- * agent's own program. Returns the name it was found by and its path.
+ * agent's own program. Returns the name it was found by and its path. An agent with a `fallback`
+ * has names other CLIs take, so Grok under one of them isn't it.
  */
 export async function findAgentCommand(
   command: string,
@@ -91,11 +98,12 @@ export async function findAgentCommand(
   path: string | undefined,
   options: { wait?: boolean } = {},
 ): Promise<{ command: string; path: string } | null> {
+  const target = (file: string) => realpath(file).catch(() => file)
   const found = await findExecutable(command, path, options)
-  if (found) return { command, path: found }
+  if (found && !(fallback && GROK.test(await target(found)))) return { command, path: found }
   if (!fallback) return null
   const other = await findExecutable(fallback.command, path, options)
   if (!other) return null
-  const target = await realpath(other).catch(() => other)
-  return fallback.owner.test(target) ? { command: fallback.command, path: other } : null
+  const owned = fallback.owner.test(await target(other))
+  return owned ? { command: fallback.command, path: other } : null
 }
