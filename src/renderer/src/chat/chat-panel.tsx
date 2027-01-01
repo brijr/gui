@@ -60,11 +60,13 @@ import {
   keyedAnswer,
   setNotice,
   startNewChat,
+  typeDraft,
   useChat,
   waitingCard,
   whenPanelShown,
 } from './store'
 import { Transcript } from './transcript'
+import { typedCharacter } from './typed-key'
 
 const NOTICE_MS = 5000
 
@@ -844,6 +846,10 @@ const BUBBLE_DRAG_SLOP = 5
  * the page with nothing in the panel for them. The panel morphs into this bubble at its
  * anchored corner and main shrinks the view to it. Clicking it brings the panel back (and
  * stops picking); dragging it moves it to another corner of the window.
+ *
+ * A message about a pick, sent with picking still on, turns the panel into it under the user's
+ * hands, and the keyboard comes along. Typing on goes into the next message: it brings the panel
+ * back as a click does, and the draft takes the keys until the message box has them.
  */
 function ChatBubble({ running, picking }: { running: boolean; picking: boolean }) {
   const statusId = useId()
@@ -882,11 +888,25 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
     if (picking) gui.stopSelecting()
     else gui.expandChat()
   }
+  /** How typing brings the panel back, once it has: Space and Return no longer press the button. */
+  const opening = useRef<(() => void) | null>(null)
   const onKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (picking && event.key === 'Escape' && !event.nativeEvent.isComposing) {
       event.preventDefault()
       gui.stopSelecting()
+      return
     }
+    if (event.key === 'Enter' && opening.current) {
+      event.preventDefault()
+      opening.current()
+      return
+    }
+    const typed = typedCharacter(event.nativeEvent)
+    if (typed === null || (typed === ' ' && !opening.current)) return
+    event.preventDefault()
+    typeDraft(useChat.getState().draft.tr.insertText(typed))
+    opening.current ??= picking ? gui.stopSelecting : gui.expandChat
+    opening.current()
   }
   const status = waiting
     ? 'The agent is waiting for you. '

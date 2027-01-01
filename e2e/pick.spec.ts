@@ -267,7 +267,20 @@ test('picks are markers in the message box: typing goes there, and the agent get
   expect(second).toBeGreaterThan(first)
   expect(meta.selection).toEqual([])
 
-  // The message box is empty again; the sent message shows each marker as a chip.
+  // Picking goes on, so the floating chat is its button again, and has the keyboard. What's typed
+  // there is the next message: the chat opens for it, with every letter. A shortcut is none.
+  const { chat } = session
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+  await chat.keyboard.press('Control+k')
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+  await chat.keyboard.type('and a bit larger')
+  await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger')
+  await keyboardInChat(session)
+  expect(await selecting(session)).toBe(false)
+  await chat.keyboard.type(', too')
+  await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger, too')
+
+  // The markers went with the message, which shows each as a chip.
   await expect(markers(session)).toHaveCount(0)
   // Floating, the panel may be its message box alone: the conversation shows when it grows.
   await session.chat.evaluate(() => window.gui.expandChat())
