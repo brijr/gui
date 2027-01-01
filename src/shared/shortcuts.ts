@@ -832,20 +832,32 @@ const WAYS_OUT: readonly ShortcutId[] = [
   'nextTab',
 ]
 
-/** What the keys beside the letters type on a US keyboard, for one that types letters there */
+/** The keys beside the letters that the menu has, by what they type on a US keyboard */
 const US_KEYS: Record<string, string> = { Period: '.', BracketLeft: '[', BracketRight: ']' }
 
 /**
- * The accelerator of the menu's that the event is, if it's for one of those. The menu goes by the
- * key, not by what it types: R on a Cyrillic keyboard, 1 on a French one without Shift, and [
- * with Shift, which types {.
+ * What the menu takes a key for. It goes by the key, not by what it types: R on a Cyrillic
+ * keyboard, 1 on a French one without Shift, and [ with Shift, which types {. So . from the key of
+ * / is no . to it, nor the number pad's 1 a 1. Null for one the menu may have as something else.
  */
-export function wayOut({ code, ...event }: KeyPress & { code: string }): string | null {
+function menuKey({ key, code }: { key: string; code: string }): string | null {
   const [, letter, digit] = /^(?:Key([A-Z])|Digit([1-9]))$/.exec(code) ?? []
-  const other = /^[^\p{Script=Latin}\p{Script=Common}]$/u.test(event.key)
-  if (other) event.key = letter ?? US_KEYS[code] ?? event.key
-  else if (digit) event.key = digit
-  else if (event.shiftKey) event.key = { '{': '[', '}': ']' }[event.key] ?? event.key
+  if (digit) return digit
+  // Another script's, and then a Latin letter, which is what it types wherever its key is.
+  if (/^[^\p{Script=Latin}\p{Script=Common}]$/u.test(key)) return letter ?? US_KEYS[code] ?? null
+  if (/^\p{Script=Latin}$/u.test(key)) return key
+  if (key.length > 1) return key
+  // On a Dvorak keyboard . is among the letters.
+  if (key === '.' && letter) return key
+  const typed = { '{': '[', '}': ']' }[key] ?? key
+  return typed === US_KEYS[code] ? typed : null
+}
+
+/** The accelerator of the menu's that the event is, if it's for one of those. */
+export function wayOut({ code, ...event }: KeyPress & { code: string }): string | null {
+  const key = menuKey({ key: event.key, code })
+  if (key === null) return null
+  event.key = key
   const accelerators = WAYS_OUT.flatMap((id) => {
     const { accelerator, alternates = [] }: ShortcutSpec = SHORTCUTS[id]
     return [accelerator, ...alternates]

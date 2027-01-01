@@ -43,10 +43,17 @@ afterEach(() => {
   Reflect.deleteProperty(app, 'quit')
 })
 
+/** The key that types it on a US keyboard */
+function codeOf(name: string) {
+  if (/^[a-z]$/i.test(name)) return `Key${name.toUpperCase()}`
+  if (/^\d$/.test(name)) return `Digit${name}`
+  return { '.': 'Period', '/': 'Slash' }[name] ?? name
+}
+
 function key(name: string, more: Partial<Input> = {}): Input {
-  const input = { type: 'keyDown', key: name, code: '', isAutoRepeat: false, isComposing: false }
+  const input = { type: 'keyDown', key: name, isAutoRepeat: false, isComposing: false }
   const held = { shift: false, control: !IS_MAC, alt: false, meta: IS_MAC }
-  return { ...input, ...held, location: 0, modifiers: [], ...more } as Input
+  return { ...input, ...held, code: codeOf(name), location: 0, modifiers: [], ...more } as Input
 }
 
 /** A page that computes at `rate` of a core, and answers what it was asked only when told to. */
@@ -309,6 +316,86 @@ test('what the page hands on late doesn’t run a second time, and its keys work
   expect(keys.takes(key('t'))).toBe(false)
 })
 
+test('woken, and then busy in turns without an answer, its keys work again', async () => {
+  const { keys, pass, state } = page()
+  // One of the user's, a page's own, the agent's, and one held down
+  keys.takes(key('t'))
+  keys.takes(key('c'))
+  keys.takes(key('r'), false)
+  keys.takes(key('t', { isAutoRepeat: true }))
+  // No page says that these arrive.
+  keys.takes(key('x', { control: false, meta: false }))
+  keys.takes(key('t', { type: 'keyUp' }))
+  await pass(SECOND * 2)
+  expect(keys.takes(key('t'))).toBe(true)
+  // Those it had before come first, and mustn't run again however slowly it gets round to them.
+  for (let old = 0; old < 4; old++) {
+    keys.heard()
+    await pass(SECOND)
+    expect(state.ignored).toBe(true)
+  }
+  expect(keys.takes(key('t'))).toBe(false)
+  keys.heard()
+  // What's handed on may be a moment behind.
+  await pass(WAIT - 2)
+  expect(state.ignored).toBe(true)
+  await pass(3)
+  expect(state.ignored).toBe(false)
+  for (let press = 0; press < 4; press++) {
+    expect(keys.takes(key('t'))).toBe(false)
+    keys.heard()
+    await pass(SECOND)
+    expect(state.ignored).toBe(false)
+  }
+})
+
+test('keys that never arrive don’t keep the next ones from it for good', async () => {
+  const { keys, pass, answer, state } = page()
+  const wake = async () => {
+    await pass(SECOND * 2)
+    expect(keys.takes(key('t'))).toBe(true)
+  }
+  // An embedded page had these.
+  for (let press = 0; press < 30; press++) keys.takes(key('c'))
+  keys.takes(key('t'))
+  await wake()
+  answer()
+  await pass(WAIT * 2)
+  answer()
+  await pass(WAIT * 2)
+  expect(state.ignored).toBe(false)
+  // Stuck again, with one key before it
+  keys.takes(key('t'))
+  await wake()
+  keys.heard()
+  expect(keys.takes(key('t'))).toBe(false)
+  keys.heard()
+  await pass(WAIT + 1)
+  expect(state.ignored).toBe(false)
+})
+
+test('a key that arrives after the page it was for doesn’t count for the next one', async () => {
+  const { keys, pass, state } = page()
+  keys.takes(key('t'))
+  keys.over()
+  keys.heard()
+  keys.takes(key('t'))
+  await pass(SECOND * 2)
+  expect(keys.takes(key('t'))).toBe(true)
+  // The one from before the taken one; it hasn't handed it on yet.
+  keys.heard()
+  await pass(SECOND)
+  expect(state.ignored).toBe(true)
+})
+
+test('the agent’s keys aren’t taken', async () => {
+  const { keys, pass } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 2)
+  expect(keys.takes(key('t'), false)).toBe(false)
+  expect(keys.takes(key('t'))).toBe(true)
+})
+
 test('free for a moment and stuck again, it still hands nothing on', async () => {
   const { keys, pass, answer, state } = page()
   keys.takes(key('.'))
@@ -373,7 +460,7 @@ test('which keys get the user out', () => {
   const press = (name: string, more: object = {}) =>
     wayOut({
       key: name,
-      code: '',
+      code: codeOf(name),
       metaKey: IS_MAC,
       ctrlKey: !IS_MAC,
       altKey: false,
@@ -413,4 +500,27 @@ test('the keys are the keyboard’s own, whatever they type on it', () => {
   expect(press('z', 'KeyW')).toBe(null)
   expect(press('w', 'KeyZ')).toBe('CmdOrCtrl+W')
   expect(press('!', 'Digit1', { shiftKey })).toBe(null)
+  // . is among the letters on a Dvorak keyboard.
+  expect(press('.', 'KeyE')).toBe('CmdOrCtrl+.')
+  // Thai and Hindi have letters that are marks.
+  expect(press('ी', 'KeyR')).toBe('CmdOrCtrl+R')
+})
+
+test('a stuck page runs nothing that the menu has as something else, or not at all', () => {
+  const press = (name: string, code: string, shiftKey = false) =>
+    wayOut({ key: name, code, metaKey: IS_MAC, ctrlKey: !IS_MAC, altKey: false, shiftKey })
+  // Keyboard Shortcuts, on a Russian or Hebrew keyboard, and not Stop
+  expect(press('.', 'Slash')).toBe(null)
+  // The number pad
+  for (let digit = 1; digit <= 9; digit++) expect(press(`${digit}`, `Numpad${digit}`)).toBe(null)
+  expect(press('.', 'NumpadDecimal')).toBe(null)
+  // Right to left, [ and ] are each on the other's key; on a French keyboard : is on that of .
+  for (const shift of [false, true]) {
+    expect(press(shift ? '{' : '[', 'BracketRight', shift)).toBe(null)
+    expect(press(shift ? '}' : ']', 'BracketLeft', shift)).toBe(null)
+  }
+  expect(press(':', 'Period')).toBe(null)
+  // With Shift, French . is on the key of ,
+  expect(press('.', 'Comma', true)).toBe(null)
+  expect(press('б', 'Comma')).toBe(null)
 })

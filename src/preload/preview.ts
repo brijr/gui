@@ -508,9 +508,10 @@ window.addEventListener(
   true,
 )
 // `document.open` takes every listener away, this one too: then nobody can say that they arrive.
-new MutationObserver((changes) => {
-  if (changes.some((change) => change.removedNodes.length))
-    ipcRenderer.send(PreviewView.keysUnheard)
+new MutationObserver((changes, observer) => {
+  if (!changes.some((change) => change.removedNodes.length)) return
+  observer.disconnect()
+  ipcRenderer.send(PreviewView.keysUnheard)
 }).observe(document, { childList: true })
 
 // Capturing on the window, added before the page's own scripts run, so this hears it first.

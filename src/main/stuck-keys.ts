@@ -47,6 +47,10 @@ export class StuckKeys {
    * a key was taken would run a second time. They only get fewer, until another key is taken.
    */
   private ignoring = 0
+  /** Keys with Ctrl or ⌘ it was given that its preload hasn't said arrived */
+  private given = 0
+  /** Those of them from before the last one taken */
+  private before = 0
   private next: NodeJS.Timeout | undefined
   /** The page's preload can't say when a key arrives, so none is taken */
   private deaf = false
@@ -78,6 +82,9 @@ export class StuckKeys {
   /** It's gone, or another page took its place. */
   over() {
     this.deaf = false
+    // What it was given and never heard went with it.
+    this.given = 0
+    this.before = 0
     this.answered()
   }
 
@@ -93,17 +100,28 @@ export class StuckKeys {
     clearTimeout(this.next)
     this.next = setTimeout(() => {
       if (this.wc.isDestroyed()) return
-      if (!this.ignoring) this.wc.setIgnoreMenuShortcuts(false)
-      else if (!this.asked) this.ask(false)
+      if (!this.ignoring) {
+        this.wc.setIgnoreMenuShortcuts(false)
+        // Any still out never arrived, such as those of an embedded page.
+        this.given -= this.before
+        this.before = 0
+      } else if (!this.asked) this.ask(false)
     }, this.wait)
   }
 
   /**
    * A key reached the page (src/preload/preview.ts). One that splits its work up hears its keys
-   * long before it gets round to answering.
+   * long before it gets round to answering. They arrive in turn, so after one from since the last
+   * was taken, all those before it have been handed on, and the menu takes the next.
    */
   heard() {
     if (this.asked) this.asked.unheard = false
+    if (this.given) this.given--
+    if (this.before) this.before--
+    else if (this.ignoring) {
+      this.ignoring = 1
+      this.answered()
+    }
   }
 
   /** From now on this page's preload can't tell. */
@@ -113,9 +131,15 @@ export class StuckKeys {
 
   /**
    * A key pressed in the page. True when it was the menu's and the page is stuck: it's run, and
-   * the page mustn't get it.
+   * the page mustn't get it. Never one that isn't the user's.
    */
-  takes(input: Input): boolean {
+  takes(input: Input, users = true): boolean {
+    if (users && this.runs(input)) return true
+    if (input.type === 'keyDown' && (input.control || input.meta)) this.given++
+    return false
+  }
+
+  private runs(input: Input): boolean {
     if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing) return false
     const accelerator = wayOut({
       key: input.key,
@@ -134,6 +158,7 @@ export class StuckKeys {
       return false
     }
     this.ignoring = 2
+    this.before = this.given
     this.wc.setIgnoreMenuShortcuts(true)
     // Not inside the page's own event, which closing its tab would end.
     setTimeout(run, 0)

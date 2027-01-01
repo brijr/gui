@@ -212,6 +212,62 @@ test('a page that splits its work up hears its keys, and keeps them', async ({ l
   }
 })
 
+test('a page that’s free again but has a lot to do gets its keys back', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.app.evaluate(({ webContents }) => {
+    const preview = webContents.getAllWebContents().find((wc) => /^https?:/.test(wc.getURL()))
+    if (!preview) return
+    const seen = { ignored: false, unheard: 0 }
+    // One with a lot to do may leave Gui's own question to the last: here it never answers that.
+    const frame = preview.mainFrame
+    const run = frame.executeJavaScript.bind(frame)
+    frame.executeJavaScript = (code) => (code === '0' ? new Promise(() => {}) : run(code))
+    Object.assign(globalThis, { seen, frame })
+    const ignore = preview.setIgnoreMenuShortcuts.bind(preview)
+    preview.setIgnoreMenuShortcuts = (on) => {
+      seen.ignored = on
+      ignore(on)
+    }
+    preview.on('ipc-message', (_event, channel) => {
+      if (channel === 'preview-view:keys-unheard') seen.unheard++
+    })
+  })
+  const seen = () =>
+    session.app.evaluate(
+      () => (globalThis as unknown as { seen: { ignored: boolean; unheard: number } }).seen,
+    )
+  await inPreview(
+    session,
+    'setTimeout(() => { const end = performance.now() + 5000; while (performance.now() < end); }, 50)',
+  )
+  await waitFor(async () => (await inPreview(session, '1')) === null, 'the page to be stuck')
+  await press(session, 't')
+  await pause(2500)
+  await press(session, 't')
+  await waitFor(async () => (await tabCount(session)) === 2, 'the new tab')
+  expect((await seen()).ignored).toBe(true)
+  await waitFor(async () => (await inPreview(session, '1')) === 1, 'the page to be free again')
+  await pause(1000)
+  expect((await seen()).ignored).toBe(true)
+  await press(session, 'k')
+  await waitFor(async () => !(await seen()).ignored, 'the menu to have its keys back')
+
+  // However often a page takes its own document apart, it says so once.
+  await inPreview(
+    session,
+    `(async () => {
+      for (let times = 0; times < 50; times++) {
+        const note = document.appendChild(document.createComment(''))
+        note.remove()
+        await new Promise((resolve) => setTimeout(resolve))
+      }
+    })()`,
+  )
+  await pause(300)
+  expect((await seen()).unheard).toBe(1)
+})
+
 test('Gui’s keys work in a page that’s stuck, once for each press', async ({ launch }) => {
   const session = await launch({ fixture: 'vite' })
   await session.waitForPreview()

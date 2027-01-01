@@ -5058,7 +5058,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (board?.openId) this.stopPreview(board.frameAt(this.committedUrl) === board.openId)
     })
     wc.on('before-input-event', (event, input) => {
-      if (activeWc() && !this.agentInput && stuckKeys.takes(input)) event.preventDefault()
+      if (stuckKeys.takes(input, Boolean(activeWc()) && !this.agentInput)) event.preventDefault()
     })
     wc.on('before-input-event', (event, input) => {
       if (!activeWc() || input.type !== 'keyDown' || input.key !== 'Escape') return
