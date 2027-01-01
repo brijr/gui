@@ -106,14 +106,15 @@ const BLEED_END: Record<ControlSize, { plain: string; icon: string }> = {
  */
 const BLEED_FOCUS = 'focus-visible:-outline-offset-1'
 
+// In a Windows contrast theme fills are gone: a filled button keeps its edge as a border there.
 const VARIANT: Record<ButtonVariant, string> = {
   primary:
-    'bg-accent text-accent-fg enabled:not-aria-disabled:hover:bg-accent-hover disabled:bg-fill disabled:text-subtle aria-disabled:bg-fill aria-disabled:text-subtle',
+    'bg-accent text-accent-fg enabled:not-aria-disabled:hover:bg-accent-hover disabled:bg-fill disabled:text-subtle aria-disabled:bg-fill aria-disabled:text-subtle forced-colors:border',
   // A soft fill, with no outline or shadow: a border only when the system asks for more
   // contrast (--control-line), so it keeps its size either way.
   secondary: `border border-control-line bg-fill text-fg enabled:not-aria-disabled:hover:tint ${FADE}`,
   ghost: `text-muted enabled:not-aria-disabled:hover:bg-hover enabled:not-aria-disabled:hover:text-fg ${FADE}`,
-  danger: `bg-danger-soft text-danger enabled:not-aria-disabled:hover:tint ${FADE}`,
+  danger: `bg-danger-soft text-danger enabled:not-aria-disabled:hover:tint ${FADE} forced-colors:border`,
 }
 
 interface ButtonLook {

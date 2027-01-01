@@ -1054,6 +1054,66 @@ html.transparent body {
     --elevation-control: 0 0 0 1px var(--edge);
   }
 }
+/*
+ * A Windows contrast theme (forced colors): the system replaces every color and drops fills and
+ * shadows, which is all that said what's on or chosen here. So what an element says of itself to
+ * a screen reader is drawn in the theme's own colors: chosen, a ring in its highlight color; the
+ * keyboard's place stays the outline in its text color, inside that ring when it's on both. Not
+ * the frames of a canvas, which draws its own selection.
+ */
+@media (forced-colors: active) {
+  /* Of itself it would be drawn in the highlight color, as if it were chosen. */
+  :focus-visible {
+    outline-color: ButtonText;
+  }
+  :is(
+    [aria-checked="true"],
+    [aria-selected="true"],
+    [aria-pressed="true"],
+    [aria-current]:not([aria-current="false"])
+  ):not([role="switch"], [data-frame]) {
+    /* Left alone, or the ring (a shadow) would be dropped too; what's inside isn't. */
+    forced-color-adjust: none;
+    border-color: Highlight;
+    background: ButtonFace;
+    box-shadow: inset 0 0 0 2px Highlight;
+    color: ButtonText;
+    > :not(svg) {
+      forced-color-adjust: auto;
+    }
+    &:focus-visible {
+      outline-offset: -5px;
+    }
+  }
+  /* On, its track is filled; off, only its edge and thumb are drawn. */
+  [role="switch"] {
+    forced-color-adjust: none;
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+    &[aria-checked="true"] {
+      border-color: Highlight;
+      background: Highlight;
+      color: HighlightText;
+    }
+    &:disabled {
+      border-color: GrayText;
+      color: GrayText;
+      opacity: 1;
+      &[aria-checked="true"] {
+        background: GrayText;
+        color: ButtonFace;
+      }
+    }
+    > * {
+      background: currentColor;
+    }
+  }
+  /* What is nothing but a color: a status dot, a meter's bar, a distance between elements. */
+  :is(.bg-accent, .bg-success, .bg-warning, .bg-danger, .bg-muted, .bg-current):empty {
+    background: CanvasText;
+  }
+}
 /* A hairline all round: an image's frame where the page in it is the panel's own color. */
 @utility border-hairline {
   border-width: var(--hairline);

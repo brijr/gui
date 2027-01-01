@@ -82,6 +82,8 @@ function open(id: string): Strip | null {
   const line = doc.createElement('div')
   line.style.position = 'fixed'
   line.style.pointerEvents = 'none'
+  // A Windows contrast theme would paint the line in the background's own color.
+  line.style.forcedColorAdjust = 'none'
   doc.body.append(line)
   // The drag strip only shows where a guide is going; the pointer is held elsewhere.
   if (id !== 'drag') listen(id, doc.documentElement)

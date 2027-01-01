@@ -9,7 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import type { SettingsState } from '../src/shared/types'
 import { holdsIdleSleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
@@ -105,6 +105,79 @@ test('keep-awake mode is set from Settings', async ({ launch }) => {
     await page.emulateMedia({ colorScheme: 'dark' })
     await shot(page, 'keep-awake-dark')
   }
+})
+
+/** How a control is drawn: its own fill and ring, and a switch's thumb. */
+const drawn = (control: Locator) =>
+  control.evaluate((el) => {
+    const { backgroundColor: fill, boxShadow: ring, borderTopColor: edge } = getComputedStyle(el)
+    const thumb = el.firstElementChild && getComputedStyle(el.firstElementChild).backgroundColor
+    return { fill, ring, edge, thumb }
+  })
+
+test('in a Windows contrast theme, what’s on and what’s chosen can be told', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.chrome.evaluate(() => window.gui.openSettings('general'))
+  const page = await settingsPage(session)
+  const sounds = page.getByRole('switch', { name: 'Play sounds' })
+  const finishes = page.getByRole('switch', { name: 'Notify me when an agent finishes' })
+  await expect(finishes).toHaveAttribute('aria-checked', 'true')
+  await expect(sounds).toHaveAttribute('aria-checked', 'true')
+  await sounds.click()
+  await expect(sounds).toHaveAttribute('aria-checked', 'false')
+  const keepAwake = page.getByRole('radiogroup', { name: 'Keep awake' })
+  const choices = {
+    section: [
+      page.getByRole('button', { name: 'General', exact: true }),
+      page.getByRole('button', { name: 'Agents', exact: true }),
+    ],
+    segment: [
+      keepAwake.getByRole('radio', { name: 'Off', exact: true }),
+      keepAwake.getByRole('radio', { name: 'Always', exact: true }),
+    ],
+  }
+  // Outside one, a fill says it, and nothing of this shows.
+  for (const pair of Object.values(choices)) {
+    for (const control of pair) expect((await drawn(control)).ring).toBe('none')
+  }
+
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme, forcedColors: 'active' })
+    // The track fades from one color to the other.
+    await expect
+      .poll(async () => (await drawn(finishes)).fill !== (await drawn(sounds)).fill, colorScheme)
+      .toBe(true)
+    const off = await drawn(sounds)
+    expect(off.thumb, 'the thumb while off').not.toBe(off.fill)
+    expect(off.edge, 'the edge while off').not.toBe(off.fill)
+    await expect
+      .poll(async () => {
+        const { fill, thumb } = await drawn(finishes)
+        return thumb !== fill
+      }, 'the thumb while on')
+      .toBe(true)
+    for (const [what, [chosen, other]] of Object.entries(choices)) {
+      expect((await drawn(chosen)).ring, `the chosen ${what}`).not.toBe('none')
+      expect((await drawn(other)).ring, `another ${what}`).toBe('none')
+    }
+    await shot(page, `contrast-theme-${colorScheme}`)
+  }
+  // The keyboard's place is drawn on top of a choice, and in another color than one: a section
+  // it's on and hasn't opened would look open.
+  const ring = (await drawn(choices.section[0])).edge
+  for (const control of choices.section) {
+    await control.focus()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Shift+Tab')
+    await expect(control).toBeFocused()
+    const outline = await control.evaluate((el) => {
+      const { outlineStyle: style, outlineColor: color } = getComputedStyle(el)
+      return { style, color }
+    })
+    expect(outline.style).toBe('solid')
+    expect(outline.color).not.toBe(ring)
+  }
+  expect((await drawn(choices.section[0])).ring).not.toBe('none')
 })
 
 // No agent usage: checks only start (and never prompt) a session, Pi's is /usr/bin/true,

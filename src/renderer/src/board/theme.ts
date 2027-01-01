@@ -21,6 +21,8 @@ export function readInks(host: HTMLElement): Float32Array {
   const inks = new Float32Array(INK_COUNT * 4)
   const probe = document.createElement('span')
   probe.style.display = 'none'
+  // A Windows contrast theme gives every text one color, and this reads colors through a text's.
+  probe.style.forcedColorAdjust = 'none'
   host.append(probe)
   const read = (value: string, alpha = 1) => {
     probe.style.color = value
