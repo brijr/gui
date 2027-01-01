@@ -27,6 +27,7 @@ let failedPage: string | null = null
 /** A page that can't be read, and how many files were being read at once at most */
 let unreadablePage: string | null = null
 const reads = { now: 0, most: 0 }
+/** A page's write that waits; ⌘Z writes it to a temp file beside it first */
 let frameWrite: { path: string; gate: Promise<void>; calls: number } | null = null
 let unreadableFrames: string | null = null
 /** Stands in for a page being captured; null is one that couldn't be */
@@ -82,7 +83,7 @@ mock.module('node:fs/promises', () => ({
     })
   }) as typeof fs.readFile,
   writeFile: (async (path, data, options) => {
-    if (frameWrite?.path === path) {
+    if (frameWrite && (frameWrite.path === path || /[\\/]\.gui-\w+\.tmp$/.test(String(path)))) {
       frameWrite.calls++
       await frameWrite.gate
     }
@@ -159,13 +160,13 @@ const toolsFor = (value: InstanceType<typeof BoardSession>) =>
     closed: new AbortController().signal,
   })
 /** Runs `task` with console warnings and errors kept, not printed (the harness wants none). */
-async function quietly<T>(task: () => Promise<T>) {
+async function quietly<T>(task: (logged: string[]) => Promise<T>) {
   const logged: string[] = []
   const { warn, error } = console
   console.warn = (...args: unknown[]) => logged.push(args.map(String).join(' '))
   console.error = console.warn
   try {
-    return { result: await task(), logged }
+    return { result: await task(logged), logged }
   } finally {
     console.warn = warn
     console.error = error
@@ -596,9 +597,9 @@ try {
   writing = async () => {
     throw new Error('No room on the disk')
   }
-  const full = await quietly(async () => {
+  const full = await quietly(async (logged) => {
     await unsaved.arrange([{ id: 'a', x: 777 }])
-    await new Promise((done) => setTimeout(done, 20))
+    await until(() => logged.length > 0)
   })
   assert.match(full.logged.join(), /No room on the disk/)
   writing = null

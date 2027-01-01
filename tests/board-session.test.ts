@@ -9,7 +9,8 @@ test('BoardSession races and lifecycle with isolated platform stubs', async () =
   ])
   expect(result.stdout).toContain('close/open passed')
   expect(result.stderr).toBe('')
-}, 10_000)
+  // 7 to 9 seconds on GitHub's Windows machines, and up to 30 on a busy one.
+}, 60_000)
 
 test('offscreen renderers stop painting and unload before returning idle', async () => {
   const result = await promisify(execFile)(process.execPath, [
@@ -28,6 +29,14 @@ test('a canvas whose pages come and go in any order and at any speed', async () 
   expect(result.stderr).toBe('')
   // Real git, slowed down, in a few dozen repos.
 }, 120_000)
+
+test('pages ⌘Z puts back while others are at work in the folder', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-undo-pages.ts'),
+  ])
+  expect(result.stdout).toContain('put back on a canvas passed')
+  expect(result.stderr).toBe('')
+}, 60_000)
 
 test('frames whose page is missing', async () => {
   const result = await promisify(execFile)(process.execPath, [
