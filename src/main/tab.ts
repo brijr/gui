@@ -6890,7 +6890,8 @@ export class ProjectTab implements ChatPanelOwner {
         this.unsentSent(draft)
         recordings.retain(ids)
         // A message from outside the chat (the board's starters): the chat shows it going.
-        if (this.panel.untuck()) this.layout()
+        // Begun at the chat's bubble while picking, it's the bubble again.
+        if (this.panel.untuck(true)) this.layout()
         return true
       }
     } catch {
@@ -8441,8 +8442,8 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /** The message box's Show conversation: the floating panel grows to show it. */
-  expandChat() {
-    this.panel.expandChat()
+  expandChat(writing: boolean) {
+    this.panel.expandChat(writing)
   }
 
   /**

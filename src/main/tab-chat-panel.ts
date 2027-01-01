@@ -153,6 +153,8 @@ export class ChatPanel {
   private tucked = false
   /** The message box has something to send: the panel stays open for it */
   private drafted = false
+  /** A message begun by typing at the bubble: the panel stays open for it as picking goes on */
+  private writing = false
   private popout: BrowserWindow | null = null
   private readonly resizedKeyboard = new ResizedKeyboard(
     () => this.tab.chatView,
@@ -222,11 +224,14 @@ export class ChatPanel {
 
   /**
    * Floating, the chat is its bubble while the user picks, until there's a pick: then its
-   * message box shows, to write about it, as picking goes on.
+   * message box shows, to write about it, as picking goes on. So it does for a message begun
+   * by typing at the bubble, until it's sent.
    */
   private get bubbled() {
     const picking =
-      this.tab.state.preview.selecting && !this.tab.resources.chat?.meta.selection.length
+      this.tab.state.preview.selecting &&
+      !this.writing &&
+      !this.tab.resources.chat?.meta.selection.length
     return (picking || this.tucked) && this.chatShown && !this.docked
   }
 
@@ -313,10 +318,15 @@ export class ChatPanel {
     this.focusChat()
   }
 
-  /** The message box's Show conversation: the panel grows, its message box keeping the keyboard. */
-  expandChat() {
+  /**
+   * The message box's Show conversation: the panel grows, its message box keeping the keyboard.
+   * `writing`: the user began a message at the bubble, which doesn't end picking.
+   */
+  expandChat(writing = false) {
     if (this.tab.state.remote) return
     if (this.consumeCatchClick()) return
+    this.writing = writing && this.tab.state.preview.selecting
+    if (this.writing) return this.focusAfterPick()
     this.showConversation()
     this.focusChat()
   }
@@ -1009,6 +1019,7 @@ export class ChatPanel {
 
   /** Picking ended with a card that came up meanwhile: it shows now, as it would have then. */
   attentionShown() {
+    this.writing = false
     const waiting = this.attentionWaiting
     this.attentionWaiting = false
     if (waiting && this.tab.resources.chat?.awaitingPermission) this.revealChat()
@@ -1032,10 +1043,14 @@ export class ChatPanel {
     this.tab.layout()
   }
 
-  /** Out of its bubble (`pagePressed`) for whoever lays it out next; true if it was in it. */
-  untuck() {
-    const was = this.tucked
+  /**
+   * Out of its bubble (`pagePressed`) for whoever lays it out next; true if it was in it. `sent`:
+   * a message went, so one begun at the bubble while picking no longer keeps it open.
+   */
+  untuck(sent = false) {
+    const was = this.tucked || (sent && this.writing)
     this.tucked = false
+    if (sent) this.writing = false
     return was
   }
 
