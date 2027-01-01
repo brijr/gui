@@ -990,8 +990,11 @@ export interface GuiApi {
   arrangeSelection(order: string[], dropped: string[]): Promise<void>
   /** The pointer is over a pick's marker (null: it left), so the page outlines it */
   hoverSelection(id: string | null): void
-  /** Shows the conversation: the floating panel grows from its message box */
-  expandChat(): void
+  /**
+   * Shows the conversation: the floating panel grows from its message box. `writing`: the user
+   * typed at the bubble, which opens it without ending picking.
+   */
+  expandChat(writing?: boolean): void
   /** Moves the chat into a window of its own, or back into the project's window */
   togglePopOut(): void
   toggleDock(): void

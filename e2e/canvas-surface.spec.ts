@@ -122,6 +122,19 @@ test('a GPU context lost and never given back says the canvas can’t be shown',
   await expect(chrome.locator('[role="application"]')).toHaveCount(0)
 })
 
+// It gives every text one color, and the canvas reads its colors through a text's: the whole
+// canvas was then that one color, white in a dark theme.
+test('in a Windows contrast theme, the canvas keeps its colors', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite', open: 'recent' })
+  const { chrome } = session
+  await chrome.getByRole('button', { name: /New canvas/ }).click()
+  await waitFor(async () => (await session.state()).board, 'the canvas')
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await chrome.emulateMedia({ colorScheme, forcedColors: 'active' })
+    await waitFor(async () => near(await corner(chrome), CANVAS[colorScheme]), colorScheme)
+  }
+})
+
 test('the canvas follows the appearance and the display’s scale', async ({ launch }) => {
   // The same start on every display. From 1×, zooming in would put frames out of sight, and those
   // keep the thumbnails they have.

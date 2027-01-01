@@ -849,7 +849,8 @@ const BUBBLE_DRAG_SLOP = 5
  *
  * A message about a pick, sent with picking still on, turns the panel into it under the user's
  * hands, and the keyboard comes along. Typing on goes into the next message: it brings the panel
- * back as a click does, and the draft takes the keys until the message box has them.
+ * back as a pick does, with picking still on, and the draft takes the keys until the message box
+ * has them.
  */
 function ChatBubble({ running, picking }: { running: boolean; picking: boolean }) {
   const statusId = useId()
@@ -899,14 +900,20 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
     if (event.key === 'Enter' && opening.current) {
       event.preventDefault()
       opening.current()
-      return
     }
+  }
+  // Not as the key goes down: after a dead key (´), only the character itself is whole (é).
+  const onKeyPress = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
     const typed = typedCharacter(event.nativeEvent)
     if (typed === null || (typed === ' ' && !opening.current)) return
     event.preventDefault()
     typeDraft(useChat.getState().draft.tr.insertText(typed))
-    opening.current ??= picking ? gui.stopSelecting : gui.expandChat
+    opening.current ??= () => gui.expandChat(true)
     opening.current()
+  }
+  // A space presses a button as the key comes up, whatever its character did.
+  const onKeyUp = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === ' ' && opening.current) event.preventDefault()
   }
   const status = waiting
     ? 'The agent is waiting for you. '
@@ -923,6 +930,8 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
         onPointerDown={onPointerDown}
         onClick={onClick}
         onKeyDown={onKeyDown}
+        onKeyPress={onKeyPress}
+        onKeyUp={onKeyUp}
         // Floats over the page like the panel, so the same strong hairline and shadow.
         className={cn(
           'group relative flex size-full cursor-grab items-center justify-center rounded-full border border-line-strong bg-raised text-muted shadow-panel transition-[color,opacity] hover:text-fg hover:tint active:cursor-grabbing',

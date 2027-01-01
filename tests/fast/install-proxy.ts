@@ -1,13 +1,14 @@
 import { afterAll, beforeEach, expect, mock, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { tarPath } from '../../src/main/os'
 import { execFileSync } from '../../src/main/process'
+import { remove } from './remove'
 
 // Isolated process, run by tests/install-proxy.test.ts: Gui's own installs of an agent's CLI and
 // of Node.js where only the system's proxy gets out. Electron's `net` is a stand-in that asks a
@@ -30,10 +31,10 @@ const proxy = createServer(({ url = '' }, response) => {
 })
 await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
 const { port } = proxy.address() as AddressInfo
-afterAll(() => {
+afterAll(async () => {
   proxy.closeAllConnections()
   proxy.close()
-  rmSync(dir, { recursive: true, force: true })
+  await remove(dir)
 })
 
 class Request extends EventEmitter {
@@ -94,10 +95,10 @@ const { installAgentBinary } = await import('../../src/main/agent-binaries')
 const { folderFor } = await import('../../src/main/node-paths')
 const { nodeRuntime } = await import('../../src/main/node-runtime')
 
-beforeEach(() => {
+beforeEach(async () => {
   for (const list of [asked, made, directly]) list.length = 0
   blocked = true
-  rmSync(join(data, 'agents'), { recursive: true, force: true })
+  await remove(join(data, 'agents'))
 })
 const installed = join(data, 'agents', 'codex', folderFor('9.9.9'), 'package', 'codex')
 const file = `${REGISTRY}/@openai/codex/-/codex-9.9.9.tgz`

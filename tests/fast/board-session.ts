@@ -471,6 +471,35 @@ try {
   assert.ok(await exists(locked.framePath('b')))
   await locked.dispose()
 
+  // Of many, a few are read at a time, and each comes back with its own page. When one can't be
+  // read they all stay, and no read is left going.
+  const twenty = Array.from({ length: 20 }, (_, i) => `many-${i}`)
+  const tried = new Set<string>()
+  rendering = async (id) => tried.add(id) && null
+  const many = await board(
+    'many',
+    twenty.map((id, i) => layoutAt(id, i * 480)),
+  )
+  const textsOfMany = () =>
+    Promise.all(twenty.map((id) => nativeFs.readFile(many.framePath(id), 'utf8')))
+  await Promise.all(twenty.map((id) => nativeFs.writeFile(many.framePath(id), `Page ${id}`)))
+  const had = await textsOfMany()
+  // Making their thumbnails reads them too.
+  await until(() => tried.size === twenty.length && reads.now === 0)
+  rendering = null
+  unreadablePage = many.framePath('many-3')
+  await assert.rejects(many.remove(twenty), /can’t read the page of “many-3”.*nothing was deleted/)
+  assert.equal(reads.now, 0)
+  unreadablePage = null
+  assert.deepEqual(await textsOfMany(), had)
+  reads.most = 0
+  await many.remove(twenty)
+  assert.ok(reads.most > 1 && reads.most <= 8, `${reads.most} files were read at once`)
+  assert.deepEqual(await nativeFs.readdir(join(many.root, 'frames')), [])
+  assert.equal(await many.undo(), true)
+  assert.deepEqual(await textsOfMany(), had)
+  await many.dispose()
+
   // Someone else's change that Gui hasn't looked at yet: what it does next is done to theirs too.
   const meanwhile = async (
     value: InstanceType<typeof BoardSession>,
@@ -1027,6 +1056,80 @@ try {
   )
   await besideSection.dispose()
 
+  // Many frames at once are one step, and what someone else saved while they were made is none of
+  // it. ⌘Z doesn't go past that on its own, but does once a message is undone. Nor is it part of the
+  // step when one of the last can't be made, and none are.
+  const size = { x: 0, y: 0, width: 400, height: 300 }
+  const sixty = Array.from({ length: 60 }, (_, i) => `made-${i}`)
+  const pages = sixty.map((id) => ({ id, name: id, html: id, ...size }))
+  for (const fails of [false, true]) {
+    const pasting = await board(`pasting-${fails}`, [{ id: 'a', name: 'A', ...size }])
+    await pasting.arrange([{ id: 'a', x: 5 }])
+    writing = async (root, { frames, ...rest }) => {
+      if (frames.length < 25) return
+      writing = null
+      const theirs = [{ ...frames[0], name: 'Theirs' }, ...frames.slice(1)]
+      const text = JSON.stringify({ ...rest, frames: theirs })
+      await nativeFs.writeFile(join(root, 'canvas.json'), text)
+    }
+    failedPage = fails ? pasting.framePath('made-55') : null
+    const pasted = pasting.paste({ version: 1, canvas: 'another', frames: pages }, null)
+    if (fails) await assert.rejects(pasted, /Page write failed/)
+    else await pasted
+    failedPage = null
+    assert.equal(pasting.frames.length, fails ? 1 : 61)
+    assert.equal(pasting.state().canUndo, false)
+    assert.equal(await pasting.undo(), false)
+    await pasting.relayout((now) => now)
+    // Of the one that failed nothing is left to take back.
+    assert.equal(await pasting.undo(), fails ? null : true)
+    assert.deepEqual(pasting.frames, [{ id: 'a', name: 'Theirs', ...size, x: 5 }])
+    assert.equal(await pasting.undo(), true)
+    assert.deepEqual(pasting.frames, [{ id: 'a', name: 'Theirs', ...size }])
+    await pasting.dispose()
+  }
+
+  // A layout that comes back with a message is shown and saved at once; not a frame without a page.
+  const back = await board('back', [{ id: 'a', name: 'A', ...size }])
+  let shown = 0
+  back.on('change', () => shown++)
+  const named = { id: 'a', name: 'Named', ...size }
+  await back.relayout((now) => ({ ...now, frames: [named, { ...named, id: 'gone' }] }))
+  assert.ok(shown)
+  assert.deepEqual(back.frames, [named])
+  assert.equal((await persisted(back.root)).frames[0]?.name, 'Named')
+  // One whose page the user deleted, and someone else has on the canvas again, has it back too.
+  await back.remove(['a'])
+  await nativeFs.writeFile(join(back.root, 'canvas.json'), JSON.stringify(manifest([named])))
+  await back.relayout((now) => now)
+  assert.deepEqual(back.frames, [])
+  assert.equal(await back.undo(), true)
+  assert.deepEqual(back.frames, [named])
+  // While the canvas's folder is elsewhere nothing is put in its place, and ⌘Z works once it's back.
+  await back.remove(['a'])
+  await nativeFs.rename(back.root, `${back.root}-moved`)
+  await assert.rejects(back.undo(), { code: 'ENOENT' })
+  assert.equal(await exists(back.root), false)
+  await nativeFs.rename(`${back.root}-moved`, back.root)
+  assert.equal(await back.undo(), true)
+  assert.deepEqual(back.frames, [named])
+  assert.equal(await exists(back.framePath('a')), true)
+  await back.dispose()
+
+  // Someone else's page isn't what ⌘Z took, nor is one of a message ⇧⌘Z is still putting back.
+  const rest = await board('rest', [{ id: 'a', name: 'A', ...size }])
+  for (const name of ['Mine', 'Precious']) await rest.create({ name, ...size })
+  const both = rest.frames
+  assert.equal(await rest.undo(), true)
+  await nativeFs.writeFile(rest.framePath('mine'), 'Theirs')
+  emitWatch(rest.root, 'frames/mine.html')
+  await until(() => !rest.state().canUndo)
+  await rest.relayout((now) => now)
+  assert.equal(await rest.redo(), true)
+  assert.deepEqual(rest.frames, both)
+  assert.equal(await nativeFs.readFile(rest.framePath('mine'), 'utf8'), 'Theirs')
+  await rest.dispose()
+
   // ⇧⌘Z puts back what ⌘Z took back: moves, deletes (their pages too) and new frames; any new
   // change, the user's or the agent's, ends it.
   const redoing = await board('redoing')
@@ -1192,7 +1295,7 @@ try {
   assert.equal(await swappedLater.undo(), true)
   await nativeFs.rename(join(swappedLater.root, 'frames'), join(swappedLater.root, 'mine'))
   await linkDir('../their-site', join(swappedLater.root, 'frames'))
-  assert.equal(await swappedLater.redo(), false, 'Nor does redo')
+  assert.equal(await swappedLater.redo(), null, 'Nor does redo')
   assert.deepEqual(await theirs(), { 'index.html': 'their only copy' })
   await swappedLater.dispose()
 

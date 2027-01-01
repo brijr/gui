@@ -37,13 +37,18 @@ test('frames whose page is missing', async () => {
   expect(result.stderr).toBe('')
 }, 20_000)
 
-test('messages to the agent on a canvas, undone', async () => {
-  const result = await promisify(execFile)(process.execPath, [
-    join(import.meta.dirname, 'fast', 'canvas-messages.ts'),
-  ])
-  expect(result.stdout).toContain('Messages on a canvas passed.')
-  expect(result.stderr).toBe('')
-}, 30_000)
+test.concurrent.each(['1/3', '2/3', '3/3'])(
+  'messages to the agent on a canvas, undone (%s)',
+  async (part) => {
+    const result = await promisify(execFile)(process.execPath, [
+      join(import.meta.dirname, 'fast', 'canvas-messages.ts'),
+      part,
+    ])
+    expect(result.stdout).toContain('Messages on a canvas passed.')
+    expect(result.stderr).toBe('')
+  },
+  60_000,
+)
 
 test('what Gui remembers of a big canvas’s layout', async () => {
   const result = await promisify(execFile)(process.execPath, [

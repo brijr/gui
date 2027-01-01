@@ -154,3 +154,80 @@ test('off-screen selector screenshot captures without scrolling the live page', 
   )
   expect(maxScrollY).toBe(0)
 })
+
+test('beside a long label, Reload stays in the address field and takes its click', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', prefs: { chatSidebar: true } })
+  await session.waitForPreview()
+  const { app, chrome } = session
+  // Each newer than the last, and older than main's own next state.
+  let sent = 0
+  /** The toolbar as main would have it while the agent opens a website, looked at as it's drawn. */
+  const field = async (label: string) => {
+    const state = await session.state()
+    const preview = {
+      ...state.preview,
+      agent: { label, outside: false },
+      website: 'https://www.example.com/pricing',
+    }
+    await app.evaluate(
+      ({ webContents }, next) =>
+        webContents
+          .getAllWebContents()
+          .find((contents) => contents.getURL().endsWith('/index.html'))
+          ?.send('state', next),
+      { ...state, seq: state.seq + ++sent / 1000, preview },
+    )
+    return chrome.evaluate(() => {
+      const pill = document.querySelector<HTMLElement>('form [data-preview-agent]')
+      const form = pill?.closest('form')
+      const buttons = [...(form?.querySelectorAll('button') ?? [])]
+      const app = buttons.find((button) => button.textContent === 'Back to your app')
+      const reload = buttons.find((button) => button.ariaLabel === 'Reload preview')
+      if (!pill || !form || !app || !reload) return null
+      const takesClick = (button: HTMLElement) => {
+        const { left, top, width, height } = button.getBoundingClientRect()
+        return button.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+      }
+      const words = document.createRange()
+      words.selectNodeContents(app)
+      return {
+        // Cut on screen, whole for a screen reader and in the tooltip.
+        says: pill.textContent,
+        tooltip: pill.title.split('\n')[0],
+        spills: pill.scrollWidth > pill.clientWidth,
+        past: Math.max(
+          0,
+          reload.getBoundingClientRect().right - form.getBoundingClientRect().right,
+        ),
+        reload: takesClick(reload),
+        app: takesClick(app) && words.getBoundingClientRect().width <= app.clientWidth,
+      }
+    })
+  }
+  for (const width of [960, 1040, 1080, 1280]) {
+    await app.evaluate(({ BrowserWindow }, width) => {
+      const win = BrowserWindow.getAllWindows().find((one) =>
+        one.webContents.getURL().endsWith('/index.html'),
+      )
+      win?.setSize(width, 700)
+    }, width)
+    await waitFor(
+      () => chrome.evaluate((width) => Math.abs(innerWidth - width) < 24, width),
+      `a window ${width}px wide`,
+    )
+    for (const label of ['Opening website', 'Checking A frame with quite a long name']) {
+      await expect
+        .poll(() => field(label), { message: `${label} at ${width}px` })
+        .toEqual({
+          says: label,
+          tooltip: label,
+          spills: false,
+          past: 0,
+          reload: true,
+          app: true,
+        })
+    }
+  }
+})
