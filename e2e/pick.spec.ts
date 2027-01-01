@@ -284,10 +284,11 @@ test('picks are markers in the message box: typing goes there, and the agent get
   await session.waitForTurn(index + 1)
   await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
 
-  // An accent's own key first (´, then e): only the character, not the key, has it.
+  // An accent's own key first (´, then e), as Linux sends them: only the character has it.
   const keys = await chat.context().newCDPSession(chat)
   await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'Quote' })
-  await keys.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'e', code: 'KeyE', text: 'é' })
+  await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'e', code: 'KeyE' })
+  await keys.send('Input.dispatchKeyEvent', { type: 'char', key: 'é', text: 'é' })
   await expect(chat.locator('[data-composer]')).toHaveText('é')
 
   // The markers went with the message, which shows each as a chip.
