@@ -59,10 +59,12 @@ import { BoardCaptures } from './board-capture'
 import { OffscreenBoardRenderer } from './board-capture-renderer'
 import { HELD_BEFORE, LayoutMemory } from './board-layouts'
 import {
+  aFewAtOnce,
   BoardMutations,
   leadsOutside,
   ManifestFile,
   openManifest,
+  PAGES_AT_ONCE,
   requireOwnFolder,
 } from './board-persistence'
 import { type Layout, mergeLayout, sameLayout, takeBack } from './canvas-layout'
@@ -72,8 +74,6 @@ const SETTLE_MS = 250
 /** A save that fails is tried again after this long, then after twice as long, up to the last */
 const SAVE_AGAIN_MS = 500
 const SAVE_AGAIN_LAST_MS = 32_000
-/** Pages read at the same time, of many to copy */
-const READ_AT_ONCE = 8
 /** Of many frames made at once, a crash leaves at most this many pages without name and place. */
 const SAVE_EVERY = 25
 /** How many of the user's own board changes ⌘Z can undo. */
@@ -710,7 +710,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     }
     const pages: string[] = []
     while (pages.length < frames.length) {
-      const next = frames.slice(pages.length, pages.length + READ_AT_ONCE)
+      const next = frames.slice(pages.length, pages.length + PAGES_AT_ONCE)
       pages.push(...(await Promise.all(next.map(read))))
     }
     return pages
@@ -867,8 +867,9 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     if (!gone.size) return
     await requireOwnFolder(this.root, FRAMES_DIR)
     const files: Record<string, string> = {}
-    for (const id of gone) {
-      const html = await this.page(id)
+    const pages = await aFewAtOnce([...gone], (id) => this.page(id))
+    for (const [i, id] of [...gone].entries()) {
+      const html = pages[i]
       if (html !== null) files[id] = html
       else if (await this.unreadable(id))
         throw new Error(
