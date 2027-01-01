@@ -543,6 +543,8 @@ process.stdin.on('data', chunk => {
     }
     appendFileSync(process.env.GUI_CLI_LOG, JSON.stringify({ method, params }) + '\n')
     if (method === 'initialize') write({ id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } }, authMethods: [] } })
+    // As Cursor does from 2026.12.14, in a folder that isn't trusted in Cursor itself.
+    else if (method === 'session/new' && cursor && !process.argv.includes('--trust')) write({ id, error: { code: -32600, message: 'Invalid request: Workspace Trust Required: ' + params.cwd + ' is not trusted.' } })
     else if (method === 'session/new') write({ id, result: { sessionId: 'session-1' } })
     else if (method === 'session/prompt') {
       promptId = id
