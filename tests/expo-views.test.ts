@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { readRun, readView } from '../src/main/device/expo-answer'
@@ -425,6 +425,71 @@ describe('the view at a point', () => {
     metro.found = [[metro.found[0]?.[1], CARD_FIBER]]
     expect(await look(200, 90)).toMatchObject({ view: { tag: 'View', source: { line: 7 } } })
     expect(metro.reloads).toBe(0)
+  })
+
+  describe('in a file saved a moment ago', () => {
+    /** Picks it on a clock that only this moves, which the save's time is the start of. */
+    async function pickSaved(hot: boolean, slow: boolean) {
+      metro.found = [[TEXT, CARD_FIBER]]
+      await open()
+      expect(await look()).toMatchObject({ view: { source: { line: 6 } } })
+      await write('Card.js', `// One more\n${CARD}`)
+      metro.symbolicated = { 2: [CARD_FILE(), 7, 7] }
+      if (hot) metro.found = [[{ ...TEXT, frames: { at: [[1, 2, 10]], whole: true } }, CARD_FIBER]]
+      metro.onReload = () => {
+        metro.places[2] = [CARD_FILE(), 7, 7]
+      }
+      const { mtimeMs, ctimeMs } = await stat(CARD_FILE())
+      let now = Math.max(mtimeMs, ctimeMs) + 1
+      const clock = spyOn(Date, 'now').mockImplementation(() => Math.floor(now))
+      const waits: number[] = []
+      const { setTimeout: real } = globalThis
+      const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((
+        run: () => void,
+        ms = 0,
+      ) => {
+        // The wait for a save to settle, of all that's timed: over at once, and a moment early.
+        if (ms <= FAST.tickMs || ms > FAST.settleMs + 10) return real(run, ms)
+        waits.push(ms)
+        now += ms - 1
+        return real(run, 0)
+      }) as typeof setTimeout)
+      const inside = views as unknown as { newest(look: unknown): Promise<number> }
+      const newest = inside.newest.bind(views)
+      // It settles while the times of the project's files are read.
+      if (slow)
+        inside.newest = async (look) => {
+          const at = await newest(look)
+          now += FAST.settleMs
+          return at
+        }
+      try {
+        for (let i = 0; i < 2; i++)
+          expect(await look()).toMatchObject({ view: { tag: 'Text', source: { line: 7 } } })
+      } finally {
+        timers.mockRestore()
+        clock.mockRestore()
+      }
+      return waits
+    }
+
+    test('that the app has already, it isn’t started afresh, though the wait ends a moment early', async () => {
+      // Once, for no longer than what was left of the time a save gets.
+      const [wait, ...more] = await pickSaved(true, false)
+      expect(wait).toBeLessThanOrEqual(FAST.settleMs + 1)
+      expect(more).toEqual([])
+      expect(metro.reloads).toBe(0)
+    })
+
+    test('that settles while Gui reads how new the files are, nor is it then', async () => {
+      expect(await pickSaved(true, true)).toEqual([])
+      expect(metro.reloads).toBe(0)
+    })
+
+    test.each([false, true])('that the app lacks, it’s started afresh once (%p)', async (slow) => {
+      await pickSaved(false, slow)
+      expect(metro.reloads).toBe(1)
+    })
   })
 
   test('that only older code says anything of is asked for again after a reload', async () => {
