@@ -11,6 +11,24 @@ export interface Release {
 
 export const releases: Release[] = [
   {
+    version: '0.1.0-alpha.62',
+    date: '2027-01-02',
+    changes: [
+      'Chats with Cursor start again. None did after Cursor’s own update of 14 December, and Gui kept saying you weren’t signed in. With a Cursor from before 13 February 2026, Gui says “Update needed”, and Update runs Cursor’s own installer, even if you’re signed out. On Windows, you copy the command and run it yourself. Once you chat with Cursor in a project, it trusts that project in your terminal too, also after you take trust back in Gui. Gui lists Cursor only if you have it installed.',
+      'A canvas holds up to 500 frames instead of 60, and opens, zooms and drags smoothly with all of them. Older versions of Gui show only 60, so anyone you share a larger canvas with needs this version too. A frame shows its picture even when one of its photos doesn’t come, or when making it failed once on a busy computer. About 1 canvas in 280 never showed any pictures; those now do.',
+      '⌘Z on a canvas (Ctrl+Z on Windows and Linux) takes back a message, then goes on to your own earlier changes. Frames you made or named between two messages keep their name and place. Frames you delete and bring back have their pictures at once; for that, Gui keeps up to 128 MB on your disk while the canvas is open. With a full disk, ⌘Z no longer loses frames: it changes nothing until there’s room. It also stops at a page Gui can’t read. Gui doesn’t tell you about either yet.',
+      'You can go on typing right after you click Send, Queue message or New chat. With the chat floating, what you typed after a message about a picked element was lost. Now it arrives, and Design mode stays on for your next pick. To start such a message with an accent on a Mac, or in Chinese, Japanese or Korean, click the chat first.',
+      'A note you typed on a picked element goes along with Send, even if you didn’t press Return. It also stays when you leave Design mode with ⌘D, switch tabs or the page reloads. Esc and Cancel still drop it. A message you send while its project is still opening goes out by itself once the chat is ready.',
+      'If a waiting message is sent while you’re editing it, it goes out as it was, and your edit goes on in the message box. If that already holds something, the edit is still lost. After Stop, the message that comes back no longer takes the keyboard from a waiting message you’re editing. Typing at the very moment you send no longer leaves the sent message in the box, to go out twice.',
+      'Clicks in the chat count right after you send a message, also on Stop and in the message box. A double-click on Send no longer stops the reply, and one on Remove no longer takes two waiting messages. In return, for half a second Stop ignores a click on the spot where Send was. Allow stays in sight while your agent goes on writing below it; to read on first, scroll past it once.',
+      'Full-page pictures, your agent’s too, include sections and images that only appear as you scroll. Such a page takes about half a second longer the first time, and sections that hide again or move with the scrolling come out as before. When Copy Full Page gets only part of a page, because it’s very long or scrolls inside a panel, the toolbar says so. Before and after pictures are sharper when you open them large.',
+      'Record starts on pages where nothing moves. Before, it sometimes waited until something did. A recording you stop right after it began is kept, also on a busy computer. If you leave the tab just as a recording starts, it ends. Before, it could go on unseen, with the microphone on if you chose Record with Voice.',
+      'Settings opens at once, however much Gui has saved, and the sizes under Storage follow. Gui writes far less to disk while your agent replies in an everyday chat. Clearing your chats no longer deletes an unsent message in a project that’s just opening, and pressing Send twice no longer sends your picks to an agent outside Gui twice. Thanks to ishansing for these last two.',
+      'In a small window, Send and Stop stay in sight with a picture attached, and Reload stays in the address field while your agent opens a website. When your app doesn’t start, its card stands beside the chat, so you can press the buttons on it. On a Mac, Tab reaches the start screen after ⌘T, and Esc closes Keyboard Shortcuts after a tab opens behind it.',
+      'On Windows and Linux, “Don’t allow” is written out when your agent asks for permission, and the note field in Design mode keeps its trash button inside. On a small Windows laptop, Gui’s window no longer opens with the message box under the taskbar. In a Windows contrast theme, you can see which switches are on, what’s chosen, and the canvas with what you selected on it.',
+    ],
+  },
+  {
     version: '0.1.0-alpha.61',
     date: '2026-12-31',
     changes: [
