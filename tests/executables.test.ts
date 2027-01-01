@@ -91,6 +91,18 @@ describe('findAgentCommand', () => {
     },
   )
 
+  test.skipIf(!CAN_SYMLINK_FILES)('Grok under Cursor’s name is not Cursor', async () => {
+    // As its installer leaves it on Linux: bin/cursor-agent → agent-host → …/agent-host-<version>.
+    const dir = symlinkedBin('grok-only', {
+      'agent-host': '.grok/downloads/agent-host-2.0.31-linux-x86_64',
+    })
+    for (const name of ['cursor-agent', 'agent']) {
+      symlinkSync(join(dir, `agent-host${EXE}`), join(dir, `${name}${EXE}`))
+    }
+    expect(await findAgentCommand('cursor-agent', cursor, dir)).toBeNull()
+    expect(await findAgentCommand('agent-host', undefined, dir)).not.toBeNull()
+  })
+
   test('another CLI’s agent is not Cursor', async () => {
     const dir = plainBin('grok', ['agent'])
     expect(await findAgentCommand('cursor-agent', cursor, dir)).toBeNull()

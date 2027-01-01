@@ -188,6 +188,77 @@ test('antigravity reads as not installed, with its install page, until it is on 
   expect(health.installUrl).toBe('https://antigravity.google/docs/getting-started?tab=cli')
 })
 
+test('cursor is offered once it is installed, and stays for a chat that uses it', async ({
+  launch,
+}) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'gui-cli-'))
+  const cli = join(scratch, 'cursor-agent')
+  try {
+    // The whole PATH, with none of the developer's own agents on it.
+    const session = await launch({
+      fixture: 'vite',
+      env: {
+        ...FROM_PATH,
+        GUI_PATH: `${scratch}:/usr/bin:/bin`,
+        GUI_CLI_LOG: join(scratch, 'calls.jsonl'),
+      },
+    })
+    const { app, chat, chrome } = session
+    const status = async (id: string) =>
+      (await session.state()).agents.find((agent) => agent.id === id)?.status
+    const comeBack = () =>
+      app.evaluate(({ app, BrowserWindow }) => {
+        app.emit('browser-window-focus', {}, BrowserWindow.getAllWindows()[0])
+      })
+    /** Every name the app menu has for an agent, the ones not installed too */
+    const menu = () =>
+      app.evaluate(({ Menu }) => {
+        const names = (items: Electron.MenuItem[]): string[] =>
+          items.flatMap((item) => [item.label, ...names(item.submenu?.items ?? [])])
+        return names(
+          (Menu.getApplicationMenu()?.items ?? []).filter(({ label }) => label === 'Agent'),
+        )
+      })
+    await waitFor(async () => (await status('devin')) === 'not-installed', 'the first look')
+
+    await chrome.evaluate(() => window.gui.openSettings('agents'))
+    const settings = await waitFor(
+      () =>
+        app
+          .context()
+          .pages()
+          .find((page) => page.url().endsWith('/settings.html')),
+      'the Settings window',
+    )
+    const missing = settings.getByRole('button', { name: 'Not installed' })
+    await expect(missing).toBeVisible()
+    if ((await missing.getAttribute('aria-expanded')) !== 'true') await missing.click()
+    await expect(settings.getByText('Devin', { exact: true })).toBeVisible()
+    await expect(settings.getByText('Cursor', { exact: true })).toHaveCount(0)
+    expect(await menu()).toContain('Devin')
+    expect(await menu()).not.toContain('Cursor')
+
+    writeFileSync(cli, `#!${process.execPath}\n${DEVIN_SCRIPT}`)
+    chmodSync(cli, 0o755)
+    await comeBack()
+    await expect(settings.getByRole('switch', { name: 'Cursor' })).toBeVisible()
+    expect(await menu()).toContain('Cursor')
+
+    // Chosen, and gone: the chat keeps it, and says so without a link to another program's page.
+    await chrome.evaluate(() => window.gui.setAgent('cursor'))
+    await waitFor(async () => (await status('cursor')) === 'ready', 'Cursor to be checked')
+    rmSync(cli)
+    await comeBack()
+    await expect(chat.getByText('Cursor isn’t installed yet.')).toBeVisible()
+    await expect(chat.getByRole('button', { name: 'Check again' })).toBeVisible()
+    await expect(chat.getByRole('button', { name: 'Install from website' })).toHaveCount(0)
+    await expect(settings.getByRole('switch', { name: 'Cursor' })).toHaveCount(0)
+    await expect(settings.getByText('Cursor', { exact: true })).toBeVisible()
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
 // OpenCode as an old npm install has it: two updates away from the version Gui runs. The updates
 // are the test's: the script Gui would open in Terminal is only read.
 test('opencode: one that’s too old is updated from the chat and Settings, and takes the waiting message', async ({

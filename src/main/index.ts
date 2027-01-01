@@ -2547,7 +2547,7 @@ async function reopenClosedTab() {
  */
 function agentItems() {
   return agentMenuItems(
-    agentHealth.list(),
+    agentHealth.offered(),
     agentHealth.customError,
     null,
     (id) => {

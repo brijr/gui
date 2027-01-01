@@ -117,6 +117,11 @@ export class ModelCache {
     return this.all().get(id)?.list ?? null
   }
 
+  /** Whether a check has found the agent, with models to list or without. */
+  has(id: AgentId) {
+    return this.all().has(id)
+  }
+
   /**
    * Whether a check found the agent less than `maxAge` ago. A time from before the file kept
    * times, or one in the future (the clock was changed), isn't.

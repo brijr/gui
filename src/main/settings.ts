@@ -141,7 +141,7 @@ async function buildState(): Promise<SettingsState> {
     ],
   )
   return {
-    agents: agentHealth.list(),
+    agents: agentHealth.offered(),
     defaultAgentId: prefs.agentId,
     chatSidebar: prefs.chatSidebar,
     chatSidebarSide: prefs.chatSidebarSide,

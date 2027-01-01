@@ -11,6 +11,8 @@ export type AgentId = string
 export interface AgentInfo {
   id: AgentId
   name: string
+  /** Offered only to someone who has it (AgentHealthStore.offered); nobody else hears of it */
+  onlyIfInstalled?: true
 }
 
 /** Built-in agents, in menu order. */
@@ -24,7 +26,7 @@ export const AGENTS: readonly AgentInfo[] = [
   { id: 'muse', name: 'Muse Code' },
   { id: 'amp', name: 'Amp' },
   { id: 'devin', name: 'Devin' },
-  { id: 'cursor', name: 'Cursor' },
+  { id: 'cursor', name: 'Cursor', onlyIfInstalled: true },
   { id: 'fx', name: 'fx' },
   { id: 'jcode', name: 'jcode' },
   { id: 'antigravity', name: 'Antigravity CLI' },
