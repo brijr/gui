@@ -441,6 +441,63 @@ test('what was written for one project never lands in the next one its tab opens
   expect(words(opened ?? null)).toBe('words for A')
 })
 
+test('a message sent while the project opens waits for its chat, and isn’t taken without one', async () => {
+  await chatFile()
+  const took: string[] = []
+  /** The opening's last step, the real one up to the chat it makes, with a message sent in it. */
+  const sentWhileOpening = async (name: string, how: { hold?: boolean; closes?: boolean } = {}) => {
+    const root = join(userData, name)
+    await mkdir(root)
+    const file = await claimHistoryFile(root)
+    const { tab } = startTab(async () => null)
+    Reflect.deleteProperty(tab, 'attachChat')
+    const resources: ProjectResources = Reflect.get(tab, 'resources')
+    cleanups.push(() => resources.dispose())
+    resources.claim(file)
+    const send = (text: string) => took.push(text) > 0
+    Object.assign(tab, {
+      opening: root,
+      panel: { untuck: () => false },
+      createPreviewTools: () => ({}),
+      startChat: () => {
+        resources.chat = {
+          send,
+          takesImages: () => true,
+          dispose: async () => {},
+          meta: { agentId: 'claude', commands: [] },
+        } as never
+      },
+    })
+    tab.keepUnsent('draft', json('hello'))
+    const sending = tab.sendChatMessage('hello', [], [], null, false, true)
+    await sleep(0)
+    expect(took).toEqual([])
+    if (how.closes) void resources.dispose()
+    const opening = [root, file, null, resources, () => resources.active, null, how.hold === true]
+    await Reflect.apply(Reflect.get(tab, 'attachChat'), tab, opening)
+    const box = words(Reflect.get(tab, 'unsent').draft ?? null)
+    return { taken: await sending, box, left: () => Reflect.get(tab, 'unsent') }
+  }
+
+  // Closed, or open without its chat (an agent outside Gui opened it): it stays in the box.
+  const closed = await sentWhileOpening('closed', { closes: true })
+  expect(closed.taken).toBe(false)
+  expect(closed.box).toBe('hello')
+  const held = await sentWhileOpening('held', { hold: true })
+  expect(held.taken).toBe(false)
+  expect(held.box).toBe('hello')
+  expect(took).toEqual([])
+
+  const open = await sentWhileOpening('open')
+  expect(open.taken).toBe(true)
+  expect(took).toEqual(['hello'])
+  expect(open.left()).toEqual({})
+  // A start screen has no chat coming: nothing waits.
+  const { tab } = startTab(async () => null)
+  Reflect.set(tab, 'opening', null)
+  expect(await tab.sendChatMessage('hello', [])).toBe(false)
+})
+
 test('words written while an opening fails early wait in the box for that project alone', async () => {
   await chatFile()
   const { tab, sent } = startTab(async () => {

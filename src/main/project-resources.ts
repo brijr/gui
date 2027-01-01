@@ -29,6 +29,12 @@ export class ProjectResources {
   expoViews: ExpoViews | null = null
   terminals: Terminals | null = null
   chat: ChatController | null = null
+  /** Called once this opening has its chat, or goes on without one */
+  settleChat!: () => void
+  /** Resolves then, or as the opening ends */
+  readonly chatSettled = new Promise<void>((resolve) => {
+    this.settleChat = resolve
+  })
   /** The message being written in its chat, on disk */
   unsent: UnsentFile | null = null
   recordings: Recordings | null = null
@@ -133,6 +139,7 @@ export class ProjectResources {
     this.gen++
     this.disposed = true
     this.closing.abort()
+    this.settleChat()
     let complete!: () => void
     this.completion = new Promise<void>((resolve) => {
       complete = resolve
