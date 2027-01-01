@@ -38,9 +38,10 @@ export type AgentLaunch =
       fallback?: CommandFallback
       /**
        * The oldest version Gui runs, checked before each start (agent.ts `requireVersion`), and
-       * the command that updates it
+       * the command that updates it. `onFailure`: checked only once a start failed. Reading it
+       * starts the whole program, and an older one just quits at what Gui passes it.
        */
-      minVersion?: { version: string; update: string }
+      minVersion?: { version: string; update: string; onFailure?: true }
     }
 
 /** A project's Ask or Auto (see ChatMeta.autoApprove), as a session applies it. */
@@ -109,9 +110,19 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
   cursor: {
     // Cursor's docs now call its CLI `agent`, and its installer adds `cursor-agent` as well.
     // Other CLIs (Grok's) install an `agent` too, so that one counts only when it's Cursor's.
+    //
+    // Since 2026.12.14 Cursor opens no session in a folder that isn't trusted in Cursor itself.
+    // --trust trusts the one it starts in, and so loads that folder's Cursor hooks, rules and
+    // permission rules, as older versions did unasked. Gui only starts a chat in a folder the
+    // user trusted in Gui; its check (agent-status.ts) runs in an empty folder of Gui's own.
+    // Unlike Muse's flag, Cursor remembers it (~/.cursor/projects/…/.workspace-trusted), for the
+    // folders inside too, so it stays when the user takes trust back in Gui. Cursor trusts for
+    // one run only with --force, which also runs every command without asking.
     launch: {
-      ...cli('cursor-agent', 'acp'),
+      ...cli('cursor-agent', 'acp', '--trust'),
       fallback: { command: 'agent', owner: /cursor/i },
+      // Older ones don't know --trust.
+      minVersion: { version: '2026.02.13', update: 'cursor-agent update', onFailure: true },
     },
     signIn: 'Sign in from Settings → Agents, or run `cursor-agent login` in a terminal.',
     inAppSignIn: false,

@@ -55,7 +55,7 @@ If you install or sign in to an agent in a terminal, Gui notices when you come b
 | Muse Code | `muse acp --trust-workspace` (Muse 1.4.23+) | `muse login` |
 | Amp | Your `amp`, through the bundled [`amp-acp`](https://github.com/tao12345666333/amp-acp) adapter | `amp login` |
 | Devin | `devin acp` | `devin auth login` |
-| Cursor | `cursor-agent acp`, or `agent acp` when that command belongs to Cursor | `cursor-agent login` |
+| Cursor | `cursor-agent acp --trust` (2026.02.13+), or `agent` when that command belongs to Cursor | `cursor-agent login` |
 | fx | `fx acp` | `fx login` |
 | jcode | `jcode acp` | `jcode` (runs first-time setup) |
 | Antigravity CLI (Gemini) | `agy acp --process-per-session` (agy 1.5.0+) | `agy acp --login` |
