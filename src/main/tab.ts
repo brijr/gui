@@ -993,6 +993,8 @@ export class ProjectTab implements ChatPanelOwner {
   private keyboardBeforeLoad: WebContents | null = null
   /** Who had the keyboard when picking started, or a pick's marker went to (`returnKeyboard`). */
   private keyboardBeforePicking: WebContents | null = null
+  /** The start screen has the keyboard in place of the chat, until a project opens (`lendKeyboard`). */
+  private chatLent = false
   /** The user's clicks and keys in the preview, which a page needs to open a browser tab. */
   private readonly externalOpens = new ExternalOpens()
   /** The page the preview last committed (`did-navigate`), so a canvas knows which frame shows. */
@@ -1223,7 +1225,11 @@ export class ProjectTab implements ChatPanelOwner {
     // The keyboard leaving the floating panel is the user going back to their app: once the
     // agent is done, the panel shrinks to its message box. Coming back to it holds it open.
     this.chatView.webContents.on('blur', () => this.panel.keyboardLeft())
-    this.chatView.webContents.on('focus', () => this.panel.cancelCollapse())
+    this.chatView.webContents.on('focus', () => {
+      this.panel.cancelCollapse()
+      // Once Electron is done giving it the keyboard.
+      if (IS_MAC) setImmediate(() => this.lendKeyboard())
+    })
     this.chatView.webContents.on('input-event', (_event, input) => {
       userActed()
       this.touched(input.type)
@@ -1244,7 +1250,8 @@ export class ProjectTab implements ChatPanelOwner {
         sandbox: true,
         contextIsolation: true,
         // In a new tab it loads out of sight, and with the keyboard there every shortcut was dead
-        // until a click. On a Mac they're the menu bar's, and it's as it always was.
+        // until a click. On a Mac they're the menu bar's, and the chat may have it once there's
+        // a project to write about (`lendKeyboard`).
         focusOnNavigation: IS_MAC,
       },
     })
@@ -1500,6 +1507,8 @@ export class ProjectTab implements ChatPanelOwner {
    */
   touched(input = 'keyDown') {
     if (DOES_SOMETHING.test(input)) this.opened = null
+    // Opening a project with a click leaves the keyboard where the click was.
+    if (input === 'mouseDown') this.chatLent = false
   }
 
   /** The chat panel is the tab's own page; the chrome belongs to the window. */
@@ -1631,6 +1640,7 @@ export class ProjectTab implements ChatPanelOwner {
   deactivate() {
     // As it's left, before anything below lays it out again.
     this.picture.leaving()
+    this.chatLent = false
     // The agent's viewport doesn't outlast the tab in sight: the user's, back as they left it.
     this.agentViewport.restore(false)
     if (this.state.preview.selecting) void this.setSelecting(false)
@@ -1922,6 +1932,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.patch({ project, setup, devServer: devServer.state, drawer: closedDrawer(), branch })
       this.showSavedTarget()
       this.layout()
+      this.returnLent()
       track('project_opened', { framework: startFramework(project, choosing) })
 
       if (waitsForApp(project)) this.watchForApp(project.root)
@@ -2010,6 +2021,7 @@ export class ProjectTab implements ChatPanelOwner {
         board: board.state(),
       })
       this.layout()
+      this.returnLent()
       share()
       void this.offerCanvasCommit(null)
     } catch (error) {
@@ -8758,6 +8770,43 @@ export class ProjectTab implements ChatPanelOwner {
     } else this.host.win.webContents.focus()
     // A page still loading gives it back to them too, no longer to the overlay.
     if (this.keyboardBeforeLoad) this.keyboardBeforeLoad = this.keyboardOwner()
+  }
+
+  /**
+   * On a Mac the chat gets the keyboard as its page loads, out of sight behind a start screen
+   * (a new tab) or a sheet too, where Tab and Esc did nothing anybody could see. The window
+   * takes it there.
+   */
+  private lendKeyboard() {
+    const { win } = this.host
+    const chat = this.chatView.webContents
+    if (this.disposed || chat.isDestroyed() || !chat.isFocused()) return
+    if (!this.host.isActive(this) || this.panel.popoutWindow) return
+    if (this.hasProject && !this.host.sheetHasKeyboard) return
+    // Focusing web contents also raises its window: one behind others waits until it's in front,
+    // which gives the chat the keyboard again.
+    if (!win.isFocused()) return
+    this.chatLent = !this.hasProject
+    win.webContents.focus()
+  }
+
+  /** A project opened with the keys alone: its message box has the keyboard, before its app loads. */
+  private returnLent() {
+    const lent = this.chatLent
+    this.chatLent = false
+    const { win, sheetHasKeyboard } = this.host
+    if (!lent || sheetHasKeyboard || !this.host.isActive(this) || !win.isFocused()) return
+    // A page of the preview's on its way in may have it, and gives it back to who had it before.
+    const owner = this.keyboardOwner() ?? this.keyboardBeforeLoad
+    if (owner !== win.webContents || !this.panel.chatInView) return
+    this.chatView.webContents.focus()
+    if (this.keyboardBeforeLoad) this.keyboardBeforeLoad = this.chatView.webContents
+    this.sendChat(Events.chatFocus, null)
+  }
+
+  /** The user is filling in the start screen's form: the keyboard stays there once it opens. */
+  keepLent() {
+    this.chatLent = false
   }
 
   /**

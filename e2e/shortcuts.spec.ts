@@ -664,6 +664,52 @@ test('with a sheet open, ⌘D, ⌘\\, ⇧⌘M and F6 leave it the keyboard, so E
   }
 })
 
+// On a Mac the new tab's chat took the keyboard as it loaded, out of sight.
+test('after New Tab, Tab reaches the start screen, and the chat of the project opened next is typed in', async ({
+  launch,
+}) => {
+  test.skip(takesFocus, TAKES_FOCUS)
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.bringToFront()
+  const focused = () =>
+    session.app.evaluate(({ webContents }) => {
+      const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+      return wc?.getURL().split('/').pop() ?? null
+    })
+  await clickMenu(session, 'New Tab')
+  // Its chat's page has loaded, and had the keyboard, by then.
+  await sleep(2000)
+  expect(await focused()).toBe('index.html')
+  await session.app.evaluate(({ webContents }) => {
+    const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+    for (const type of ['keyDown', 'keyUp'] as const) wc?.sendInputEvent({ type, keyCode: 'Tab' })
+  })
+  await expect
+    .poll(() => session.chrome.evaluate(() => document.activeElement?.tagName))
+    .toBe('BUTTON')
+
+  const folder = mkdtempSync(join(tmpdir(), 'gui-e2e-next-'))
+  try {
+    await session.app.evaluate(({ app }, folder) => {
+      app.emit('open-file', { preventDefault: () => undefined }, folder)
+    }, folder)
+    await waitFor(async () => (await focused()) === 'chat.html', 'the chat to be focused')
+    await waitFor(
+      () =>
+        session.app.evaluate(({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .find((each) => each.isFocused())
+            ?.executeJavaScript(`!!document.activeElement?.closest('[data-composer]')`),
+        ),
+      'its message box to be focused',
+    )
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('⇧⌘L focuses the address, ⇧⌘R reloads around the cache, ⇧⌘S opens the screenshot menu', async ({
   launch,
 }) => {

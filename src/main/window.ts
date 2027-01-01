@@ -579,6 +579,7 @@ export class ProjectWindow implements TabHost {
     focusWindow(this.win)
     const { webContents } = this.win
     webContents.focus()
+    this.active.keepLent()
     // A window just made has no page to tell yet.
     if (webContents.isLoading()) {
       webContents.once('did-finish-load', () => this.send(Events.command, form))
