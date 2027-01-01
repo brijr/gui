@@ -160,13 +160,13 @@ const toolsFor = (value: InstanceType<typeof BoardSession>) =>
     closed: new AbortController().signal,
   })
 /** Runs `task` with console warnings and errors kept, not printed (the harness wants none). */
-async function quietly<T>(task: () => Promise<T>) {
+async function quietly<T>(task: (logged: string[]) => Promise<T>) {
   const logged: string[] = []
   const { warn, error } = console
   console.warn = (...args: unknown[]) => logged.push(args.map(String).join(' '))
   console.error = console.warn
   try {
-    return { result: await task(), logged }
+    return { result: await task(logged), logged }
   } finally {
     console.warn = warn
     console.error = error
@@ -568,9 +568,9 @@ try {
   writing = async () => {
     throw new Error('No room on the disk')
   }
-  const full = await quietly(async () => {
+  const full = await quietly(async (logged) => {
     await unsaved.arrange([{ id: 'a', x: 777 }])
-    await new Promise((done) => setTimeout(done, 20))
+    await until(() => logged.length > 0)
   })
   assert.match(full.logged.join(), /No room on the disk/)
   writing = null

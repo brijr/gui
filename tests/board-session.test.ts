@@ -9,7 +9,8 @@ test('BoardSession races and lifecycle with isolated platform stubs', async () =
   ])
   expect(result.stdout).toContain('close/open passed')
   expect(result.stderr).toBe('')
-}, 10_000)
+  // 7 to 9 seconds on GitHub's Windows machines, and up to 30 on a busy one.
+}, 60_000)
 
 test('offscreen renderers stop painting and unload before returning idle', async () => {
   const result = await promisify(execFile)(process.execPath, [
