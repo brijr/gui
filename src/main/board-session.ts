@@ -65,7 +65,7 @@ import {
   openManifest,
   requireOwnFolder,
 } from './board-persistence'
-import { mergeLayout } from './canvas-layout'
+import { type Layout, mergeLayout, sameLayout, takeBack } from './canvas-layout'
 
 /** Changes to a frame's file come in bursts as it's written; look once they've settled. */
 const SETTLE_MS = 250
@@ -121,8 +121,6 @@ export function canvasHost(id: string) {
   return `${label}.localhost`
 }
 
-type Layout = Pick<BoardManifest, 'frames' | 'sections'>
-
 /**
  * What's on the board of `whole`: not the frames whose page is `missing`, nor a section of only
  * those.
@@ -133,10 +131,14 @@ const onBoard = ({ frames, sections }: Layout, missing: ReadonlySet<string>): La
   return { frames: on, sections: cleanSections(sections, on) }
 }
 
-/** A board change the user made, and how to take it back: the layout and pages before it. */
-interface UndoEntry extends Layout {
-  /** When it was made */
+/** A board change the user made, and how to take it back (`takeBack`). */
+interface UndoEntry {
+  /** When it was made or redone; when it was undone, of one to redo */
   at: number
+  before: Layout
+  after: Layout
+  /** Pages it put there, hashed (`textOf`): taking it back deletes one only while it's still that */
+  made: Map<string, string | undefined>
   /** Pages of frames the change removed, to write back */
   files: Record<string, string>
   /** What `files` holds, in bytes, for MAX_UNDO_BYTES */
@@ -215,6 +217,13 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   private selection: string[] = []
   private openFrame: string | null = null
   private undoStack: UndoEntry[] = []
+  /** The user's change that's being made, or was last; null when it's someone else's */
+  private edit: UndoEntry | null = null
+  /**
+   * The user's last change before someone else changed the canvas: ⌘Z doesn't go past that on its
+   * own, but does once the message that did it is undone (`relayout`).
+   */
+  private barred: UndoEntry | null = null
   /** What ⌘Z took back, newest last, for ⇧⌘Z; any new change, the user's or not, ends it */
   private redoStack: UndoEntry[] = []
   /**
@@ -349,14 +358,19 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     return this.board.sections
   }
 
-  /** The canvas as it's saved, for undo and redo of the agent's turns (canvas-undo.ts) */
-  get whole(): BoardManifest {
-    return this.manifest
-  }
-
-  /** When the user last changed the board, of what ⌘Z can still take back; 0 when there's nothing */
+  /** When the user last changed the board; 0 when there's nothing of that to take back */
   get changedAt() {
     return this.undoStack.at(-1)?.at ?? 0
+  }
+
+  /** When the user last undid a change of the board, of what ⇧⌘Z can put back */
+  get undoneAt() {
+    return this.redoStack.at(-1)?.at ?? 0
+  }
+
+  private get undoable() {
+    const last = this.undoStack.at(-1)
+    return last === this.barred ? undefined : last
   }
 
   section(id: string) {
@@ -444,7 +458,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       open: this.openFrame,
       camera: this.camera,
       thumbs: thumbsUrl(this.id),
-      canUndo: this.undoStack.length > 0,
+      canUndo: !!this.undoable,
       canRedo: this.redoStack.length > 0,
     }
   }
@@ -641,16 +655,19 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   /** A frame whose page is written, on the board and in the section `home`; said and saved after. */
   private addToBoard(frame: BoardFrameLayout, home: string | null) {
-    const { sections, frames } = this.manifest
-    this.manifest = {
-      ...this.manifest,
+    const on = ({ frames, sections }: Layout): Layout => ({
       frames: [...frames, frame],
       sections: home
         ? sections.map((section) =>
             section.id === home ? { ...section, frames: [...section.frames, frame.id] } : section,
           )
         : sections,
-    }
+    })
+    this.manifest = { ...this.manifest, ...on(this.manifest) }
+    // Not the board as it is by now: of many, what others do meanwhile comes in with a save.
+    if (!this.edit) return
+    this.edit.after = on(this.edit.after)
+    this.edit.made.set(frame.id, this.written.get(frame.id))
   }
 
   /** Copies of frames beside the originals, selected in their place. */
@@ -798,6 +815,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
         if (made.length % SAVE_EVERY === 0 || made.length === specs.length) await this.write()
       }
     } catch (error) {
+      this.edit = null
       // Only its own: someone else's may have come in with a save.
       const own = new Set(made.map((frame) => frame.id))
       this.setFrames(
@@ -807,7 +825,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       )
       await this.deletePages([...own])
       // Nothing changed, so there's nothing new to undo, and what was undone can still come back.
-      if (step && this.undoStack.at(-1) === step) {
+      if (step && this.undoable === step) {
         this.undoStack.pop()
         this.redoStack = redo
       }
@@ -943,65 +961,77 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     })
   }
 
-  /** Takes back the user's last board change; false when there's none to take back. */
+  /**
+   * Takes back the user's last board change; false when there's none to take back, null when nothing
+   * was left of it (the message it was about is undone), so that what came before it is the last.
+   */
   undo() {
     return this.mutations.run(async () => {
-      if (this.deletes(this.undoStack)) await this.catchUp()
+      if (this.deletes(this.undoable)) await this.catchUp()
       return this.step(this.undoStack, this.redoStack)
     })
   }
 
-  /** Puts back the board change the user last undid; false when there's none to put back. */
+  /** Puts back the board change the user last undid; false or null as `undo`. */
   redo() {
     return this.mutations.run(async () => {
-      if (this.deletes(this.redoStack)) await this.catchUp()
+      if (this.deletes(this.redoStack.at(-1))) await this.catchUp()
       return this.step(this.redoStack, this.undoStack)
     })
   }
 
-  /** Whether the board as `from`'s last entry has it lacks frames that are there now. */
-  private deletes(from: UndoEntry[]) {
-    const entry = from.at(-1)
-    const kept = byId(entry?.frames ?? [])
-    return !!entry && this.manifest.frames.some((frame) => !kept.has(frame.id))
+  /** Whether taking `entry` back deletes frames. */
+  private deletes(entry: UndoEntry | undefined) {
+    const kept = byId(entry?.before.frames ?? [])
+    return !!entry && entry.after.frames.some((frame) => !kept.has(frame.id))
   }
 
-  /** The board as `from`'s last entry has it, and the board as it was onto `to`, to go back. */
+  /** Takes back `from`'s last entry, and puts how to go back onto `to`. */
   private async step(from: UndoEntry[], to: UndoEntry[]) {
     const entry = from.at(-1)
-    if (!entry) return false
-    const kept = new Set(entry.frames.map((frame) => frame.id))
-    const added = this.manifest.frames.filter((frame) => !kept.has(frame.id))
+    if (!entry || entry === this.barred) return false
+    const now = this.manifest
+    const undoing = from === this.undoStack
+    const next = takeBack(now, entry.before, entry.after, !undoing)
+    const kept = byId(next.frames)
+    const added = now.frames.filter((frame) => !kept.has(frame.id))
+    const left = !sameLayout(next, now) || Object.keys(entry.files).some((id) => !this.has(id))
     // Someone else wrote one of these pages since (the agent, before its change settled):
     // deleting or overwriting it would lose their work, so the board's undo ends here.
-    const files = await this.untouched(added, entry.files)
-    if (!files) {
-      this.clearUndo()
+    const files = left && (await this.untouched(added, entry))
+    if (files === null && undoing) {
+      this.barred = entry
       return false
     }
-    from.pop()
-    to.push({
-      at: Date.now(),
-      frames: this.manifest.frames,
-      sections: this.manifest.sections,
-      files,
-      bytes: Object.values(files).reduce((sum, html) => sum + Buffer.byteLength(html), 0),
-    })
-    trimHistory(to)
-    for (const [id, html] of Object.entries(entry.files)) {
+    // Before the step is over: one that can't be written now can be tried again.
+    for (const [id, html] of files ? Object.entries(entry.files) : []) {
+      // Git takes the folder away with its last page, as a message is undone.
+      await mkdir(join(this.root, FRAMES_DIR)).catch(() => undefined)
       // A new file, never written through a link put there since.
       await rm(this.framePath(id), { force: true })
       await writeFile(this.framePath(id), html, { flag: 'wx' })
       this.written.set(id, textOf(html))
     }
-    const sizes = new Map(this.manifest.frames.map((frame) => [frame.id, frame]))
-    this.setFrames(entry.frames, entry.sections, false)
+    from.pop()
+    // To redo, it may be the page of a message that's still undone, and is redone after this.
+    if (!files) return null
+    to.push({
+      at: Date.now(),
+      before: now,
+      after: next,
+      made: new Map(Object.entries(entry.files).map(([id, html]) => [id, textOf(html)])),
+      files,
+      bytes: Object.values(files).reduce((sum, html) => sum + Buffer.byteLength(html), 0),
+    })
+    trimHistory(to)
+    const sizes = byId(now.frames)
+    this.setFrames(next.frames, next.sections, false)
     // Pages put back, and frames whose size changes back, need new thumbnails.
-    for (const frame of entry.frames) {
-      const now = sizes.get(frame.id)
+    for (const frame of next.frames) {
+      const was = sizes.get(frame.id)
       if (
         frame.id in entry.files ||
-        (now && (now.width !== frame.width || now.height !== frame.height))
+        (was && (was.width !== frame.width || was.height !== frame.height))
       )
         this.queueCapture(frame.id)
     }
@@ -1017,12 +1047,12 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   /**
    * The pages of `added` frames, to keep as undoing deletes them, when it can write `restoring`
-   * back too: each page to delete is as this session wrote it, and nothing has been written
-   * where one goes back. Null when someone else wrote one since.
+   * back too: each page to delete is as it was `made`, and nothing has been written where one goes
+   * back. Null when someone else wrote one since.
    */
   private async untouched(
     added: readonly BoardFrameLayout[],
-    restoring: Record<string, string>,
+    { made, files: restoring }: UndoEntry,
   ): Promise<Record<string, string> | null> {
     const pages: Record<string, string> = {}
     if (!added.length && !Object.keys(restoring).length) return pages
@@ -1031,7 +1061,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     for (const frame of added) {
       const html = await read(frame.id)
       if (html === null) continue
-      if (textOf(html) !== this.written.get(frame.id)) return null
+      if (textOf(html) !== made.get(frame.id)) return null
       pages[frame.id] = html
     }
     for (const [id, html] of Object.entries(restoring)) {
@@ -1042,20 +1072,18 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   }
 
   /**
-   * The agent changed the canvas: what the user did before it can't be undone on its own, and
+   * Someone else changed the canvas: what the user did before it can't be undone on its own, and
    * what they undid can't be put back over it.
    */
-  private clearUndo() {
-    if (!this.undoStack.length && !this.redoStack.length) return
-    this.undoStack = []
+  private barUndo() {
+    this.barred = this.undoStack.at(-1) ?? null
     this.redoStack = []
-    this.emit('change')
   }
 
   private beginEdit(user: boolean, files: Record<string, string> = {}) {
     this.saveAgain = SAVE_AGAIN_MS
-    if (user) this.remember(files)
-    else this.clearUndo()
+    this.edit = user ? this.remember(files) : null
+    if (!user) this.barUndo()
   }
 
   /**
@@ -1093,20 +1121,25 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
 
   private remember(files: Record<string, string> = {}) {
     const bytes = Object.values(files).reduce((sum, html) => sum + Buffer.byteLength(html), 0)
-    this.undoStack.push({
+    const now = this.manifest
+    const entry: UndoEntry = {
       at: Date.now(),
-      frames: this.manifest.frames,
-      sections: this.manifest.sections,
+      before: now,
+      after: now,
+      made: new Map(),
       files,
       bytes,
-    })
+    }
+    this.undoStack.push(entry)
     trimHistory(this.undoStack)
     // A new change of the user's: what they undid before it doesn't come back.
     this.redoStack = []
+    return entry
   }
 
   private setFrames(frames: BoardFrameLayout[], sections = this.manifest.sections, save = true) {
     this.manifest = { ...this.manifest, frames, sections: cleanSections(sections, frames) }
+    if (this.edit) this.edit.after = this.manifest
     if (save) this.scheduleSave(0)
     this.emit('change')
   }
@@ -1176,11 +1209,6 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       frames: [...this.manifest.frames, ...joined],
       sections: back.sections,
     }
-    // Taking back what the user did before leaves them on the board.
-    for (const entry of [...this.undoStack, ...this.redoStack]) {
-      const had = byId(entry.frames)
-      entry.frames = [...entry.frames, ...joined.filter((frame) => !had.has(frame.id))]
-    }
   }
 
   private watch() {
@@ -1243,10 +1271,10 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     }
     if (!exists) return
     // Someone else rewrote a page of Gui's (the agent, by hand): undoing the user's earlier board
-    // changes could now delete what they wrote.
+    // changes could now delete what they wrote. What they undid looks at its own pages (`step`).
     const html = await readFile(this.framePath(id), 'utf8').catch(() => null)
     const rewritten = html !== null && textOf(html) !== this.written.get(id)
-    if (rewritten && this.written.delete(id)) this.clearUndo()
+    if (rewritten && this.written.delete(id)) this.barred = this.undoStack.at(-1) ?? null
     // Rewritten just as it was, its thumbnail stays (and so does the one shown live).
     if (rewritten && (await this.captures.shows(id))) return
     if (rewritten && this.port && !this.disposed) void this.captures.refresh(id)
@@ -1281,12 +1309,10 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       const [had, has] = [byId(file.known.frames), byId(next.frames)]
       const frames = manifest.frames.filter(({ id }) => had.has(id) || !has.has(id))
       next = mergeLayout(next, file.known, { ...manifest, frames })
-      next = { ...next, sections: cleanSections(next.sections, next.frames) }
     }
     this.manifest = { ...next, camera: this.viewFile ? theirs.camera : manifest.camera }
     file.observe(theirs)
-    this.undoStack = []
-    this.redoStack = []
+    this.barUndo()
     return true
   }
 
@@ -1343,6 +1369,24 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     return this.mutations.run(async () => {
       await this.resync()
       await this.write(true)
+    })
+  }
+
+  /**
+   * Undoing or redoing a message does its part to the canvas (canvas-undo.ts). What the user did
+   * before that message can then be undone again: nothing of it is in the way any more.
+   */
+  relayout(change: (now: BoardManifest) => BoardManifest) {
+    return this.mutations.run(async () => {
+      await this.catchUp()
+      const before = this.frames
+      this.manifest = change(this.manifest)
+      this.barred = null
+      // Pages it wrote are nobody else's change either, once the watcher tells of them.
+      this.written.clear()
+      await this.syncFrames()
+      this.follow(before)
+      await this.write()
     })
   }
 

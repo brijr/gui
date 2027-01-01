@@ -1,4 +1,11 @@
-import type { BoardFrameLayout, BoardManifest, BoardSection } from '../shared/board'
+import {
+  type BoardFrameLayout,
+  type BoardManifest,
+  type BoardSection,
+  byId,
+  cleanSections,
+  sectionsByFrame,
+} from '../shared/board'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -25,21 +32,12 @@ function mergeFrame(
   return { ...now, ...place, ...size, name: pick(now.name, before.name, after.name) }
 }
 
-/** `back` are the frames only `after` has: the board may have put them in a section already. */
-function mergeSection(
-  now: BoardSection,
-  before: BoardSection,
-  after: BoardSection,
-  back: ReadonlySet<string>,
-): BoardSection {
-  const left = now.frames.filter((id) => !back.has(id))
-  const frames = pick(left, before.frames, after.frames)
-  return {
-    ...now,
-    name: pick(now.name, before.name, after.name),
-    frames: frames === left ? now.frames : frames,
-  }
-}
+const mergeSection = (now: BoardSection, before: BoardSection, after: BoardSection) => ({
+  ...now,
+  name: pick(now.name, before.name, after.name),
+  // In this order: which they are is up to each of them.
+  frames: pick(now.frames, before.frames, after.frames),
+})
 
 /**
  * Items as they are now, with what changed from `before` to `after` applied: one both have is
@@ -72,7 +70,7 @@ function mergeItems<T extends { id: string }>(
  * A canvas's layout as undoing, redoing or restoring a version leaves it: what changed in the
  * layout from checkpoint `before` to `after`, applied onto the board as it is now (`now`).
  *
- * The rule: each frame's place, size and name, each section's name and frames, and the
+ * The rule: each frame's place, size, name and section, each section's name, and the
  * canvas's name go to how `after` has them where they changed between the two and are still
  * as `before` left them. One changed since (the user's own later move of that frame, say)
  * stays as it is now; so do frames and sections made since, and the camera. Frames that only
@@ -86,16 +84,73 @@ export function mergeLayout(
   before: BoardManifest,
   after: BoardManifest,
 ): BoardManifest {
-  const had = new Set(before.frames.map((frame) => frame.id))
-  const back = new Set(after.frames.map((frame) => frame.id).filter((id) => !had.has(id)))
+  const frames = mergeItems(now.frames, before.frames, after.frames, mergeFrame)
+  const [had, has] = [byId(before.frames), byId(after.frames)]
+  // The board may have put one that comes back in a section already.
+  const left = now.sections.map((section) => ({
+    ...section,
+    frames: section.frames.filter((id) => had.has(id) || !has.has(id)),
+  }))
+  const sections = mergeItems(left, before.sections, after.sections, mergeSection)
+  const [there, known] = [byId(sections), new Set([...left, ...before.sections].map((s) => s.id))]
+  const [is, was, will] = [left, before.sections, after.sections].map(sectionsByFrame)
+  const home = (id: string) => {
+    const to = will.get(id)?.id
+    // A section that comes back takes those that are in none by now.
+    if (to !== undefined && !is.has(id) && !known.has(to)) return to
+    const section = pick(is.get(id)?.id, was.get(id)?.id, to)
+    // One whose section is gone by this is where it was before that.
+    return section === undefined || there.has(section) ? section : to
+  }
+  const to = new Map([...is.keys(), ...will.keys()].map((id) => [id, home(id)]))
+  const filled = sections.map((section) => {
+    const members = [...new Set([...section.frames, ...to.keys()])]
+    return { ...section, frames: members.filter((id) => to.get(id) === section.id) }
+  })
   return {
     ...now,
     name: pick(now.name, before.name, after.name),
-    frames: mergeItems(now.frames, before.frames, after.frames, mergeFrame),
-    sections: mergeItems(now.sections, before.sections, after.sections, (now, before, after) =>
-      mergeSection(now, before, after, back),
-    ),
+    frames,
+    sections: cleanSections(filled, frames),
   }
+}
+
+/** The frames and sections of a canvas */
+export type Layout = Pick<BoardManifest, 'frames' | 'sections'>
+
+/** `before` and `after`, less what only one of them has and someone else has changed since. */
+function untouched<T extends { id: string }>(
+  now: readonly T[],
+  before: readonly T[],
+  after: readonly T[],
+  moved = (_id: string) => false,
+) {
+  const [is, was, made] = [byId(now), byId(before), byId(after)]
+  const own = ({ id }: T) =>
+    (was.has(id) && made.has(id)) || (same(is.get(id), made.get(id)) && !moved(id))
+  return { before: before.filter(own), after: after.filter(own) }
+}
+
+/**
+ * A change of the user's to the board, from `before` to `after`, taken back from the board as it is
+ * now. What someone else has changed since stays as they have it: also a frame or section made then
+ * that they changed or put in another section, and one deleted then that they put back. `again`:
+ * nobody has but by messages undone or redone since (`barUndo`), so it's the user's that counts.
+ */
+export function takeBack(now: BoardManifest, before: Layout, after: Layout, again = false) {
+  const as = ({ frames, sections }: Layout): BoardManifest => ({ ...now, frames, sections })
+  // Nobody has, so it's the board from before to the last detail, such as the order of its frames.
+  if (sameLayout(now, as(after))) return as(before)
+  if (again) return mergeLayout(as(before), as(after), now)
+  const [is, was] = [now, after].map(({ sections }) => sectionsByFrame(sections))
+  const moved = (id: string) => is.get(id)?.id !== was.get(id)?.id
+  const frames = untouched(now.frames, before.frames, after.frames, moved)
+  const sections = untouched(now.sections, before.sections, after.sections)
+  return mergeLayout(
+    now,
+    as({ frames: frames.after, sections: sections.after }),
+    as({ frames: frames.before, sections: sections.before }),
+  )
 }
 
 /** The same frames and sections, named alike: the camera aside, nothing a user would see moved. */

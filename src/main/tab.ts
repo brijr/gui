@@ -2515,22 +2515,26 @@ export class ProjectTab implements ChatPanelOwner {
   }
 
   /**
-   * Edit › Undo (or Redo) on a canvas: the user's own last board change, before any of the
-   * agent's turns, with a frame open live too. True when that's all it does here: it took one
-   * back (or put one back), or a frame is open and there's none (Undo there never reaches into
-   * the agent's turns, which would take its frames away). False on the board with nothing of
-   * the user's: the chat's turns are next.
+   * Edit › Undo (or Redo) on a canvas: the user's own last board change, with a frame open live
+   * too. True when that's all it does here: it took one back (or put one back), or a frame is open
+   * and there's none (Undo there never reaches into the agent's turns, which would take its frames
+   * away). False on the board when one of the chat's turns is next.
    */
-  async undoBoard(direction: 'undo' | 'redo' = 'undo') {
-    const board = this.resources.board
+  async undoBoard(direction: 'undo' | 'redo' = 'undo'): Promise<boolean> {
+    const { board, chat } = this.resources
     if (!board) return false
-    const state = board.state()
-    // Pages the agent wrote since are the last change, and leave what the user did before them.
-    const agents = direction === 'undo' && !board.openId && state.canUndo
-    if (agents && this.resources.chat?.changedSince(board.changedAt)) return false
-    if (direction === 'undo' ? state.canUndo : state.canRedo) {
+    const undoing = direction === 'undo'
+    const { canUndo, canRedo } = board.state()
+    if (undoing ? canUndo : canRedo) {
+      // Always the last that was done, or undone: the user's change, or the agent's since.
+      const agents = undoing
+        ? chat?.changedSince(board.changedAt)
+        : chat?.undoneSince(board.undoneAt)
+      if (agents && !board.openId) return false
+      const done = await (undoing ? board.undo() : board.redo())
+      if (done === null) return this.undoBoard(direction)
       // The agent's change in the meantime left nothing of the user's to take back.
-      if (!(await (direction === 'undo' ? board.undo() : board.redo()))) shell.beep()
+      if (!done) shell.beep()
       return true
     }
     if (!board.openId) return false

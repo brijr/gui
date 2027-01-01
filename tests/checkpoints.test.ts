@@ -560,7 +560,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
     }
     const points = new Checkpoints(root, store, inherited)
     const ran = await turn(points, root, { 'src/app.ts': 'agent\n', 'src/new.ts': 'agent\n' })
-    expect(await points.read(ran.after, 'src/app.ts')).toBe('agent\n')
+    expect((await points.read([ran.after], 'src/app.ts')).get(ran.after)).toBe('agent\n')
     await undo(points, [ran])
     expect(state(root, ['src/app.ts', 'src/new.ts'])).toEqual({
       'src/app.ts': 'committed\n',
@@ -604,7 +604,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
       const before = fingerprint(root)
       await expect(points.restore(sha, [path])).rejects.toThrow(error)
       await expect(points.restore(sha, ['src/app.ts', path])).rejects.toThrow(error)
-      await expect(points.read(sha, path)).rejects.toThrow(error)
+      await expect(points.read([sha], path)).rejects.toThrow(error)
       await expect(points.changes(sha, [path])).rejects.toThrow(error)
       expect(fingerprint(root)).toBe(before)
     })
@@ -614,7 +614,7 @@ describe.skipIf(!gitRuns)("the project's own .git is never touched", () => {
     test.each(versions)('version %p', async (version) => {
       const invalid = /Invalid version ID/
       await expect(points.restore(version, ['src/app.ts'])).rejects.toThrow(invalid)
-      await expect(points.read(version, 'src/app.ts')).rejects.toThrow(invalid)
+      await expect(points.read([version], 'src/app.ts')).rejects.toThrow(invalid)
       await expect(points.diff(version, sha)).rejects.toThrow(invalid)
       await expect(points.diff(sha, version)).rejects.toThrow(invalid)
       await expect(points.changes(version, ['src/app.ts'])).rejects.toThrow(invalid)
@@ -958,7 +958,7 @@ describe.skipIf(!gitRuns)('many new or changed files', () => {
     })
     const points = new Checkpoints(root, store, { ...env, ...FILTER })
     const sha = await points.snapshot('first')
-    expect(await points.read(sha, 'src/d1/f1.ts')).toBe('HUSH 1\n')
+    expect((await points.read([sha], 'src/d1/f1.ts')).get(sha)).toBe('HUSH 1\n')
     expect(stored(root).packs).toBe(1)
     const objects = git(
       root,
@@ -1089,6 +1089,12 @@ describe.skipIf(!gitRuns)('how many git processes it takes', () => {
     started()
     const current = await points.snapshot('nothing changed')
     expect(started()).toBe(6)
+    // However many versions of a file are read: a canvas's layout at the start and end of each turn.
+    const versions = turns.flatMap((each) => [each.before, each.after])
+    const read = await points.read(versions, 'src/new/a.ts')
+    const contents = [undefined, 'one\n', 'one\n', 'two\n', 'two\n', undefined]
+    expect(versions.map((sha) => read.get(sha))).toEqual(contents)
+    expect(started()).toBe(1)
     const paths = [...new Set(turns.flatMap((each) => each.paths))]
     const since = turns[2].after
     const changes = await points.changes(turns[0].before, paths, { since, undo: turns })
@@ -3063,7 +3069,8 @@ describe.skipIf(!gitRuns)('a folder inside the project with a repository of its 
     const listed = git(root, shadow, 'ls-tree', '-r', '-z', '--name-only', sha).split('\0')
     const expected = names.flatMap((name) => [`${name}/lib`, `${name}/plain.ts`])
     expect(listed.filter(Boolean).sort()).toEqual([...expected, 'src/app.ts'].sort())
-    for (const name of names) expect(await points.read(sha, `${name}/plain.ts`)).toBe('agent\n')
+    for (const name of names)
+      expect(git(root, shadow, 'show', `${sha}:${name}/plain.ts`)).toBe('agent')
   })
 
   // After `git init` and before its first commit there is no commit to point to, and git
@@ -3524,7 +3531,7 @@ describe.skipIf(!gitRuns)('one store per project folder', () => {
     const linked = new Checkpoints(link, store, env)
     const sha = await direct.snapshot('from one tab')
     expect(await linked.hasCommits([sha])).toBe(true)
-    expect(await linked.read(sha, 'a.ts')).toBe('old\n')
+    expect((await linked.read([sha], 'a.ts')).get(sha)).toBe('old\n')
     // Identical files are the same version, whoever took it.
     const again = await linked.snapshot('from another tab')
     const trees = await direct.trees([sha, again])
@@ -3609,7 +3616,7 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
         `case "$*" in *" add "*) [ -e "$here/done" ] || { : > "$here/done"; : > "$lock"; kill -9 $$; };; esac`,
       )
       const sha = await points.snapshot('before')
-      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      expect((await points.read([sha], 'a.ts')).get(sha)).toBe('old\n')
       expect(existsSync(lock)).toBe(false)
     })
 
@@ -3628,7 +3635,7 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
           echo add >> "$here/log";; esac`,
       )
       const sha = await points.snapshot('before')
-      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      expect((await points.read([sha], 'a.ts')).get(sha)).toBe('old\n')
       // Nothing touched the lock, or the index, while the first was at work.
       expect(get(bin, 'log')?.split('\n')[0]).toBe('held')
     })
@@ -3646,7 +3653,7 @@ describe.skipIf(!gitRuns)('after git was killed in the middle of its work', () =
           fi;; esac; done`,
       )
       const sha = await points.snapshot('the message')
-      expect(await points.read(sha, 'a.ts')).toBe('old\n')
+      expect((await points.read([sha], 'a.ts')).get(sha)).toBe('old\n')
       const dir = `--git-dir=${join(store, shadowRepoName(root))}`
       expect(git(root, dir, 'log', '-1', '--format=%s', sha)).toBe('the message')
       expect(git(root, dir, 'for-each-ref', '--format=%(objectname)')).toBe(sha)
@@ -3773,7 +3780,7 @@ describe.skipIf(!gitRuns)('what is stored while the first message is typed', () 
     const sha = await points.snapshot('first')
     // The commit alone: `add` and `write-tree` had nothing to write.
     expect(loose(root)).toBe(1)
-    expect(await points.read(sha, 'deep/dos.txt')).toBe('one\ntwo\n')
+    expect((await points.read([sha], 'deep/dos.txt')).get(sha)).toBe('one\ntwo\n')
   })
 
   test('decides nothing: whatever changes before the message is recorded as it is then', async () => {

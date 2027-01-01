@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
-import { mergeLayout, nextFrameName, sameLayout } from '../src/main/canvas-layout'
+import type { BoardSession } from '../src/main/board-session'
+import { mergeLayout, nextFrameName, sameLayout, takeBack } from '../src/main/canvas-layout'
+import { boardLayout } from '../src/main/canvas-undo'
 import type { BoardFrameLayout, BoardManifest } from '../src/shared/board'
 
 const frame = (id: string, x: number, more: Partial<BoardFrameLayout> = {}): BoardFrameLayout => ({
@@ -95,9 +97,85 @@ test('a frame that came back into its section is no change of the user’s to it
   // The undo put b back, which the board had kept a place for in the section.
   const now = manifest(frames, section('a', 'b'))
   expect(mergeLayout(now, after, before).sections).toEqual(before.sections)
-  // One the user put in the section since stays, and so does the rest of it.
+  // One the user put in the section since stays, beside those that come back.
   const more = manifest([...frames, frame('d', 6000)], section('a', 'b', 'd'))
-  expect(mergeLayout(more, after, before).sections).toEqual(more.sections)
+  expect(mergeLayout(more, after, before).sections).toEqual(section('a', 'd', 'b', 'c').sections)
+})
+
+test('a frame put in a section that goes is back in the one it was in', () => {
+  const [a, b] = [frame('a', 0), frame('b', 2000)]
+  const s = (id: string, ...frames: string[]) => ({ id, name: id, frames })
+  const before = manifest([a, b], { sections: [s('old', 'a', 'b')] })
+  // The turn made a section of a, and the user put b in it.
+  const after = manifest([a, b], { sections: [s('old', 'b'), s('new', 'a')] })
+  const now = manifest([a, b], { sections: [s('new', 'a', 'b')] })
+  const undone = mergeLayout({ ...now, sections: [...now.sections, s('old')] }, after, before)
+  expect(undone.sections).toEqual(before.sections)
+})
+
+test('fifty turns are undone with one look at their versions', async () => {
+  const at = (x: number) => manifest([frame('a', x)])
+  let [now, reads] = [at(50), 0]
+  const board = {
+    has: () => true,
+    relayout: async (change: (now: BoardManifest) => BoardManifest) => {
+      now = change(now)
+    },
+  }
+  const checkpoints = {
+    read: async (shas: string[]) => {
+      reads++
+      return new Map(shas.map((sha) => [sha, JSON.stringify(at(Number(sha)))]))
+    },
+  }
+  const turns = Array.from({ length: 50 }, (_, i) => ({ before: `${i}`, after: `${i + 1}` }))
+  const layout = boardLayout(board as unknown as BoardSession, checkpoints, () => true)
+  await layout.restore(turns, '50')
+  expect([now.frames[0].x, reads]).toEqual([0, 1])
+})
+
+test('a section that comes back has its frames that are in none', () => {
+  const frames = [frame('a', 0), frame('b', 2000)]
+  const s = (id: string, ...frames: string[]) => ({ id, name: id, frames })
+  const as = (...sections: ReturnType<typeof s>[]) => manifest(frames, { sections })
+  // The turn put the user's in one of its own, which they removed.
+  expect(mergeLayout(as(), as(s('its', 'a', 'b')), as(s('mine', 'a', 'b'))).sections).toEqual([
+    s('mine', 'a', 'b'),
+  ])
+  // Someone else removed one as the user made another of one of its frames: neither is undone.
+  const both = mergeLayout(as(), as(s('old', 'a', 'b')), as(s('old', 'b'), s('mine', 'a')))
+  expect(both.sections).toEqual([s('mine', 'a')])
+  // Nor is one taken out of a section that's still as it was.
+  const out = mergeLayout(as(s('mine', 'b')), as(s('mine', 'a', 'b')), as(s('mine', 'a', 'b')))
+  expect(out.sections).toEqual([s('mine', 'b')])
+  // One of them in another by now stays there.
+  const moved = mergeLayout(as(s('new', 'a')), as(s('its', 'a', 'b')), as(s('mine', 'a', 'b')))
+  expect(moved.sections).toEqual([s('new', 'a'), s('mine', 'b')])
+})
+
+test('a change of the user’s taken back is only that change, and not what others did since', () => {
+  const s = (id: string, name: string, ...frames: string[]) => ({ id, name, frames })
+  const [a, b, c, d] = [frame('a', 0), frame('b', 2000), frame('c', 4000), frame('d', 6000)]
+  // The user moved a and b, made c and its section, and deleted d and its section.
+  const before = manifest([d, a, b], { sections: [s('gone', 'Gone', 'd'), s('s', 'S', 'a')] })
+  const after = manifest([frame('a', 50), frame('b', 2050), c], {
+    sections: [s('s', 'S', 'a'), s('new', 'New', 'c')],
+  })
+  expect(takeBack(after, before, after)).toEqual(before)
+  // A page came since: it stays, and all the rest is as it was.
+  const more = manifest([...after.frames, frame('e', 8000)], { sections: after.sections })
+  const { frames, sections } = takeBack(more, before, after)
+  expect(frames).toEqual([a, b, frame('e', 8000), d])
+  expect(sections).toEqual([s('s', 'S', 'a'), s('gone', 'Gone', 'd')])
+  // Someone moved b, named c and its section, and put d back elsewhere in a section of that id.
+  const theirs = manifest(
+    [frame('a', 50, { name: 'Theirs' }), frame('b', 1), { ...c, name: 'Theirs' }, frame('d', 9)],
+    { sections: [s('s', 'S', 'a'), s('new', 'Theirs', 'c'), s('gone', 'Theirs', 'd')] },
+  )
+  expect(takeBack(theirs, before, after)).toEqual({
+    ...theirs,
+    frames: [frame('a', 0, { name: 'Theirs' }), ...theirs.frames.slice(1)],
+  })
 })
 
 test('the camera alone is no change to the layout', () => {

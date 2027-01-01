@@ -219,8 +219,16 @@ export interface BoardLayout {
   save: () => Promise<void>
   /** Whether frames or sections (not just the camera) differ between two checkpoints */
   changed: (from: string, to: string) => Promise<boolean>
-  /** Applies what changed in the layout from checkpoint `from` to `to` onto the board now */
-  restore: (from: string, to: string) => Promise<void>
+  /**
+   * Takes what these turns did to the layout, oldest first and each between two checkpoints, back
+   * from the board as it is now; or does it again, as it was at checkpoint `redo`. One without an
+   * `after` was interrupted. `from` is the checkpoint from just before their files were restored.
+   */
+  restore: (
+    turns: { before: string; after: string | null }[],
+    from: string,
+    redo?: string,
+  ) => Promise<void>
 }
 
 /**
@@ -239,6 +247,8 @@ interface TurnRecord {
   fix: Fix | null
   before: string | null
   after: string | null
+  /** When it was last redone (`changedSince`) */
+  redoneAt?: number
   cancelRequested: boolean
   settled: Promise<void>
   /** A retry: what the user sent into the failed reply, which this one carries too */
@@ -453,6 +463,8 @@ export class ChatController extends EventEmitter<ChatEvents> {
   private turnPublisher = new TurnPublisher()
   private emitTimers = new Map<string, NodeJS.Timeout>()
   private redoPoint: RedoPoint | null = null
+  /** When that was taken */
+  private redoPointAt = 0
   /**
    * Versions saved from the Versions sheet Gui used to have, kept as they were: saving them
    * back keeps their checkpoints referenced, so pruning doesn't take them.
@@ -1784,6 +1796,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
           const r = this.records.find((candidate) => candidate.turn.id === id)
           return !!r && r.turn.reverted && r.turn.index > record.turn.index
         }) === true
+      if (!keeps) this.redoPointAt = Date.now()
       this.redoPoint =
         waiting && keeps
           ? {
@@ -1812,8 +1825,7 @@ export class ChatController extends EventEmitter<ChatEvents> {
         this.redoPoint = { ...point, paths: point.paths.filter((path) => !kept.has(path)) }
         this.schedulePersist()
       }
-      // The layout the turns left (their last checkpoint), back to how it was before them.
-      await this.restoreLayout(baseline?.sha ?? latest, before)
+      await this.restoreLayout(undone, latest)
     } finally {
       release?.()
       this.unlock(token)
@@ -1853,7 +1865,12 @@ export class ChatController extends EventEmitter<ChatEvents> {
     if (this.lock) return false
     const undoable = this.records.filter((r) => r.before && !r.turn.reverted)
     const last = undoable.findLast((r) => r.turn.changes?.length)
-    return !!last && last.turn.startedAt > time
+    return !!last && (last.redoneAt ?? last.turn.startedAt) > time
+  }
+
+  /** Whether Redo brings back messages that were still there at `time`, and undone after it. */
+  undoneSince(time: number) {
+    return !!this.redoPoint && this.redoPointAt > time
   }
 
   /** A turn's before and after images, if it has them. */
@@ -1904,24 +1921,26 @@ export class ChatController extends EventEmitter<ChatEvents> {
       )
       const paths = this.restorable(point.paths)
       const how: RestoreOptions = {}
+      let from: string | null = null
       if (restored) {
-        await this.checkpoints.snapshot('before redo')
+        from = await this.checkpoints.snapshot('before redo')
         const { turns } = await this.changedPaths(undone, point.sha)
         how.since = restored
         how.redo = turns
         const answer = await this.confirmOverwrite('Redo', point.sha, paths, how, [], true)
         if (answer === 'no') return
-        if (answer === 'yes') await this.checkpoints.snapshot('before redo')
+        if (answer === 'yes') from = await this.checkpoints.snapshot('before redo')
         if (!this.live(epoch)) return
       }
       const alone = await this.checkpoints.restore(point.sha, paths, how)
-      if (restored) await this.restoreLayout(restored, point.sha)
+      if (from) await this.restoreLayout(undone, from, point.sha)
       // A chat opened meanwhile has its own turns to redo.
       if (!this.live(epoch)) return
       if (first) this.noteLeftAlone(first, 'Redo', alone)
       for (const r of this.records) {
         if (!point.turnIds.includes(r.turn.id)) continue
         r.turn.reverted = false
+        r.redoneAt = Date.now()
         this.flushTurn(r)
       }
       this.redoPoint = null
@@ -3596,11 +3615,17 @@ export class ChatController extends EventEmitter<ChatEvents> {
     return changes.filter((change) => change.path !== layout.path)
   }
 
-  /** A canvas's layout as it was at `to`, where it changed since `from` (`BoardLayout`). */
-  private async restoreLayout(from: string, to: string) {
+  /**
+   * What these turns did to a canvas's layout, undone or redone (`BoardLayout`). One that never got
+   * to its last version leaves it: what the user moved since can't be told from what the turn did.
+   */
+  private async restoreLayout(records: TurnRecord[], from: string, redo?: string) {
+    const { layout } = this.options
+    if (!layout) return
+    const turns = records.flatMap(({ before, after }) => (before ? [{ before, after }] : []))
     // The files are back by now: a layout that can't follow leaves the board as it is.
-    await this.options.layout
-      ?.restore(from, to)
+    await layout
+      .restore(turns, from, redo)
       .catch((error: unknown) => console.error('[gui] failed to restore the canvas layout', error))
   }
 

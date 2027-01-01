@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BoardManifest } from '../src/shared/board'
 import type { BoardState } from '../src/shared/types'
-import { waitFor } from './helpers/env'
+import { sleep, waitFor } from './helpers/env'
 import { chooseFromButtonMenu } from './helpers/menus'
 import type { GuiSession } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -248,6 +248,14 @@ test('⌘Z takes back pages the agent wrote and deleted before the user’s olde
   await waitFor(async () => (await place('one')).x === one?.x, 'its frame where it was')
   expect(await place('one')).toEqual({ name: 'One', x: 6000, y: 2000, ...size })
   expect((await place('two')).x).toBe(9000)
+
+  // Then the user's own move, however long after: the canvas has looked at its files by then.
+  await sleep(1000)
+  await undo(session)
+  const two = frameOf(before, 'two')
+  await waitFor(async () => (await place('two')).x === two?.x, 'the user’s older move undone')
+  expect(await ids()).toEqual(['one', 'two'])
+  expect((await place('one')).x).toBe(6000)
 })
 
 test('a link between frames opens the other frame, and preview_navigate opens frames only', async ({
