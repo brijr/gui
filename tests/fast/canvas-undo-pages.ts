@@ -2,17 +2,22 @@
 // another Gui, is at work in it and the disk refuses things. Names after the script run only those.
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
+import { watch } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { CAN_SYMLINK_FILES } from '../symlinks'
 
 const nativeFs = { ...fs }
+/** The system's own; `canvas-on-disk` stands in for it. */
+const watchFolder = watch
 type Hook = (path: string) => unknown
 const nothing: Hook = () => {}
 /** Before a page gets its place; before its text is written, there or to a temp file; before it's read */
 let placing = nothing
 let writing = nothing
 let reading = nothing
+/** Before something is deleted */
+let removing = nothing
 /** A disk without hard links, as exFAT */
 let noLinks = false
 const coded = (code: string) => Object.assign(new Error(code), { code })
@@ -26,6 +31,10 @@ mock.module('node:fs/promises', () => ({
     if (isPage(to)) await placing(to)
     return nativeFs.link(from, to)
   },
+  rm: async (...args: Parameters<typeof fs.rm>) => {
+    await removing(String(args[0]))
+    return nativeFs.rm(...args)
+  },
   writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
     const path = String(args[0])
     if (isPage(path) || isTemp(path)) await writing(path)
@@ -35,6 +44,17 @@ mock.module('node:fs/promises', () => ({
   readFile: async (...args: Parameters<typeof fs.readFile>) => {
     if (isPage(args[0])) await reading(String(args[0]))
     return nativeFs.readFile(...args)
+  },
+}))
+const atomic = { ...(await import('../../src/main/atomic-file')) }
+mock.module('../../src/main/atomic-file', () => ({
+  ...atomic,
+  // On a Mac, pages get their place by this.
+  replaceFile: async (...args: Parameters<typeof atomic.replaceFile>) => {
+    const [from, to] = args
+    if (noLinks && isTemp(from)) throw coded('EPERM')
+    if (isTemp(from)) await placing(to)
+    return atomic.replaceFile(...args)
   },
 }))
 const { base, canvasAt, layout, until, wait } = await import('../canvas-on-disk')
@@ -231,6 +251,34 @@ const cases: Record<string, (name: string) => Promise<void>> = {
     })
   },
 
+  async 'the same page, which someone saves as it’s looked at'(name) {
+    await deleted(name, async (board, canvas) => {
+      placing = at(canvas.page(last), refuse('EBUSY'))
+      await assert.rejects(board.undo(), /EBUSY/)
+      // Those that are there stay as they are, whatever is written in them by then.
+      const were = await nativeFs.stat(canvas.page(first))
+      placing = nothing
+      removing = at(canvas.page(first), () => nativeFs.writeFile(canvas.page(first), THEIRS))
+      assert.equal(await board.undo(), true)
+      await allBack(board, canvas)
+      assert.equal((await nativeFs.stat(canvas.page(first))).ino, were.ino)
+    })
+  },
+
+  async 'pages someone deletes later'(name) {
+    await deleted(name, async (board, canvas) => {
+      assert.equal(await board.undo(), true)
+      const heard = new Set<string>()
+      const watcher = watchFolder(canvas.root, { recursive: true }, (_, file) => {
+        heard.add(basename(String(file)))
+      })
+      await wait(SETTLED_MS)
+      heard.clear()
+      await nativeFs.rm(canvas.page(first))
+      await until(() => heard.has(`${first}.html`)).finally(() => watcher.close())
+    })
+  },
+
   async 'a link that comes at the last moment'(name) {
     if (!CAN_SYMLINK_FILES) return
     await deleted(name, async (board, canvas) => {
@@ -256,7 +304,7 @@ try {
     await run(name.replace(/\W+/g, '-').toLowerCase()).catch((error: Error) => {
       failed.push(`${name}: ${error.stack ?? error}`)
     })
-    writing = placing = reading = nothing
+    writing = placing = reading = removing = nothing
     noLinks = false
   }
   if (failed.length) throw new Error(failed.join('\n\n'))

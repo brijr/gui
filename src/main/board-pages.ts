@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto'
-import { link, lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { link, lstat, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
+import { IS_MAC } from '../shared/platform'
+import { replaceFile } from './atomic-file'
 import { aFewAtOnce, leadsOutside } from './board-persistence'
 
 /** Hidden, so it's never served, nor taken for a frame or a file pages use (`isBoardAsset`) */
@@ -33,17 +36,31 @@ export async function putPages(
   }
 }
 
-/** A page someone else has written there by now stays. A link is replaced, never written through. */
+/** Gives `temp` its place in one step; throws when something is there. */
+async function putNew(temp: string, path: string) {
+  if (!IS_MAC) return link(temp, path)
+  // macOS never tells a watcher when a page that had a second link is deleted, and Node can't clone
+  // one. Another program has some 40 µs between this look and the rename.
+  const shouldCommit = () => !existsSync(path)
+  if (!(await replaceFile(temp, path, { sync: true, shouldCommit }))) throw new Error('EEXIST')
+}
+
+/** A page that's there by now stays. A link is replaced, never written through. */
 async function place(temp: string, path: string, html: string): Promise<void> {
   try {
-    await link(temp, path)
+    await putNew(temp, path)
   } catch {
     const there = await lstat(path).catch(() => null)
-    if (there) {
-      if (!there.isSymbolicLink() && (await readFile(path, 'utf8')) !== html) return
-      // The same page, maybe as `A.html` for `a.html`: a new file has the right name.
+    if (there?.isSymbolicLink()) {
       await rm(path, { force: true })
       return place(temp, path, html)
+    }
+    if (there) {
+      // The same page as `A.html` for `a.html`: only its name is put right.
+      const name = basename(await realpath(path))
+      if (name !== basename(path) && (await readFile(path, 'utf8')) === html)
+        await replaceFile(join(dirname(path), name), path)
+      return
     }
     // A disk without hard links (exFAT, some network drives): straight into place, in its temp's room.
     await rm(temp, { force: true })
