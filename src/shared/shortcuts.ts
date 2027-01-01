@@ -1,4 +1,4 @@
-import { IS_MAC, YOUR_COMPUTER } from './platform'
+import { IS_MAC, IS_WINDOWS, YOUR_COMPUTER } from './platform'
 import { type DeviceViewport, VIEWPORTS, viewportKey, viewportSpec } from './types'
 
 /**
@@ -816,6 +816,55 @@ function matchesAccelerator(event: KeyPress, accelerator: string): boolean {
     event.altKey === has('Alt') &&
     event.shiftKey === has('Shift')
   )
+}
+
+/** Electron's own keys for Quit, which has none on Windows. */
+export const QUIT = IS_WINDOWS ? null : 'CmdOrCtrl+Q'
+
+/** What gets the user out of a page that's stuck (src/main/stuck-keys.ts). */
+const WAYS_OUT: readonly ShortcutId[] = [
+  'reload',
+  'hardReload',
+  'stop',
+  'newTab',
+  'closeTab',
+  'previousTab',
+  'nextTab',
+]
+
+/** The keys beside the letters that the menu has, by what they type on a US keyboard */
+const US_KEYS: Record<string, string> = { Period: '.', BracketLeft: '[', BracketRight: ']' }
+
+/**
+ * What the menu takes a key for. It goes by the key, not by what it types: R on a Cyrillic
+ * keyboard, 1 on a French one without Shift, and [ with Shift, which types {. So . from the key of
+ * / is no . to it, nor the number pad's 1 a 1. Null for one the menu may have as something else.
+ */
+function menuKey({ key, code }: { key: string; code: string }): string | null {
+  const [, letter, digit] = /^(?:Key([A-Z])|Digit([1-9]))$/.exec(code) ?? []
+  if (digit) return digit
+  // Another script's, and then a Latin letter, which is what it types wherever its key is.
+  if (/^[^\p{Script=Latin}\p{Script=Common}]$/u.test(key)) return letter ?? US_KEYS[code] ?? null
+  if (/^\p{Script=Latin}$/u.test(key)) return key
+  if (key.length > 1) return key
+  // On a Dvorak keyboard . is among the letters.
+  if (key === '.' && letter) return key
+  const typed = { '{': '[', '}': ']' }[key] ?? key
+  return typed === US_KEYS[code] ? typed : null
+}
+
+/** The accelerator of the menu's that the event is, if it's for one of those. */
+export function wayOut({ code, ...event }: KeyPress & { code: string }): string | null {
+  const key = menuKey({ key: event.key, code })
+  if (key === null) return null
+  event.key = key
+  const accelerators = WAYS_OUT.flatMap((id) => {
+    const { accelerator, alternates = [] }: ShortcutSpec = SHORTCUTS[id]
+    return [accelerator, ...alternates]
+  })
+  for (const { accelerator } of placeKeys('showTab')) accelerators.push(accelerator)
+  if (QUIT) accelerators.push(QUIT)
+  return accelerators.find((accelerator) => matchesAccelerator(event, accelerator)) ?? null
 }
 
 /**

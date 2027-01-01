@@ -62,42 +62,57 @@ export class StuckPage {
 
   private async look(request: Request) {
     const { wc, wait } = this
-    if (wc.isDestroyed()) return
-    const pid = wc.getOSProcessId()
-    let answered = false
-    const answer = wc.mainFrame.executeJavaScript('0').then(
-      () => {
-        answered = true
-      },
-      // The page went away meanwhile: nothing is stuck.
-      () => {
-        answered = true
-      },
-    )
-    let used: number | undefined
+    const most = (STUCK_MS / WAIT_MS) * wait
     let computed = 0
-    while (computed < (STUCK_MS / WAIT_MS) * wait) {
-      const started = performance.now()
-      let timer: NodeJS.Timeout | undefined
-      await Promise.race([
-        answer,
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, wait)
-        }),
-      ])
-      clearTimeout(timer)
-      if (answered || this.request !== request || wc.isDestroyed()) return
-      if (wc.getOSProcessId() !== pid || !wc.isLoading()) return
-      const before = used
-      used = this.cpu(pid)
-      if (used === undefined) return
-      // Held up itself (the machine slept, or Gui was busy), its answer may be right behind.
-      const late = performance.now() - started > wait * 1.5
-      // With its DevTools open, someone is looking into it, maybe at the loop itself.
-      if (before === undefined || late || wc.isDevToolsOpened()) continue
-      // Its helper threads compute too, but no more counts than one busy thread could.
-      computed += Math.min((used - before) * 1000, wait)
-    }
-    this.end(request.again)
+    await whileSilent(wc, this.cpu, wait, (ms) => {
+      if (this.request !== request || !wc.isLoading()) return false
+      computed += ms ?? 0
+      return computed < most
+    })
+    if (computed >= most) this.end(request.again)
+  }
+}
+
+/**
+ * Asks the page whether it answers and, until it does, tells `each` after every `wait` how much
+ * it computed meanwhile (ms), or null when that says nothing: Gui or the machine stood still, or
+ * its DevTools are open. Over once it answers, is gone, or `each` says false. Rejects with no page
+ * there to ask.
+ */
+export async function whileSilent(
+  wc: Page,
+  cpu: (pid: number) => number | undefined,
+  wait: number,
+  each: (ms: number | null) => boolean,
+) {
+  if (wc.isDestroyed()) return
+  const pid = wc.getOSProcessId()
+  let answered = false
+  const over = () => {
+    answered = true
+  }
+  // Refused, the page went away meanwhile: nothing is stuck.
+  const answer = wc.mainFrame.executeJavaScript('0').then(over, over)
+  let used: number | undefined
+  for (;;) {
+    const started = performance.now()
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      answer,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, wait)
+      }),
+    ])
+    clearTimeout(timer)
+    if (answered || wc.isDestroyed() || wc.getOSProcessId() !== pid) return
+    const before = used
+    used = cpu(pid)
+    if (used === undefined) return
+    // Held up itself (the machine slept, or Gui was busy), its answer may be right behind.
+    const late = performance.now() - started > wait * 1.5
+    // With its DevTools open, someone is looking into it, maybe at the loop itself.
+    const unsaid = before === undefined || late || wc.isDevToolsOpened()
+    // Its helper threads compute too, but no more counts than one busy thread could.
+    if (!each(unsaid ? null : Math.min((used - before) * 1000, wait))) return
   }
 }
