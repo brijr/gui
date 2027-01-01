@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { NativeImage } from 'electron'
 import {
@@ -7,6 +7,7 @@ import {
   byId,
   FRAME_MAX,
   FRAMES_DIR,
+  frameLimit,
   isSharpRequest,
   MID_THUMB_WIDTH,
   type SharpRequest,
@@ -17,6 +18,7 @@ import {
   thumbScaleOf,
   thumbWidthOf,
 } from '../shared/board'
+import { MAX_GONE_PICTURE_BYTES } from '../shared/bounded'
 import type { BoardRect } from '../shared/coords'
 import { replaceFile, writeFileAtomic } from './atomic-file'
 import {
@@ -27,7 +29,7 @@ import {
   UsedAssets,
 } from './board-assets'
 import {
-  type BoardCaptureQueue,
+  BoardCaptureQueue,
   boardCaptureQueue,
   CAPTURE_PRIORITY,
   type CaptureJob,
@@ -130,6 +132,13 @@ const CACHE_WRITE_DEBOUNCE_MS = 250
  */
 const CACHE_WRITE_BUSY_MS = 5000
 
+/** Pictures of frames that came back looked at together, for a slow disk. */
+const LOOKS_AT_ONCE = 8
+/** How long one shown again waits for others, to be told of together: a frame of the screen */
+const TELL_MS = 16
+/** What a picture counts for when an older Gui made it, which didn't note its size: a large one */
+const UNKNOWN_BYTES = 1024 * 1024
+
 const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 interface CachedThumbnail {
@@ -153,6 +162,14 @@ interface CachedThumbnail {
   midWidth?: number
   /** THUMB_DENSITY when it was made; one captured at 1× is made again */
   density?: number
+  /** What its files take on the disk */
+  bytes?: number
+}
+
+/** The picture of a frame that left the board, in case it comes back (`BoardCaptures.gone`) */
+interface GonePicture {
+  cached: CachedThumbnail
+  uses: UsedAssets | undefined
 }
 
 interface ThumbnailRequest {
@@ -204,6 +221,18 @@ export class BoardCaptures {
   private refreshing = new Set<string>()
   /** Thumbnails being deleted, so a new capture of the same frame lands after */
   private removing = new Map<string, Promise<void>>()
+  /**
+   * Pictures of frames that left the board since it opened, the longest gone first: deleted ones
+   * come back with ⌘Z, others with their git branch. Their files stay where they were until then,
+   * up to MAX_GONE_PICTURE_BYTES, or until the canvas closes.
+   */
+  private gone = new Map<string, GonePicture>()
+  /** Frames that came back, while it's looked whether their picture is still right */
+  private returning = new Map<string, Promise<void>>()
+  private readonly looks = new BoardCaptureQueue(LOOKS_AT_ONCE)
+  /** The shared files being looked at for those that came back */
+  private looking: Promise<Map<string, string>> | null = null
+  private telling: ReturnType<typeof setTimeout> | null = null
   private revisions = new Map<string, number>()
   private thumbnails = new Map<string, ThumbnailRequest>()
   private jobs = new Set<CaptureJob<unknown>>()
@@ -303,10 +332,14 @@ export class BoardCaptures {
   }
 
   /** Whether `cached` is of a frame this size, made as they're made now, from these shared files. */
-  private madeAsNow(cached: CachedThumbnail | undefined, frame: BoardFrameLayout) {
+  private madeAsNow(
+    cached: CachedThumbnail | undefined,
+    frame: BoardFrameLayout,
+    names = this.names,
+  ) {
     return (
       cached?.captureVersion === CAPTURE_VERSION &&
-      cached.assets === this.signature(cached.uses) &&
+      cached.assets === this.signature(cached.uses, names) &&
       cached.width === frame.width &&
       cached.height === frame.height &&
       cached.thumbWidth === THUMB_WIDTH &&
@@ -321,6 +354,7 @@ export class BoardCaptures {
    * text (switching branches and back, an agent's rewrite that changed nothing) still is.
    */
   async shows(id: string): Promise<boolean> {
+    await this.returning.get(id)
     const frame = this.host.frame(id)
     const cached = this.cache[id]
     if (!frame || !cached || this.due.has(id) || !this.madeAsNow(cached, frame)) return false
@@ -335,9 +369,9 @@ export class BoardCaptures {
   }
 
   /** The shared files as they are now: those with these names, or all of them. */
-  private signature(uses: string[] | undefined) {
+  private signature(uses: string[] | undefined, names = this.names) {
     if (!Array.isArray(uses)) return this.assets
-    const files = uses.map((name) => this.names.get(name) ?? null)
+    const files = uses.map((name) => names.get(name) ?? null)
     return createHash('sha256').update(JSON.stringify(files)).digest('hex')
   }
 
@@ -398,6 +432,10 @@ export class BoardCaptures {
     if (this.disposed || !this.host.frame(id)) return Promise.resolve()
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1)
     this.due.add(id)
+    if (this.gone.has(id))
+      return this.cameBack(id).then(() =>
+        this.due.has(id) ? this.thumbnail(id, interactive, patient) : undefined,
+      )
     const existing = this.thumbnails.get(id)
     if (existing && !existing.started) {
       if (existing.patient && !patient) {
@@ -445,6 +483,7 @@ export class BoardCaptures {
    * it's made again only if that was of another page or failed.
    */
   async written(id: string) {
+    await this.returning.get(id)
     const page = await pageSignature(this.pagePath(id))
     const request = this.thumbnails.get(id)
     if (request && !request.started) return
@@ -470,8 +509,12 @@ export class BoardCaptures {
     return true
   }
 
-  /** The frame left the board: its capture stops and its thumbnail is deleted. */
+  /**
+   * The frame left the board: its capture stops. Its thumbnail is deleted, unless it's good enough
+   * to be shown again should the frame come back.
+   */
   forget(id: string): Promise<void> {
+    const gone = this.gone.get(id) ?? this.worthKeeping(id)
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1)
     this.thumbnails.get(id)?.job.cancel()
     this.thumbnails.delete(id)
@@ -482,6 +525,33 @@ export class BoardCaptures {
     this.uses.delete(id)
     this.due.delete(id)
     delete this.cache[id]
+    if (!gone) return this.deletePicture(id)
+    this.gone.set(id, gone)
+    const size = ({ cached }: GonePicture) => cached.bytes ?? UNKNOWN_BYTES
+    let bytes = [...this.gone.values()].reduce((sum, picture) => sum + size(picture), 0)
+    for (const [oldest, picture] of this.gone) {
+      if (bytes <= MAX_GONE_PICTURE_BYTES && this.gone.size <= frameLimit()) break
+      // One that came back is being looked at.
+      if (this.returning.has(oldest)) continue
+      bytes -= size(picture)
+      this.gone.delete(oldest)
+      void this.deletePicture(oldest)
+    }
+    return Promise.resolve()
+  }
+
+  /**
+   * The frame's picture, when all it was made from is known: its page, and the shared files that
+   * page asked for. Not one being made again, nor one of a page that may have used anything, as
+   * one showing another frame's page may.
+   */
+  private worthKeeping(id: string): GonePicture | null {
+    const cached = this.cache[id]
+    if (this.disposed || this.due.has(id) || !this.captured.has(id)) return null
+    return cached?.text && Array.isArray(cached.uses) ? { cached, uses: this.uses.get(id) } : null
+  }
+
+  private deletePicture(id: string): Promise<void> {
     const removal = Promise.all([
       rm(this.path(id), { force: true }),
       rm(this.smallPath(id), { force: true }),
@@ -495,6 +565,70 @@ export class BoardCaptures {
       if (this.removing.get(id) === removal) this.removing.delete(id)
     })
     return removal
+  }
+
+  /** A frame that was gone is back: done once its picture is shown again, or deleted. */
+  private cameBack(id: string): Promise<void> {
+    const under = this.returning.get(id)
+    if (under) return under
+    const names = this.assetsNow()
+    const job = this.looks.schedule(0, () => this.showAgain(id, names))
+    this.track(job)
+    const looked = job.done
+      .catch(() => false)
+      .then((shown) => {
+        this.returning.delete(id)
+        // Gone again in the meantime, it's kept; closing deletes them all.
+        if (shown || this.disposed || !this.host.frame(id)) return
+        this.gone.delete(id)
+        void this.deletePicture(id)
+      })
+    this.returning.set(id, looked)
+    return looked
+  }
+
+  /**
+   * Shows the picture of a frame that came back, if it's of the same text at the same size, with
+   * the same shared files: what someone did to those while it was gone counts, seen by the watcher
+   * or not.
+   */
+  private async showAgain(id: string, looked: Promise<Map<string, string>>): Promise<boolean> {
+    const gone = this.gone.get(id)
+    const revision = this.revisions.get(id)
+    if (!gone) return false
+    const { cached, uses } = gone
+    const page = await pageSignature(this.pagePath(id))
+    if (!page || cached.text !== (await pageText(this.pagePath(id)))) return false
+    const wide = thumbWidthOf(cached.width) > MID_THUMB_WIDTH
+    const files = [this.path(id), this.smallPath(id), ...(wide ? [this.midPath(id)] : [])]
+    if (!(await Promise.all(files.map((file) => access(file))).catch(() => null))) return false
+    const names = await looked
+    const frame = this.host.frame(id)
+    if (this.disposed || !frame || this.revisions.get(id) !== revision) return false
+    if (!this.madeAsNow(cached, frame, names)) return false
+    this.gone.delete(id)
+    this.due.delete(id)
+    this.cache[id] = { ...cached, page }
+    if (uses) this.uses.set(id, uses)
+    this.captured.add(id)
+    this.scheduleCacheWrite()
+    // Hundreds can come back at once: told together.
+    this.telling ??= setTimeout(() => {
+      this.telling = null
+      if (!this.disposed) this.host.changed(id)
+    }, TELL_MS)
+    return true
+  }
+
+  /** `names` as the shared files are now, looked at once for all that ask at the same time. */
+  private assetsNow() {
+    this.looking ??= yieldLoop().then(async () => {
+      this.looking = null
+      const names = new Map<string, string>()
+      await boardAssetSignature(this.host.root, names)
+      return names
+    })
+    return this.looking
   }
 
   /** `unfinished`: a page still waiting for a file will do too (`LateFiles`) */
@@ -683,6 +817,7 @@ export class BoardCaptures {
         smallWidth: SMALL_THUMB_WIDTH,
         midWidth: MID_THUMB_WIDTH,
         density: THUMB_DENSITY,
+        bytes: thumbJpeg.length + smallJpeg.length + (midJpeg?.length ?? 0),
       }
       this.scheduleCacheWrite()
       this.captured.add(id)
@@ -690,6 +825,14 @@ export class BoardCaptures {
       this.versions.set(id, (this.versions.get(id) ?? this.firstVersion) + 1)
       this.host.changed(id)
       if (again) void this.thumbnail(id, false, true)
+    } catch (error) {
+      const full = ['ENOSPC', 'EDQUOT'].includes((error as NodeJS.ErrnoException).code ?? '')
+      // A full disk: the pictures of frames that are gone make room for this one.
+      const room = [...this.gone.keys()].filter((id) => !this.returning.has(id))
+      if (!full || !room.length) throw error
+      for (const id of room) this.gone.delete(id)
+      await Promise.all(room.map((id) => this.deletePicture(id)))
+      if (current()) void this.thumbnail(id)
     } finally {
       await Promise.all([temp, smallTemp, midTemp].map((file) => rm(file, { force: true }))).catch(
         () => undefined,
@@ -735,8 +878,14 @@ export class BoardCaptures {
     this.disposed = true
     for (const job of this.jobs) job.cancel()
     this.renderer.dispose()
+    // Nothing brings these back once it's closed. Quitting doesn't wait, so the largest go first;
+    // what's left then goes as the canvas opens again (`sweep`).
+    const left = [this.path, this.smallPath, this.midPath].flatMap((file) =>
+      [...this.gone.keys()].map((id) => unlink(file.call(this, id)).catch(() => undefined)),
+    )
     this.completion = Promise.allSettled([...this.jobs].map((job) => job.done))
       .then(() => this.flushCache())
+      .then(() => Promise.all(left))
       .then(() => undefined)
     return this.completion
   }
