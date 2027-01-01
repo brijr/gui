@@ -1019,7 +1019,7 @@ export class ChatPanel {
 
   /** Picking ended with a card that came up meanwhile: it shows now, as it would have then. */
   attentionShown() {
-    this.doneWriting()
+    this.writing = false
     const waiting = this.attentionWaiting
     this.attentionWaiting = false
     if (waiting && this.tab.resources.chat?.awaitingPermission) this.revealChat()
@@ -1043,22 +1043,19 @@ export class ChatPanel {
     this.tab.layout()
   }
 
-  /** Out of its bubble (`pagePressed`) for whoever lays it out next; true if it was in it. */
-  untuck() {
-    const was = this.tucked
+  /**
+   * Out of its bubble (`pagePressed`) for whoever lays it out next; true if it was in it. `sent`:
+   * a message went, so one begun at the bubble while picking no longer keeps it open.
+   */
+  untuck(sent = false) {
+    const was = this.tucked || (sent && this.writing)
     this.tucked = false
+    if (sent) this.writing = false
     return was
   }
 
   setDrafted(drafted: boolean) {
     this.drafted = drafted
-  }
-
-  /** The message begun at the bubble went, or picking ended; true if there was one. */
-  doneWriting() {
-    const was = this.writing
-    this.writing = false
-    return was
   }
 
   layoutChat() {

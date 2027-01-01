@@ -6887,8 +6887,7 @@ export class ProjectTab implements ChatPanelOwner {
         recordings.retain(ids)
         // A message from outside the chat (the board's starters): the chat shows it going.
         // Begun at the chat's bubble while picking, it's the bubble again.
-        const wrote = this.panel.doneWriting()
-        if (this.panel.untuck() || wrote) this.layout()
+        if (this.panel.untuck(true)) this.layout()
         return true
       }
     } catch {

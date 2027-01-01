@@ -276,9 +276,11 @@ test('typing at the bubble opens the panel for the message alone: picking goes o
     expect(h.chatFocused).toBe(true)
     expect(h.selectingChanges).toEqual([])
     // Sent.
-    expect(h.panel.doneWriting()).toBe(true)
+    expect(h.panel.untuck()).toBe(false)
+    expect(h.panel.wantedForm()).toBe('panel')
+    expect(h.panel.untuck(true)).toBe(true)
     expect(h.panel.wantedForm()).toBe('bubble')
-    expect(h.panel.doneWriting()).toBe(false)
+    expect(h.panel.untuck(true)).toBe(false)
 
     // Picking ended and begun again with the message still in the box: the page is clear.
     h.panel.expandChat(true)
