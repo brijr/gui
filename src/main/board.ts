@@ -7,9 +7,11 @@ import {
   BOARD_MANIFEST,
   type BoardManifest,
   FRAMES_DIR,
+  idOfThumbsHost,
   isBoardId,
   isFrameId,
   parseManifest,
+  thumbsHost,
 } from '../shared/board'
 import { MAX_TILE_FRAMES } from '../shared/bounded'
 import type { RecentBoard } from '../shared/types'
@@ -352,7 +354,7 @@ export const thumbsDir = (id: string) => join(app.getPath('userData'), 'canvas-t
  * Where the board loads a frame's thumbnail from: `${thumbsUrl(id)}/<frame id>?v=<version>`,
  * or `<frame id>.small` for its zoomed-out copy, `<frame id>.mid` for its middle one.
  */
-export const thumbsUrl = (id: string) => `gui-thumb://${id}`
+export const thumbsUrl = (id: string) => `gui-thumb://${thumbsHost(id)}`
 
 /**
  * Serves frame thumbnails to Gui's own pages, `gui-thumb://<canvas>/<frame>`, and recent
@@ -366,7 +368,7 @@ export function registerThumbProtocol() {
       const name = url.pathname.slice(1)
       const image = await (url.hostname === PICTURES_HOST
         ? readPicture(name)
-        : readThumbnail(url.hostname, name))
+        : readThumbnail(idOfThumbsHost(url.hostname), name))
       if (!image) return new Response(null, { status: 404 })
       return new Response(new Uint8Array(image), {
         headers: {

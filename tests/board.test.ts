@@ -9,6 +9,7 @@ import {
   FRAME_MIN,
   fitCamera,
   frameId,
+  idOfThumbsHost,
   isBoardId,
   isCanvasManifest,
   MAX_FRAMES,
@@ -19,6 +20,7 @@ import {
   SECTION_PAD,
   SECTION_TOP,
   sectionBounds,
+  thumbsHost,
   ZOOM_MAX,
 } from '../src/shared/board'
 
@@ -64,6 +66,39 @@ test('a folder is a canvas when its canvas.json is one of Gui’s manifests, not
   expect(isCanvasManifest(null)).toBe(false)
   expect(isBoardId('0123456789ab')).toBe(true)
   expect(isBoardId('../canvases')).toBe(false)
+})
+
+test('every canvas has an address its thumbnails load from, also one whose id is a number', () => {
+  // A host as a browser reads it: null for one it refuses.
+  const read = (host: string) =>
+    URL.canParse(`http://${host}/`) ? new URL(`http://${host}/`).hostname : null
+  const numbers = [
+    ['553878247648', null],
+    ['999999999999', null],
+    ['000000000008', null],
+    ['000000000001', '0.0.0.1'],
+    ['000000123456', '0.0.167.46'],
+    ['0xabcdef0123', null],
+    ['0x0000000001', '0.0.0.1'],
+  ] as const
+  for (const [id, asItIs] of numbers) {
+    expect(isBoardId(id)).toBe(true)
+    expect(read(id)).toBe(asItIs)
+    expect(isBoardId(thumbsHost(id))).toBe(false)
+    expect(read(thumbsHost(id))).toBe(thumbsHost(id))
+    expect(idOfThumbsHost(thumbsHost(id))).toBe(id)
+  }
+  // Each kind of character at each place, and in all of them: any other id is its own address.
+  const others = ['0123456789ab', '12345678901e', '1e1000000000', '0b1010101010', '0xyz00000000']
+  for (const fill of ['0', '1', '9', 'a', 'f'])
+    for (const one of ['0', '7', '8', 'a', 'e', 'f', 'x'])
+      for (let at = 0; at < 12; at++) others.push(fill.repeat(at) + one + fill.repeat(11 - at))
+  for (const id of others) {
+    const host = thumbsHost(id)
+    expect(host).toBe(read(id) === id ? id : `c-${id}`)
+    expect(read(host)).toBe(host)
+    expect(idOfThumbsHost(host)).toBe(id)
+  }
 })
 
 test('a corrupt or hand-edited manifest is repaired rather than failing the canvas', () => {
