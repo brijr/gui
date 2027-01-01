@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { remove } from './remove'
 
 let userData = ''
 mock.module('electron', () => ({ app: { getPath: () => userData } }))
@@ -74,9 +75,9 @@ beforeAll(() => {
   writeFileSync(join(userData, 'prefs.json'), JSON.stringify({ askRoots: [legacyAsk] }, null, 2))
 })
 
-afterAll(() => {
+afterAll(async () => {
   flushPrefsSync()
-  rmSync(base, { recursive: true, force: true })
+  await remove(base)
 })
 
 describe('worktree settings inheritance', () => {

@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { linkDirSync } from '../symlinks'
+import { remove } from './remove'
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'gui-canvas-folders-')))
 const userData = join(scratch, 'data')
@@ -279,5 +280,5 @@ await check('a canvas.json opened with Gui is its canvas', async () => {
   expect(from()).toBe(null)
 })
 
-rmSync(scratch, { recursive: true, force: true })
+await remove(scratch)
 console.log('canvas folders passed')
