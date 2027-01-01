@@ -454,7 +454,7 @@ const cases: Record<string, (count: number, name: string) => Promise<void>> = {
         const changes = await checkpoints.diff(before, after)
         const paths = changes.map((change) => change.path).filter((path) => path !== edits.path)
         await checkpoints.restore(before, paths, { since: after })
-        await edits.restore(after, before)
+        await edits.restore([{ before, after }], after)
         const back = (at: { frames: readonly BoardFrameLayout[] }) =>
           assert.deepEqual(
             new Map(at.frames.map((f) => [f.id, f])),

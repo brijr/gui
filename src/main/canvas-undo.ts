@@ -1,5 +1,10 @@
-import { BOARD_MANIFEST, parseManifest } from '../shared/board'
-import { writeManifest } from './board'
+import {
+  BOARD_MANIFEST,
+  type BoardManifest,
+  byId,
+  cleanSections,
+  parseManifest,
+} from '../shared/board'
 import type { BoardSession } from './board-session'
 import { mergeLayout, sameLayout } from './canvas-layout'
 import type { BoardLayout } from './chat'
@@ -14,22 +19,47 @@ export function boardLayout(
   checkpoints: Pick<Checkpoints, 'read'>,
   current: () => boolean,
 ): BoardLayout {
-  const at = async (sha: string) => {
-    const text = await checkpoints.read(sha, BOARD_MANIFEST)
-    return text === null ? null : parseManifest(text, board.name)
+  /** The layout at each of these checkpoints, all read at once: undoing many turns asks for many. */
+  const read = async (...shas: (string | null | undefined)[]) => {
+    const there = shas.filter((sha) => typeof sha === 'string')
+    const texts = await checkpoints.read(there, BOARD_MANIFEST)
+    return (sha: string | null = null) => {
+      const text = texts.get(sha ?? '')
+      return text === undefined ? null : parseManifest(text, board.name)
+    }
   }
   return {
     path: BOARD_MANIFEST,
     save: () => board.save(),
-    changed: async (from, to) => !sameLayout(...(await Promise.all([at(from), at(to)]))),
-    restore: async (from, to) => {
-      const [before, after] = await Promise.all([at(from), at(to)])
-      if (!after || !current()) return
-      // Pending moves and pans land first, so they're in `now` rather than written over it.
-      await board.save()
-      const now = board.whole
-      const merged = mergeLayout(now, before ?? { ...now, frames: [], sections: [] }, after)
-      if (!sameLayout(merged, now) && current()) await writeManifest(board.root, merged)
+    changed: async (from, to) => {
+      const at = await read(from, to)
+      return !sameLayout(at(from), at(to))
+    },
+    restore: async (turns, from, redo) => {
+      const at = await read(from, redo, ...turns.flatMap(({ before, after }) => [before, after]))
+      const [was, point] = [at(from), at(redo)]
+      const layouts = turns.map(({ before, after }) => [at(before), at(after)])
+      if ((redo !== undefined && !point) || !current()) return
+      // One turn after the other, the last one first: what the user did between them stays.
+      const without = (layout: BoardManifest) => {
+        let now = layout
+        for (const [before, after] of layouts.toReversed())
+          if (before && after) now = mergeLayout(now, after, before)
+        return now
+      }
+      await board.relayout((now) => {
+        const next = point ? mergeLayout(now, without(point), point) : without(now)
+        const to = point ?? layouts[0]?.[0]
+        if (!to || !was) return next
+        // A frame deleted before this, or by it, whose page is back all the same is as it was too.
+        const [had, has] = [byId(was.frames), byId(next.frames)]
+        const frames = to.frames.filter(({ id }) => !board.has(id) || (had.has(id) && has.has(id)))
+        return mergeLayout(
+          next,
+          { ...to, frames, sections: cleanSections(to.sections, frames) },
+          to,
+        )
+      })
     },
   }
 }

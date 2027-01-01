@@ -489,15 +489,22 @@ export class Checkpoints {
     })
   }
 
-  /** A file's contents at checkpoint `sha`; null when it wasn't there. */
-  read(sha: string, path: string): Promise<string | null> {
+  /**
+   * A file's contents at each of these checkpoints where it was there. Git takes the names a line
+   * at a time, so `path` is in one line.
+   */
+  read(shas: string[], path: string): Promise<Map<string, string>> {
     return this.enqueue(async () => {
-      assertSha(sha)
+      for (const sha of shas) assertSha(sha)
       const repo = await this.ready()
       const file = toRepoPath(repo.root, path)
-      return this.git(repo, ['cat-file', 'blob', `${sha}:${file}`], { workTree: false }).catch(
-        () => null,
-      )
+      const found = new Map<string, string>()
+      for (const batch of chunk([...new Set(shas)])) {
+        const names = batch.map((sha) => `${sha}:${file}`)
+        const texts = await this.objects(repo, names, MAX_BUFFER)
+        for (const [i, text] of texts.entries()) if (text !== null) found.set(batch[i], utf8(text))
+      }
+      return found
     })
   }
 
