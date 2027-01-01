@@ -181,11 +181,27 @@ export async function requireVersion(
     if (program && program === (await programIdentity(path))) newEnough.add(known)
     return
   }
-  throw new AgentTooOldError(
-    `Gui needs ${agent.name} ${minVersion.version} or newer. You have ${read.version}.`,
-    read.version,
+  throw tooOld(agent, read.version, minVersion)
+}
+
+const tooOld = (
+  { name }: Pick<AgentDefinition, 'name'>,
+  version: string,
+  minVersion: { version: string; update: string },
+) =>
+  new AgentTooOldError(
+    `Gui needs ${name} ${minVersion.version} or newer. You have ${version}.`,
+    version,
     minVersion.update,
   )
+
+/** Why an agent that failed to start did: it's older than Gui runs (`minVersion.onFailure`). */
+async function failedAsTooOld(agent: AgentDefinition, path: string, env: NodeJS.ProcessEnv) {
+  const minVersion = agent.launch.kind === 'command' ? agent.launch.minVersion : undefined
+  if (!minVersion?.onFailure) return null
+  const version = await cliVersion(path, env)
+  if (version === null || meetsVersion(version, minVersion.version)) return null
+  return tooOld(agent, version, minVersion)
 }
 
 /** The version of the agent CLI the user installed, read afresh; null when Gui couldn't. */
@@ -200,7 +216,8 @@ async function spawnSpec(agent: AgentDefinition, env: NodeJS.ProcessEnv): Promis
   const { launch } = agent
   if (launch.kind === 'command') {
     const command = await requireExecutable(agent, launch.command, env, launch.fallback)
-    if (launch.minVersion) await requireVersion(agent, command, launch.minVersion, env)
+    const { minVersion } = launch
+    if (minVersion && !minVersion.onFailure) await requireVersion(agent, command, minVersion, env)
     return { command, args: launch.args, env: launch.env, cliVersion: null }
   }
   const cliPath = launch.requires ? await requireExecutable(agent, launch.requires, env) : null
@@ -718,10 +735,10 @@ export class AgentSession {
         },
         clientInfo: { name: 'gui', version: '0.1.0' },
       }),
-    ).catch((error: unknown) => {
+    ).catch(async (error: unknown) => {
       // Some agents (fx) refuse to start at all without a login.
-      if (!isAuthError(error)) throw error
-      throw new AgentAuthError(signInMessage(definition, error, false), [])
+      if (isAuthError(error)) throw new AgentAuthError(signInMessage(definition, error, false), [])
+      throw (await failedAsTooOld(definition, spec.command, shellEnv)) ?? error
     })
 
     // Only offer sign-in flows Gui knows open a browser; others are run in a terminal.
