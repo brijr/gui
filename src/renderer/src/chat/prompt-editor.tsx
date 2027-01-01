@@ -412,6 +412,15 @@ export function PromptEditor({
       dispatchTransaction: typeDraft,
     })
     view.current = editor
+    // Handed the keyboard (`focusComposer`), the box has the browser's caret at its start.
+    // ProseMirror moves it to the draft's 20 ms later, but not once a key has come: what was typed
+    // on from a waiting message landed in front of it. Had it the keyboard already, the caret is
+    // where the user put it.
+    editor.dom.focus = (options) => {
+      const had = editor.hasFocus()
+      HTMLElement.prototype.focus.call(editor.dom, options)
+      if (!had) caretToDOM(editor)
+    }
     // The store's draft is the truth: the view follows it, whoever changed it.
     const unsubscribe = useChat.subscribe((state, previous) => {
       if (state.draft !== editor.state) editor.updateState(state.draft)

@@ -479,6 +479,30 @@ assert.equal(useChat.getState().turnsById['stop-quick']?.status, 'cancelled')
 assert.equal(message().text, 'Compare')
 media.matches = true
 
+// Typed on before the box has cleared, what went out leaves it and the new words stay: the box
+// kept both, and the next Return sent the message a second time.
+const write = (text: string) => applyDraft(useChat.getState().draft.tr.insertText(text))
+const sendAndType = (id: string, index: number, typed: () => void) => {
+  useChat.setState({ draft: createDraft(), ...empty })
+  write('Make it blue')
+  noteSend('Make it blue', [])
+  typed()
+  publishTurn(makeRunning(id, index, 'Make it blue'))
+}
+sendAndType('typed-on', 9, () => write('Now'))
+assert.equal(message().text, 'Now')
+write('!')
+assert.equal(message().text, 'Now!')
+// Main's answer comes after: whatever is written by then is new, though it begins the same.
+sendAndType('typed-after', 10, () => {})
+assert.equal(message().text, '')
+write('Make it blue again')
+settleSend(true, 'Make it blue', [])
+assert.equal(message().text, 'Make it blue again')
+// Changed any other way, it's all kept.
+sendAndType('changed', 11, () => applyDraft(useChat.getState().draft.tr.insertText('Please ', 1)))
+assert.equal(message().text, 'Please Make it blue')
+
 // The box takes the keyboard with it, but not from a waiting message they turned to while the
 // agent was stopping: what they typed on in there would go into the box.
 let boxFocused = 0

@@ -715,6 +715,30 @@ test('an edit goes on in the message box when its waiting message is sent by its
   await expect(chat.locator('[data-queue-item]')).toHaveCount(0)
   await chat.keyboard.type('!')
   await expect(box).toHaveText('Make it dark or blue!')
+
+  // The caret is where the user left it by the time the box has the keyboard, not a moment later:
+  // a letter typed on in between landed in front of the text.
+  const caret = (how: 'handed over' | 'there already') =>
+    box.evaluate(async (el: HTMLElement, how) => {
+      // The editor reads the caret the keys moved first.
+      await new Promise((settled) => requestAnimationFrame(() => setTimeout(settled, 50)))
+      const selection = getSelection()
+      if (!selection) return -1
+      if (how === 'handed over') {
+        el.blur()
+        selection.removeAllRanges()
+      } else selection.collapse(el.querySelector('p')?.firstChild ?? null, 4)
+      el.focus()
+      const before = document.createRange()
+      before.setStart(el, 0)
+      if (selection.focusNode) before.setEnd(selection.focusNode, selection.focusOffset)
+      return before.toString().length
+    }, how)
+  expect(await caret('handed over')).toBe('Make it dark or blue!'.length)
+  await chat.keyboard.press('ArrowLeft')
+  expect(await caret('handed over')).toBe('Make it dark or blue'.length)
+  // It stays put where the box had the keyboard already.
+  expect(await caret('there already')).toBe('Make'.length)
 })
 
 test('a stopped message comes back to the message box without closing the model picker', async ({
