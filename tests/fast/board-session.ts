@@ -471,6 +471,35 @@ try {
   assert.ok(await exists(locked.framePath('b')))
   await locked.dispose()
 
+  // Of many, a few are read at a time, and each comes back with its own page. When one can't be
+  // read they all stay, and no read is left going.
+  const twenty = Array.from({ length: 20 }, (_, i) => `many-${i}`)
+  const tried = new Set<string>()
+  rendering = async (id) => tried.add(id) && null
+  const many = await board(
+    'many',
+    twenty.map((id, i) => layoutAt(id, i * 480)),
+  )
+  const textsOfMany = () =>
+    Promise.all(twenty.map((id) => nativeFs.readFile(many.framePath(id), 'utf8')))
+  await Promise.all(twenty.map((id) => nativeFs.writeFile(many.framePath(id), `Page ${id}`)))
+  const had = await textsOfMany()
+  // Making their thumbnails reads them too.
+  await until(() => tried.size === twenty.length && reads.now === 0)
+  rendering = null
+  unreadablePage = many.framePath('many-3')
+  await assert.rejects(many.remove(twenty), /can’t read the page of “many-3”.*nothing was deleted/)
+  assert.equal(reads.now, 0)
+  unreadablePage = null
+  assert.deepEqual(await textsOfMany(), had)
+  reads.most = 0
+  await many.remove(twenty)
+  assert.ok(reads.most > 1 && reads.most <= 8, `${reads.most} files were read at once`)
+  assert.deepEqual(await nativeFs.readdir(join(many.root, 'frames')), [])
+  assert.equal(await many.undo(), true)
+  assert.deepEqual(await textsOfMany(), had)
+  await many.dispose()
+
   // Someone else's change that Gui hasn't looked at yet: what it does next is done to theirs too.
   const meanwhile = async (
     value: InstanceType<typeof BoardSession>,
