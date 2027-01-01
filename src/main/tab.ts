@@ -2898,6 +2898,7 @@ export class ProjectTab implements ChatPanelOwner {
       resources.heldChat = startChat
       this.chatHeldHidden = true
       this.patch({ chatVisible: false })
+      resources.settleChat()
       return true
     }
     // The tab's last opening began without a chat: this one shows it again.
@@ -2906,6 +2907,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.patch({ chatVisible: true })
     }
     startChat()
+    resources.settleChat()
     return true
   }
 
@@ -6865,8 +6867,10 @@ export class ProjectTab implements ChatPanelOwner {
     written = false,
   ) {
     const draft = written ? this.unsent.draft : undefined
-    const recordings = this.recordings
-    const chat = this.resources.chat
+    const { resources } = this
+    // The box can be in sight while its project opens: what's sent then waits for the chat.
+    if (!resources.chat && this.opening !== null) await resources.chatSettled
+    const { chat, recordings } = resources
     if (!chat || !recordings) return false
     if (startsNewChat(text, chat.meta.agentId, chat.meta.commands)) {
       this.newChat()
