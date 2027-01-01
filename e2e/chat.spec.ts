@@ -75,6 +75,43 @@ test('a message Gui could not send stays in the message box, with a notice', asy
   expect((await session.chatSnapshot()).turns).toEqual([])
 })
 
+// The message box can be in sight a moment before its chat is there: in a window that opens on a
+// project, or once another tab was looked at meanwhile. What's sent then goes out once it is.
+test('a message sent while the project opens goes out once its chat is there', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite', open: 'recent', prefs: { agentId: 'jcode' } })
+  const { app, chat, chrome } = session
+  const health = async () =>
+    (await session.state()).agents.find((agent) => agent.id === 'jcode')?.status
+  await waitFor(async () => (await health()) === 'not-installed', 'the look for agents')
+  // The opening stops at Gui's own tools server, its last step before the chat.
+  await app.evaluate(() => {
+    const { Server } = process.getBuiltinModule('node:net')
+    const listen = Server.prototype.listen
+    const held = globalThis as unknown as { guiOpening?: () => void }
+    Server.prototype.listen = function (this: unknown, ...args: unknown[]) {
+      held.guiOpening = () => Reflect.apply(listen, this, args)
+      Server.prototype.listen = listen
+      return this
+    } as typeof listen
+  })
+  await chrome.evaluate((root) => window.gui.openRecent(root), session.fixture.root)
+  await waitFor(() => app.evaluate(() => 'guiOpening' in globalThis), 'the opening to be held')
+  const box = chat.getByRole('textbox', { name: /^Message / })
+  await box.fill('Make the counter button red.')
+  await box.press('Enter')
+  await sleep(500)
+  await expect(chat.getByText('Gui couldn’t send that message.')).toHaveCount(0)
+  await expect(box).toHaveText('Make the counter button red.')
+  await app.evaluate(() => (globalThis as unknown as { guiOpening: () => void }).guiOpening())
+
+  // It waits for its agent as any message does: this one isn't installed.
+  const queued = async () => (await session.chatSnapshot()).meta.queue.map(({ prompt }) => prompt)
+  await expect.poll(queued).toEqual(['Make the counter button red.'])
+  await expect(box).toHaveText('')
+})
+
 // Hot reload that falls back to a full reload (an agent's edit, mid-turn) loads a new document
 // in the preview, which takes the keyboard from the chat's message box as it goes.
 test('a full reload of the preview leaves the keyboard in the message box', async ({ launch }) => {

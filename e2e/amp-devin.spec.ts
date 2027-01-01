@@ -261,6 +261,7 @@ test('opencode: one that’s too old is updated from the chat and Settings, and 
     await expect(chrome.getByText('Connect your AI')).toHaveCount(0)
     await shots(chrome, 'start-too-old')
     await chrome.evaluate((root) => window.gui.openRecent(root), session.fixture.root)
+    await waitFor(async () => (await session.state()).project, 'the project to open')
 
     // In the chat before anything is sent, and a message sent now waits for it.
     await expect(chat.getByText('You have 0.14.7.')).toBeVisible()
