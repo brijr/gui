@@ -266,6 +266,36 @@ function createPanelHarness({
   }
 }
 
+test('typing at the bubble opens the panel for the message alone: picking goes on, and the page is clear again after it', () => {
+  const h = createPanelHarness({ selecting: true })
+  try {
+    expect(h.panel.wantedForm()).toBe('bubble')
+    h.panel.expandChat(true)
+    h.panel.expandChat(true)
+    expect(h.panel.wantedForm()).toBe('panel')
+    expect(h.chatFocused).toBe(true)
+    expect(h.selectingChanges).toEqual([])
+    // Sent.
+    expect(h.panel.doneWriting()).toBe(true)
+    expect(h.panel.wantedForm()).toBe('bubble')
+    expect(h.panel.doneWriting()).toBe(false)
+
+    // Picking ended and begun again with the message still in the box: the page is clear.
+    h.panel.expandChat(true)
+    h.state.preview.selecting = false
+    h.panel.attentionShown()
+    expect(h.panel.wantedForm()).toBe('panel')
+    h.state.preview.selecting = true
+    expect(h.panel.wantedForm()).toBe('bubble')
+
+    // Asked for otherwise, it opens as a click on it does: picking ends.
+    h.panel.expandChat()
+    expect(h.selectingChanges).toEqual([false])
+  } finally {
+    h.dispose()
+  }
+})
+
 test('dragWithSlop ignores sub-threshold jitter and sends full displacement once crossed', () => {
   const moves: [number, number][] = []
   const ends: [{ x: number; y: number }, boolean][] = []

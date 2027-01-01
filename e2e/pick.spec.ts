@@ -268,7 +268,8 @@ test('picks are markers in the message box: typing goes there, and the agent get
   expect(meta.selection).toEqual([])
 
   // Picking goes on, so the floating chat is its button again, and has the keyboard. What's typed
-  // there is the next message: the chat opens for it, with every letter. A shortcut is none.
+  // there is the next message: the chat opens for it, with every letter. A shortcut is none, and
+  // picking still goes on: sent, the page is clear again.
   const { chat } = session
   await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
   await chat.keyboard.press('Control+k')
@@ -276,9 +277,18 @@ test('picks are markers in the message box: typing goes there, and the agent get
   await chat.keyboard.type('and a bit larger')
   await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger')
   await keyboardInChat(session)
-  expect(await selecting(session)).toBe(false)
   await chat.keyboard.type(', too')
   await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger, too')
+  expect(await selecting(session)).toBe(true)
+  await chat.keyboard.press('Enter')
+  await session.waitForTurn(index + 1)
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+
+  // An accent's own key first (´, then e): only the character, not the key, has it.
+  const keys = await chat.context().newCDPSession(chat)
+  await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'Quote' })
+  await keys.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'e', code: 'KeyE', text: 'é' })
+  await expect(chat.locator('[data-composer]')).toHaveText('é')
 
   // The markers went with the message, which shows each as a chip.
   await expect(markers(session)).toHaveCount(0)
