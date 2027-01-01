@@ -268,7 +268,8 @@ test('picks are markers in the message box: typing goes there, and the agent get
   expect(meta.selection).toEqual([])
 
   // Picking goes on, so the floating chat is its button again, and has the keyboard. What's typed
-  // there is the next message: the chat opens for it, with every letter. A shortcut is none.
+  // there is the next message: the chat opens for it, with every letter. A shortcut is none, and
+  // picking still goes on: sent, the page is clear again.
   const { chat } = session
   await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
   await chat.keyboard.press('Control+k')
@@ -276,9 +277,37 @@ test('picks are markers in the message box: typing goes there, and the agent get
   await chat.keyboard.type('and a bit larger')
   await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger')
   await keyboardInChat(session)
-  expect(await selecting(session)).toBe(false)
   await chat.keyboard.type(', too')
   await expect(chat.locator('[data-composer]')).toHaveText('and a bit larger, too')
+  expect(await selecting(session)).toBe(true)
+  await chat.keyboard.press('Enter')
+  await session.waitForTurn(index + 1)
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+
+  // On a slow computer the button still has the keyboard for the words after that. A space there is
+  // one more letter: it doesn't press the button, which would end picking.
+  await session.app.evaluate(({ ipcMain }) => {
+    const [open] = ipcMain.listeners('chat:expand')
+    ipcMain.removeAllListeners('chat:expand')
+    const asked: unknown[][] = []
+    ipcMain.on('chat:expand', (...args) => asked.push(args))
+    ipcMain.once('test:open-chat', () => {
+      ipcMain.removeAllListeners('chat:expand')
+      ipcMain.on('chat:expand', open as () => void)
+      for (const args of asked) open?.(...args)
+    })
+  })
+
+  // An accent's own key first (´, then e), as Linux sends them: only the character has it.
+  const keys = await chat.context().newCDPSession(chat)
+  await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'Quote' })
+  await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'e', code: 'KeyE' })
+  await keys.send('Input.dispatchKeyEvent', { type: 'char', key: 'é', text: 'é' })
+  await chat.keyboard.type(' a b')
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+  await session.app.evaluate(({ ipcMain }) => ipcMain.emit('test:open-chat'))
+  await expect(chat.locator('[data-composer]')).toHaveText('é a b')
+  expect(await selecting(session)).toBe(true)
 
   // The markers went with the message, which shows each as a chip.
   await expect(markers(session)).toHaveCount(0)

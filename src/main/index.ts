@@ -2103,7 +2103,7 @@ function registerIpc() {
   })
   on(Send.clearSelection, (tab) => tab.clearSelection())
   on(Send.hoverSelection, (tab, id) => (id === null || isString(id)) && tab.hoverSelection(id))
-  on(Send.expandChat, (tab) => tab.expandChat())
+  on(Send.expandChat, (tab, writing) => tab.expandChat(writing === true))
   on(Send.togglePopOut, (tab) => tab.togglePopOut())
   on(Send.toggleDock, (tab) => tab.toggleDock())
   on(Send.grabChat, (tab, at) => isChatGrab(at) && tab.grabChat(at))
