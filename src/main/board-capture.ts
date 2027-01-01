@@ -46,10 +46,28 @@ export class UnresponsiveFrameError extends Error {
   }
 }
 
+/** The page was there, but its picture didn't come: the computer was too busy, as at a first start. */
+export class MissedPictureError extends Error {
+  constructor(id: string) {
+    super(`Couldn’t render frame ${id}.`)
+    this.name = 'MissedPictureError'
+  }
+}
+
+/** For a page still waiting for a file (a photo on a slow line) when its time is up. */
+export interface LateFiles {
+  /** Its time is longer */
+  patient: boolean
+  /** It's drawn without that file, and this called */
+  unfinished: () => void
+}
+
 export interface BoardCaptureRenderer {
   /**
    * The frame's page, its top `maxHeight` CSS pixels at most; null when it couldn't be
-   * rendered, and UnresponsiveFrameError when the page hung and was stopped.
+   * rendered, UnresponsiveFrameError when the page hung and was stopped, and MissedPictureError
+   * when it was there but its picture didn't come. A page that still waits for a file (a photo on
+   * a slow line) when its time is up can't be, unless `late` says what to do.
    */
   render(
     frame: BoardFrameLayout,
@@ -57,6 +75,7 @@ export interface BoardCaptureRenderer {
     scale: number,
     signal: AbortSignal,
     maxHeight: number,
+    late?: LateFiles,
   ): Promise<NativeImage | null>
   /**
    * Part of the page, `clip` in its CSS pixels, laid out as `render` lays it out (`scale`,
@@ -122,6 +141,8 @@ interface CachedThumbnail {
   page: string
   /** The page's text, hashed: written again as it was (a git checkout), it needs no new one */
   text?: string
+  /** Its picture lacks a file that hadn't arrived: the assets and page it had its other try with */
+  lacking?: string
   width: number
   height: number
   /** THUMB_WIDTH when it was made; thumbnails from a smaller limit are made again */
@@ -141,6 +162,11 @@ interface ThumbnailRequest {
   page: string | null
   /** Asked for again as it was already rendering that page: tried once more if it fails */
   again: boolean
+  /**
+   * The other try of a page whose picture lacks a file: it waits longer for it, but goes last and
+   * gives way to anything else
+   */
+  patient: boolean
 }
 
 /** Owns capture lifetime, prioritization, and freshness, independently of board mutations. */
@@ -169,6 +195,11 @@ export class BoardCaptures {
   private versions = new Map<string, number>()
   /** Frames whose page hung, by the assets and page they hung with: not tried again until one changes */
   private hung = new Map<string, string>()
+  /**
+   * Frames whose picture didn't come, or lacks a file that hadn't arrived, likewise: they get one
+   * more try, after the others
+   */
+  private missed = new Map<string, string>()
   /** Frames rewritten by someone else (the agent) whose new thumbnail is being made */
   private refreshing = new Set<string>()
   /** Thumbnails being deleted, so a new capture of the same frame lands after */
@@ -326,6 +357,8 @@ export class BoardCaptures {
     }
     const files = await this.sweep()
     if (this.disposed) return
+    for (const [id, { lacking }] of Object.entries(this.cache))
+      if (typeof lacking === 'string') this.missed.set(id, lacking)
     const frames = this.host.frames()
     const fresh = await Promise.all(
       frames.map((frame) => {
@@ -361,12 +394,17 @@ export class BoardCaptures {
   }
 
   /** Coalesce waiting work, but invalidate an active render and queue its replacement. */
-  thumbnail(id: string, interactive = false): Promise<void> {
+  thumbnail(id: string, interactive = false, patient = false): Promise<void> {
     if (this.disposed || !this.host.frame(id)) return Promise.resolve()
     this.revisions.set(id, (this.revisions.get(id) ?? 0) + 1)
     this.due.add(id)
     const existing = this.thumbnails.get(id)
     if (existing && !existing.started) {
+      if (existing.patient && !patient) {
+        // Its page changed as its other try waited: its turn is a new page's.
+        existing.patient = false
+        existing.job.promote(CAPTURE_PRIORITY.last)
+      }
       if (interactive) existing.job.promote(CAPTURE_PRIORITY.interactive)
       return existing.job.done.catch(() => undefined).then(() => undefined)
     }
@@ -374,12 +412,19 @@ export class BoardCaptures {
       started: false,
       page: null,
       again: false,
+      patient,
       job: this.queue.schedule(
-        interactive ? CAPTURE_PRIORITY.interactive : () => this.priority(id),
+        interactive
+          ? CAPTURE_PRIORITY.interactive
+          : () => (request.patient ? CAPTURE_PRIORITY.last : this.priority(id)),
         async (signal) => {
           request.started = true
           await this.capture(id, signal, request)
+          // It gave way: it starts over once nothing else waits.
+          if (signal.aborted && request.patient && this.thumbnails.get(id) === request)
+            void this.thumbnail(id, false, true)
         },
+        () => request.patient,
       ),
     }
     this.thumbnails.set(id, request)
@@ -433,6 +478,7 @@ export class BoardCaptures {
     this.captured.delete(id)
     this.refreshing.delete(id)
     this.hung.delete(id)
+    this.missed.delete(id)
     this.uses.delete(id)
     this.due.delete(id)
     delete this.cache[id]
@@ -451,11 +497,15 @@ export class BoardCaptures {
     return removal
   }
 
-  async screenshot(id: string, scale = 1): Promise<NativeImage> {
+  /** `unfinished`: a page still waiting for a file will do too (`LateFiles`) */
+  async screenshot(id: string, scale = 1, unfinished?: () => void): Promise<NativeImage> {
     if (this.disposed) throw new Error('Canvas closed')
     const job = this.queue.schedule(CAPTURE_PRIORITY.interactive, async (signal) => {
       const frame = this.host.frame(id)
-      return frame ? this.renderer.render(frame, this.host.url(id), scale, signal, FRAME_MAX) : null
+      if (!frame) return null
+      const url = this.host.url(id)
+      const late = unfinished && { patient: false, unfinished }
+      return this.renderer.render(frame, url, scale, signal, FRAME_MAX, late)
     })
     this.track(job)
     const image = await job.done
@@ -543,6 +593,7 @@ export class BoardCaptures {
     const rendering = { id, uses }
     this.rendering.add(rendering)
     let image: NativeImage | null
+    let whole = true
     try {
       image = await this.renderer.render(
         frame,
@@ -550,8 +601,20 @@ export class BoardCaptures {
         thumbScaleOf(frame.width),
         signal,
         THUMB_MAX_HEIGHT,
+        {
+          patient: request.patient,
+          unfinished: () => {
+            whole = false
+          },
+        },
       )
     } catch (error) {
+      if (error instanceof MissedPictureError) {
+        if (!current() || this.missed.get(id) === attempt) return
+        this.missed.set(id, attempt)
+        void this.thumbnail(id)
+        return
+      }
       if (!(error instanceof UnresponsiveFrameError)) throw error
       this.hung.set(id, attempt)
       console.warn(`[gui] frame ${id} stopped responding while its thumbnail was made`)
@@ -602,13 +665,18 @@ export class BoardCaptures {
       await replaceFile(temp, this.path(id))
       if (!current()) return
       const names = UsedAssets.list(uses, this.kept)
+      const again = !whole && this.missed.get(id) !== attempt
       this.due.delete(id)
+      if (whole) this.missed.delete(id)
+      else this.missed.set(id, attempt)
       this.cache[id] = {
         captureVersion: CAPTURE_VERSION,
         uses: names,
         assets: this.signature(names),
-        page,
-        text: text ?? undefined,
+        // Without a file that was still on its way, it's of no page: made again on the next opening.
+        page: whole ? page : '',
+        text: whole ? (text ?? undefined) : undefined,
+        lacking: whole || again ? undefined : attempt,
         width: frame.width,
         height: frame.height,
         thumbWidth: THUMB_WIDTH,
@@ -621,6 +689,7 @@ export class BoardCaptures {
       this.refreshing.delete(id)
       this.versions.set(id, (this.versions.get(id) ?? this.firstVersion) + 1)
       this.host.changed(id)
+      if (again) void this.thumbnail(id, false, true)
     } finally {
       await Promise.all([temp, smallTemp, midTemp].map((file) => rm(file, { force: true }))).catch(
         () => undefined,

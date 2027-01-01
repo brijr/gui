@@ -7,10 +7,17 @@ import {
 } from 'electron'
 import type { BoardFrameLayout, SharpRequest } from '../shared/board'
 import { IS_LINUX } from '../shared/platform'
-import { type BoardCaptureRenderer, UnresponsiveFrameError } from './board-capture'
+import {
+  type BoardCaptureRenderer,
+  type LateFiles,
+  MissedPictureError,
+  UnresponsiveFrameError,
+} from './board-capture'
 import { isLoopback } from './loopback'
 
 const LOAD_TIMEOUT_MS = 8000
+/** For the other try of a page that lacked a file: nothing waits for it */
+const PATIENT_LOAD_TIMEOUT_MS = 15_000
 const READY_TIMEOUT_MS = 1500
 /** A tall frame exported at 2x is a large image to read back; a capture at 3x is given half as long again. */
 const CAPTURE_TIMEOUT_MS = 5000
@@ -129,13 +136,25 @@ async function responds(wc: WebContents, signal: AbortSignal) {
   return answer !== null || signal.aborted || wc.isDestroyed() || documentOf(wc) !== asked
 }
 
+/**
+ * Whether the page has drawn its text or pictures. One that hasn't is blank to anyone who opens it
+ * too: its style or a script it can't go on without is still on its way.
+ */
+async function hasDrawn(wc: WebContents, signal: AbortSignal) {
+  if (documentOf(wc) === null) return false
+  const drawn = wc.mainFrame.executeJavaScript(
+    "performance.getEntriesByName('first-contentful-paint').length > 0",
+  )
+  return (await settleWithin(drawn, PROBE_TIMEOUT_MS, signal)) === true
+}
+
 /** Loads `url`, checking on the page as it does; null when it took too long or was abandoned. */
-async function load(wc: WebContents, url: string, signal: AbortSignal) {
+async function load(wc: WebContents, url: string, ms: number, signal: AbortSignal) {
   const loading = wc.loadURL(url).then(
     () => 'loaded' as const,
     () => 'failed' as const,
   )
-  const deadline = Date.now() + LOAD_TIMEOUT_MS
+  const deadline = Date.now() + ms
   while (!signal.aborted && !wc.isDestroyed()) {
     const wait = Math.max(0, Math.min(PROBE_EVERY_MS, deadline - Date.now()))
     const result = await settleWithin(loading, wait, signal)
@@ -201,16 +220,20 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     scale: number,
     signal: AbortSignal,
     maxHeight: number,
+    late?: LateFiles,
   ): Promise<NativeImage | null> {
-    return this.withPage(frame, url, scale, signal, maxHeight, async (wc, width, height) => {
+    const capture = async (wc: WebContents, width: number, height: number) => {
       const page = this.zooms.get(wc) ?? 1
       const image = await settleWithin(
         wc.capturePage({ x: 0, y: 0, width: width * page, height: height * page }),
         (CAPTURE_TIMEOUT_MS * Math.max(2, scale)) / 2,
         signal,
       )
-      return image && !image.isEmpty() ? image : null
-    })
+      if (image && !image.isEmpty()) return image
+      if (signal.aborted || this.disposed || wc.isDestroyed()) return null
+      throw new MissedPictureError(frame.id)
+    }
+    return this.withPage(frame, url, scale, signal, maxHeight, capture, late)
   }
 
   pdf(
@@ -314,6 +337,8 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
   /**
    * Loads the frame's page in the worker for `scale`, sized as the frame (its top `maxHeight`
    * at most), waits for it to be ready, and reads it with `capture`; then empties the worker.
+   * One still waiting for a file when its time is up is read as it is with `late`, which is told
+   * so; without, there's nothing to read.
    */
   private async withPage<T>(
     frame: BoardFrameLayout,
@@ -322,6 +347,7 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
     signal: AbortSignal,
     maxHeight: number,
     capture: (wc: WebContents, width: number, height: number) => Promise<T | null>,
+    late?: LateFiles,
   ): Promise<T | null> {
     if (this.disposed || signal.aborted) return null
     const win = this.window(scale, new URL(url).origin)
@@ -338,10 +364,21 @@ export class OffscreenBoardRenderer implements BoardCaptureRenderer {
         if (!alive()) return null
         if (zoom !== 1) win.setContentSize(width * zoom, height * zoom)
       }
-      const loaded = await load(wc, url, signal)
+      const loaded = await load(
+        wc,
+        url,
+        late?.patient ? PATIENT_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS,
+        signal,
+      )
       hung = loaded === 'hung'
       if (hung) throw new UnresponsiveFrameError(frame.id)
-      if (loaded !== 'loaded' || !alive()) return null
+      if (loaded === 'failed' || !alive()) return null
+      if (loaded === null) {
+        if (!late || !(await hasDrawn(wc, signal)) || !alive()) return null
+        late.unfinished()
+        const result = await capture(wc, width, height)
+        return alive() ? result : null
+      }
       const ready = await settleWithin(
         wc.executeJavaScript(READY_SCRIPT).then(
           () => true,

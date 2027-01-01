@@ -227,7 +227,11 @@ function boardTools(
     },
     screenshot: async (id) => {
       if (!board.has(id)) throw noFrame(id)
-      return fitForAgent(await board.screenshot(id))
+      let whole = true
+      const image = await board.screenshot(id, 1, () => {
+        whole = false
+      })
+      return { ...fitForAgent(image), whole }
     },
     screenshotUrl: async ({ saveAs, ...options }) => {
       // Loaded on first use: it starts browser windows, which the board itself never needs.

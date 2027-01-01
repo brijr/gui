@@ -7,6 +7,7 @@ import { boardAssetSignature } from '../src/main/board-assets'
 import {
   type BoardCaptureRenderer,
   BoardCaptures,
+  MissedPictureError,
   UnresponsiveFrameError,
 } from '../src/main/board-capture'
 import { BoardCaptureQueue, CAPTURE_PRIORITY } from '../src/main/board-capture-queue'
@@ -30,7 +31,7 @@ function deferred() {
 }
 
 async function until(condition: () => boolean) {
-  const end = Date.now() + 2000
+  const end = Date.now() + 10_000
   while (!condition()) {
     if (Date.now() > end) throw new Error('Capture did not settle')
     await new Promise((done) => setTimeout(done, 1))
@@ -277,6 +278,134 @@ test('a thumbnail nobody is looking at waits while the user is doing something',
   quietIn = 0
   await until(() => rendered.includes('far'))
 })
+
+/** A renderer whose pages in `waiting` lack a photo; what's asked of it is kept, `+` when patient. */
+function photos(waiting: Set<string>) {
+  const asked: string[] = []
+  /** Patient renders wait here, as on a line that never answers */
+  const slow = { held: null as Promise<void> | null, aborted: 0 }
+  const renderer: TestRenderer = {
+    render: async (...[frame, , , signal, , late]) => {
+      asked.push(late?.patient ? `${frame.id}+` : frame.id)
+      if (late?.patient && slow.held) {
+        const abort = new Promise<void>((done) => signal.addEventListener('abort', () => done()))
+        await Promise.race([slow.held, abort])
+        if (signal.aborted) {
+          slow.aborted++
+          return null
+        }
+      }
+      if (!waiting.has(frame.id)) return image('whole')
+      if (!late) return null
+      late.unfinished()
+      return image('lacking')
+    },
+    dispose: () => undefined,
+  }
+  return { asked, slow, renderer }
+}
+
+test('a page still waiting for a file has its picture without it, and one more try after the others', async () => {
+  const f = await fixture(['a', 'b'])
+  const waiting = new Set(['a'])
+  const { asked, slow, renderer } = photos(waiting)
+  const line = deferred()
+  slow.held = line.promise
+  const shown = () => readFile(join(f.thumbs, 'a.jpg'), 'utf8').catch(() => null)
+  const first = f.create(renderer)
+  await first.open()
+  await until(() => asked.length === 3)
+  expect(await shown()).toBe('lacking')
+  expect(await first.shows('a')).toBe(false)
+  // The photo was only slow.
+  waiting.clear()
+  line.resolve()
+  await until(() => f.changed.length === 3)
+  expect(asked).toEqual(['a', 'b', 'a+'])
+  expect(await shown()).toBe('whole')
+  expect(await first.shows('a')).toBe(true)
+  // An export asks for the whole page; the agent says it can do without.
+  waiting.add('a')
+  await expect(first.screenshot('a')).rejects.toThrow('Couldn’t render frame a.')
+  let told = 0
+  await first.screenshot('a', 1, () => told++)
+  expect(told).toBe(1)
+}, 30_000)
+
+test('a photo that never arrives costs one more try for each version of its page, also once Gui opens again', async () => {
+  const f = await fixture(['a'])
+  const { asked, renderer } = photos(new Set(['a']))
+  const settled = async (count: number) => {
+    await until(() => asked.length === count)
+    await new Promise((done) => setTimeout(done, 20))
+    expect(asked).toHaveLength(count)
+  }
+  const first = f.create(renderer)
+  await first.open()
+  await settled(2)
+  await writeFile(join(f.root, 'frames', 'a.html'), '<h1>Another</h1>')
+  await first.thumbnail('a')
+  await settled(4)
+  await first.dispose()
+  const second = f.create(renderer)
+  await second.open()
+  await settled(5)
+  expect(asked).toEqual(['a', 'a+', 'a', 'a+', 'a'])
+}, 30_000)
+
+test('the other try of a page that lacks a file gives way to the agent, a new page and an edit of it', async () => {
+  const f = await fixture(['a', 'b'])
+  const { asked, slow, renderer } = photos(new Set(['a']))
+  const line = deferred()
+  slow.held = line.promise
+  const owner = f.create(renderer)
+  await owner.open()
+  await until(() => asked.length === 3)
+  expect(asked).toEqual(['a', 'b', 'a+'])
+  await owner.screenshot('b')
+  await until(() => asked.length === 5)
+  expect(asked.slice(3)).toEqual(['b', 'a+'])
+  await owner.thumbnail('b')
+  await until(() => asked.length === 7)
+  expect(asked.slice(5)).toEqual(['b', 'a+'])
+  expect(slow.aborted).toBe(2)
+  // Edited: that page has its own two.
+  await writeFile(join(f.root, 'frames', 'a.html'), '<h1>Another</h1>')
+  await owner.thumbnail('a')
+  await until(() => asked.length === 9)
+  expect(asked.slice(7)).toEqual(['a', 'a+'])
+  expect(slow.aborted).toBe(3)
+  line.resolve()
+  await until(() => f.changed.length === 5)
+  await new Promise((done) => setTimeout(done, 20))
+  expect(asked).toHaveLength(9)
+}, 30_000)
+
+test('pages in view that lack a photo are tried twice each, the second time after those out of view', async () => {
+  const ids = ['a', 'b', 'c', 'far', 'farther']
+  const f = await fixture(ids)
+  for (const [i, id] of ['far', 'farther'].entries())
+    f.frames.set(id, { id, name: id, x: 50_000 * (i + 1), y: 0, width: 400, height: 300 })
+  f.seen.view = boardRect(0, 0, 500, 400)
+  const { asked, slow, renderer } = photos(new Set(['a', 'b', 'c']))
+  const line = deferred()
+  slow.held = line.promise
+  const owner = f.create(renderer)
+  await owner.open()
+  await until(() => asked.length === 6)
+  expect(asked).toEqual([...ids, 'a+'])
+  // One edited as its other try waits is made at once, ahead of theirs.
+  await writeFile(join(f.root, 'frames', 'c.html'), '<h1>Another</h1>')
+  void owner.thumbnail('c')
+  await until(() => asked.length === 8)
+  expect(asked[6]).toBe('c')
+  slow.held = null
+  line.resolve()
+  await until(() => f.changed.length === 9)
+  await new Promise((done) => setTimeout(done, 20))
+  expect(slow.aborted).toBe(1)
+  expect(asked.filter((id) => id.endsWith('+'))).toHaveLength(3 + slow.aborted)
+}, 30_000)
 
 test('a page written again just as it was keeps its thumbnail, also once Gui opens again', async () => {
   const b = await using({ a: [], b: [] })
@@ -615,6 +744,34 @@ test('asset signatures include nested shared files and deletions but exclude boa
   await rm(shared)
   expect(await boardAssetSignature(f.root)).not.toBe(added)
 })
+
+test('a frame whose picture did not come gets one more try, after the others', async () => {
+  const f = await fixture(['a', 'b', 'c'])
+  const rendered: string[] = []
+  // At a first start, the first pictures don't come; c's never does.
+  let busy = 1
+  const owner = f.create({
+    render: async (frame) => {
+      rendered.push(frame.id)
+      if (busy-- > 0 || frame.id === 'c') throw new MissedPictureError(frame.id)
+      return image(frame.id)
+    },
+    dispose: () => undefined,
+  })
+  await owner.open()
+  await until(() => f.changed.length === 2 && rendered.length === 5)
+  expect(rendered).toEqual(['a', 'b', 'c', 'a', 'c'])
+  expect(owner.status('a').captured).toBe(true)
+  await new Promise((done) => setTimeout(done, 20))
+  expect(rendered).toHaveLength(5)
+  // Its page changed: that one gets as many.
+  await writeFile(join(f.root, 'frames', 'c.html'), '<h1>Another</h1>')
+  await owner.thumbnail('c')
+  await until(() => rendered.length === 7)
+  // The agent is told at once, as before.
+  await expect(owner.screenshot('c')).rejects.toThrow('Couldn’t render frame c.')
+  expect(rendered).toHaveLength(8)
+}, 30_000)
 
 test('a frame whose page hangs is stopped once, not retried until its page changes', async () => {
   const f = await fixture(['a', 'b'])

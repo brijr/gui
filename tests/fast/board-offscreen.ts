@@ -13,10 +13,18 @@ const STUCK_LOADING = '/stuck-loading.html'
 const STUCK_LOADED = '/stuck-loaded.html'
 const SLOW = '/slow.html'
 const ENDLESS = '/endless.html'
+/** Endless, with nothing drawn yet: it waits for its style. */
+const BLANK = '/blank.html'
+/** Loaded after longer than a page gets, but not than one that's waited for patiently. */
+const LATER = '/later.html'
+const LATER_MS = 8800
 /** Slow, and its document is replaced while it's asked: that one never answers. */
 const REPLACED = '/replaced.html'
 /** Slow, and without a main frame for a while. */
 const FRAMELESS = '/frameless.html'
+/** Loaded, but its picture is empty, or doesn't come before the time is up. */
+const EMPTY = '/empty.html'
+const LATE = '/late.html'
 /** Longer than a page gets to answer, counted from the first time it's asked. */
 const SLOW_MS = 4000
 const events: string[] = []
@@ -45,9 +53,11 @@ class Contents extends EventEmitter {
     if (failedNavigation && url !== 'about:blank') throw new Error('ERR_CONNECTION_REFUSED')
     this.asked = url
     this.documents++
-    if (url.endsWith(STUCK_LOADING) || url.endsWith(ENDLESS)) this.loading = never
+    if ([STUCK_LOADING, ENDLESS, BLANK].some((page) => url.endsWith(page))) this.loading = never
     else if ([SLOW, REPLACED, FRAMELESS].some((page) => url.endsWith(page)))
       this.loading = new Promise((resolve) => setTimeout(resolve, SLOW_MS))
+    else if (url.endsWith(LATER))
+      this.loading = new Promise((resolve) => setTimeout(resolve, LATER_MS))
     else this.loading = Promise.resolve()
     await this.loading
     this.url = url
@@ -60,6 +70,8 @@ class Contents extends EventEmitter {
     return {
       frameToken: `document-${this.documents}`,
       executeJavaScript: (script: string): Promise<unknown> => {
+        if (script.includes('first-contentful-paint'))
+          return Promise.resolve(!this.asked.endsWith(BLANK))
         assert.equal(script, '0')
         if (this.asked.endsWith(REPLACED) && this.probes++ === 0) {
           this.documents++
@@ -101,7 +113,8 @@ class Contents extends EventEmitter {
   async capturePage(area: { width: number; height: number }) {
     events.push('capture')
     events.push(`captured:${area.width}x${area.height}`)
-    return { isEmpty: () => false }
+    if (this.asked.endsWith(LATE)) return never
+    return { isEmpty: () => this.asked.endsWith(EMPTY) }
   }
   getURL() {
     return this.url
@@ -167,7 +180,7 @@ mock.module('electron', () => ({
   },
 }))
 const { OffscreenBoardRenderer } = await import('../../src/main/board-capture-renderer')
-const { UnresponsiveFrameError } = await import('../../src/main/board-capture')
+const { MissedPictureError, UnresponsiveFrameError } = await import('../../src/main/board-capture')
 const renderer = new OffscreenBoardRenderer(false)
 const frame = { id: 'frame', name: 'Frame', x: 0, y: 0, width: 400, height: 300 }
 const url = 'http://127.0.0.1:1234/token/frames/frame.html'
@@ -297,6 +310,22 @@ async function picturesSlow(path: string) {
   own.dispose()
 }
 
+// One still waiting for a file when its time is up, and that has drawn, is pictured as it is for
+// whoever can do with that, who's told; an export isn't, and one that's still blank isn't.
+async function picturesUnfinished(path: string, told: number, patient = false) {
+  const own = new OffscreenBoardRenderer(false)
+  let unfinished = 0
+  const image = await own.render(frame, page(path), 2, control.signal, 3000, {
+    patient,
+    unfinished: () => {
+      unfinished++
+    },
+  })
+  assert.equal(unfinished, told, `${path} is ${told ? '' : 'not '}unfinished`)
+  own.dispose()
+  return image !== null
+}
+
 // One that never finishes loading is given up on, without a word about a script that never
 // ends, and its worker, which still answers, is used again.
 async function givesUpOnEndless() {
@@ -311,6 +340,21 @@ async function givesUpOnEndless() {
   own.dispose()
 }
 
+// A page that's there but whose picture doesn't come says so, and its worker is used again. One
+// abandoned meanwhile is just that.
+async function missesPicture(path: string) {
+  const { own, done } = startFresh(path)
+  await assert.rejects(done, (error) => error instanceof MissedPictureError, path)
+  const before = Window.all.length
+  assert.ok(await own.render(frame, url, 2, control.signal, 3000))
+  assert.equal(Window.all.length, before, 'A worker that answers is kept')
+  const abandoned = new AbortController()
+  const late = own.render(frame, page(LATE), 2, abandoned.signal, 3000)
+  setTimeout(() => abandoned.abort(), 500)
+  assert.equal(await late, null)
+  own.dispose()
+}
+
 await Promise.all([
   stopsStuck(STUCK_LOADING),
   stopsStuck(STUCK_LOADED),
@@ -318,6 +362,13 @@ await Promise.all([
   picturesSlow(REPLACED),
   picturesSlow(FRAMELESS),
   givesUpOnEndless(),
+  picturesUnfinished(ENDLESS, 1).then((pictured) => assert.ok(pictured, 'As it is')),
+  picturesUnfinished(LATER, 1).then((pictured) => assert.ok(pictured, 'Not waited for')),
+  picturesUnfinished(LATER, 0, true).then((pictured) => assert.ok(pictured, 'Waited for')),
+  picturesUnfinished(BLANK, 0).then((pictured) => assert.ok(!pictured, 'Nothing drawn')),
+  picturesUnfinished(SLOW, 0).then((pictured) => assert.ok(pictured, 'Whole')),
+  missesPicture(EMPTY),
+  missesPicture(LATE),
 ])
 
 // A third scale (an export at another) takes the place of the one used longest ago.

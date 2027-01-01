@@ -3,9 +3,15 @@ import { untilQuiet } from './user-input'
 /**
  * What goes first: what the user or the agent waits for (a screenshot, an export, a sharp part),
  * then the thumbnails in view, then those of pages just rewritten. What's left is `background`
- * or below it, and waits while the user is doing something.
+ * or below it, and waits while the user is doing something. `last` is after every other.
  */
-export const CAPTURE_PRIORITY = { background: 0, rewritten: 1, visible: 2, interactive: 3 } as const
+export const CAPTURE_PRIORITY = {
+  last: -2,
+  background: 0,
+  rewritten: 1,
+  visible: 2,
+  interactive: 3,
+} as const
 
 /** How long the user has done nothing before a capture nobody is looking at starts. */
 const QUIET_MS = 300
@@ -19,12 +25,14 @@ export interface CaptureJob<T> {
 interface PendingJob {
   priority(): number
   run(): Promise<void>
+  yields(): boolean
+  cancel(): void
 }
 
 /** All boards share this budget; requested screenshots can pass queued thumbnails. */
 export class BoardCaptureQueue {
   private pending: PendingJob[] = []
-  private active = 0
+  private running = new Set<PendingJob>()
   private pumping = false
   private waiting: ReturnType<typeof setTimeout> | null = null
 
@@ -36,10 +44,14 @@ export class BoardCaptureQueue {
     if (concurrency < 1) throw new Error('Capture concurrency must be positive')
   }
 
-  /** `priority` is asked for each time one is picked: what's in view changes while they wait. */
+  /**
+   * `priority` is asked for each time one is picked: what's in view changes while they wait. One
+   * that `yields` is cancelled as soon as one that doesn't is waiting for its turn.
+   */
   schedule<T>(
     priority: number | (() => number),
     run: (signal: AbortSignal) => Promise<T>,
+    yields: () => boolean = () => false,
   ): CaptureJob<T> {
     const abort = new AbortController()
     let finish!: (result: T | null) => void
@@ -60,11 +72,7 @@ export class BoardCaptureQueue {
           else fail(error)
         }
       },
-    }
-    this.pending.push(job)
-    this.pumpSoon()
-    return {
-      done,
+      yields,
       cancel: () => {
         abort.abort()
         const index = this.pending.indexOf(job)
@@ -72,6 +80,12 @@ export class BoardCaptureQueue {
         this.pending.splice(index, 1)
         finish(null)
       },
+    }
+    this.pending.push(job)
+    this.pumpSoon()
+    return {
+      done,
+      cancel: job.cancel,
       promote: (priority) => {
         raised = Math.max(priority, raised)
         this.pumpSoon()
@@ -106,15 +120,17 @@ export class BoardCaptureQueue {
     this.pumping = true
     queueMicrotask(() => {
       this.pumping = false
-      while (this.active < this.concurrency) {
+      while (this.running.size < this.concurrency) {
         const next = this.next()
-        if (!next) break
-        this.active++
+        if (!next) return
+        this.running.add(next)
         void next.run().finally(() => {
-          this.active--
+          this.running.delete(next)
           this.pumpSoon()
         })
       }
+      if (this.pending.some((job) => !job.yields()))
+        for (const job of this.running) if (job.yields()) job.cancel()
     })
   }
 }

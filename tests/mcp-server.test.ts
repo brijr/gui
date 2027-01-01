@@ -233,6 +233,22 @@ test("on a canvas, a session that can't open websites can't have one captured ei
   expect(captured).toEqual(['https://example.com'])
 })
 
+test('an agent is told when a frame’s picture lacks a file that had not arrived', async () => {
+  const shot = { data: 'AAAA', width: 400, height: 300 }
+  const board = {
+    screenshot: async (id: string) => ({ ...shot, whole: id === 'whole' }),
+  } as never
+  const server = await startMcpServer(unused, unused, unused, board)
+  servers.push(server)
+  const session = server.session()
+  const says = async (id: string) => {
+    const params = { name: 'canvas_screenshot', arguments: { id } }
+    return (await call(session.config(), 'tools/call', undefined, params)).text()
+  }
+  expect(await says('whole')).not.toContain('had not arrived')
+  expect(await says('waiting')).toContain('had not arrived')
+})
+
 test('each session has its own token, and tells only of its own first request', async () => {
   const server = await startMcpServer(unused, unused, unused)
   servers.push(server)
