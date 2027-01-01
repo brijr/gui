@@ -73,7 +73,7 @@ import { Button, IconButton, Kbd, PRESS, Spinner, TextButton, Toggle, withCode }
 import { useAim } from './aim'
 import { shortName } from './images'
 import { Markdown } from './markdown'
-import { fileNames, permissionQuestion } from './permission-labels'
+import { fileNames, permissionQuestion, placeOptions } from './permission-labels'
 import { pickLabel, pickName } from './picks'
 import { FILE_PIECE, FileIcon, IMAGE_PIECE, PICK_NUMBER, PICK_PIECE, PIECE } from './prompt-editor'
 import { RecordingClip } from './recording-clip'
@@ -1166,9 +1166,6 @@ function shownOptions(options: PermissionChoice[]) {
   )
 }
 
-/** Past this many characters, an option won't fit half a narrow card: the options stack. */
-const LONG_OPTION = 24
-
 function optionLabel(option: PermissionChoice) {
   return OPTION_LABELS[option.kind] ?? option.name
 }
@@ -1266,7 +1263,14 @@ function Permission({
   const asked = toolKind === 'question'
   const question = asked ? item.title : permissionQuestion(toolKind, locations)
   const options = shownOptions(item.options).sort(byOptionOrder)
-  const stacked = options.some((option) => optionLabel(option).length > LONG_OPTION)
+  // Its keys count before it shows them too: a card doesn't change as its turn to be answered comes.
+  const place = placeOptions(
+    options.map((option) => {
+      const id = OPTION_SHORTCUTS[option.kind]
+      return { label: optionLabel(option), keys: id ? shortcutText(id) : '' }
+    }),
+  )
+  const stacked = place === 'lines'
   const respond = (optionId: string) => {
     // The card goes once answered: the keyboard moves on to the message box.
     focusComposer()
@@ -1322,11 +1326,17 @@ function Permission({
           share the width, so the default never ends up alone on a line under the others: with
           an odd count, the first one takes a line of its own instead. An agent's own wording
           can run long ("Allow search via Exa, Firecrawl, …"): then each takes a full-width
-          line, left-aligned, and wraps. */
+          line, left-aligned, and wraps. With keys too long for half a narrow card
+          ("Ctrl+Backspace"), each takes a line there, and the row is for the wide one. */
         <div className="@container">
           <div
             className={
-              stacked ? 'flex flex-col gap-2' : 'grid grid-cols-2 gap-2 @sm:flex @sm:justify-end'
+              place === 'halves'
+                ? 'grid grid-cols-2 gap-2 @sm:flex @sm:justify-end'
+                : cn(
+                    'flex flex-col gap-2',
+                    !stacked && '@sm:flex-row @sm:flex-wrap @sm:justify-end',
+                  )
             }
           >
             {options.map((option, index) => (

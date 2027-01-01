@@ -78,6 +78,15 @@ describe('words of any length', () => {
 })
 
 describe('buttons', () => {
+  test('short of room, the keys on one stay whole: its words end in "…", never the box around them', () => {
+    const keys = classes(
+      <Button shortcut="dontAllow" keys>
+        Don’t allow
+      </Button>,
+    ).at(-1)
+    expect(keys).toContain('shrink-0')
+  })
+
   const variants = ['primary', 'secondary', 'ghost', 'danger'] as const
   test('one that is off fades and answers no hover or press, however it says it is off', () => {
     for (const variant of variants) {
