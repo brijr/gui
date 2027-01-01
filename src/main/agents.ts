@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, type MenuItemConstructorOptions, shell } from 'electron'
-import { THIS_COMPUTER } from '../shared/platform'
+import { IS_WINDOWS, THIS_COMPUTER } from '../shared/platform'
 import {
   AGENTS,
   type AgentChoice,
@@ -106,6 +106,11 @@ const cli = (command: string, ...args: string[]): Extract<AgentLaunch, { kind: '
   env: {},
 })
 
+/** As cursor.com/install has it; the Windows one runs in either of its command lines. */
+const CURSOR_INSTALL = IS_WINDOWS
+  ? `powershell -c "irm 'https://cursor.com/install?win32=true' | iex"`
+  : 'curl https://cursor.com/install -fsS | bash'
+
 const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
   cursor: {
     // Cursor's docs now call its CLI `agent`, and its installer adds `cursor-agent` as well.
@@ -121,8 +126,9 @@ const LAUNCH: Record<string, Omit<AgentDefinition, keyof AgentInfo>> = {
     launch: {
       ...cli('cursor-agent', 'acp', '--trust'),
       fallback: { command: 'agent', owner: /cursor/i },
-      // Older ones don't know --trust.
-      minVersion: { version: '2026.02.13', update: 'cursor-agent update', onFailure: true },
+      // Older ones don't know --trust. Their own `cursor-agent update` needs a sign-in, and without
+      // one stops and says nothing. Cursor's installer puts the new one in the same place.
+      minVersion: { version: '2026.02.13', update: CURSOR_INSTALL, onFailure: true },
     },
     signIn: 'Sign in from Settings → Agents, or run `cursor-agent login` in a terminal.',
     inAppSignIn: false,

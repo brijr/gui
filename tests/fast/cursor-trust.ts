@@ -198,6 +198,12 @@ test('one that doesn’t know the flag is too old, with the command that updates
   expect(cursor()).toMatchObject({
     status: 'too-old',
     message: 'Gui needs Cursor 2026.02.13 or newer. You have 2026.1.2.',
-    update: { version: '2026.1.2', command: 'cursor-agent update' },
+    update: { version: '2026.1.2', command: 'curl https://cursor.com/install -fsS | bash' },
   })
+  // Updated in the terminal: it's ready as the user comes back, with no restart.
+  await store.onAppFocus()
+  expect(cursor()?.status).toBe('too-old')
+  install('2026.12.29-c9d2c23')
+  await store.onAppFocus()
+  expect(cursor()).toMatchObject({ status: 'ready', message: null, update: null })
 })
