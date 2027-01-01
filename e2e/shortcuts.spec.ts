@@ -664,6 +664,52 @@ test('with a sheet open, ⌘D, ⌘\\, ⇧⌘M and F6 leave it the keyboard, so E
   }
 })
 
+// On a Mac the new tab's chat took the keyboard as it loaded, out of sight.
+test('after New Tab, Tab reaches the start screen, and the chat of the project opened next is typed in', async ({
+  launch,
+}) => {
+  test.skip(takesFocus, TAKES_FOCUS)
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  await session.bringToFront()
+  const focused = () =>
+    session.app.evaluate(({ webContents }) => {
+      const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+      return wc?.getURL().split('/').pop() ?? null
+    })
+  await clickMenu(session, 'New Tab')
+  // Its chat's page has loaded, and had the keyboard, by then.
+  await sleep(2000)
+  expect(await focused()).toBe('index.html')
+  await session.app.evaluate(({ webContents }) => {
+    const wc = webContents.getAllWebContents().find((each) => each.isFocused())
+    for (const type of ['keyDown', 'keyUp'] as const) wc?.sendInputEvent({ type, keyCode: 'Tab' })
+  })
+  await expect
+    .poll(() => session.chrome.evaluate(() => document.activeElement?.tagName))
+    .toBe('BUTTON')
+
+  const folder = mkdtempSync(join(tmpdir(), 'gui-e2e-next-'))
+  try {
+    await session.app.evaluate(({ app }, folder) => {
+      app.emit('open-file', { preventDefault: () => undefined }, folder)
+    }, folder)
+    await waitFor(async () => (await focused()) === 'chat.html', 'the chat to be focused')
+    await waitFor(
+      () =>
+        session.app.evaluate(({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .find((each) => each.isFocused())
+            ?.executeJavaScript(`!!document.activeElement?.closest('[data-composer]')`),
+        ),
+      'its message box to be focused',
+    )
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+})
+
 test('⇧⌘L focuses the address, ⇧⌘R reloads around the cache, ⇧⌘S opens the screenshot menu', async ({
   launch,
 }) => {
@@ -1157,15 +1203,14 @@ test('the preview camera zooms with the menu and quiet address-bar pill, from 5%
   await expect(percent).toHaveText(`${Math.round(out1 * 100)}%`)
   await expect.poll(() => session.app.evaluate(pageSize)).toEqual(laptop)
   await expect(frameLabel(session)).toHaveText(`Laptop · 1440 × 900 · ${Math.floor(out1 * 100)}%`)
-  const small = await session.app.evaluate(views)
-  expect(small?.preview.width).toBe(Math.round(laptop.width * out1))
+  const small = await zoomedViews(session)
+  expect(small.preview.width).toBe(Math.round(laptop.width * out1))
   for (let i = 0; i < 20; i++) await clickMenu(session, 'Zoom Out')
   await zoomIs(session, ZOOM_MIN, 'the frame at its smallest')
   await expect.poll(() => session.app.evaluate(pageSize)).toEqual(laptop)
   await expect(frameLabel(session)).toHaveText('Laptop · 1440 × 900 · 5%')
-  expect((await session.app.evaluate(views))?.preview.width).toBe(
-    Math.round(laptop.width * ZOOM_MIN),
-  )
+  const smallest = await zoomedViews(session)
+  expect(smallest.preview.width).toBe(Math.round(laptop.width * ZOOM_MIN))
 
   // Zoom In: back up through fit, and on past it to 200%: drawn larger than the canvas, the
   // page still laid out at its device size.
@@ -1176,8 +1221,8 @@ test('the preview camera zooms with the menu and quiet address-bar pill, from 5%
   await sleep(200)
   await zoomIs(session, ZOOM_MAX, 'the frame still at its largest')
   await expect.poll(() => session.app.evaluate(pageSize)).toEqual(laptop)
-  const large = await session.app.evaluate(views)
-  expect(large?.preview.width).toBe(Math.round(laptop.width * ZOOM_MAX))
+  const large = await zoomedViews(session)
+  expect(large.preview.width).toBe(Math.round(laptop.width * ZOOM_MAX))
   await expect(frameLabel(session)).toHaveText('Laptop · 1440 × 900 · 200%')
   await expect(percent).toHaveText('200%')
   await session.shot('zoomed-frame-in')
@@ -1503,6 +1548,11 @@ test('a page handles its own Ctrl+wheel and middle-drag first, while an ordinary
 
   // 1. An ordinary page: Ctrl+wheel zooms around the pointer, middle-drag pans the zoomed view,
   // and middle-clicking a link cancels `auxclick` so it does not open a tab or navigate.
+  // Chromium may drop a wheel sent to a page that hasn't painted yet: nobody can aim at it either.
+  await waitFor(
+    () => preview.evaluate(() => performance.getEntriesByType('paint').length > 0),
+    'the page’s first paint',
+  )
   await sendPreviewWheel({ x: 300, y: 260 }, 120)
   const zoomed = Math.exp(PINCH_DELTA_MAX * 0.01)
   await zoomIs(session, zoomed, 'ordinary page zoomed by Ctrl+wheel')
