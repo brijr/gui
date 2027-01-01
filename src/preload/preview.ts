@@ -499,6 +499,21 @@ function takesTyping(el: Element | null) {
   )
 }
 
+// Main gives the page no more of the menu's keys once it's stuck: one that arrives says it isn't.
+window.addEventListener(
+  'keydown',
+  ({ isTrusted, ctrlKey, metaKey }) => {
+    if (isTrusted && (ctrlKey || metaKey)) ipcRenderer.send(PreviewView.keyHeard)
+  },
+  true,
+)
+// `document.open` takes every listener away, this one too: then nobody can say that they arrive.
+new MutationObserver((changes, observer) => {
+  if (!changes.some((change) => change.removedNodes.length)) return
+  observer.disconnect()
+  ipcRenderer.send(PreviewView.keysUnheard)
+}).observe(document, { childList: true })
+
 // Capturing on the window, added before the page's own scripts run, so this hears it first.
 window.addEventListener(
   'keydown',

@@ -1982,6 +1982,8 @@ function registerIpc() {
   ipcMain.on(PreviewView.pan, (event, pan: unknown) => {
     if (isPreviewPan(pan)) previewTab(event)?.previewPan(pan)
   })
+  ipcMain.on(PreviewView.keyHeard, (event) => previewTab(event)?.stuckKeys?.heard())
+  ipcMain.on(PreviewView.keysUnheard, (event) => previewTab(event)?.stuckKeys?.deafen())
   on(Send.toggleRulers, () => toggleRulers())
   // The preview's find bar, in the window's chrome.
   onWindow(Send.findInPage, (win, text, forward, fresh) => {
