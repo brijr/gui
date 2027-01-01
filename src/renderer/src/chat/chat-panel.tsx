@@ -911,6 +911,10 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
     opening.current ??= () => gui.expandChat(true)
     opening.current()
   }
+  // A space presses a button as the key comes up, whatever its character did.
+  const onKeyUp = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === ' ' && opening.current) event.preventDefault()
+  }
   const status = waiting
     ? 'The agent is waiting for you. '
     : running
@@ -927,6 +931,7 @@ function ChatBubble({ running, picking }: { running: boolean; picking: boolean }
         onClick={onClick}
         onKeyDown={onKeyDown}
         onKeyPress={onKeyPress}
+        onKeyUp={onKeyUp}
         // Floats over the page like the panel, so the same strong hairline and shadow.
         className={cn(
           'group relative flex size-full cursor-grab items-center justify-center rounded-full border border-line-strong bg-raised text-muted shadow-panel transition-[color,opacity] hover:text-fg hover:tint active:cursor-grabbing',

@@ -284,12 +284,30 @@ test('picks are markers in the message box: typing goes there, and the agent get
   await session.waitForTurn(index + 1)
   await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
 
+  // On a slow computer the button still has the keyboard for the words after that. A space there is
+  // one more letter: it doesn't press the button, which would end picking.
+  await session.app.evaluate(({ ipcMain }) => {
+    const [open] = ipcMain.listeners('chat:expand')
+    ipcMain.removeAllListeners('chat:expand')
+    const asked: unknown[][] = []
+    ipcMain.on('chat:expand', (...args) => asked.push(args))
+    ipcMain.once('test:open-chat', () => {
+      ipcMain.removeAllListeners('chat:expand')
+      ipcMain.on('chat:expand', open as () => void)
+      for (const args of asked) open?.(...args)
+    })
+  })
+
   // An accent's own key first (´, then e), as Linux sends them: only the character has it.
   const keys = await chat.context().newCDPSession(chat)
   await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Dead', code: 'Quote' })
   await keys.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'e', code: 'KeyE' })
   await keys.send('Input.dispatchKeyEvent', { type: 'char', key: 'é', text: 'é' })
-  await expect(chat.locator('[data-composer]')).toHaveText('é')
+  await chat.keyboard.type(' a b')
+  await expect(chat.getByRole('button', { name: 'Show chat' })).toBeFocused()
+  await session.app.evaluate(({ ipcMain }) => ipcMain.emit('test:open-chat'))
+  await expect(chat.locator('[data-composer]')).toHaveText('é a b')
+  expect(await selecting(session)).toBe(true)
 
   // The markers went with the message, which shows each as a chip.
   await expect(markers(session)).toHaveCount(0)
