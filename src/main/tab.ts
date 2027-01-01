@@ -292,6 +292,7 @@ import {
 } from './start-watch'
 import { describeServer, logTail, startupFailure, startupReport, WSL_START } from './startup'
 import { PREVIEW_PARTITION, REMOTE_PREVIEW_PARTITION } from './storage'
+import { StuckKeys } from './stuck-keys'
 import { StuckPage } from './stuck-page'
 import { ChatPanel, type ChatPanelOwner } from './tab-chat-panel'
 import {
@@ -4874,11 +4875,10 @@ export class ProjectTab implements ChatPanelOwner {
   private bindPreview() {
     const wc = this.preview.webContents
     this.stuckPage?.over()
-    this.stuckPage = new StuckPage(
-      wc,
-      (pid) => app.getAppMetrics().find((it) => it.pid === pid)?.cpu.cumulativeCPUUsage,
-      (again) => this.stopPreview(false, again),
-    )
+    const cpu = (pid: number) =>
+      app.getAppMetrics().find((it) => it.pid === pid)?.cpu.cumulativeCPUUsage
+    this.stuckPage = new StuckPage(wc, cpu, (again) => this.stopPreview(false, again))
+    const stuckKeys = new StuckKeys(wc, cpu)
     const activeWc = () => !this.disposed && wc === this.preview.webContents
     // Edit → Find's matches, for the find bar to count.
     wc.on('found-in-page', (_event, { activeMatchOrdinal, matches }) => {
@@ -4937,7 +4937,10 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type === 'mouseDown') this.keyboardBeforeLoad = null
       // Using the app: the floating chat can get out of its way.
       if (input.type === 'mouseDown' || input.type === 'keyDown') this.panel.leftChat(true)
-      if (input.type === 'mouseDown') this.panel.pagePressed()
+      if (input.type === 'mouseDown') {
+        this.panel.pagePressed()
+        stuckKeys.click()
+      }
     })
     wc.on('focus', () => {
       if (activeWc()) this.keepKeyboard()
@@ -4970,6 +4973,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (stray) this.forgetBefore(stray)
       this.scriptFailure = null
       this.stuckPage?.over()
+      stuckKeys.over()
       // A page committed: the process Gui was ending, if it was, is a new one by now.
       this.stopping = null
       this.reloadingFrame = null
@@ -5018,6 +5022,7 @@ export class ProjectTab implements ChatPanelOwner {
       this.stopping = null
       this.committedUrl = null
       this.stuckPage?.over()
+      stuckKeys.over()
       const board = this.resources.board
       const open = board?.openId
       if (board && open && stopping && !stopping.hung) {
@@ -5051,6 +5056,9 @@ export class ProjectTab implements ChatPanelOwner {
       if (!activeWc()) return
       const board = this.resources.board
       if (board?.openId) this.stopPreview(board.frameAt(this.committedUrl) === board.openId)
+    })
+    wc.on('before-input-event', (event, input) => {
+      if (activeWc() && !this.agentInput && stuckKeys.takes(input)) event.preventDefault()
     })
     wc.on('before-input-event', (event, input) => {
       if (!activeWc() || input.type !== 'keyDown' || input.key !== 'Escape') return

@@ -150,3 +150,40 @@ test('a page that takes its time is left to finish, and nothing ends a stuck one
   expect(await previewProcess(session)).toBe(before)
   expect((await session.state()).preview.error).toBeNull()
 })
+
+test('Gui’s keys work in a page that’s stuck, once for each press', async ({ launch }) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.waitForPreview()
+  const tabs = () =>
+    session.app.evaluate(
+      ({ webContents }) =>
+        webContents.getAllWebContents().filter((wc) => wc.getURL().endsWith('/chat.html')).length,
+    )
+  /** New Tab's keys, pressed in the page. */
+  const newTab = () =>
+    session.app.evaluate(({ webContents }) => {
+      const preview = webContents.getAllWebContents().find((wc) => /^https?:/.test(wc.getURL()))
+      const modifiers = [process.platform === 'darwin' ? ('meta' as const) : ('control' as const)]
+      for (const type of ['keyDown', 'keyUp'] as const)
+        preview?.sendInputEvent({ type, keyCode: 't', modifiers })
+    })
+  expect(await tabs()).toBe(1)
+
+  // Free again after six seconds, when it has the first press to hand on still.
+  await inPreview(
+    session,
+    `addEventListener('keydown', (event) => { window.pressed = (window.pressed ?? '') + event.key })
+    setTimeout(() => { const end = performance.now() + 6000; while (performance.now() < end); }, 50)`,
+  )
+  await waitFor(async () => (await inPreview(session, '1')) === null, 'the page to be stuck')
+  await newTab()
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  expect(await tabs()).toBe(1)
+  await newTab()
+  await waitFor(async () => (await tabs()) === 2, 'the new tab')
+  await waitFor(async () => (await inPreview(session, '1')) === 1, 'the page to be free again')
+  await new Promise((resolve) => setTimeout(resolve, 1000))
+  // It got the first one, never the second, and neither ran again.
+  expect(await inPreview(session, 'window.pressed')).toBe('t')
+  expect(await tabs()).toBe(2)
+})

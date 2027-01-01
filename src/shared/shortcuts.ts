@@ -1,4 +1,4 @@
-import { IS_MAC, YOUR_COMPUTER } from './platform'
+import { IS_MAC, IS_WINDOWS, YOUR_COMPUTER } from './platform'
 import { type DeviceViewport, VIEWPORTS, viewportKey, viewportSpec } from './types'
 
 /**
@@ -816,6 +816,31 @@ function matchesAccelerator(event: KeyPress, accelerator: string): boolean {
     event.altKey === has('Alt') &&
     event.shiftKey === has('Shift')
   )
+}
+
+/** Electron's own keys for Quit, which has none on Windows. */
+export const QUIT = IS_WINDOWS ? null : 'CmdOrCtrl+Q'
+
+/** What gets the user out of a page that's stuck (src/main/stuck-keys.ts). */
+const WAYS_OUT: readonly ShortcutId[] = [
+  'reload',
+  'hardReload',
+  'stop',
+  'newTab',
+  'closeTab',
+  'previousTab',
+  'nextTab',
+]
+
+/** The accelerator of the menu's that the event is, if it's for one of those. */
+export function wayOut(event: KeyPress): string | null {
+  const accelerators = WAYS_OUT.flatMap((id) => {
+    const { accelerator, alternates = [] }: ShortcutSpec = SHORTCUTS[id]
+    return [accelerator, ...alternates]
+  })
+  for (const { accelerator } of placeKeys('showTab')) accelerators.push(accelerator)
+  if (QUIT) accelerators.push(QUIT)
+  return accelerators.find((accelerator) => matchesAccelerator(event, accelerator)) ?? null
 }
 
 /**
