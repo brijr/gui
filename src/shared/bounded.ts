@@ -12,6 +12,11 @@ export const MAX_CHECKPOINT_IGNORED_CHARS = 32 * 1024
  * go; the newest is always kept.
  */
 export const MAX_UNDO_BYTES = 32 * 1024 * 1024
+/**
+ * Pictures of canvas frames that left the board, kept on the disk while the canvas is open for when
+ * they come back (⌘Z, a git branch and back). Past it the longest gone go.
+ */
+export const MAX_GONE_PICTURE_BYTES = 128 * 1024 * 1024
 /** Frames' pages copied to the clipboard at once (⌘C on the canvas); a paste reads no more. */
 export const MAX_COPIED_FRAMES_BYTES = 32 * 1024 * 1024
 /** A subagent's steps and words kept in its chat transcript; past it the oldest go. */

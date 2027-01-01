@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +13,7 @@ import {
 } from '../src/main/board-capture'
 import { BoardCaptureQueue, CAPTURE_PRIORITY } from '../src/main/board-capture-queue'
 import { type BoardFrameLayout, FRAME_MAX } from '../src/shared/board'
+import { MAX_GONE_PICTURE_BYTES } from '../src/shared/bounded'
 import { type BoardRect, boardRect } from '../src/shared/coords'
 import { CAN_SYMLINK_FILES, linkDir } from './symlinks'
 
@@ -491,7 +493,11 @@ test('shared CSS edits invalidate the thumbnails of all pages that use it and ca
 async function using(asks: Record<string, [path: string, dest?: string][]>) {
   const f = await fixture(Object.keys(asks))
   const rendered: string[] = []
-  const hooks: { during?: (id: string) => Promise<unknown>; fail?: string } = {}
+  const hooks: {
+    during?: (id: string) => Promise<unknown>
+    fail?: string
+    image?: () => NativeImage
+  } = {}
   let owner!: BoardCaptures
   let running = 0
   const open = async () => {
@@ -503,7 +509,7 @@ async function using(asks: Record<string, [path: string, dest?: string][]>) {
         await hooks.during?.(frame.id)
         for (const [path, dest = 'image'] of asks[frame.id]) owner.served(path, dest)
         running--
-        return hooks.fail === frame.id ? null : image(frame.id)
+        return hooks.fail === frame.id ? null : (hooks.image?.() ?? image(frame.id))
       },
       dispose: () => undefined,
     })
@@ -566,6 +572,260 @@ test('a changed file has only the pages that asked for it captured again, there 
   expect(await b.captured()).toEqual(['hero'])
   await b.open()
   expect(await b.captured()).toEqual([])
+})
+
+type Using = Awaited<ReturnType<typeof using>>
+
+/** Frames off the board and their pages deleted, as Gui does; gives what undoes it. */
+async function away(b: Using, ...ids: string[]) {
+  const pages = new Map<string, { frame: BoardFrameLayout; text: string }>()
+  for (const id of ids) {
+    const frame = b.frames.get(id)
+    if (!frame) throw new Error(`No frame ${id}`)
+    const path = join(b.root, 'frames', `${id}.html`)
+    pages.set(id, { frame, text: await readFile(path, 'utf8') })
+    b.frames.delete(id)
+    await rm(path)
+    await b.owner().forget(id)
+  }
+  return async (other: Record<string, { text?: string; width?: number }> = {}) => {
+    for (const [id, { frame, text }] of pages) {
+      await b.put(`frames/${id}.html`, other[id]?.text ?? text)
+      b.frames.set(id, { ...frame, width: other[id]?.width ?? frame.width })
+    }
+    for (const id of ids) void b.owner().thumbnail(id)
+  }
+}
+
+/** Looks at the pictures of frames that came back wait at the shared files, until the gate opens. */
+function holdLooks(b: Using) {
+  const gate = deferred()
+  const looks = b.owner() as unknown as { assetsNow(): Promise<unknown> }
+  const { assetsNow } = looks
+  const made = new Set<Promise<unknown>>()
+  looks.assetsNow = async () => {
+    const names = assetsNow.call(looks)
+    made.add(names)
+    await gate.promise
+    return names
+  }
+  return { made, open: gate.resolve }
+}
+
+test('frames that come back as they were have their pictures at once, and none is made again', async () => {
+  const ids = Array.from({ length: 30 }, (_, i) => `f${i}`)
+  const b = await using(Object.fromEntries(ids.map((id) => [id, [['assets/shared.css']]])))
+  await b.put('assets/shared.css')
+  await b.open()
+  await b.captured()
+  const gone = ids.slice(5)
+  const versions = gone.map((id) => b.owner().status(id).version)
+  for (let round = 0; round < 2; round++) {
+    const back = await away(b, ...gone)
+    b.changed.length = 0
+    expect(gone.some((id) => b.owner().status(id).captured)).toBe(false)
+    await back()
+    // The watcher tells of the pages Gui wrote, looked at by then or not.
+    for (const id of gone) await b.owner().written(id)
+    expect(await b.captured()).toEqual([])
+    expect(gone.every((id) => b.owner().status(id).captured)).toBe(true)
+    // The board is told of them together.
+    await until(() => b.changed.length > 0)
+    expect(b.changed.length).toBeLessThan(gone.length / 2)
+    expect(gone.map((id) => b.owner().status(id).version)).toEqual(versions)
+    expect(await readFile(b.owner().path('f9'), 'utf8')).toBe('f9')
+  }
+  // Seen as they were next time too, whatever was saved while they were gone.
+  const back = await away(b, ...gone)
+  void b.owner().thumbnail('f0')
+  expect(await b.captured()).toEqual(['f0'])
+  const saved = () => readFile(join(b.thumbs, 'cache.json'), 'utf8').catch(() => '"f9"')
+  while ((await saved()).includes('"f9"')) await new Promise((done) => setTimeout(done, 5))
+  // The shared files are looked at once for all of them.
+  const looks = holdLooks(b)
+  await back()
+  looks.open()
+  expect(await b.captured()).toEqual([])
+  expect(looks.made.size).toBe(1)
+  await b.open()
+  expect(await b.captured()).toEqual([])
+  // From here on they're as the others.
+  await b.put('assets/shared.css', 'changed')
+  expect(await b.change()).toEqual([...ids].sort())
+  await b.open()
+  expect(await b.captured()).toEqual([])
+})
+
+test('a frame that comes back as anything but what it was has a new picture', async () => {
+  const b = await using({
+    same: [['assets/a.css']],
+    page: [['assets/a.css']],
+    size: [['assets/a.css']],
+    file: [['assets/b.svg']],
+    missing: [['assets/not-yet.png']],
+    lost: [],
+    // May have used any file, another frame's page too, which nothing looks at.
+    any: [['frames/same.html']],
+  })
+  await b.put('assets/a.css')
+  await b.put('assets/b.svg')
+  await b.open()
+  await b.captured()
+  const all = [...b.frames.keys()]
+  const back = await away(b, ...all)
+  await rm(join(b.thumbs, 'lost.small.jpg'))
+  await back({ page: { text: '<h1>Rewritten</h1>' }, size: { width: 390 } })
+  expect(await b.captured()).toEqual(['any', 'lost', 'page', 'size'])
+
+  // Shared files changed while they were gone: the watcher told of it, or hasn't yet.
+  for (const told of [true, false]) {
+    const again = await away(b, ...all)
+    await b.put('assets/b.svg', `changed ${told}`)
+    if (told) await b.owner().invalidateAssets()
+    await again()
+    const made = await b.captured()
+    expect(made).toContain('file')
+    expect(made).toContain('any')
+    expect(made).not.toContain('same')
+    await b.change()
+    await b.captured()
+  }
+  const last = await away(b, 'missing', 'same')
+  await b.put('assets/not-yet.png')
+  await b.owner().invalidateAssets()
+  await last()
+  const made = await b.captured()
+  expect(made).toContain('missing')
+  expect(made).not.toContain('same')
+})
+
+test('the watcher telling of a frame that came back waits for the look at its picture', async () => {
+  const b = await using({ a: [], b: [] })
+  await b.open()
+  await b.captured()
+  const back = await away(b, 'a', 'b')
+  const looks = holdLooks(b)
+  await back()
+  const told = [b.owner().written('a'), b.owner().shows('b')]
+  await new Promise((done) => setTimeout(done, 20))
+  looks.open()
+  expect(await Promise.all(told)).toEqual([undefined, true])
+  expect(await b.captured()).toEqual([])
+})
+
+test('a picture that is no longer right is deleted before a new one is made', async () => {
+  const b = await using({ a: [] })
+  await b.open()
+  await b.captured()
+  const gate = deferred()
+  b.hooks.during = () => gate.promise
+  await (await away(b, 'a'))({ a: { text: '<h1>Other</h1>' } })
+  await until(() => !existsSync(b.owner().path('a')))
+  expect(b.owner().status('a').captured).toBe(false)
+  gate.resolve()
+  expect(await b.captured()).toEqual(['a'])
+})
+
+test('a file a page stored before it was gone still counts', async () => {
+  const asks: Parameters<typeof using>[0] = { a: [['assets/a.css']] }
+  const b = await using(asks)
+  await b.put('assets/a.css')
+  await b.open()
+  await b.captured()
+  await (await away(b, 'a'))()
+  await b.captured()
+  asks.a = []
+  void b.owner().thumbnail('a')
+  await b.captured()
+  await b.put('assets/a.css', 'changed')
+  expect(await b.change()).toEqual(['a'])
+})
+
+test('what happens to a frame while its picture is looked at counts', async () => {
+  const b = await using({ a: [['assets/a.css']], b: [] })
+  await b.put('assets/a.css')
+  await b.open()
+  await b.captured()
+  // Rewritten, as the watcher tells, with its old page read already.
+  const before = await away(b, 'a')
+  const looks = holdLooks(b)
+  await before()
+  await new Promise((done) => setTimeout(done, 20))
+  await b.put('frames/a.html', '<h1>Someone else</h1>')
+  void b.owner().refresh('a')
+  looks.open()
+  expect(await b.captured()).toEqual(['a'])
+  // A shared file changed.
+  await (await away(b, 'a'))()
+  await b.put('assets/a.css', 'changed')
+  await b.owner().invalidateAssets()
+  // Twice when the first had begun by the time the watcher told.
+  expect(new Set(await b.captured())).toEqual(new Set(['a']))
+  // Deleted again: it's still there for the next time.
+  await (await away(b, 'a'))()
+  const back = await away(b, 'a')
+  await b.captured()
+  await back()
+  expect(await b.captured()).toEqual([])
+  expect(b.owner().status('a').captured).toBe(true)
+  // One being made again isn't kept.
+  const gate = deferred()
+  b.hooks.during = () => gate.promise
+  void b.owner().thumbnail('a')
+  const other = await away(b, 'a')
+  gate.resolve()
+  await b.captured()
+  await other()
+  expect(await b.captured()).toEqual(['a'])
+})
+
+test('pictures of frames that are gone are bounded, and deleted as the canvas closes or opens', async () => {
+  const b = await using({ a: [], b: [], c: [] })
+  await b.open()
+  await b.captured()
+  const { cache } = b.owner() as unknown as { cache: Record<string, { bytes?: number }> }
+  expect(cache.a.bytes).toBe('a'.length + 'a@360'.length)
+  cache.a.bytes = MAX_GONE_PICTURE_BYTES / 2
+  cache.b.bytes = MAX_GONE_PICTURE_BYTES / 2
+  // An older Gui didn't say.
+  delete cache.c.bytes
+  const back = await away(b, 'a', 'b', 'c')
+  await until(() => !existsSync(b.owner().path('a')))
+  expect((await readdir(b.thumbs)).filter((name) => name.endsWith('.jpg')).sort()).toEqual([
+    'b.jpg',
+    'b.small.jpg',
+    'c.jpg',
+    'c.small.jpg',
+  ])
+  await back()
+  expect(await b.captured()).toEqual(['a'])
+
+  await away(b, 'b')
+  await b.owner().dispose()
+  expect(await readdir(b.thumbs)).not.toContain('b.jpg')
+  // Gui ended without closing it.
+  await writeFile(join(b.thumbs, 'b.jpg'), 'left behind')
+  await b.open()
+  expect(await readdir(b.thumbs)).not.toContain('b.jpg')
+})
+
+test('on a full disk, pictures of frames that are gone make room for one that is made', async () => {
+  const b = await using({ a: [], b: [] })
+  await b.open()
+  await b.captured()
+  await away(b, 'a')
+  const kept = b.owner().path('a')
+  const toJPEG = () => {
+    // Stands in for a write: it fails for as long as the other picture is there.
+    if (existsSync(kept)) throw Object.assign(new Error('ENOSPC: no space'), { code: 'ENOSPC' })
+    return Buffer.from('made')
+  }
+  b.hooks.image = () => ({ ...image('b'), toJPEG }) as unknown as NativeImage
+  await b.put('frames/b.html', '<h1>Changed</h1>')
+  await b.owner().refresh('b')
+  await b.captured()
+  expect(existsSync(kept)).toBe(false)
+  expect(await readFile(b.owner().path('b'), 'utf8')).toBe('made')
 })
 
 test.skipIf(!CAN_SYMLINK_FILES)('files reached through links count as used', async () => {
@@ -834,9 +1094,10 @@ test('thumbnail versions never repeat across openings, and stale thumbnails are 
   expect(await readFile(second.path('a'), 'utf8')).toBe('a')
   // With the small copy the board shows zoomed out.
   expect(await readFile(join(f.thumbs, 'a.small.jpg'), 'utf8')).toBe('a@360')
-  // A frame that leaves the board takes its thumbnail with it.
+  // A frame that leaves the board takes its thumbnail with it, once it can't come back.
   f.frames.delete('a')
   await second.forget('a')
+  await second.dispose()
   expect(await readFile(second.path('a')).catch(() => null)).toBeNull()
   expect(await readFile(join(f.thumbs, 'a.small.jpg')).catch(() => null)).toBeNull()
 })
