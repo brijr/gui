@@ -1,6 +1,11 @@
 export const TURN_GAP = 24
 export const ESTIMATED_TURN_HEIGHT = 180
 export const TURN_OVERSCAN = 400
+/** The room over the first turn and under the last, in px (the transcript's `pt-4 pb-7`). */
+export const TRANSCRIPT_INSET = 16
+export const TRANSCRIPT_END = 28
+/** Between what's in a turn: a step, a card, the reply (`gap-3`) */
+export const BLOCK_GAP = 12
 
 /** A compact index: archived turns need positions, without mounting their content. */
 export class TurnLayout {

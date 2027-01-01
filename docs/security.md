@@ -151,7 +151,7 @@ Agents access Gui's preview tools over a loopback MCP server that requires a tok
 
 External agent access (**Settings → Connect → Other agents**) is off by default. When turned on, Gui runs a separate loopback MCP server on `127.0.0.1:29417` behind a rotatable owner-only (`0600`) bearer token and rejects unrecognized `Host` headers.
 
-- Turning on **Allow over Tailscale** proxies that loopback server over HTTPS to your tailnet through Tailscale Serve, with optional same-account trust. Running `gui mcp` prints setup URLs and commands without printing tokens.
+- Turning on **Allow over Tailscale** proxies that loopback server over HTTPS to your tailnet through Tailscale Serve, with optional same-account trust. Turning on **Trust my Tailscale account** also lets any app or user on your computer use Gui without a token. Running `gui mcp` prints setup URLs and commands without printing tokens.
 - The external server exposes an explicit allow-list of preview, remote-tab, canvas, and selection tools. It omits shell-command, dev-server-control, website-opening, and chat tools.
 - Opening a project folder Gui has not opened before asks you in Gui first. A canvas opens without asking, but no agent of Gui's starts in one Gui did not create until you agree in a dialog, which outside agents cannot answer.
 

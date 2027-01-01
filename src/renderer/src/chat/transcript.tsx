@@ -12,7 +12,7 @@ import { Banner, Card, Message } from '../lib/surface'
 import { Button, IconButton, PromptButton } from '../lib/ui'
 import { EndGlide } from './end-glide'
 import { setDraft, startNewChat, useChat, waitingCard } from './store'
-import { TurnLayout } from './turn-layout'
+import { TRANSCRIPT_INSET, TurnLayout } from './turn-layout'
 import { TurnPresentation, TurnPresentationProvider } from './turn-presentation'
 import { TurnView } from './turn-view'
 
@@ -156,12 +156,10 @@ function LongChatHint({ meta }: { meta: ChatMeta }) {
  * problems, the picked element) grows or shrinks under it. A new turn is the user's own
  * message, so it always comes into view and the transcript follows from there, wherever they
  * had scrolled to; one the agent began by itself leaves them where they're reading. A new
- * permission question comes into view too: the agent can't go on until it's answered. Only the
- * user's own scrolling lets go of the end; a scroll the layout caused (a row not measured yet,
- * the panel resizing) never does.
+ * permission question comes into view too, and stays there as more is said below it, until it's
+ * answered or they scroll past it. Only the user's own scrolling lets go of the end; a scroll the
+ * layout caused (a row not measured yet, the panel resizing) never does.
  */
-const TRANSCRIPT_INSET = 16
-
 function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
@@ -265,6 +263,9 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
     for (const id of gone) known.current.delete(id)
     setHeights(new Map(known.current))
   }, [presentation, turnIds])
+
+  // First of these: each of the others may scroll.
+  useLayoutEffect(() => glide.stopAt(waiting), [glide, waiting])
 
   // What comes or goes in one piece, rather than line by line as the reply streams: a message,
   // a step, a question and its answer, the turn's ending, the lines under it. Following the
@@ -405,8 +406,9 @@ function Turns({ turnIds, meta }: { turnIds: string[]; meta: ChatMeta }) {
             anchor.current = null
             // By touch, a key or the scrollbar.
             if (own && el.scrollTop < glide.shown - 1) glide.letGo()
+            if (own) glide.scrolledTo(el.scrollTop)
             glide.shown = el.scrollTop
-            const left = el.scrollHeight - el.scrollTop - el.clientHeight - glide.short
+            const left = glide.place - el.scrollTop
             if (left < STICK_SLOP) stick.current = true
             else if (own) stick.current = false
             if (scrollFrame.current !== null) return

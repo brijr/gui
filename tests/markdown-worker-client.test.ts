@@ -1,6 +1,6 @@
-import { expect, test } from 'bun:test'
-import type { MarkdownUpdate } from '../src/renderer/src/chat/markdown-model'
-import { StreamingMarkdown } from '../src/renderer/src/chat/markdown-parser'
+import { expect, spyOn, test } from 'bun:test'
+import { DENSE_TAIL_MS, type MarkdownUpdate } from '../src/renderer/src/chat/markdown-model'
+import { completeMarkdown, StreamingMarkdown } from '../src/renderer/src/chat/markdown-parser'
 import {
   finishedMarkdown,
   type MarkdownDisplay,
@@ -199,6 +199,63 @@ test('a reply goes by the message it answers, also when it is drawn again', asyn
       expect(finishedMarkdown(text)).toBeNull()
     } finally {
       request.dispose()
+    }
+  })
+})
+
+test('a long list is parsed again only now and then while it streams, and its text is never held back', async () => {
+  let later = 0
+  const now = performance.now.bind(performance)
+  const clock = spyOn(performance, 'now').mockImplementation(() => now() + later)
+  try {
+    const parser = new StreamingMarkdown()
+    const fresh = new StreamingMarkdown()
+    let text = '- **One** `item`\n'.repeat(150)
+    parser.update(text, true)
+    let parses = 0
+    for (let step = 0; step < 50; step++) {
+      later += 32
+      text += '- **One** more\n'
+      const shown = parser.update(text, true)
+      expect(shown.raw).toBe(text)
+      if (shown.parsedSize) parses++
+    }
+    expect(parses).toBeGreaterThan(5)
+    expect(parses).toBeLessThanOrEqual(9)
+    // The end of the list shows within a moment, and the end of the reply at once.
+    text += '\nDone.'
+    later += DENSE_TAIL_MS
+    expect(parser.update(text, true).blocks).toEqual(fresh.update(text, true).blocks)
+    expect(parser.update(text, false).blocks).toEqual(completeMarkdown(text))
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+test('a long list that ended is drawn as one though no more text comes', async () => {
+  await withWorker(async () => {
+    const displays: MarkdownDisplay[] = []
+    const owner = new MarkdownRequest((display) => displays.push(display))
+    const answer = async () => {
+      await sleep(40)
+      while (ControlledWorker.instance?.queue.length) ControlledWorker.instance.reply()
+    }
+    try {
+      const list = '- **One** `item`\n'.repeat(150)
+      owner.update(list, true)
+      await answer()
+      expect(displays.at(-1)?.raw).toBe(list)
+      owner.update(`${list}\nDone.`, true)
+      await answer()
+      expect(displays.at(-1)?.raw).toBe(`${list}\nDone.`)
+      for (let tries = 0; displays.at(-1)?.raw && tries < 20; tries++) await answer()
+      expect(displays.at(-1)).toMatchObject({ raw: '', complete: false })
+      expect(displays.at(-1)?.blocks).toHaveLength(1)
+      // Then it's left alone.
+      await sleep(80)
+      expect(ControlledWorker.instance?.queue).toHaveLength(0)
+    } finally {
+      owner.dispose()
     }
   })
 })

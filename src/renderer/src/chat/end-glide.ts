@@ -1,7 +1,7 @@
 import type { RefObject } from 'react'
 import { Spring } from '../../../shared/motion'
 import { animateSpring, prefersReducedMotion } from '../lib/motion'
-import { TURN_OVERSCAN } from './turn-layout'
+import { BLOCK_GAP, TRANSCRIPT_END, TRANSCRIPT_INSET, TURN_OVERSCAN } from './turn-layout'
 
 /*
  * What comes and goes in one piece moves the end of the conversation, and all of it would jump
@@ -17,6 +17,9 @@ import { TURN_OVERSCAN } from './turn-layout'
  * As something arrives in the composer, the conversation still reaches down over it, and
  * uncovers it on its way up: cut off at once where it ends up, its last lines would blink out,
  * then slide back into view.
+ *
+ * Following stops at a card that waits for an answer (`stopAt`): what an agent goes on to say below
+ * it would push it out of sight, and nothing would show that it waits.
  *
  * It's all scrolling and room at the end, real layout, so the transcript stays pinned however
  * much arrives in it meanwhile, and lets go as soon as the user scrolls up (`letGo`).
@@ -49,6 +52,8 @@ export class EndGlide {
   private cover = 0
   /** How far that reaches over the composer, in px */
   private over = 0
+  /** The waiting card that following stops at, by its item's id */
+  private card: string | null = null
 
   constructor(
     private readonly scroller: RefObject<HTMLElement | null>,
@@ -68,13 +73,51 @@ export class EndGlide {
     return this.stop !== null
   }
 
-  /** Scrolls to the end, or as near it as the glide is. */
+  /** Where following has it now: the end, or as near it as the glide is, but not past the card. */
+  get place() {
+    const el = this.scroller.current
+    if (!el) return 0
+    const end = el.scrollHeight - el.clientHeight - this.short
+    return this.card === null ? end : Math.min(end, this.cardPlace(el, this.card))
+  }
+
+  /** Scrolls there. */
   readonly toEnd = () => {
     const el = this.scroller.current
     if (!el) return
     this.makeRoom()
-    el.scrollTop = el.scrollHeight - el.clientHeight - this.short
+    el.scrollTop = this.place
     this.shown = el.scrollTop
+  }
+
+  /** Following goes no further than this card while it waits (null: none does). */
+  stopAt(card: string | null) {
+    this.card = card
+  }
+
+  /** The user scrolled to `top`. Past the card, they've seen it: it follows the end again. */
+  scrolledTo(top: number) {
+    if (top > this.shown && top > this.place + 1) this.card = null
+  }
+
+  /**
+   * How far down the waiting card is still whole: at the top of the view, with nothing of what's
+   * above it, or one too tall for that with its end in view, where its answers are. By its layout,
+   * as a panel that grows is scaled.
+   */
+  private cardPlace(el: HTMLElement, id: string) {
+    const card = el.querySelector<HTMLElement>(`[data-permission="${CSS.escape(id)}"]`)
+    const rows = this.content.current?.firstElementChild
+    let top = 0
+    let at: Element | null = card
+    while (at instanceof HTMLElement && at !== rows) {
+      top += at.offsetTop
+      at = at.offsetParent
+    }
+    if (!card || !at) return Number.POSITIVE_INFINITY
+    top += TRANSCRIPT_INSET
+    const view = el.clientHeight - this.over
+    return top + Math.max(-BLOCK_GAP, card.offsetHeight + TRANSCRIPT_END - view)
   }
 
   /**

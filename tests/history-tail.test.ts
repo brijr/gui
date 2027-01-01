@@ -65,10 +65,10 @@ const turn = (index: number, status: Turn['status'] = 'done'): Turn => ({
   reverted: false,
 })
 
-/** Three finished turns and one under way, 1 MB of it unless it's to be `small`. */
+/** Three finished turns and one under way, 100 KB of it unless it's to be `small`. */
 function chat({ small = false } = {}): SavedChat {
   const turns = [turn(1), turn(2), turn(3), turn(4, 'running')]
-  if (!small) turns[0].prompt = 'x'.repeat(1_000_000)
+  if (!small) turns[0].prompt = 'x'.repeat(100_000)
   return {
     version: 1,
     id: uuid(99),
@@ -119,7 +119,7 @@ test('a streaming reply saves its own turn, not the whole chat again', async () 
   expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(snapshot(state))
 })
 
-test('a chat under 1 MB is written whole for every save, as ever', async () => {
+test('a chat under 100 KB is written whole for every save, as ever', async () => {
   const { file } = await project()
   const state = chat({ small: true })
   const writer = new HistoryWriter(file, () => state)
@@ -130,7 +130,7 @@ test('a chat under 1 MB is written whole for every save, as ever', async () => {
     expect(await exists(tailFile(file))).toBe(false)
   }
   // Until it has grown.
-  reply(state, 'x'.repeat(1_000_000))
+  reply(state, 'x'.repeat(100_000))
   await save(writer)
   expect(await exists(tailFile(file))).toBe(false)
   reply(state, 'more')

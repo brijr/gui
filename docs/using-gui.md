@@ -319,7 +319,7 @@ Claude Code, Codex, Cursor, or T3 Code running outside Gui (in your terminal or 
 
 1. Open **Settings → Connect → Other agents** and turn on **Let other agents use Gui** (off by default).
 2. Copy the setup snippet for your agent. For Claude Code it is a `claude mcp add` command; Codex, Cursor, and T3 Code get config lines. Click **New token** anytime to rotate the bearer token.
-3. Optional: turn on **Allow over Tailscale** to connect from other devices on your tailnet via Tailscale Serve, and optionally **Trust my Tailscale account** to skip tokens for devices signed into your own tailnet account.
+3. Optional: turn on **Allow over Tailscale** to connect from other devices on your tailnet via Tailscale Serve, and optionally **Trust my Tailscale account** to skip tokens for devices signed into your own tailnet account. With that on, any app or user on your computer can use Gui without a token too.
 
 External agents act on Gui's front window while Gui is open and signed in:
 

@@ -359,6 +359,8 @@ export async function startTailscaleServe(
   if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
     return { ok: false, error: 'Invalid port.' }
   }
+  // The secret path may show in the command line: it isn't what keeps people out. A request
+  // still needs the access token, or the account trust the person turned on.
   const result = await runTailscale(
     ['serve', '--bg', `--https=${port}`, `http://127.0.0.1:${port}/ts/${secret}`],
     options,

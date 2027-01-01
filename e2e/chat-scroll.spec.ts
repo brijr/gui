@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import { clickAnswer } from './helpers/answer'
 import { electronExecutable, sleep, waitFor } from './helpers/env'
 import { type GuiSession, standInsFile } from './helpers/session'
 import { expect, test } from './helpers/test'
@@ -11,12 +12,14 @@ import { expect, test } from './helpers/test'
 
 /**
  * Speaks ACP on stdio, with a model setting. LONG answers in more lines than the chat shows;
- * STEPS takes one step after another until Stop; anything else takes a step and answers.
+ * STEPS takes one step after another until Stop; ASK asks to run a command, and goes on talking
+ * until it's answered, as one does whose subagent asked; anything else takes a step and answers.
  */
 const AGENT_SCRIPT = String.raw`
 const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let stopped = false
+let answered = null
 
 const prompt = async ({ sessionId, prompt }) => {
   stopped = false
@@ -40,6 +43,19 @@ const prompt = async ({ sessionId, prompt }) => {
     }
     return { stopReason: 'cancelled' }
   }
+  if (text.includes('ASK')) {
+    let waits = true
+    answered = () => { waits = false }
+    write({ id: 'ask', method: 'session/request_permission', params: { sessionId,
+      toolCall: { toolCallId: 'build', title: 'npm run build', kind: 'execute', status: 'pending' },
+      options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } })
+    for (let i = 1; waits; i++) {
+      say('More ' + i + '.\n\n')
+      await sleep(50)
+    }
+    say('That was all.')
+    return { stopReason: 'end_turn' }
+  }
   await sleep(400)
   step('look', 'npm run look')
   await sleep(400)
@@ -52,6 +68,7 @@ const models = [{ id: 'model', name: 'Model', type: 'select', category: 'model',
 
 const handle = ({ id, method, params }) => {
   if (method === 'session/cancel') stopped = true
+  if (method === undefined && id === 'ask') answered()
   if (method === undefined || id === undefined) return
   if (method === 'initialize') {
     return write({ id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })
@@ -133,6 +150,57 @@ test('scrolling up while steps arrive goes as far as the wheel does, and stays t
   expect(Math.abs((await top()) - to)).toBeLessThan(2)
   await chat.getByRole('button', { name: 'Stop', exact: true }).click()
   await session.waitForTurn(1, 30_000)
+})
+
+test('Allow stays in sight while the agent goes on below it, until it’s answered or scrolled past', async ({
+  launch,
+}) => {
+  const session = await launch({ fixture: 'vite' })
+  await session.declineConsentDialogs()
+  await useStandIn(session)
+  const { chat } = session
+  await session.waitForPreview()
+  await chat.evaluate(() => window.gui.setAutoApprove(false))
+  await waitFor(async () => !(await session.chatSnapshot()).meta.autoApprove, 'Ask mode')
+  await type(chat, 'LONG Walk me through it.')
+  await session.waitForTurn(0, 30_000)
+
+  const transcript = chat.locator('[data-transcript]')
+  const toEnd = () => transcript.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)
+  const allow = chat.getByRole('button', { name: 'Allow', exact: true })
+  const inSight = () =>
+    allow.evaluate((button) => {
+      const box = button.getBoundingClientRect()
+      const view = button.closest('[data-transcript]')?.getBoundingClientRect()
+      return !!view && box.top >= view.top && box.bottom <= view.bottom
+    })
+
+  await type(chat, 'ASK Build it.')
+  await expect(allow).toBeVisible()
+  // More than the chat shows at once.
+  await expect(chat.getByText('More 40.')).toBeAttached()
+  expect(await inSight()).toBe(true)
+  expect(await toEnd()).toBeGreaterThan(200)
+  // Answered, it follows the end again.
+  await clickAnswer(allow)
+  await session.waitForTurn(1, 30_000)
+  await expect.poll(toEnd).toBeLessThan(2)
+
+  await type(chat, 'ASK Build it again.')
+  await expect(allow).toBeVisible()
+  await expect(chat.getByRole('article').last().getByText('More 40.')).toBeAttached()
+  expect(await inSight()).toBe(true)
+  // They've seen it, and want to read on: it follows what is said, as if no card waited.
+  const box = await transcript.boundingBox()
+  if (!box) throw new Error('The transcript has no layout box')
+  await chat.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await chat.mouse.wheel(0, 50_000)
+  await expect.poll(toEnd).toBeLessThan(48)
+  await sleep(600)
+  expect(await toEnd()).toBeLessThan(48)
+  expect(await inSight()).toBe(false)
+  await chat.getByRole('button', { name: 'Stop', exact: true }).click()
+  await session.waitForTurn(2, 30_000)
 })
 
 /** One frame of the chat as steps glide in. */

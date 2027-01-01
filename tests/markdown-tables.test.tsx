@@ -1,10 +1,10 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { Fragment } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { MarkdownNode, markdownComponents } from '../src/renderer/src/chat/markdown'
-import type { MarkdownBlock } from '../src/renderer/src/chat/markdown-model'
+import { DENSE_TAIL_MS, type MarkdownBlock } from '../src/renderer/src/chat/markdown-model'
 import { completeMarkdown, StreamingMarkdown } from '../src/renderer/src/chat/markdown-parser'
 import { MAX_ADDED_CELLS } from '../src/renderer/src/chat/markdown-tables'
 import SmallMarkdown from '../src/renderer/src/chat/small-markdown'
@@ -90,6 +90,9 @@ test('a table past the limit keeps every character the agent wrote, and the rest
 test('a streamed reply settles each table the way the finished reply shows it, and never back', () => {
   // Three that fit together, one that would not, one small enough to follow.
   const text = `${[wide(40, 41), wide(40, 41), wide(30, 50), wide(60, 60), wide(10, 5)].join('\n\n')}\n\nDone.`
+  // Slow enough for each step to be parsed, however big its table is.
+  let now = 0
+  const clock = spyOn(performance, 'now').mockImplementation(() => (now += DENSE_TAIL_MS))
   const parser = new StreamingMarkdown()
   const settled: MarkdownBlock[] = []
   const asText = new Set<string>()
@@ -101,6 +104,7 @@ test('a streamed reply settles each table the way the finished reply shows it, a
     if (isText) asText.add(tail.key)
     expect(isText).toBe(asText.has(tail.key))
   }
+  clock.mockRestore()
   const finished = completeMarkdown(text)
   expect(settled.map((block) => block.signature)).toEqual(
     finished.slice(0, -1).map((block) => block.signature),

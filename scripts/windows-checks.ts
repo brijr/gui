@@ -313,7 +313,9 @@ async function main() {
           const outside = mkdtempSync(join(data, 'outside-'))
           const kept = join(outside, 'kept.txt')
           writeFileSync(kept, 'kept', { mode: 0o444 })
+          // Node calls both a link, though Windows keeps each as a folder.
           symlinkSync(outside, join(folder, '.git', 'link'), 'junction')
+          symlinkSync(outside, join(folder, '.git', 'folder-link'), 'dir')
           // Electron takes a file with this name for a folder.
           process.noAsar = true
           writeFileSync(join(folder, '.git', 'some.asar'), 'x')
