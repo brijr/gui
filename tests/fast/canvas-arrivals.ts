@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BoardFrameLayout, BoardSection } from '../../src/shared/board'
 import { type Board, base, canvasAt, layout, section, until, wait } from '../canvas-on-disk'
+import { remove } from './remove'
 
 mock.module('../../src/main/shell-env', () => ({
   getShellEnv: async () => process.env,
@@ -532,5 +533,5 @@ try {
   if (failed.length) throw new Error(failed.join('\n\n'))
   console.log('Canvases whose pages come and go passed.')
 } finally {
-  await fs.rm(base, { recursive: true, force: true })
+  await remove(base)
 }

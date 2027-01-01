@@ -1,12 +1,13 @@
 import { afterAll, expect, mock, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import * as real from '../../src/main/process'
+import { remove } from './remove'
 
 // Isolated process, run by tests/install-names.test.ts: Gui's own installs of an agent's CLI and
 // of Node.js, for users whose folder has any name. Nothing is made up but the packages: they're
@@ -67,10 +68,10 @@ await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
 const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 process.env.GUI_AGENT_REGISTRY = origin
 process.env.GUI_AGENT_MANIFEST = manifest
-afterAll(() => {
+afterAll(async () => {
   server.closeAllConnections()
   server.close()
-  rmSync(dir, { recursive: true, force: true })
+  await remove(dir)
 })
 
 // Built into Gui at build time; the manifest above is used in its place.

@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentHealth, AgentId, ImageAttachment, Picked } from '../../src/shared/types'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
 import type { FakePlan } from '../fixtures/fake-acp-agent'
+import { remove } from './remove'
 
 // A message that failed only because its agent was missing or signed out goes out by itself once
 // the agent is there: in its own place, once, and never after the user did something else.
@@ -410,6 +411,6 @@ for (const [what, { plan: next, begin, meanwhile }] of Object.entries(kept)) {
   await close()
 }
 
-await rm(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+await remove(userData)
 console.log('After setup passed.')
 process.exit(0)
