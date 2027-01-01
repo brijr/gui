@@ -62,6 +62,22 @@ export async function leadsOutside(root: string, ...parts: string[]): Promise<bo
   return false
 }
 
+/** Of a canvas's many pages, how many are read or written at the same time */
+export const PAGES_AT_ONCE = 8
+
+/** `each` of `items`, PAGES_AT_ONCE at a time; those begun are all over when it throws. */
+export async function aFewAtOnce<T, R>(items: readonly T[], each: (item: T) => Promise<R>) {
+  const results: R[] = []
+  while (results.length < items.length) {
+    const next = items.slice(results.length, results.length + PAGES_AT_ONCE)
+    for (const made of await Promise.allSettled(next.map(each))) {
+      if (made.status === 'rejected') throw made.reason
+      results.push(made.value)
+    }
+  }
+  return results
+}
+
 /** Before Gui writes or deletes in a canvas's `folder` (frames or assets) */
 export async function requireOwnFolder(root: string, folder: string) {
   if (await leadsOutside(root, folder))

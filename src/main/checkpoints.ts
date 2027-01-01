@@ -61,6 +61,8 @@ const EXCLUDES = [
   '.DS_Store',
   // Atomic manifest writes create temporary siblings beside canvas.json.
   `${BOARD_MANIFEST}.*.tmp`,
+  // And ⌘Z on a canvas, beside the pages it puts back (`putPages`).
+  '.gui-*.tmp',
   // Never copy secrets into the shadow repo, even if the project doesn't ignore them. A
   // project's own .gitignore outranks this file (`!.env` would bring it back), so snapshots
   // also leave out whatever `mayHoldSecrets` matches; these only save looking.

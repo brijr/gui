@@ -29,6 +29,14 @@ test('a canvas whose pages come and go in any order and at any speed', async () 
   // Real git, slowed down, in a few dozen repos.
 }, 120_000)
 
+test('pages ⌘Z puts back while others are at work in the folder', async () => {
+  const result = await promisify(execFile)(process.execPath, [
+    join(import.meta.dirname, 'fast', 'canvas-undo-pages.ts'),
+  ])
+  expect(result.stdout).toContain('put back on a canvas passed')
+  expect(result.stderr).toBe('')
+}, 60_000)
+
 test('frames whose page is missing', async () => {
   const result = await promisify(execFile)(process.execPath, [
     join(import.meta.dirname, 'fast', 'canvas-missing.ts'),

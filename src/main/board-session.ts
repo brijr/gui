@@ -58,7 +58,9 @@ import { isBoardAsset } from './board-assets'
 import { BoardCaptures } from './board-capture'
 import { OffscreenBoardRenderer } from './board-capture-renderer'
 import { HELD_BEFORE, LayoutMemory } from './board-layouts'
+import { putPages, sweepPageTemps } from './board-pages'
 import {
+  aFewAtOnce,
   BoardMutations,
   leadsOutside,
   ManifestFile,
@@ -308,7 +310,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
         // A manifest that came with a view (written by hand) starts there.
         this.view = parseCamera(camera) ?? this.manifest.camera
       }
-      await this.layouts.open()
+      await Promise.all([this.layouts.open(), sweepPageTemps(this.root, FRAMES_DIR)])
       if (this.disposed) return
       this.manifest = this.layouts.withoutFound(this.manifest)
       await this.syncFrames()
@@ -1004,13 +1006,11 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
       return false
     }
     // Before the step is over: one that can't be written now can be tried again.
-    for (const [id, html] of files ? Object.entries(entry.files) : []) {
+    if (files && Object.keys(entry.files).length) {
+      const folder = join(this.root, FRAMES_DIR)
       // Git takes the folder away with its last page, as a message is undone.
-      await mkdir(join(this.root, FRAMES_DIR)).catch(() => undefined)
-      // A new file, never written through a link put there since.
-      await rm(this.framePath(id), { force: true })
-      await writeFile(this.framePath(id), html, { flag: 'wx' })
-      this.written.set(id, textOf(html))
+      await mkdir(folder).catch(() => undefined)
+      await putPages(folder, entry.files, (id) => this.written.set(id, textOf(entry.files[id])))
     }
     from.pop()
     // To redo, it may be the page of a message that's still undone, and is redone after this.
@@ -1048,7 +1048,7 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
   /**
    * The pages of `added` frames, to keep as undoing deletes them, when it can write `restoring`
    * back too: each page to delete is as it was `made`, and nothing has been written where one goes
-   * back. Null when someone else wrote one since.
+   * back. Null when someone else wrote one since; throws when one can't be read, which may be that.
    */
   private async untouched(
     added: readonly BoardFrameLayout[],
@@ -1057,17 +1057,21 @@ export class BoardSession extends EventEmitter<BoardSessionEvents> {
     const pages: Record<string, string> = {}
     if (!added.length && !Object.keys(restoring).length) return pages
     if (await leadsOutside(this.root, FRAMES_DIR)) return null
-    const read = (id: string) => readFile(this.framePath(id), 'utf8').catch(() => null)
-    for (const frame of added) {
-      const html = await read(frame.id)
+    const read = (id: string) =>
+      readFile(this.framePath(id), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return null
+      })
+    const held = await aFewAtOnce(added, ({ id }) => read(id))
+    for (const [i, frame] of added.entries()) {
+      const html = held[i]
       if (html === null) continue
       if (textOf(html) !== made.get(frame.id)) return null
       pages[frame.id] = html
     }
-    for (const [id, html] of Object.entries(restoring)) {
-      const now = await read(id)
-      if (now !== null && now !== html) return null
-    }
+    const back = Object.entries(restoring)
+    const there = await aFewAtOnce(back, ([id]) => read(id))
+    if (back.some(([, html], i) => there[i] !== null && there[i] !== html)) return null
     return pages
   }
 

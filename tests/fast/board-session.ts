@@ -27,6 +27,7 @@ let failedPage: string | null = null
 /** A page that can't be read, and how many files were being read at once at most */
 let unreadablePage: string | null = null
 const reads = { now: 0, most: 0 }
+/** A page's write that waits; ⌘Z writes it to a temp file beside it first */
 let frameWrite: { path: string; gate: Promise<void>; calls: number } | null = null
 let unreadableFrames: string | null = null
 /** Stands in for a page being captured; null is one that couldn't be */
@@ -82,7 +83,7 @@ mock.module('node:fs/promises', () => ({
     })
   }) as typeof fs.readFile,
   writeFile: (async (path, data, options) => {
-    if (frameWrite?.path === path) {
+    if (frameWrite && (frameWrite.path === path || /[\\/]\.gui-\w+\.tmp$/.test(String(path)))) {
       frameWrite.calls++
       await frameWrite.gate
     }
