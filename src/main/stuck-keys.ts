@@ -1,7 +1,6 @@
 import { app, type Input, Menu, type MenuItem, type WebContents } from 'electron'
 import { QUIT, wayOut } from '../shared/shortcuts'
 import { STUCK_MS, whileSilent } from './stuck-page'
-import { within } from './within'
 
 /** Between looks at whether the page has answered, and what it computed meanwhile */
 const WAIT_MS = 250
@@ -15,6 +14,7 @@ const WAITING = 0.1
 
 type Page = Pick<
   WebContents,
+  | 'focusedFrame'
   | 'getOSProcessId'
   | 'isDestroyed'
   | 'isDevToolsOpened'
@@ -23,19 +23,33 @@ type Page = Pick<
   | 'setIgnoreMenuShortcuts'
 >
 
+/** A question the page hasn't answered yet */
+interface Asked {
+  /** What it computed since, without a break (ms) */
+  computed: number
+  /** It was given a key as it was asked, and its preload hasn't said that it arrived */
+  unheard: boolean
+  /** It was on its way in as it was asked */
+  loading: boolean
+}
+
 /**
  * The menu's keys go to the page first, which hands on those it has no use for. One in an endless
- * loop never does, and Reload, Close Tab and the rest were dead. So a click or one of those keys
- * has the page asked whether it answers, and once it has computed on for SILENT_MS without, the
- * next such key runs its menu item at once, and the page never gets it. Nothing runs unless a key
- * was just pressed, and what a page that answers does with its keys isn't touched.
+ * loop never does, and Reload, Close Tab and the rest were dead. So a page given one of those keys
+ * is asked whether it answers. Once it has computed on for SILENT_MS without answering, and
+ * without the key having arrived, the next such key runs its menu item at once, and the page never
+ * gets it. Nothing runs unless a key was just pressed, and a page that hears its keys keeps them.
  */
 export class StuckKeys {
-  /** What the page was asked last, until it answers; `computed` since then, without a break */
-  private asked: { computed: number } | null = null
-  /** Keys it was given before one was taken: it may hand those on once it's free again */
-  private ignoring = false
-  private clicked: NodeJS.Timeout | null = null
+  private asked: Asked | null = null
+  /**
+   * Answers to come before the menu takes what the page hands on again: what it was given before
+   * a key was taken would run a second time. They only get fewer, until another key is taken.
+   */
+  private ignoring = 0
+  private next: NodeJS.Timeout | undefined
+  /** The page's preload can't say when a key arrives, so none is taken */
+  private deaf = false
 
   constructor(
     private readonly wc: Page,
@@ -44,21 +58,11 @@ export class StuckKeys {
     private readonly wait = WAIT_MS,
   ) {}
 
-  /**
-   * The user clicked in the page. What that starts may be what gets it stuck, so it's asked a
-   * moment later: the first key pressed then finds out.
-   */
-  click() {
-    if (this.clicked) clearTimeout(this.clicked)
-    this.clicked = setTimeout(() => this.ask(), this.wait * 2)
-  }
-
   /** Does the page still answer? */
-  private ask() {
-    if (this.asked) return
-    const asked = { computed: 0 }
-    this.asked = asked
+  private ask(unheard: boolean) {
     const { wc, wait } = this
+    const asked: Asked = { computed: 0, unheard, loading: wc.isLoading() }
+    this.asked = asked
     whileSilent(wc, this.cpu, wait, (ms) => {
       if (this.asked !== asked) return false
       if (ms !== null) asked.computed = ms < wait * WAITING ? 0 : asked.computed + ms
@@ -67,14 +71,44 @@ export class StuckKeys {
       // No page there to ask: it crashed, or is gone.
       .catch(() => undefined)
       .finally(() => {
-        if (this.asked === asked) this.over()
+        if (this.asked === asked) this.answered()
       })
   }
 
-  /** It answered, or another page took its place. */
+  /** It's gone, or another page took its place. */
   over() {
+    this.deaf = false
+    this.answered()
+  }
+
+  /**
+   * It answered, or there's none to. While ignoring, it's asked once more, since it may have
+   * answered before the keys it was given: each time only after a wait, and with one fewer to go,
+   * so this ends however a page that's gone may answer.
+   */
+  private answered() {
     this.asked = null
-    if (this.ignoring) void this.listenAgain()
+    if (!this.ignoring) return
+    this.ignoring--
+    clearTimeout(this.next)
+    this.next = setTimeout(() => {
+      if (this.wc.isDestroyed()) return
+      if (!this.ignoring) this.wc.setIgnoreMenuShortcuts(false)
+      else if (!this.asked) this.ask(false)
+    }, this.wait)
+  }
+
+  /**
+   * A key reached the page (src/preload/preview.ts). One that splits its work up hears its keys
+   * long before it gets round to answering.
+   */
+  heard() {
+    if (this.asked) this.asked.unheard = false
+  }
+
+  /** From now on this page's preload can't tell. */
+  deafen() {
+    this.deaf = true
   }
 
   /**
@@ -85,19 +119,21 @@ export class StuckKeys {
     if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing) return false
     const accelerator = wayOut({
       key: input.key,
+      code: input.code,
       metaKey: input.meta,
       ctrlKey: input.control,
       altKey: input.alt,
       shiftKey: input.shift,
     })
-    if (!accelerator) return false
+    // An embedded page's keys are its own: it may be fine, and says nothing of hearing them.
+    const { focusedFrame, mainFrame } = this.wc
+    if (!accelerator || (focusedFrame && focusedFrame !== mainFrame)) return false
     const run = this.stuck && command(accelerator)
     if (!run) {
-      this.ask()
+      if (!this.asked?.unheard) this.ask(true)
       return false
     }
-    // Pressed before, and nothing happened: handed on later, it would run a second time.
-    this.ignoring = true
+    this.ignoring = 2
     this.wc.setIgnoreMenuShortcuts(true)
     // Not inside the page's own event, which closing its tab would end.
     setTimeout(run, 0)
@@ -106,26 +142,11 @@ export class StuckKeys {
 
   private get stuck() {
     const { asked, wc, wait } = this
-    if (!asked || wc.isDestroyed() || wc.isDevToolsOpened()) return false
-    // On its way in, a page runs all its code at once, which may take seconds.
-    return asked.computed >= ((wc.isLoading() ? STUCK_MS : SILENT_MS) / WAIT_MS) * wait
-  }
-
-  /** What it was given before is behind it once it answers again, a moment after that. */
-  private async listenAgain() {
-    const { wc, wait } = this
-    let free = true
-    try {
-      free = (await within(wc.mainFrame.executeJavaScript('true'), wait * 4)) !== null
-    } catch {
-      // It crashed, or is gone, and its keys with it.
-    }
-    // Stuck again meanwhile: `over` says when it isn't.
-    if (!free && !wc.isDestroyed()) return this.ask()
-    await new Promise((resolve) => setTimeout(resolve, wait))
-    if (wc.isDestroyed() || this.stuck) return
-    this.ignoring = false
-    wc.setIgnoreMenuShortcuts(false)
+    if (!asked?.unheard || this.deaf || wc.isDevToolsOpened()) return false
+    // On its way in, a page runs all its code at once, which may take seconds. Not so the page
+    // that's stuck while another is asked for, such as with Reload.
+    const loading = asked.loading && wc.isLoading()
+    return asked.computed >= ((loading ? STUCK_MS : SILENT_MS) / WAIT_MS) * wait
   }
 }
 

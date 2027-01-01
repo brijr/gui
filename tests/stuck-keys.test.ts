@@ -60,28 +60,45 @@ function page({ rate = 1 } = {}) {
     destroyed: false,
     gone: false,
     asked: 0,
+    /** Times what it computed was looked up */
+    looked: 0,
     ignored: false,
+    /** In an embedded page, the one with the keyboard */
+    focused: null as object | null,
     waiting: [] as (() => void)[],
   }
   const wc = {
     getOSProcessId: () => state.pid,
     isDestroyed: () => state.destroyed,
     isDevToolsOpened: () => state.devTools,
-    isLoading: () => state.loading,
+    isLoading: () => {
+      if (state.destroyed) throw new Error('Object has been destroyed')
+      return state.loading
+    },
     setIgnoreMenuShortcuts: (ignored: boolean) => {
       state.ignored = ignored
     },
-    get mainFrame() {
-      if (state.gone) throw new Error('Render frame was disposed')
-      return {
-        executeJavaScript: () => {
-          state.asked++
-          return new Promise<void>((resolve) => state.waiting.push(resolve))
-        },
-      }
+    get focusedFrame() {
+      return state.focused
+    },
+    mainFrame: {
+      executeJavaScript: () => {
+        state.asked++
+        // Round and round without a wait between, Gui would never do anything else again.
+        if (state.asked > 1000) process.exit(3)
+        if (state.gone) return Promise.reject(new Error('Render frame was disposed'))
+        return new Promise<void>((resolve) => state.waiting.push(resolve))
+      },
     },
   } as unknown as ConstructorParameters<typeof StuckKeys>[0]
-  const keys = new StuckKeys(wc, () => state.used, WAIT)
+  const keys = new StuckKeys(
+    wc,
+    () => {
+      state.looked++
+      return state.used
+    },
+    WAIT,
+  )
   const pass = async (ms: number) => {
     for (let at = 0; at < ms; at++) {
       clock++
@@ -94,7 +111,7 @@ function page({ rate = 1 } = {}) {
   const answer = () => {
     for (const resolve of state.waiting.splice(0)) resolve()
   }
-  return { state, keys, pass, answer }
+  return { state, keys, pass, answer, wc }
 }
 
 test('pressed again in a page that computes on without a word, Gui’s keys work', async () => {
@@ -109,20 +126,6 @@ test('pressed again in a page that computes on without a word, Gui’s keys work
   expect(keys.takes(key('Tab', { control: true, meta: false }))).toBe(true)
   await pass(1)
   expect(ran).toEqual(['CmdOrCtrl+R', 'CmdOrCtrl+T', 'CmdOrCtrl+W', 'CmdOrCtrl+2', 'Ctrl+Tab'])
-})
-
-test('after the click that got it stuck, the first press works', async () => {
-  const { keys, pass, answer, state } = page()
-  keys.click()
-  // It still answers as it's clicked, and for a moment after the last click.
-  answer()
-  await pass(WAIT * 1.5)
-  keys.click()
-  await pass(WAIT * 1.5)
-  answer()
-  expect(state.asked).toBe(0)
-  await pass(SECOND * 2 + WAIT)
-  expect(keys.takes(key('t'))).toBe(true)
 })
 
 test('Quit, which the menu leaves to the system, works too, and a wait held up forgets nothing', async () => {
@@ -194,7 +197,6 @@ test('time Gui or the machine stood still doesn’t count', async () => {
 
 for (const [what, change] of [
   ['with its DevTools open', { devTools: true }],
-  ['closed', { destroyed: true }],
   ['in another process', { pid: 8 }],
   ['whose computing can’t be read', { used: undefined }],
 ] as const) {
@@ -229,6 +231,63 @@ test('other keys are the page’s: typed, composed, held down, let go, or the ap
   expect(keys.takes(key('r'))).toBe(false)
 })
 
+test('a page that hears its keys keeps them, however long it takes to answer', async () => {
+  const { keys, pass, answer, state } = page()
+  // Its work is split up, so each key arrives at once; the answer comes after all of it.
+  for (let press = 0; press < 10; press++) {
+    expect(keys.takes(key('t'))).toBe(false)
+    await pass(1)
+    keys.heard()
+    await pass(SECOND * 3)
+  }
+  expect(ran).toEqual([])
+  // One question at a time, each looked after every quarter of a second
+  expect(state.looked).toBeLessThan(200)
+  // And the next one that doesn't arrive counts from when it was pressed.
+  expect(keys.takes(key('t'))).toBe(false)
+  await pass(SECOND)
+  expect(keys.takes(key('t'))).toBe(false)
+  await pass(SECOND)
+  expect(keys.takes(key('t'))).toBe(true)
+  // The same once one was taken.
+  keys.heard()
+  await pass(SECOND * 3)
+  expect(keys.takes(key('t'))).toBe(false)
+  answer()
+})
+
+test('a page that can’t say that its keys arrive is left alone, until the next one', async () => {
+  const { keys, pass } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 3)
+  keys.deafen()
+  expect(keys.takes(key('r'))).toBe(false)
+  keys.over()
+  keys.takes(key('.'))
+  await pass(SECOND * 2)
+  expect(keys.takes(key('r'))).toBe(true)
+})
+
+test('an embedded page’s keys are its own', async () => {
+  const { keys, pass, state, wc } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 3)
+  state.focused = {}
+  expect(keys.takes(key('r'))).toBe(false)
+  state.focused = wc.mainFrame
+  expect(keys.takes(key('r'))).toBe(true)
+})
+
+test('with the page asked for on its way, the keys still get the user out of the stuck one', async () => {
+  const { keys, pass, state } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 2)
+  expect(keys.takes(key('r'))).toBe(true)
+  state.loading = true
+  await pass(SECOND)
+  for (const name of ['t', 'w', '2']) expect(keys.takes(key(name))).toBe(true)
+})
+
 test('what the page hands on late doesn’t run a second time, and its keys work again after', async () => {
   const { keys, pass, answer, state } = page()
   keys.takes(key('t'))
@@ -258,35 +317,63 @@ test('free for a moment and stuck again, it still hands nothing on', async () =>
   answer()
   await pass(SECOND * 20)
   expect(state.ignored).toBe(true)
-  // And it’s known to be, without another click.
+  expect(keys.takes(key('t'))).toBe(false)
+  await pass(SECOND * 2)
   expect(keys.takes(key('t'))).toBe(true)
   answer()
-  await pass(WAIT)
+  await pass(WAIT + 1)
   answer()
   await pass(WAIT * 2)
   expect(state.ignored).toBe(false)
 })
 
-test('the page after it hears the menu’s keys, also after a crash', async () => {
-  for (const crashed of [false, true]) {
+test('the page after it hears the menu’s keys', async () => {
+  const { keys, pass, answer, state } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 2)
+  keys.takes(key('r'))
+  keys.over()
+  await pass(WAIT + 1)
+  answer()
+  await pass(WAIT + 1)
+  expect(state.ignored).toBe(false)
+  expect(keys.takes(key('r'))).toBe(false)
+})
+
+test('a page that crashes after a taken key is asked twice more at most', async () => {
+  // Before Gui is told of the crash, and after
+  for (const told of [false, true]) {
     const { keys, pass, answer, state } = page()
     keys.takes(key('.'))
     await pass(SECOND * 2)
-    keys.takes(key('r'))
-    state.gone = crashed
-    keys.over()
+    keys.takes(key('t'))
+    const before = state.asked
+    state.gone = true
+    if (told) keys.over()
     answer()
-    await pass(WAIT * 2)
+    await pass(SECOND * 60)
+    expect(state.asked - before).toBeLessThanOrEqual(2)
     expect(state.ignored).toBe(false)
-    state.gone = false
-    expect(keys.takes(key('r'))).toBe(false)
   }
+})
+
+test('closed after a taken key, it’s left alone', async () => {
+  const { keys, pass, answer, state } = page()
+  keys.takes(key('.'))
+  await pass(SECOND * 2)
+  keys.takes(key('w'))
+  const before = state.asked
+  state.destroyed = true
+  answer()
+  await pass(SECOND * 60)
+  expect(state.asked).toBe(before)
 })
 
 test('which keys get the user out', () => {
   const press = (name: string, more: object = {}) =>
     wayOut({
       key: name,
+      code: '',
       metaKey: IS_MAC,
       ctrlKey: !IS_MAC,
       altKey: false,
@@ -299,4 +386,31 @@ test('which keys get the user out', () => {
   expect(press('R', { shiftKey: true })).toBe('Shift+CmdOrCtrl+R')
   for (const other of ['z', 'c', 'v', 'k', 'f', 's', 'b', '/', 'Enter', 'Backspace'])
     expect(press(other)).toBe(null)
+})
+
+test('the keys are the keyboard’s own, whatever they type on it', () => {
+  const press = (name: string, code: string, more: object = {}) =>
+    wayOut({
+      key: name,
+      code,
+      metaKey: IS_MAC,
+      ctrlKey: !IS_MAC,
+      altKey: false,
+      shiftKey: false,
+      ...more,
+    })
+  const shiftKey = true
+  // Cyrillic, and a French keyboard's digits
+  expect(press('к', 'KeyR')).toBe('CmdOrCtrl+R')
+  expect(press('К', 'KeyR', { shiftKey })).toBe('Shift+CmdOrCtrl+R')
+  expect(press('ю', 'Period')).toBe('CmdOrCtrl+.')
+  expect(press('Х', 'BracketLeft', { shiftKey })).toBe('Shift+CmdOrCtrl+[')
+  expect(press('&', 'Digit1')).toBe('CmdOrCtrl+1')
+  expect(press('ç', 'Digit9')).toBe('CmdOrCtrl+9')
+  expect(press('{', 'BracketLeft', { shiftKey })).toBe('Shift+CmdOrCtrl+[')
+  expect(press('}', 'BracketRight', { shiftKey })).toBe('Shift+CmdOrCtrl+]')
+  // Latin letters elsewhere than on a US keyboard are what they type, and ⇧1 isn't 1.
+  expect(press('z', 'KeyW')).toBe(null)
+  expect(press('w', 'KeyZ')).toBe('CmdOrCtrl+W')
+  expect(press('!', 'Digit1', { shiftKey })).toBe(null)
 })

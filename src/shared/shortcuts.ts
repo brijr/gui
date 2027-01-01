@@ -832,8 +832,20 @@ const WAYS_OUT: readonly ShortcutId[] = [
   'nextTab',
 ]
 
-/** The accelerator of the menu's that the event is, if it's for one of those. */
-export function wayOut(event: KeyPress): string | null {
+/** What the keys beside the letters type on a US keyboard, for one that types letters there */
+const US_KEYS: Record<string, string> = { Period: '.', BracketLeft: '[', BracketRight: ']' }
+
+/**
+ * The accelerator of the menu's that the event is, if it's for one of those. The menu goes by the
+ * key, not by what it types: R on a Cyrillic keyboard, 1 on a French one without Shift, and [
+ * with Shift, which types {.
+ */
+export function wayOut({ code, ...event }: KeyPress & { code: string }): string | null {
+  const [, letter, digit] = /^(?:Key([A-Z])|Digit([1-9]))$/.exec(code) ?? []
+  const other = /^[^\p{Script=Latin}\p{Script=Common}]$/u.test(event.key)
+  if (other) event.key = letter ?? US_KEYS[code] ?? event.key
+  else if (digit) event.key = digit
+  else if (event.shiftKey) event.key = { '{': '[', '}': ']' }[event.key] ?? event.key
   const accelerators = WAYS_OUT.flatMap((id) => {
     const { accelerator, alternates = [] }: ShortcutSpec = SHORTCUTS[id]
     return [accelerator, ...alternates]

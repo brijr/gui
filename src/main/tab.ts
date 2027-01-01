@@ -1031,6 +1031,8 @@ export class ProjectTab implements ChatPanelOwner {
   private ended = false
   /** Watches for that in a project, once a page was asked for (`ask`) */
   private stuckPage: StuckPage | null = null
+  /** Gui's own keys while the app's page is stuck */
+  stuckKeys: StuckKeys | null = null
   /** The open frame loading again after that (`stopping`): its cancelled first load isn't a failure */
   private reloadingFrame: string | null = null
   /**
@@ -4879,6 +4881,7 @@ export class ProjectTab implements ChatPanelOwner {
       app.getAppMetrics().find((it) => it.pid === pid)?.cpu.cumulativeCPUUsage
     this.stuckPage = new StuckPage(wc, cpu, (again) => this.stopPreview(false, again))
     const stuckKeys = new StuckKeys(wc, cpu)
+    this.stuckKeys = stuckKeys
     const activeWc = () => !this.disposed && wc === this.preview.webContents
     // Edit → Find's matches, for the find bar to count.
     wc.on('found-in-page', (_event, { activeMatchOrdinal, matches }) => {
@@ -4937,10 +4940,7 @@ export class ProjectTab implements ChatPanelOwner {
       if (input.type === 'mouseDown') this.keyboardBeforeLoad = null
       // Using the app: the floating chat can get out of its way.
       if (input.type === 'mouseDown' || input.type === 'keyDown') this.panel.leftChat(true)
-      if (input.type === 'mouseDown') {
-        this.panel.pagePressed()
-        stuckKeys.click()
-      }
+      if (input.type === 'mouseDown') this.panel.pagePressed()
     })
     wc.on('focus', () => {
       if (activeWc()) this.keepKeyboard()
