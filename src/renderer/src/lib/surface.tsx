@@ -271,9 +271,12 @@ interface MenuRowProps extends ComponentProps<'div'> {
 }
 
 /** Under the pointer or the arrow keys: the selected fill, the name at full strength, and
- * secondary text kept off --subtle, which falls under 4.5:1 there. */
-const HIGHLIGHT = 'bg-selected text-fg [&_.text-subtle]:text-muted'
-const POINTED = 'hover:bg-selected hover:text-fg hover:[&_.text-subtle]:text-muted'
+ * secondary text kept off --subtle, which falls under 4.5:1 there. In a Windows contrast theme,
+ * which has no fills, the keyboard's outline. */
+const HIGHLIGHT =
+  'bg-selected text-fg [&_.text-subtle]:text-muted forced-colors:outline-2 forced-colors:-outline-offset-2'
+const POINTED =
+  'hover:bg-selected hover:text-fg hover:[&_.text-subtle]:text-muted forced-colors:hover:outline-2 forced-colors:hover:-outline-offset-2'
 
 /**
  * An option in a popover menu or listbox, 28px tall. Give it role="option" and its handlers.
