@@ -2,7 +2,7 @@
 import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -10,6 +10,7 @@ import type { SavedChat } from '../../src/main/history'
 import { AGENTS, type AgentHealth, type AgentId } from '../../src/shared/types'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
 import type { FakePlan } from '../fixtures/fake-acp-agent'
+import { remove } from './remove'
 
 const userData = await mkdtemp(join(tmpdir(), 'gui-chat-early-'))
 const noop = () => undefined
@@ -523,6 +524,6 @@ for (const forgets of [false, true]) {
   await chat.close()
 }
 
-await rm(userData, { recursive: true, force: true })
+await remove(userData)
 console.log('Early start passed.')
 process.exit(0)

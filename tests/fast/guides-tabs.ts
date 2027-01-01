@@ -3,11 +3,12 @@ import { mock } from 'bun:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { RulerGuide } from '../../src/shared/types'
+import { remove } from './remove'
 
 const userData = await realpath(await mkdtemp(join(tmpdir(), 'gui-guides-tabs-')))
 const noop = () => undefined
@@ -156,5 +157,5 @@ try {
 } finally {
   // A change still being saved would look for the folder after it's gone.
   flushPrefsSync()
-  await rm(userData, { recursive: true, force: true })
+  await remove(userData)
 }

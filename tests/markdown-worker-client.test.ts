@@ -204,9 +204,9 @@ test('a reply goes by the message it answers, also when it is drawn again', asyn
 })
 
 test('a long list is parsed again only now and then while it streams, and its text is never held back', async () => {
-  let later = 0
-  const now = performance.now.bind(performance)
-  const clock = spyOn(performance, 'now').mockImplementation(() => now() + later)
+  // The test's own time alone: a slow computer must not get more parses.
+  let now = 0
+  const clock = spyOn(performance, 'now').mockImplementation(() => now)
   try {
     const parser = new StreamingMarkdown()
     const fresh = new StreamingMarkdown()
@@ -214,17 +214,17 @@ test('a long list is parsed again only now and then while it streams, and its te
     parser.update(text, true)
     let parses = 0
     for (let step = 0; step < 50; step++) {
-      later += 32
+      now += 32
       text += '- **One** more\n'
       const shown = parser.update(text, true)
       expect(shown.raw).toBe(text)
       if (shown.parsedSize) parses++
     }
-    expect(parses).toBeGreaterThan(5)
-    expect(parses).toBeLessThanOrEqual(9)
+    // At every sixth step, the first at which DENSE_TAIL_MS have passed.
+    expect(parses).toBe(8)
     // The end of the list shows within a moment, and the end of the reply at once.
     text += '\nDone.'
-    later += DENSE_TAIL_MS
+    now += DENSE_TAIL_MS
     expect(parser.update(text, true).blocks).toEqual(fresh.update(text, true).blocks)
     expect(parser.update(text, false).blocks).toEqual(completeMarkdown(text))
   } finally {

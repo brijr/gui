@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { ELECTRON_EXPORTS } from '../electron-stand-in'
+import { remove } from './remove'
 
 const real = { ...fs }
 const base = fsSync.realpathSync(fsSync.mkdtempSync(join(tmpdir(), 'gui-undelivered-')))
@@ -127,5 +128,5 @@ try {
   assert.deepEqual([filtered.held.length, filtered.said], [38, ['f07.txt', 'f33.txt']])
   console.log('Undo points with undelivered files passed.')
 } finally {
-  await fs.rm(base, { recursive: true, force: true })
+  await remove(base)
 }

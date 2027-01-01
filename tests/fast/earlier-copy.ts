@@ -11,7 +11,6 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  rmSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
@@ -22,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentBinary } from '../../scripts/agent-binaries'
+import { remove } from './remove'
 
 // Isolated process, run by tests/earlier-copy.test.ts with `bun test` and a home folder of its
 // own: the Claude Code or Codex that Gui installed before it was updated itself.
@@ -110,10 +110,10 @@ const server = createServer((request, response) => {
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
 process.env.GUI_AGENT_REGISTRY = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 process.env.GUI_AGENT_MANIFEST = manifest
-afterAll(() => {
+afterAll(async () => {
   server.closeAllConnections()
   server.close()
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  await remove(dir)
 })
 
 Object.assign(globalThis, { __GUI_AGENT_BINARIES__: {} })
