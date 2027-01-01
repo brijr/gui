@@ -1,7 +1,7 @@
-import { lstat, readdir, realpath, rm } from 'node:fs/promises'
+import { readdir, realpath, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { app, session } from 'electron'
-import type { StorageKind, StorageUsage } from '../shared/types'
+import type { StorageKind } from '../shared/types'
 import { shadowRepoName } from './checkpoints'
 import { erasePhones } from './device/registry'
 import { claimedHistoryFiles, historyFile } from './history'
@@ -26,35 +26,14 @@ const dirs: Record<StorageKind, () => string> = {
 const remotePreviewDir = () =>
   join(app.getPath('userData'), 'Partitions', REMOTE_PREVIEW_PARTITION.replace(/^persist:/, ''))
 
-async function sizeOf(path: string): Promise<number> {
-  try {
-    const stats = await lstat(path)
-    if (!stats.isDirectory()) return stats.size
-    const entries = await readdir(path)
-    const sizes = await Promise.all(entries.map((entry) => sizeOf(join(path, entry))))
-    return sizes.reduce((total, size) => total + size, 0)
-  } catch {
-    return 0
-  }
-}
+const recordingsDir = () => join(app.getPath('userData'), 'recordings')
 
-export async function measureStorage(): Promise<StorageUsage> {
-  const [chats, checkpoints, previewData, remotePreviewData, recordings, model] = await Promise.all(
-    [
-      sizeOf(dirs.chats()),
-      sizeOf(dirs.checkpoints()),
-      sizeOf(dirs.previewData()),
-      sizeOf(remotePreviewDir()),
-      sizeOf(join(app.getPath('userData'), 'recordings')),
-      sizeOf(dirs.speechModel()),
-    ],
-  )
-  return {
-    chats: chats + recordings,
-    checkpoints,
-    previewData: previewData + remotePreviewData,
-    speechModel: model,
-  }
+/** Where each kind is, for its size in Settings. */
+export const STORAGE_FOLDERS: Record<StorageKind, () => string[]> = {
+  chats: () => [dirs.chats(), recordingsDir()],
+  checkpoints: () => [dirs.checkpoints()],
+  previewData: () => [dirs.previewData(), remotePreviewDir()],
+  speechModel: () => [dirs.speechModel()],
 }
 
 /** Removes everything in `dir` except the named entries. */
@@ -103,10 +82,7 @@ export async function clearStorage(kind: StorageKind, openRoots: string[]) {
     return
   }
   if (kind === 'chats') {
-    await clearDir(
-      join(app.getPath('userData'), 'recordings'),
-      new Set(openRoots.map(recordingProjectKey)),
-    )
+    await clearDir(recordingsDir(), new Set(openRoots.map(recordingProjectKey)))
     const openFiles = await Promise.all(openRoots.map((root) => historyFile(root)))
     await clearDir(
       dirs.chats(),

@@ -10,7 +10,6 @@ import {
   type SettingsSection,
   type SettingsState,
   type StorageKind,
-  type StorageUsage,
   type ViewportPreset,
   type WhileWorking,
   withViewportPreset,
@@ -42,8 +41,9 @@ import { listStartCommands, saveStartCommand } from './start-commands'
 import {
   clearRemoteOriginStorage,
   clearStorage as clearStorageData,
-  measureStorage,
+  STORAGE_FOLDERS,
 } from './storage'
+import { StorageSizes } from './storage-sizes'
 import { followSurface, surfaceColor } from './theme'
 import { listTrusted, untrust } from './trust'
 import { allTabs, focusWindow, shareViewportPresets, showWindow } from './window'
@@ -52,12 +52,7 @@ import { whenPictured } from './window-presentation'
 let win: BrowserWindow | null = null
 /** Section to show once the Settings page has loaded and asked for its state. */
 let pendingSection: SettingsSection | null = null
-let storage: StorageUsage = {
-  chats: null,
-  checkpoints: null,
-  previewData: null,
-  speechModel: null,
-}
+const storage = new StorageSizes(STORAGE_FOLDERS, refreshSettings)
 /** Bumped per refresh, so a slow one can't overwrite a newer state. */
 let generation = 0
 
@@ -84,6 +79,7 @@ export function openSettings(section?: SettingsSection) {
     }
     showWindow(win)
     focusWindow(win)
+    measureStorage()
     return
   }
   pendingSection = section ?? null
@@ -104,17 +100,23 @@ export function openSettings(section?: SettingsSection) {
   followSurface(window)
   win = window
   guardAppContents(window.webContents)
-  whenPictured(window, () => showWindow(window))
+  whenPictured(window, () => {
+    showWindow(window)
+    measureStorage()
+  })
   window.on('maximize', () => void refreshSettings())
   window.on('unmaximize', () => void refreshSettings())
   window.on('closed', () => {
-    if (win === window) win = null
+    if (win !== window) return
+    win = null
+    storage.stop()
   })
   loadRenderer(window.webContents, 'settings').catch((error) =>
     console.error('[gui] failed to load settings', error),
   )
   void agentHealth.rescan()
-  void remeasure()
+  // A few files, and its row is only there with a size: not late, under the others.
+  void storage.measure('speechModel')
   refreshOutsideTailscale()
 }
 
@@ -152,7 +154,7 @@ async function buildState(): Promise<SettingsState> {
     trustedRemoteOrigins: prefs.trustedRemoteOrigins,
     startCommands,
     recentProjects,
-    storage,
+    storage: storage.sizes,
     openProjects: openRoots(),
     windowControls: IS_LINUX,
     maximized: live(win) ? win.isMaximized() : false,
@@ -177,9 +179,9 @@ export async function refreshSettings() {
   if (current === generation && live(win)) win.webContents.send(Events.settings, state)
 }
 
-async function remeasure() {
-  storage = await measureStorage()
-  await refreshSettings()
+/** Once the window shows: it opens as fast with many files saved as with none. */
+function measureStorage() {
+  for (const kind of ['chats', 'checkpoints', 'previewData'] as const) void storage.measure(kind)
 }
 
 export function setAgentEnabled(id: AgentId, enabled: boolean) {
@@ -401,7 +403,8 @@ export async function confirmAndClear(kind: StorageKind) {
     await clearStorageData(kind, openRoots())
   } finally {
     // What failed may have cleared some of it.
-    await remeasure()
+    storage.forget(kind)
+    if (live(win)) await storage.measure(kind)
   }
   return true
 }

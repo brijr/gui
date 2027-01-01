@@ -86,7 +86,8 @@ function StorageRow({ row, bytes }: { row: StorageInfo; bytes: number | null }) 
       detail={row.detail}
       trailing={
         <>
-          <span className="min-w-16 text-right text-small tabular-nums text-muted">{size}</span>
+          {/* As wide as "Measuring…", so the text beside it stays put when the size comes in. */}
+          <span className="min-w-20 text-right text-small tabular-nums text-muted">{size}</span>
           {/* Nothing to clear at 0 B, nor until it's measured. */}
           <Button
             id={buttonId}
