@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react'
 import { MAX_PICK_NOTE_CHARS } from '../../../shared/bounded'
+import { IS_MAC } from '../../../shared/platform'
 import { acceleratorKeys, matchesShortcut } from '../../../shared/shortcuts'
 import type { NoteFieldMode, Rect } from '../../../shared/types'
 import { joinWords, type VoiceAction, type VoiceField } from '../../../shared/voice'
@@ -17,6 +18,11 @@ import { Counter, IconButton, Keys } from '../lib/ui'
 const ENTER_KEY = acceleratorKeys('Enter')
 const SHIFT_ENTER_KEY = acceleratorKeys('Shift+Enter')
 const ESCAPE_KEY = acceleratorKeys('Escape')
+/**
+ * Keys have names here ("Shift Enter"), not a Mac's symbols, and don't fit on one line with the
+ * trash button: a hint there's no room for goes, in one piece, under the others.
+ */
+const NAMED_KEYS = !IS_MAC
 /** The keys while a comment is said into the field: the words go, or are thrown away. */
 const VOICE_HINTS = [
   { keys: ENTER_KEY, what: 'Send' },
@@ -276,7 +282,12 @@ export function PickNoteField({
         </p>
       )}
       <div className="flex items-center justify-between gap-1.5 border-t-hairline border-line pt-1.5">
-        <span className="flex items-center gap-1.5 whitespace-nowrap text-caption text-subtle select-none">
+        <span
+          className={cn(
+            'flex items-center gap-1.5 whitespace-nowrap text-caption text-subtle select-none',
+            NAMED_KEYS && 'min-w-0 flex-wrap gap-y-1',
+          )}
+        >
           {voice?.state === 'listening' && (
             <span
               role="status"
@@ -300,7 +311,10 @@ export function PickNoteField({
         </span>
         {mode === 'remote' && (
           <span
-            className="truncate text-caption text-subtle select-none"
+            className={cn(
+              'truncate text-caption text-subtle select-none',
+              NAMED_KEYS && 'shrink-0',
+            )}
             title="No outside agent is actively listening — saved for your agent to read via gui_selection"
           >
             For agent
