@@ -246,12 +246,14 @@ export class ExpoViews {
   }
 
   private async find(at: ViewPoint, signal: AbortSignal): Promise<ViewAt> {
+    const asked = Date.now()
     let first = await this.look(at, signal)
     let newest = await this.newest(first)
-    const settling = newest + this.timing.settleMs - Date.now()
-    if (first.kind === 'stale' && settling > 0) {
-      // What was just written may not be on the phone yet.
-      await pause(Math.min(settling, this.timing.settleMs))
+    const settled = Math.min(newest, Date.now()) + this.timing.settleMs
+    // By when it was asked for: it may have settled since the look that found it just written.
+    if (first.kind === 'stale' && settled > asked) {
+      // What was just written may not be on the phone yet. A timer may end a moment early.
+      await pause(Math.max(0, Math.ceil(settled - Date.now()) + 1))
       first = await this.look(at, signal)
       newest = await this.newest(first)
     }
