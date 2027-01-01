@@ -55,6 +55,7 @@ import { NewChatQuestion } from './new-chat-question'
 import { PromptEditor, type PromptEditorHandle } from './prompt-editor'
 import { QueuedMessages } from './queue'
 import { RecordingClip } from './recording-clip'
+import { onceDoubleClicked } from './second-press'
 import {
   attachFiles,
   dismissProblems,
@@ -696,7 +697,7 @@ function Stop({
           shortcut="stop"
           icon={Square}
           filled
-          onClick={onStop}
+          {...onceDoubleClicked(onStop)}
         />
       </span>
     </span>
