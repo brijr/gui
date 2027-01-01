@@ -641,16 +641,15 @@ export function PreviewAgentPill({ agent: using }: { agent: PreviewAgentState | 
       data-outside={agent.outside ? '' : undefined}
       role="status"
       aria-live="polite"
-      title={
-        agent.outside ? 'An external agent is using the preview' : 'Your agent is using the preview'
-      }
+      // Whole here, as its words are cut where there's no room for them.
+      title={`${agent.label}\n${agent.outside ? 'An external agent is using the preview' : 'Your agent is using the preview'}`}
       className={cn(
-        'inline-flex h-5 shrink-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none transition-opacity starting:opacity-0',
+        'inline-flex h-5 min-w-0 items-center gap-1 rounded-sm bg-accent-soft px-1.5 text-caption font-medium whitespace-nowrap text-accent-text select-none transition-opacity starting:opacity-0',
         using ? 'duration-(--motion-pop)' : 'opacity-0 duration-(--motion-exit)',
       )}
     >
       <Spinner className="size-3 text-accent-text" />
-      <span>{agent.label}</span>
+      <span className="truncate">{agent.label}</span>
     </span>
   )
 }
@@ -1673,7 +1672,9 @@ function AddressBar({ state }: { state: WindowState }) {
             if (event.key === 'Escape' && !event.nativeEvent.isComposing) event.currentTarget.blur()
           }}
           trailing={
-            <span className="flex shrink-0 items-center gap-1 pr-1 pl-1.5">
+            // Short of room, the agent's label gives way, not the buttons after it: they'd lie
+            // over the tools beside the field.
+            <span className="flex min-w-0 items-center gap-1 pr-1 pl-1.5">
               <PreviewAgentPill agent={draft === null ? preview.agent : null} />
               {website ? (
                 <BackToApp />
