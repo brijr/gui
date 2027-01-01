@@ -20,6 +20,8 @@ const picture = {
   toJPEG: () => Buffer.from('jpeg'),
   resize: () => picture,
 }
+/** The frames whose picture was made */
+const pictured: string[] = []
 let saves = 0
 /** How many frames each save had */
 const held: number[] = []
@@ -34,7 +36,10 @@ mock.module('../../src/main/board', () => ({
 }))
 mock.module('../../src/main/board-capture-renderer', () => ({
   OffscreenBoardRenderer: class {
-    render = async () => picture
+    render = async ({ id }: BoardFrameLayout) => {
+      pictured.push(id)
+      return picture
+    }
     dispose() {}
   },
 }))
@@ -150,6 +155,35 @@ try {
   assert.equal(kept.frames.length, 130)
   assert.equal((await fs.readdir(join(base, 'copies', 'frames'))).length, 130)
   await copies.dispose()
+
+  // Deleted and brought back, or away with their git branch for a while: no picture is made again,
+  // but of a page that's another now.
+  const back = await canvas('back', layout(40))
+  const drawn = () => until(() => back.state().frames.every((frame) => frame.captured))
+  await back.open()
+  await drawn()
+  pictured.length = 0
+  await back.remove(back.frames.slice(5).map((frame) => frame.id))
+  assert.equal(await back.undo(), true)
+  await drawn()
+  assert.equal(await back.redo(), true)
+  assert.equal(await back.undo(), true)
+  await drawn()
+  const branch = ['frame-7', 'frame-8', 'frame-9'].map((id) => back.framePath(id))
+  const pages = await Promise.all(branch.map((path) => fs.readFile(path)))
+  await Promise.all(branch.map((path) => fs.rm(path)))
+  await until(() => back.frames.length === 37)
+  // A shared file comes with them, as in a checkout: none of them uses it.
+  await fs.writeFile(join(base, 'back', 'notes.txt'), 'Of the other branch')
+  await Promise.all(
+    branch.map((path, i) => fs.writeFile(path, i === 1 ? '<h1>Changed</h1>' : pages[i])),
+  )
+  await until(() => back.frames.length === 40)
+  await drawn()
+  // Once the watcher has told of them all too.
+  await new Promise((done) => setTimeout(done, 600))
+  assert.deepEqual(new Set(pictured), new Set(['frame-8']))
+  await back.dispose()
 
   // Pages past a full canvas aren't each a reason to read its whole folder again.
   setFrameLimitForDevelopment(10)
