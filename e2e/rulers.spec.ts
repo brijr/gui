@@ -428,6 +428,22 @@ test('a guide is selected with a click, and deleted with a key or from its menu'
   await selected(['y'])
   await expect(position).toHaveText(`y ${y.at}`)
   await session.shot('rulers-guide-selected')
+  // A Windows contrast theme would paint the line in the background's color, and drop the shadow
+  // that makes the selected one thicker.
+  for (const page of session.app.context().pages()) {
+    if (page.url() !== 'about:blank') continue
+    await page.emulateMedia({ forcedColors: 'active' })
+    const [drawn, asked] = await page.evaluate(() => {
+      const line = document.body.querySelector('div')
+      if (!line) throw new Error('No line')
+      return [getComputedStyle(line), line.style].map(({ backgroundColor, boxShadow }) => ({
+        color: backgroundColor,
+        outlined: boxShadow !== 'none',
+      }))
+    })
+    expect(drawn).toEqual(asked)
+    await page.emulateMedia({ forcedColors: null })
+  }
   await send('y', press('Escape'))
   await selected([])
   await send('y', press('Delete'))
