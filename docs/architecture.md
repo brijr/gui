@@ -293,7 +293,7 @@ A separate window (`⌘,`) with six sections:
 - **Agents:** default agent, enabling/disabling agents, installing, signing in, and custom agents (unchecked agents check when opened).
 - **Connect:** outside agents over MCP/Tailscale, the `gui` CLI and agent skill, and GitHub cloning connection.
 - **Projects:** revoking trusted projects/addresses, taking back answers about app addresses, resetting dev server commands, and clearing recents.
-- **Storage:** clearing chat history, undo history (checkpoints), and preview site data (open tabs keep their chat history and checkpoints).
+- **Storage:** clearing chat history, undo history (checkpoints), and preview site data (open tabs keep their chat history and checkpoints). Sizes are measured once the window shows, a few files at a time (`src/main/storage-sizes.ts`), and each shows when it's known.
 - **Account:** signed-in account, product-update emails, signing out, crash reports, and usage data.
 
 ## Accounts

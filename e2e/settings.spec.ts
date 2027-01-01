@@ -37,6 +37,34 @@ function settingsWhere(page: Page, label: string, check: (settings: SettingsStat
 
 type ElectronModule = typeof import('electron/main')
 
+/**
+ * Runs in main: the size of undo history stays unknown until `guiUndoHistory.list` is called, as
+ * with many files. `shown`: whether Settings was on screen when Gui began to look for it.
+ */
+function holdUndoHistory({ app, BrowserWindow }: ElectronModule) {
+  const fs = process.getBuiltinModule('node:fs')
+  const path = process.getBuiltinModule('node:path')
+  const { syncBuiltinESMExports } = process.getBuiltinModule('node:module')
+  const folder = path.join(app.getPath('userData'), 'checkpoints')
+  const { readdir } = fs.promises
+  const held = { shown: null as boolean | null, list: () => {} }
+  const listed = new Promise<void>((resolve) => {
+    held.list = resolve
+  })
+  fs.promises.readdir = (async (...args: Parameters<typeof readdir>) => {
+    if (args[0] === folder) {
+      held.shown ??= BrowserWindow.getAllWindows().some(
+        (win) => win.webContents.getURL().endsWith('/settings.html') && win.isVisible(),
+      )
+      await listed
+    }
+    return readdir(...args)
+  }) as typeof readdir
+  syncBuiltinESMExports()
+  Object.assign(globalThis, { guiUndoHistory: held })
+}
+type HeldUndoHistory = { guiUndoHistory: { shown: boolean | null; list: () => void } }
+
 /** Runs in main: the agents the app's Agent menu offers, by name. */
 function appMenuAgents({ Menu }: ElectronModule) {
   const agent = Menu.getApplicationMenu()?.items.find((item) => item.label === 'Agent')
@@ -129,6 +157,7 @@ test('settings switches agents, edits custom agents, and manages projects', asyn
       if (title && titles.at(-1) !== title) titles.push(title)
     }).observe(document, { childList: true, subtree: true, characterData: true })
   })
+  await session.app.evaluate(holdUndoHistory)
   // Opened at a section from the project window; the page shows that section.
   await session.chrome.evaluate(() => window.gui.openSettings('storage'))
   const page = await settingsPage(session)
@@ -138,9 +167,37 @@ test('settings switches agents, edits custom agents, and manages projects', asyn
       () => (window as unknown as { settingsTitles: string[] }).settingsTitles[0],
     ),
   ).toBe('Storage')
+  // One kind with many files keeps neither the window nor the other kinds waiting.
+  await settingsWhere(page, 'chats and preview data to be measured', (s) =>
+    (['chats', 'previewData', 'speechModel'] as const).every((kind) => s.storage[kind] !== null),
+  )
+  const undoHistory = page.getByRole('listitem').filter({ hasText: 'Undo history' })
+  await expect(undoHistory.getByText('Measuring…')).toBeVisible()
+  await expect(undoHistory.getByRole('button')).toBeDisabled()
+  await expect(page.getByText('Measuring…')).toHaveCount(1)
+  const places = () =>
+    page
+      .getByRole('listitem')
+      .locator('div, button')
+      .evaluateAll((parts) =>
+        parts.map((part) => {
+          const { x, y, width, height } = part.getBoundingClientRect()
+          return [x, y, width, height].map(Math.round)
+        }),
+      )
+  const whileMeasuring = await places()
+  await shot(page, 'storage-measuring')
+  const shown = await session.app.evaluate(() => {
+    const { guiUndoHistory } = globalThis as unknown as HeldUndoHistory
+    guiUndoHistory.list()
+    return guiUndoHistory.shown
+  })
+  expect(shown, 'Settings on screen before Gui looks at its many files').toBe(true)
   const measured = await settingsWhere(page, 'storage to be measured', (s) =>
     Object.values(s.storage).every((size) => size !== null),
   )
+  await expect(page.getByText('Measuring…')).toHaveCount(0)
+  expect(await places(), 'nothing moves as a size comes in').toEqual(whileMeasuring)
   expect(measured.openProjects).toContain(root)
   await shot(page, 'storage')
 
