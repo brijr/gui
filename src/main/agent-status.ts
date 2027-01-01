@@ -129,6 +129,9 @@ function killGroup(child: ChildProcess) {
 const notThere = ({ status, install }: AgentHealth) =>
   status === 'not-installed' || (status === 'error' && install !== null)
 
+const onlyIfInstalled = (id: AgentId) =>
+  AGENTS.some((agent) => agent.id === id && agent.onlyIfInstalled === true)
+
 const unchecked = (
   agent: Pick<AgentHealth, 'id' | 'name' | 'command' | 'installUrl'>,
   installed: boolean,
@@ -234,6 +237,19 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
 
   list(): AgentHealth[] {
     return [...this.health.values()]
+  }
+
+  /**
+   * The agents to offer, in menus, pickers and Settings: every one, but an `onlyIfInstalled` agent
+   * just where it was found. It stays while it's in use (`current`: by the chat that asks), so it
+   * never goes from under anyone. Until the first scan is over, one that was here at the last
+   * launch counts as found.
+   */
+  offered(current: AgentId | null = null): AgentHealth[] {
+    return this.list().filter(({ id, status }) => {
+      if (!onlyIfInstalled(id) || id === current || this.inUse(id)) return true
+      return this.scanned ? status !== 'not-installed' : this.modelCache.has(id)
+    })
   }
 
   has(id: AgentId) {
@@ -743,6 +759,8 @@ export class AgentHealthStore extends EventEmitter<{ change: [health: AgentHealt
       const current = this.health.get(agent.id)
       // npm takes the old one away before the new one is there: still updating, not gone.
       const there = installed || current?.status === 'updating'
+      // The next launch doesn't offer it while it looks.
+      if (!there && onlyIfInstalled(agent.id)) this.modelCache.delete(agent.id)
       // A pinned agent whose CLI is missing stays as its last check left it (with Install).
       const keep =
         current && there && (current.status !== 'not-installed' || current.install !== null)

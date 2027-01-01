@@ -59,7 +59,7 @@ export function pickerFields(
   agentId: AgentId,
   models: ModelSettings | null,
 ): Pick<ChatMeta, 'agents' | 'unlistedAgents' | 'recentModels'> {
-  const health = agentHealth.list()
+  const health = agentHealth.offered(agentId)
   const agents: AgentChoice[] = agentChoices(health, agentId).map((choice) =>
     choice.id === agentId ? choice : { ...choice, models: listedModels(choice.id) },
   )

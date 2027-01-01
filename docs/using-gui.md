@@ -60,6 +60,8 @@ If you install or sign in to an agent in a terminal, Gui notices when you come b
 | jcode | `jcode acp` | `jcode` (runs first-time setup) |
 | Antigravity CLI (Gemini) | `agy acp --process-per-session` (agy 1.5.0+) | `agy acp --login` |
 
+Gui works with Cursor if you have its CLI, and lists it only then. The others are listed either way, with how to install them.
+
 ### Custom agents
 
 Add any other agent that uses the Agent Client Protocol in **Settings → Agents**, or edit `agents.json` in Gui's app data folder. The format matches Zed's `agent_servers` (pasting a full `{ "agent_servers": { … } }` block works too). `command` can be a name on your PATH or an absolute or `~/` path:
