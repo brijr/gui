@@ -124,7 +124,7 @@ Press ⌘D (or click the pointer button in the toolbar) to enter design mode. Ho
 
 - Click an element to select it. Keep clicking to select more, or click a selected element again to remove it.
 - Drag across the page to capture a region screenshot, along with its surrounding element and source.
-- Scroll with the wheel while design mode stays active, and press Esc when you are done.
+- Scroll with the wheel while design mode stays active. It also stays on after you send a message, so you can pick or type the next one. Press Esc when you are done.
 
 Each selection adds a numbered marker to your message at the cursor (`1 Heading`, `2 Button`), matching its badge on the page. You can write around them in one message: `"1 Heading make this shorter, 2 Button make it blue"`.
 
@@ -292,12 +292,12 @@ A click stops in one case, and says so: the branch is on GitHub, GitLab or Bitbu
 
 ## Canvases
 
-A canvas is a freeform workspace for designing pages without a project folder or dev server. Click **New canvas** (⌥⌘N) on the start screen and ask your agent for a page or several versions of one. Each frame is a single HTML file that you can move, resize, rename, and compare side by side.
+A canvas is a freeform workspace for designing pages without a project folder or dev server. Click **New canvas** (⌥⌘N) on the start screen and ask your agent for a page or several versions of one. Each frame is a single HTML file that you can move, resize, rename, and compare side by side. A canvas holds up to 500 frames.
 
 ### Navigating and arranging
 
 - Scroll to pan, and pinch or ⌘-scroll to zoom. Press H for the Hand tool (or hold Space), V for Move, and hold Z to zoom (click to zoom in, Option/Alt-click out, or drag an area). Press ⇧1 or ⌘0 to fit everything, ⇧2 to fit the selection, and ⇧0 for 100%.
-- Click or drag across empty space (or Shift-click) to select frames. Your next chat message applies to what is selected. Use ⌘D to duplicate, ⌘C / ⌘X / ⌘V to copy or move frames (even across canvases), arrow keys to nudge (Shift for 10 px), Delete to remove, and ⌘Z / ⇧⌘Z for undo and redo.
+- Click or drag across empty space (or Shift-click) to select frames. Your next chat message applies to what is selected. Use ⌘D to duplicate, ⌘C / ⌘X / ⌘V to copy or move frames (even across canvases), arrow keys to nudge (Shift for 10 px), Delete to remove, and ⌘Z / ⇧⌘Z to undo and redo your own changes and, while the chat is showing, your agent's.
 - Click **+ Frame** for Desktop, Tablet, or Mobile frames. Press ⌥⌘G (or right-click → Add Section) to group selected frames in a named section that moves and resizes with them. Click a section's name to select it, and Shift-click more names to move several sections together. Delete removes the sections and keeps their frames.
 
 ### Live preview and website references
