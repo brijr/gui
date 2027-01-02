@@ -56,6 +56,7 @@ export default defineConfig({
           'history-worker': resolve('src/main/history-worker.ts'),
           'history-read-worker': resolve('src/main/history-read-worker.ts'),
           'path-folder-worker': resolve('src/main/path-folder-worker.ts'),
+          'overwrite-worker': resolve('src/main/overwrite-worker.ts'),
           'png-worker': resolve('src/main/png-worker.ts'),
           'speech-worker': resolve('src/main/speech-worker.ts'),
           'iphone-helper': resolve('src/main/device/iphone-helper.ts'),

@@ -409,6 +409,8 @@ const STILL_QUALITY = 70
 const STILL_CAPTURE_MS = 500
 /** How long the page has to answer Design mode's double-click with the text it'll edit */
 const TEXT_EDIT_ASK_MS = 2000
+/** How far the page can be behind a save */
+const PAGE_BEHIND_MS = 500
 /** The longest an agent's width check waits for the preview to resize into its viewport */
 const MORPH_WAIT_MS = 2000
 /** How long a page's process has to end (`endPage`), which takes a moment */
@@ -869,6 +871,8 @@ export class ProjectTab implements ChatPanelOwner {
     /** The element holds more than text (an icon, a link): the agent makes the change */
     beside: boolean
     node: Promise<number | null>
+    /** A file saved later can have made the element another one, as React keeps those on the page. */
+    since: number
   } | null = null
   /**
    * Where Design mode was just double-clicked, in the viewport's CSS pixels, for the page to
@@ -6037,7 +6041,7 @@ export class ProjectTab implements ChatPanelOwner {
     }
     this.preview.webContents.focus()
     const id = randomUUID()
-    this.textEdit = { id, before, beside, node }
+    this.textEdit = { id, before, beside, node, since: Date.now() - PAGE_BEHIND_MS }
     return id
   }
 
@@ -6061,7 +6065,6 @@ export class ProjectTab implements ChatPanelOwner {
     if (!project || !chat) return
     this.queuePick(async () => {
       const node = await edit.node
-      const since = Date.now()
       const inspected = (served: boolean) =>
         node === null
           ? null
@@ -6097,7 +6100,7 @@ export class ProjectTab implements ChatPanelOwner {
       // Written by Gui, it's a turn of its own in the chat, with Undo. During a turn, the
       // change would be the agent's to undo; it waits its turn instead.
       const written = { before, after: collapseText(after) }
-      const write = () => rewriteText(file || '', before, after, place, since)
+      const write = () => rewriteText(file || '', before, after, place, edit.since)
       if (file && (await chat.writeTextEdit(written, file, write))) {
         // The chat's line for it is the only sign a file changed, and holds its Undo.
         if (chat === this.resources.chat && this.panel.untuck()) this.layout()

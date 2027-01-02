@@ -646,7 +646,10 @@ export async function isBuiltFrom(
   try {
     const from = read && (await readScript(read, scriptUrl))
     if (from === null) return false
-    return !!(await mapWorker.run({ scriptUrl, line: 1, column: 1, build, ...from }))
+    if (!(await mapWorker.run({ scriptUrl, line: 1, column: 1, build, ...from }))) return false
+    // As there: the map was read after the script.
+    if (!from || Object.keys(from.given).length === 1) return true
+    return (await read(scriptUrl)) === from.given[scriptUrl]
   } catch {
     return false
   }

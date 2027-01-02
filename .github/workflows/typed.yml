@@ -1,0 +1,61 @@
+name: measure typed
+on:
+  push:
+    branches: [measure/r26-typed]
+permissions: {}
+jobs:
+  typed:
+    name: ${{ matrix.os }} ${{ matrix.n }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, n: app, list: 'next-client vite-react next-pages tanstack', specs: 'undo-wrong.spec text-edit.spec static-html.spec monorepo.spec pick.spec' }
+          - { os: windows-latest, n: app, list: 'next-client vite-react next-pages tanstack', specs: 'undo-wrong.spec static-html.spec' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb xauth openbox >/dev/null
+      - name: Build Gui, and main
+        run: |
+          git worktree add -q ../main HEAD^; mkdir -p ../main/typed; cp typed/*.mjs ../main/typed/; cp e2e/typed.spec.ts e2e/undo-wrong.spec.ts ../main/e2e/
+          build() { bun install --frozen-lockfile >/dev/null 2>&1 && node node_modules/electron/install.js && { bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }; }; }
+          build; (cd ../main && build)
+      - name: Make the projects
+        run: node typed/make.mjs "$RUNNER_TEMP/p" $(tr " " "\n" <<< "${{ matrix.list }}" | sort -u)
+      - name: Type over texts in Gui
+        env:
+          EDITS: 1
+          COLD: 0
+          LIST: ${{ matrix.list }}
+          REPEAT: ${{ matrix.repeat || '' }}
+          SPECS: ${{ matrix.specs }}
+          PROJECTS: ${{ runner.temp }}/p
+        run: |
+          unset CI GITHUB_ACTIONS
+          for d in . ../main; do sed -i 's|^  // The first is now where the second was.*|  await new Promise((done) => setTimeout(done, 1500))\n&|' $d/e2e/text-edit.spec.ts; done
+          cat > all.sh <<'END'
+          i=0; for n in $LIST; do i=$((i+1)); o='. ../main'; [ $((i%2)) = 0 ] && o='../main .'; for d in $o; do echo "VERSION $d $n"; (cd $d; NAMES=$n timeout -k 5 300 bunx playwright test typed.spec --reporter=line < /dev/null || echo "RUNNER $?"); done; done
+          for g in $SPECS; do for d in . ../main; do echo "SPECS $d $g"; (cd $d; timeout -k 5 600 bunx playwright test ${g%%@*} ${REPEAT:+--repeat-each=$REPEAT} --reporter=line < /dev/null); done; done
+          END
+          if [ "$RUNNER_OS" = Windows ]; then bash all.sh 2>&1; exit 0; fi
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash -c "openbox >/dev/null 2>&1 & sleep 1; bash all.sh" > "$RUNNER_TEMP/out.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/out.txt"

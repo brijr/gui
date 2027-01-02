@@ -254,6 +254,8 @@ test('after a save moved lines, text that is there twice is changed where it was
   const moved = '// more\n'.repeat(24)
   writeFileSync(app, moved + twins('After'))
   await expect(preview.locator('h1')).toHaveText('After')
+  // Right after a save, the page can still be changing: the agent would get it.
+  await sleep(600)
 
   await session.editText('.second')
   await preview.keyboard.type('Edited here')

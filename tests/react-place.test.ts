@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { SourceMapGenerator } from 'source-map-js'
 import { type PlaceFacts, placeNow } from '../src/main/react-place'
 import type { Build } from '../src/main/source-map-protocol'
 import { isBuiltFrom } from '../src/main/source-map-worker'
@@ -23,8 +24,7 @@ const asked: string[] = []
 const builtFrom = (script: string, build: Build) =>
   isBuiltFrom(script, build, (async (url: string | URL | Request) => {
     asked.push(`${url}`)
-    const map = { version: 3, sources: ['App.jsx'], sourcesContent: [served.source], mappings: '' }
-    const inline = Buffer.from(JSON.stringify(map)).toString('base64')
+    const inline = Buffer.from(mapNow()).toString('base64')
     const ref = `sourceMappingURL=data:application/json;base64,${inline}`
     return new Response(`import x\n${served.code}\n//# ${ref}`)
   }) as typeof fetch)
@@ -58,20 +58,43 @@ function save(source = SOURCE, build = code(4, 5, 6)) {
   return Date.now()
 }
 
+/** The map of what's served: in the script's second line, each tag is of its line's column 7. */
+function mapNow() {
+  const map = new SourceMapGenerator({ file: 'App.js' })
+  const start = { line: 1, column: 0 }
+  map.addMapping({ source: 'App.jsx', original: start, generated: start })
+  for (const tag of served.code.matchAll(/jsxDEV\("\w+", \{ lineNumber: (\d+)/g)) {
+    const original = { line: Number(tag[1]), column: 6 }
+    map.addMapping({ source: 'App.jsx', original, generated: { line: 2, column: tag.index } })
+  }
+  map.setSourceContent('App.jsx', served.source)
+  return map.toString()
+}
+
+/** Where the page has its code, and the tag of `line` in that, when there is one */
+function inScript(code: string | null, line: number) {
+  const column = (code ?? '').indexOf(`jsxDEV("p", { lineNumber: ${line} `) + 1
+  const within = code ? [{ code, line: 2, column: code.indexOf('(') + 1 }] : []
+  return { frame: { line: 2, column }, within }
+}
+
 /** Asks for the place React gave as `line` of the file. */
 async function ask(
   line: number,
   facts: Partial<PlaceFacts>,
   { mapped = true, frame = {} as Partial<StackFrame> | null } = {},
 ) {
+  const code = facts.code === undefined ? served.code : facts.code
+  const at = inScript(code, line)
   const place = await placeNow(
     { file: FILE, line, column: 7, approximate: !mapped },
-    frame && { url: `${origin}/${FILE}`, line: 9, column: 1, functionName: 'App', ...frame },
+    frame && { url: `${origin}/${FILE}`, ...at.frame, functionName: 'App', ...frame },
     { projectRoot, origin, owner: 'App', builtFrom },
     {
       since: 0,
       scripts: [],
-      code: served.code,
+      code,
+      within: at.within,
       last: true,
       look: null,
       places: [],
@@ -89,6 +112,9 @@ test('the page loaded well after the save: a last place stands, an earlier one i
   expect(await ask(5, { since, last: false, look: twin })).toBe('5~')
   expect(await ask(5, { since }, { mapped: false })).toBe('5~')
   expect(await ask(5, { since, look: h1 }, { mapped: false })).toBe('4')
+  // The server saw the save late: the page has the code of before, however new it is.
+  expect(await ask(5, { since, last: false, look: h1, code: code(1) })).toBe('4~')
+  expect(await ask(5, { since, last: false, look: h1, code: null })).toBe('4~')
   // Its own script came later than the page.
   const scripts = [{ url: `${origin}/${FILE}`, at: since }]
   expect(await ask(5, { scripts })).toBe('5')
@@ -109,13 +135,20 @@ test('got just after the save: only the code the page runs shows it’s of the f
     expect(await ask(8, { ...facts }, how)).toBe('8~')
     expect(await ask(8, { ...facts, look: h1 }, how)).toBe('4')
   }
+  // Just after a save, the map has to have the file as it is, without a tool's own marks.
+  served.source = SOURCE.replace('<p', '<p data-path="1"')
+  expect(await ask(5, { since: since + 50, code: code(5, 6), last: false, look: h1 })).toBe('4~')
+  served.source = SOURCE
   // Known once, it isn't asked again until the next save.
   served.source = 'another'
-  expect(await ask(5, { since: since + 50 })).toBe('5')
+  const old = { last: false, look: h1 }
+  expect(await ask(5, { ...old, since: since + 50 })).toBe('4')
+  // But whether its place still is there, each time
+  expect(await ask(5, { since: since + 50 })).toBe('5~')
   await sleep(20)
   const again = save()
   served.source = 'another'
-  expect(await ask(5, { since: again + 50 })).toBe('5~')
+  expect(await ask(5, { ...old, since: again + 50 })).toBe('4~')
 })
 
 test('saved after the page got it: only what the file itself shows is exact', async () => {
@@ -139,10 +172,21 @@ test('the same tag in another component: the component that made it counts, by i
   // A helper's name can be anyone's.
   expect(await ask(2, facts, { frame: { functionName: 'Other' } })).toBe('2~')
   expect(await ask(2, facts, { frame: { functionName: undefined } })).toBe('2~')
-  // A place that is right, but maybe of an earlier drawing, is in the right component.
   const helper = { frame: { functionName: undefined } }
-  expect(await ask(8, { ...facts, since: Date.now() + 5000 }, helper)).toBe('7')
-  // Declared twice, the name says nothing.
+  const b = { tag: 'b', props: {}, text: 'Only' }
+  for (const [line, place] of [
+    [8, '4~'],
+    [4, '4'],
+  ] as const) {
+    save(`const Other = () => (\n  <i>\n    a\n    <b>Only</b>\n  </i>\n)\n${SOURCE}`)
+    expect(await ask(line, { ...facts, look: b, since: Date.now() + 5000 }, helper)).toBe(place)
+  }
+  save(`const Other = () => (\n  <h1 className="big">Shop</h1>\n)\n${SOURCE}`)
+  expect(await ask(8, { ...facts, since: Date.now() + 5000 }, helper)).toBe('8~')
+  // Declared twice, the name says nothing. The page's code still has to be the server's.
+  save(`let App\n${SOURCE}`)
+  const old = { ...facts, since: Date.now() + 5000, code: code(1) }
+  expect(await ask(5, old)).toBe('5~')
   save(`let App\nconst Other = () => (\n  <h1 className="big">Shop</h1>\n)\n${SOURCE}`)
   expect(await ask(2, facts)).toBe('2~')
 })
@@ -165,6 +209,28 @@ test('React 18: of its two places, the one that fits the file as it is', async (
   expect(await ask(5, { places: [p(5)], near: [{ ...near[0], line: 5 }] }, none)).toBe('5~')
   // The page still runs the code of before.
   expect(await ask(5, { places: [p(5)], code: code(3) }, none)).toBe('5~')
+})
+
+test('React 18, on a page newer than the save: not when the server still makes the old file', async () => {
+  const since = save() + 5000
+  const places = [{ line: 5, column: 7, tag: 'p' }]
+  const scripts = [{ url: `${origin}/${FILE}`, at: since }]
+  const facts = { since, places, scripts }
+  const none = { frame: null }
+  expect(await ask(5, facts, none)).toBe('5')
+  expect(await ask(5, { ...facts, code: code(3) }, none)).toBe('5~')
+  expect(await ask(5, { ...facts, code: null }, none)).toBe('5~')
+  // Another file's component drew it with a function of this one.
+  const list = 'function List() { return row() }'
+  writeFileSync(join(projectRoot, FILE), SOURCE.replaceAll('App', 'Page'))
+  served.source = SOURCE.replaceAll('App', 'Page')
+  expect(await ask(5, { ...facts, code: list }, none)).toBe('5')
+  // It missed this one.
+  served.source = SOURCE
+  writeFileSync(join(projectRoot, FILE), SOURCE.replaceAll('App', 'Shop'))
+  expect(await ask(5, { ...facts, code: list }, none)).toBe('5~')
+  // It doesn't name its script by the file (webpack): the time says it.
+  expect(await ask(5, { ...facts, scripts: [] }, none)).toBe('5')
 })
 
 test('React 18 with a plugin that counts lines of its own on top', async () => {
@@ -216,12 +282,16 @@ test('only the app’s own server is asked', async () => {
   asked.length = 0
   const elsewhere = [{ url: `http://localhost:4000/${FILE}`, at: since }]
   expect(await ask(5, { since: since + 50, scripts: elsewhere })).toBe('5~')
+  for (const last of [true, false]) {
+    const how = { frame: { url: elsewhere[0].url } }
+    expect(await ask(5, { since: since + 5000, last, look: h1 }, how)).toBe('4~')
+  }
   expect(asked).toEqual([])
   // By the name the page has for it, or else the file's own
   const scripts = [{ url: `${origin}/base/${FILE}?v=1`, at: since }]
   expect(await ask(5, { since: since + 50, scripts })).toBe('5')
   expect(await ask(5, { since: since + 50 })).toBe('5')
-  expect(asked).toEqual([`${origin}/base/${FILE}?v=1`, `${origin}/${FILE}`])
+  expect(new Set(asked)).toEqual(new Set([`${origin}/base/${FILE}?v=1`, `${origin}/${FILE}`]))
 })
 
 describe('in a Vue file', () => {
@@ -236,9 +306,11 @@ describe('in a Vue file', () => {
     file?: string
     url?: string
     code?: string
+    /** When the page was loaded, in ms after the save */
+    since?: number
   }) {
     const { updated = 100, later = 3000, file = 'src/App.vue', code = render } = options
-    const { url = file } = options
+    const { url = file, since = -60_000 } = options
     mkdirSync(join(projectRoot, file, '..'), { recursive: true })
     writeFileSync(join(projectRoot, file), PAGE)
     const saved = Date.now()
@@ -252,7 +324,7 @@ describe('in a Vue file', () => {
       { file, line: 1, approximate: true },
       null,
       { projectRoot, origin, builtFrom },
-      { since: 0, scripts, code, last: true, look, places: [], near: [] },
+      { since: saved + since, scripts, code, last: true, look, places: [], near: [] },
     ).finally(() => now.mockRestore())
     return [found.line, found.column, found.approximate]
   }
@@ -266,6 +338,12 @@ describe('in a Vue file', () => {
     // With all of them in it, that code is enough.
     const code = render.replace('_hoisted_1', '{ class: "big" }')
     expect(await place({ updated: -100, later: 0, code })).toEqual([5, 3, false])
+  })
+
+  test('its tag, on a page that is well newer than the save: its server isn’t asked', async () => {
+    asked.length = 0
+    expect(await place({ since: 2500 })).toEqual([5, 3, false])
+    expect(asked).toEqual([])
   })
 
   test('Nuxt serves what’s in app/ without it', async () => {
@@ -282,25 +360,26 @@ describe('for an app at a name of its own (https://myapp.test)', () => {
   const script = `${app}/${FILE}`
   let answers: Record<string, string> = {}
   const read: ReadFromApp = async (url) => {
-    asked.push(url)
-    return answers[url] ?? null
+    asked.push(url.replace(/t=\d+/, 't'))
+    return answers[url.replace(/\?.*/, '')] ?? null
   }
   /** The place React gave, mapped, once a hot update brought the file as just saved. */
   async function place(reader?: ReadFromApp) {
     const saved = save()
     asked.length = 0
-    const map = { version: 3, sources: ['App.jsx'], sourcesContent: [SOURCE], mappings: '' }
     answers = {
       [script]: `import x\n${served.code}\n//# sourceMappingURL=App.jsx.map`,
-      [`${script}.map`]: JSON.stringify(map),
+      [`${script}.map`]: mapNow(),
     }
     const url = `${script}?t=${saved + 5}`
-    const at = () =>
+    const at = inScript(served.code, 5)
+    return () =>
       placeNow(
-        { file: FILE, line: 4, column: 7, approximate: false },
-        { url, line: 9, column: 1, functionName: 'App' },
+        { file: FILE, line: 5, column: 7, approximate: false },
+        { url, ...at.frame, functionName: 'App' },
         { projectRoot, origin: app, owner: 'App', read: reader },
         {
+          within: at.within,
           since: saved - 60_000,
           scripts: [{ url: script, at: saved - 60_000 }],
           code: served.code,
@@ -310,27 +389,28 @@ describe('for an app at a name of its own (https://myapp.test)', () => {
           near: [],
         },
       )
-    return at
   }
 
   test('the script and its map are read by `read`, and make the line exact', async () => {
     const at = await place(read)
-    expect(await at()).toMatchObject({ line: 4, approximate: false })
-    expect(asked).toEqual([script, `${script}.map`])
+    expect(await at()).toMatchObject({ line: 5, approximate: false })
+    // A save in between would make them of two versions.
+    const once = [script, `${script}.map`, script]
+    expect(asked).toEqual([...once, `${script}?t`, `${script}.map`, `${script}?t`])
   })
 
   test('a map at another address isn’t asked for', async () => {
     const at = await place(read)
     answers[script] = `${served.code}\n//# sourceMappingURL=https://evil.example/App.jsx.map`
-    expect(await at()).toMatchObject({ line: 4, approximate: true })
+    expect(await at()).toMatchObject({ line: 5, approximate: true })
     expect(asked).toEqual([script])
   })
 
   test('nothing is read once the name leads elsewhere, or without the user’s yes', async () => {
     const at = await place(async () => null)
-    expect(await at()).toMatchObject({ line: 4, approximate: true })
+    expect(await at()).toMatchObject({ line: 5, approximate: true })
     const fetched = spyOn(globalThis, 'fetch')
-    expect(await (await place())()).toMatchObject({ line: 4, approximate: true })
+    expect(await (await place())()).toMatchObject({ line: 5, approximate: true })
     expect(fetched).not.toHaveBeenCalled()
     fetched.mockRestore()
   })

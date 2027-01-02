@@ -1,12 +1,12 @@
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, spyOn, test } from 'bun:test'
 import { execFile } from 'node:child_process'
+import * as sync from 'node:fs'
 import { readFileSync, statSync } from 'node:fs'
 import {
   chmod,
   link,
   lstat,
   mkdtemp,
-  open,
   readFile,
   rm,
   stat,
@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { parse } from '@babel/parser'
+import { type Overwrite, overwrite } from '../src/main/overwrite-worker'
 import {
   losesSpace,
   replaceText,
@@ -813,13 +814,35 @@ describe('which files are rewritten', () => {
   test('a file saved after the place was found, or not in UTF-8, is left alone', async () => {
     const file = await write('App.tsx', '<h1>Hello there</h1>\n')
     const { ctimeMs } = await stat(file)
-    expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs)).toBe(false)
-    expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs + 1)).toBe(true)
+    // A system can give a save a time of up to 16 ms before it.
+    for (const late of [0, 16])
+      expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs + late)).toBe(
+        false,
+      )
+    expect(await rewriteText(file, 'Hello there', 'Hi', at(1, 'h1', 1), ctimeMs + 25)).toBe(true)
     const latin = new Uint8Array([...'<h1>Hi</h1><p>caf'].map((c) => c.charCodeAt(0)).concat(0xe9))
     await writeFile(file, latin)
     expect(await rewriteText(file, 'Hi', 'Hey', null)).toBe(false)
     expect(new Uint8Array(await readFile(file))).toEqual(latin)
   })
+
+  test.each([
+    ['above', '// newer\n<h1>Hello there</h1>\n'],
+    ['at the end', '<h1>Hello there</h1>\n// newer\n'],
+    ['less', '<h1>Hello'],
+  ])(
+    'another program saves it between reading and writing (%s): its text stays',
+    async (_, newer) => {
+      const file = await write('App.tsx', '<h1>Hello there</h1>\n')
+      const saveFirst = async (job: Overwrite) => {
+        await writeFile(file, newer)
+        return overwrite(job)
+      }
+      const wrote = rewriteText(file, 'Hello there', 'Hi', null, undefined, saveFirst)
+      expect(await wrote).toBe(false)
+      expect(await readFile(file, 'utf8')).toBe(newer)
+    },
+  )
 
   const LONG = `Hello there ${'many words '.repeat(300)}end`
 
@@ -828,15 +851,12 @@ describe('which files are rewritten', () => {
     const page = (words: string) => `<h1>${words}</h1>\n<p>The end</p>\n`
     const short = page('Hi you')
     const file = await write('index.html', short)
-    const handle = await open(file)
-    const files = Object.getPrototypeOf(handle)
-    await handle.close()
-    const { truncate } = files
+    const { ftruncateSync } = sync
     const left: string[] = []
-    files.truncate = function (size: number) {
+    const cut = spyOn(sync, 'ftruncateSync').mockImplementation((fd, size) => {
       left.push(readFileSync(file, 'utf8'))
-      return truncate.call(this, size)
-    }
+      ftruncateSync(fd, size)
+    })
     let least = short.length
     let saving = true
     const look = () => {
@@ -845,18 +865,36 @@ describe('which files are rewritten', () => {
     }
     look()
     try {
+      const here = async (job: Overwrite) => overwrite(job)
       for (let i = 0; i < 100; i++) {
-        expect(await rewriteText(file, 'Hi you', LONG, null)).toBe(true)
+        // On its own thread, and then where the cut can be seen
+        const how = [null, undefined, i < 90 ? undefined : here] as const
+        expect(await rewriteText(file, 'Hi you', LONG, ...how)).toBe(true)
         expect(await readFile(file, 'utf8')).toBe(page(LONG))
-        expect(await rewriteText(file, LONG, 'Hi you', null)).toBe(true)
+        expect(await rewriteText(file, LONG, 'Hi you', ...how)).toBe(true)
         expect(await readFile(file, 'utf8')).toBe(short)
       }
     } finally {
       saving = false
-      files.truncate = truncate
+      cut.mockRestore()
     }
     expect(least).toBe(short.length)
     expect(new Set(left)).toEqual(new Set([short.padEnd(page(LONG).length, '\n')]))
+  })
+
+  // On a network drive or a USB stick, each step can take a while: it may not hold up the app.
+  test('nothing of it waits for the disk on this thread', async () => {
+    const file = await write('App.tsx', '<h1>Hello there</h1>\n')
+    const names = ['openSync', 'readSync', 'writeSync', 'ftruncateSync', 'closeSync'] as const
+    const spies = names.map((name) => spyOn(sync, name))
+    try {
+      expect(await rewriteText(file, 'Hello there', 'Hi', null)).toBe(true)
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled()
+      overwrite({ file, was: await readFile(file), next: Buffer.from('<h1>A</h1>\n') })
+      for (const spy of spies) expect(spy).toHaveBeenCalled()
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
   })
 
   test('it stays the same file, with its rights and its links', async () => {

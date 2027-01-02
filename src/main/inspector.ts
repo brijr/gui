@@ -275,11 +275,18 @@ export const REACT_INFO = `async function (wait, said) {
     const text = typeof all.children === 'string' ? all.children : null
     return names.length < 100 && JSON.stringify([props, text]).length < 20000 ? { tag: fiber.type, props, text } : null
   }
-  const codeOf = (owner) => {
-    let type = owner && typeof owner.tag === 'number' && onPage(owner)[0].type
-    for (let i = 0; i < 3 && type && typeof type === 'object'; i++) type = type.render || type.type
-    const code = typeof type === 'function' ? Function.prototype.toString.call(type) : null
-    return code && code.length < 200000 ? code : null
+  const codeOf = (fn) => Function.prototype.toString.call(fn)
+  // The component that drew it, and those around that: a function one gives to another (\`children\`,
+  // \`renderItem\`) is in its own code.
+  const drawersOf = (f) => {
+    const all = []
+    for (let o = f._debugOwner, left = 200000; o && typeof o.tag === 'number' && all.length < 4; o = o._debugOwner) {
+      let type = onPage(o)[0].type
+      for (let i = 0; i < 3 && type && typeof type === 'object'; i++) type = type.render || type.type
+      if (typeof type !== 'function' || (left -= codeOf(type).length) <= 0) break
+      if (!all.includes(type)) all.push(type)
+    }
+    return all
   }
   const placeOf = (at, type) => ({ line: at.lineNumber, column: at.columnNumber, tag: typeof type === 'string' ? type : null })
 
@@ -301,11 +308,14 @@ export const REACT_INFO = `async function (wait, said) {
       for (let i = 0; i < 12 && near.length < 40; i++) heldBy(path[i], true, add)
     }
     const names = debugSource ? debugSource.fileName + ' ' + encodeURI(debugSource.fileName) : debugStack
+    drawnBy = drawersOf(f)
+    const [code = null, ...around] = drawnBy.map(codeOf)
     const scripts = performance.getEntriesByType('resource').filter(({ name }) => names.includes(name.split(/[?#]/)[0].split('/').pop() || ' ')).slice(-50)
     return {
       since: performance.timeOrigin,
-      scripts: scripts.map(({ name, startTime }) => ({ url: name, at: performance.timeOrigin + startTime })),
-      code: codeOf(f._debugOwner),
+      scripts: scripts.map(({ name, startTime, decodedBodySize }) => ({ url: name, at: performance.timeOrigin + startTime, size: decodedBodySize })),
+      code,
+      around,
       last: !!last || (path.length > 1 && !other),
       look: own ? lookOf(now) : null,
       places: at.map((one) => placeOf(one, now.type)),
@@ -405,6 +415,7 @@ export const REACT_INFO = `async function (wait, said) {
   let drawn = null
   let debugSource = null
   let facts = null
+  let drawnBy = []
   let vueFile = null
   if (!key) try { drawnByVue() } catch {}
   if (key) {
@@ -440,7 +451,7 @@ export const REACT_INFO = `async function (wait, said) {
     }
   }
   if (debugSource) debugSource = { fileName: debugSource.fileName, lineNumber: debugSource.lineNumber, columnNumber: debugSource.columnNumber }
-  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, vueFile, facts }
+  return { selector: path.join(' > '), componentStack, debugStack, debugSource, servedStack, drawn, vueFile, facts, drawnBy }
 }`
 
 /**
@@ -1666,25 +1677,64 @@ export class Inspector extends EventEmitter<InspectorEvents> {
         backendNodeId,
       })
       objectId = object.objectId
-      const call = this.cmd<{ result: { value: unknown }; exceptionDetails?: unknown }>(
+      // By reference: of the component's function, only V8 knows where its code is.
+      const objectGroup = `gui-react-${randomUUID()}`
+      const call = this.cmd<{ result: { objectId?: string }; exceptionDetails?: unknown }>(
         'Runtime.callFunctionOn',
         {
           objectId,
           functionDeclaration: REACT_INFO,
           arguments: [{ value: wait }, { value: said }],
-          returnByValue: true,
+          objectGroup,
           awaitPromise: true,
         },
       )
+      const read = async () => {
+        const { result, exceptionDetails } = await call
+        if (!result.objectId || exceptionDetails) return null
+        const [info, at] = await Promise.all([
+          this.cmd<{ result: { value: unknown } }>('Runtime.callFunctionOn', {
+            objectId: result.objectId,
+            functionDeclaration: 'function () { const { drawnBy, ...info } = this; return info }',
+            returnByValue: true,
+          }),
+          this.codePlaces(result.objectId).catch(() => []),
+        ])
+        return parseReactInfo(info.result.value, at)
+      }
+      const answer = read().finally(() => {
+        void this.cmd('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined)
+      })
       const timeout = new Promise<null>((resolve) => setTimeout(resolve, REACT_TIMEOUT_MS, null))
-      const response = await Promise.race([call, timeout])
-      if (!response || response.exceptionDetails) return null
-      return parseReactInfo(response.result.value)
+      return await Promise.race([answer, timeout])
     } catch {
       return null
     } finally {
       if (objectId) void this.cmd('Runtime.releaseObject', { objectId }).catch(() => undefined)
     }
+  }
+
+  /** Where the code of each function in an object's `drawnBy` is, in its script: both from 1. */
+  private async codePlaces(objectId: string) {
+    const read = (objectId = '') =>
+      this.cmd<{
+        result: { name: string; value?: { objectId?: string } }[]
+        internalProperties?: {
+          name: string
+          value?: { value?: { lineNumber: number; columnNumber: number } }
+        }[]
+      }>('Runtime.getProperties', { objectId, ownProperties: true })
+    const info = await read(objectId)
+    const list = await read(info.result.find(({ name }) => name === 'drawnBy')?.value?.objectId)
+    return Promise.all(
+      [0, 1, 2, 3].map(async (i) => {
+        const its = list.result.find(({ name }) => name === `${i}`)?.value?.objectId
+        const { internalProperties = [] } = its ? await read(its) : {}
+        const found = internalProperties.find(({ name }) => name === '[[FunctionLocation]]')
+        const at = found?.value?.value
+        return at ? { line: at.lineNumber + 1, column: at.columnNumber + 1 } : null
+      }),
+    )
   }
 
   /** Where Svelte or Preact say the element was written; null when neither drew it. */
@@ -1856,7 +1906,8 @@ function oneLine(value: unknown, max: number) {
   return typeof value === 'string' ? value.replace(/[\s\p{Cc}]+/gu, ' ').slice(0, max) : ''
 }
 
-function parseReactInfo(value: unknown): ReactInfo | null {
+/** `at`: where V8 says the component's code is, which the page has no say in */
+function parseReactInfo(value: unknown, at: CodePlace[]): ReactInfo | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as Record<string, unknown>
   const componentStack = Array.isArray(raw.componentStack)
@@ -1890,13 +1941,15 @@ function parseReactInfo(value: unknown): ReactInfo | null {
     drawn: parseDrawn(raw.drawn),
     vueFile:
       typeof raw.vueFile === 'string' && /^.{1,1000}\.vue$/.test(raw.vueFile) ? raw.vueFile : null,
-    facts: parseFacts(raw.facts),
+    facts: parseFacts(raw.facts, at),
   }
 }
 
-function parseFacts(value: unknown): PlaceFacts | null {
+type CodePlace = { line: number; column: number } | null
+
+function parseFacts(value: unknown, at: CodePlace[]): PlaceFacts | null {
   if (!value || typeof value !== 'object') return null
-  const raw = value as { [name in keyof PlaceFacts]?: unknown }
+  const raw = value as { [name in keyof PlaceFacts | 'around']?: unknown }
   const list = (value: unknown) => (Array.isArray(value) ? value.slice(0, 50) : [])
   const look = raw.look as PlaceFacts['look']
   const strings = (values: unknown[]) =>
@@ -1909,6 +1962,10 @@ function parseFacts(value: unknown): PlaceFacts | null {
       (script) => typeof script?.url === 'string' && typeof script.at === 'number',
     ),
     code: typeof raw.code === 'string' ? raw.code.slice(0, 200_000) : null,
+    within: [raw.code, ...list(raw.around)].flatMap((code, i) => {
+      const its = at[i]
+      return its && typeof code === 'string' && code.length <= 200_000 ? [{ code, ...its }] : []
+    }),
     last: raw.last === true,
     look:
       typeof look?.tag === 'string' &&

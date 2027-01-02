@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebContents } from 'electron'
+import { SourceMapGenerator } from 'source-map-js'
 import { Inspector } from '../src/main/inspector'
 import { NOTE_SOURCES } from '../src/main/noted-source'
 
@@ -21,6 +24,9 @@ async function pick(
   styles: Record<string, string> = {},
   said?: string,
   html = '<p>Hi</p>',
+  /** Where V8 has the code of the component that drew it, and of those around that: from 0 */
+  drawnBy?: { lineNumber: number; columnNumber: number }[],
+  origin = 'http://localhost:5173',
 ) {
   const computedStyle = Object.entries(styles).map(([name, value]) => ({ name, value }))
   const answers: Record<string, unknown> = {
@@ -37,7 +43,25 @@ async function pick(
     isAttached: () => true,
     attach: () => {},
     detach: () => {},
-    sendCommand: async (method: string) => answers[method] ?? {},
+    sendCommand: async (method: string, params: Record<string, unknown> | undefined) => {
+      const { returnByValue, objectId } = params ?? {}
+      if (method === 'Runtime.callFunctionOn' && !returnByValue)
+        return { result: { objectId: '2' } }
+      if (method === 'Runtime.getProperties' && drawnBy)
+        return objectId === '2'
+          ? { result: [{ name: 'drawnBy', value: { objectId: 'all' } }] }
+          : objectId === 'all'
+            ? { result: drawnBy.map((_, i) => ({ name: `${i}`, value: { objectId: `of ${i}` } })) }
+            : {
+                internalProperties: [
+                  {
+                    name: '[[FunctionLocation]]',
+                    value: { value: drawnBy[+`${objectId}`.slice(3)] },
+                  },
+                ],
+              }
+      return answers[method] ?? {}
+    },
   })
   const wc = Object.assign(new EventEmitter(), {
     debugger: dbg,
@@ -47,7 +71,7 @@ async function pick(
   const inspector = new Inspector(wc as unknown as WebContents, () => 1)
   inspector.takeNotes(NOTE_SOURCES)
   try {
-    return await inspector.inspect(7, projectRoot, 'http://localhost:5173', {
+    return await inspector.inspect(7, projectRoot, origin, {
       screenshot: false,
       remote,
       said,
@@ -90,6 +114,44 @@ test('React 18: the line the file has it on now; approximate when the page tells
     line: 23,
     approximate: false,
   })
+})
+
+test('React 19: the line in the component’s code, by where the browser has that', async () => {
+  const text = 'export const App = () => <p>Hi</p>\n'
+  writeFileSync(join(projectRoot, 'src/App.jsx'), text)
+  const code = '() => jsxDEV("p", { children: "Hi" })'
+  const map = new SourceMapGenerator({ file: 'App.jsx' })
+  const original = { line: 1, column: text.indexOf('<p') }
+  map.addMapping({ source: 'App.jsx', original, generated: { line: 2, column: 20 } })
+  map.setSourceContent('App.jsx', text)
+  const inline = Buffer.from(map.toString()).toString('base64')
+  const script = `\nconst App = ${code}\n//# sourceMappingURL=data:;base64,${inline}`
+  const server = createServer((_, response) => response.end(script))
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+  try {
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const debugStack = `Error\n    at App (${origin}/src/App.jsx:2:21)`
+    const line = async (columnNumber: number, more = {}, ...before: { lineNumber: number }[]) => {
+      const info = { debugStack, componentStack: ['App'], facts: facts({ code, ...more }) }
+      const at = [
+        ...before.map((one) => ({ ...one, columnNumber })),
+        { lineNumber: 1, columnNumber },
+      ]
+      return (await pick(info, false, {}, undefined, undefined, at, origin)).source
+    }
+    const place = { file: 'src/App.jsx', line: 1, column: 26, approximate: false }
+    expect(await line(12)).toEqual(place)
+    // The element isn't in that code.
+    expect(await line(40)).toEqual({ ...place, approximate: true })
+    // It's of a function that `App` gave to the one that drew it.
+    const list = { code: '() => row()', around: [code] }
+    expect(await line(12, list, { lineNumber: 7 })).toEqual(place)
+    expect(await line(12, { ...list, around: [7] }, { lineNumber: 7 })).toMatchObject({
+      approximate: true,
+    })
+  } finally {
+    server.close()
+  }
 })
 
 test('an element the page describes at great length isn’t looked for', async () => {

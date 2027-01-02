@@ -70,7 +70,7 @@ async function edit(
   ...[path, tag, more]: Parameters<typeof page>
 ) {
   const { ask } = await page(path, tag, more)
-  const since = Date.now() + 1
+  const since = Date.now() + 30
   const source = await findServed(ask, root, before)
   if (!source) return null
   expect(source.file).toBe(file)

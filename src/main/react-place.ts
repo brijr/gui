@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Build } from './source-map-protocol'
+import type { Build, CodeAt } from './source-map-protocol'
 import {
   isBuiltFrom,
   type ReadFromApp,
@@ -15,9 +15,11 @@ export interface PlaceFacts {
   /** When the page began to load, in ms like a file's times */
   since: number
   /** Scripts the place can be of, and when the page asked for each */
-  scripts: { url: string; at: number }[]
+  scripts: { url: string; at: number; size?: number }[]
   /** The component that drew it, as its code is in the page */
   code: string | null
+  /** That one and those around it, nearest first, where V8 says each is in its script */
+  within?: CodeAt[]
   /** The place is of the element's last drawing; otherwise it may be of an earlier one */
   last: boolean
   look: Look | null
@@ -62,7 +64,7 @@ export async function placeNow(
   found: SourceLocation,
   frame: StackFrame | null,
   { projectRoot, origin, owner, read, builtFrom = isBuiltFrom }: PlaceOptions,
-  { since, scripts, code, last, look, places, near }: PlaceFacts,
+  { since, scripts, code, within = [], last, look, places, near }: PlaceFacts,
 ): Promise<SourceLocation> {
   // Code that ran on the server: what it names is what was built, with no tags in it.
   if (frame && !/^(?:https?|webpack-internal):/i.test(frame.url)) return found
@@ -76,14 +78,16 @@ export async function placeNow(
     const got = Math.max(since, stampOf(frame?.url), ...loaded)
     const isNew = got - SERVER_NOTICES_MS >= info.ctimeMs
     const mapped = frame !== null && !found.approximate
-    if (isNew && last && mapped) return found
     if (info.size > MAX_SOURCE_BYTES) return guess
     const text = await readFile(path, 'utf8')
     const lines = text.split('\n')
+    const url = frame?.url ?? ''
+    const inScript = /^https?:/i.test(url)
+    const isSent = (script: string, build: Build) => builtFrom(script, build, read)
     // Otherwise the code the page runs shows whether it has the file as saved. A place of the last
     // drawing, but from before the save, is of older code all the same.
     const isCurrent = async (has = /(?:)/) => {
-      if (isNew) return true
+      if (isNew) return isServed()
       if (!origin || !code || !has.test(code) || (last && frame && got < info.ctimeMs)) return false
       const of = (file: string) => scripts.filter(({ url }) => pathOf(url).endsWith(`/${file}`))
       // Nuxt serves what's in `app` without it.
@@ -94,16 +98,37 @@ export async function placeNow(
       const settled = updated && Date.now() - SERVER_NOTICES_MS >= info.ctimeMs
       if (/\b_hoisted_\d/.test(code) && !settled) return false
       const script = new URL(served?.url ?? encodeURI(`/${found.file}`), origin)
-      return (
-        script.origin === origin &&
-        isBuilt(script.href, { code, source: text }, info.ctimeMs, (at, build) =>
-          builtFrom(at, build, read),
-        )
+      const build = { code, source: text, file: found.file }
+      return script.origin === origin && isBuilt(script.href, build, info.ctimeMs, isSent)
+    }
+    // However new the page is, the server can have missed one of two quick saves, or seen it late.
+    const isServed = async () => {
+      const its = scripts.find(({ url }) => pathOf(url).endsWith(`/${found.file}`))?.url
+      const script = inScript ? url : !frame && JSX_FILE.test(path) && its
+      if (!script) return true
+      // Code of another file (a render prop's) says nothing of this one.
+      const isOwn = inScript || lineOf(lines, owner) !== null
+      if (!origin || !script.startsWith(`${origin}/`) || (isOwn && !code)) return false
+      const build = { code: isOwn ? code : null, source: text, file: found.file, marked: true }
+      return isBuilt(script, build, info.ctimeMs, isSent)
+    }
+    // Saving another file can have moved it in a script of many. What a component keeps (in a
+    // state) is of the code it had then: a newer script says nothing of it. One as long isn't newer:
+    // for two files saved at once, Vite sends the same again.
+    const isInPlace = async () => {
+      const its = scripts.find((one) => one.url === url)
+      const newer = scripts.some(
+        ({ url: other, at, size }) =>
+          at > got && pathOf(other) === pathOf(url) && !(size && size === its?.size),
       )
+      if (!frame || !origin || !url.startsWith(`${origin}/`) || newer) return false
+      const at = { line: frame.line, column: frame.column, found, within }
+      return isSent(url, { code, source: text, file: found.file, marked: true, at })
     }
     // React's own numbers in that code, in the file's lines
     const holds = (line: number) => new RegExp(`lineNumber:\\s*${line}\\b`)
-    if (last && mapped && (await isCurrent(holds(found.line)))) return found
+    const isGiven = last && mapped && (isNew || (await isCurrent(holds(found.line))))
+    if (isGiven && (await isInPlace())) return found
     if (!frame) {
       const place = placeAsWritten(lines, places, near)
       if (place) {
@@ -120,10 +145,14 @@ export async function placeNow(
     // Another component can have one that fits. Unless the component itself made it, and not a
     // function whose name may be anyone's, the whole file counts.
     const own = frame && frame.functionName === owner ? lineOf(lines, owner) : null
-    const [from, to] = around(lines, isNew && mapped ? found.line : own)
+    const [from, to] = around(lines, own)
     const at = findWritten(text, look, from, to)
     if (at === null) return guess
-    return { ...found, ...lineAndColumn(text, at), approximate: !(await isCurrent()) }
+    const place = { ...found, ...lineAndColumn(text, at) }
+    // Where the two don't agree, one is of other code.
+    const [first, end] = around(lines, isNew && mapped ? found.line : null)
+    const agree = isGiven ? place.line === found.line : first <= at && at < end
+    return { ...place, approximate: !(agree && (await isCurrent())) }
   } catch {
     return guess
   }
@@ -135,7 +164,7 @@ const built = new Set<string>()
 async function isBuilt(script: string, build: Build, saved: number, builtFrom: typeof isBuiltFrom) {
   // Two saves can have the same time: Windows counts it in steps of 16 ms.
   const source = createHash('sha256').update(build.source).digest('hex')
-  const key = `${script}\0${saved}\0${source}\0${build.code}`
+  const key = `${script}\0${saved}\0${source}\0${build.marked}\0${build.code}`
   if (built.has(key)) return true
   if (!(await builtFrom(script, build))) return false
   if (built.size >= 20) built.clear()

@@ -1,7 +1,13 @@
 import { parentPort } from 'node:worker_threads'
 import { type RawSourceMap, SourceMapConsumer } from 'source-map-js'
 import { readCapped } from './capped-body'
-import type { Build, MappedPosition, MapRequest } from './source-map-protocol'
+import {
+  type Build,
+  type MappedPosition,
+  type MapRequest,
+  type PlaceInScript,
+  withoutMarks,
+} from './source-map-protocol'
 
 interface IndexSourceMap {
   version: number | string
@@ -175,7 +181,17 @@ async function readMap(
   }
   if (text === null || Buffer.byteLength(text) > MAX_FETCH_BYTES) return null
 
-  return parseMap(text, baseUrl)
+  return parseAgain(text, baseUrl)
+}
+
+let lastRead: { text: string; map: LoadedMap } | null = null
+
+/** `parseMap`, but one that reads the same as the last is only taken apart once. */
+function parseAgain(text: string, baseUrl: string): LoadedMap | null {
+  if (lastRead?.text === text && lastRead.map.baseUrl === baseUrl) return lastRead.map
+  const map = parseMap(text, baseUrl)
+  lastRead = map && map.bytes <= CACHE_BYTES ? { text, map } : null
+  return map
 }
 
 function parseMap(text: string, baseUrl: string): LoadedMap | null {
@@ -221,7 +237,10 @@ export async function mapPosition(
   since?: number,
 ): Promise<MappedPosition | null> {
   const loaded = await loadMap(scriptUrl, allowedOrigin, fetchImpl, since)
-  if (!loaded) return null
+  return loaded && original(loaded, line, column)
+}
+
+function original(loaded: LoadedMap, line: number, column: number): MappedPosition | null {
   // V8 columns are 1-based, source-map columns 0-based
   const generated = { line, column: Math.max(0, column - 1) }
   for (const bias of [
@@ -241,18 +260,61 @@ export async function mapPosition(
   return null
 }
 
-/** Whether the script, as it's served now, has `code` in it and was built from `source`. */
+/** Whether `script` has the code around the element where the page has it. */
+function isInPlace(script: string, { line, column, within }: PlaceInScript) {
+  const offsetOf = (line: number, column: number) => {
+    let start = 0
+    for (let i = 1; i < line; i++) {
+      start = script.indexOf('\n', start) + 1
+      if (start === 0) return Number.NaN
+    }
+    return start + column - 1
+  }
+  const at = offsetOf(line, column)
+  return within.some(({ code, ...its }) => {
+    // V8's place for a function is its bracket; for an arrow or a class it's the start.
+    const head = /^(?:async\s+)?function\b[^(\n]*(?=\()/.exec(code)?.[0].length ?? 0
+    const start = offsetOf(its.line, its.column) - head
+    return start <= at && at < start + code.length && script.startsWith(code, start)
+  })
+}
+
+/**
+ * Whether the script, as it's served now, has `code` in it and was built from `source`. With `at`,
+ * also whether the element is made in that code there, and by the map at the place found: saving
+ * one file moves the others of its script (Next.js), and a server can miss a save.
+ */
 export async function isBuiltFrom(
   scriptUrl: string,
-  { code, source }: Build,
+  { code, source, file, marked, at }: Build,
   fetchImpl: typeof fetch = fetch,
   allowedOrigin?: string,
 ): Promise<boolean> {
   const script = await fetchText(scriptUrl, allowedOrigin, fetchImpl)
-  if (!script?.includes(code)) return false
+  if (!script || (at ? !isInPlace(script, at) : code !== null && !script.includes(code)))
+    return false
   const map = await readMap(script, scriptUrl, allowedOrigin, fetchImpl)
-  const sources = (map?.consumer as { sources?: string[] } | undefined)?.sources ?? []
-  return sources.some((name) => map?.consumer.sourceContentFor(name, true) === source)
+  if (!map) return false
+  const { sources } = map.consumer as unknown as { sources: string[] }
+  // Of the files in one script, two can read the same: React notes in the code which it is.
+  const named = /\bfileName: "\[project\]\/([^"\n]+)"/.exec(code ?? '')?.[1]
+  const isIts = (name = '') => sources.length === 1 || safeDecode(`/${name}`).endsWith(`/${file}`)
+  if (!at && !isIts(named)) return false
+  const place = at && original(map, at.line, at.column)
+  if (place && !(isIts(place.source) && place.line === at.found.line)) return false
+  if (at && place?.column !== at.found.column) return false
+  const plain = (text: string) => (marked ? withoutMarks(text) : text)
+  const text = plain(source)
+  const all = sources.filter(isIts).map((name) => map.consumer.sourceContentFor(name, true))
+  const its = all.find((built) => built && plain(built) === text)
+  if (!its) return false
+  // A mark before it in its line: its column is another one in the file.
+  const before = (text: string) =>
+    text.split(/\r?\n/)[(place?.line ?? 1) - 1]?.slice(0, place?.column)
+  if (at && before(its) !== before(source)) return false
+  // A map of its own is read after the script: a save in between makes them of two versions.
+  if (map.baseUrl === scriptUrl) return true
+  return (await fetchText(scriptUrl, allowedOrigin, fetchImpl)) === script
 }
 
 let lastServed: { url: string; text: string; map: LoadedMap } | null = null

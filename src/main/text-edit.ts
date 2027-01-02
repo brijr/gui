@@ -1,7 +1,9 @@
 import { isUtf8 } from 'node:buffer'
-import { type FileHandle, open, readFile, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import type { ElementContext } from '../shared/types'
+import { BackgroundWorker } from './background-worker'
 import { offsetOf } from './jsx-source'
+import type { Overwrite } from './overwrite-worker'
 
 /** Source files larger than this aren't rewritten in place; the agent edits them. */
 const MAX_SOURCE_BYTES = 2_000_000
@@ -165,35 +167,26 @@ export function losesSpace(text: string, whiteSpace = '') {
   return kept || /[^\S\t\n\f\r ]/.test(text.trim())
 }
 
-/** All of `bytes`, from the file's start: a nearly full disk can take part of them without an error. */
-async function writeOver(handle: FileHandle, bytes: Buffer) {
-  for (let done = 0; done < bytes.length; ) {
-    const { bytesWritten } = await handle.write(bytes, done, bytes.length - done, done)
-    if (bytesWritten === 0) throw new Error('The disk took none of the text.')
-    done += bytesWritten
-  }
-}
+/** The longest a timer takes: a thread stopped in the middle would leave half of the text. */
+const NO_LIMIT = 2 ** 31 - 1
+const writer = new BackgroundWorker<Overwrite, boolean>(
+  new URL(
+    import.meta.url.endsWith('.ts') ? './overwrite-worker.ts' : './overwrite-worker.js',
+    import.meta.url,
+  ),
+  NO_LIMIT,
+  undefined,
+  undefined,
+  undefined,
+  // A small one can share its memory with others.
+  ({ was, next }) =>
+    [was, next].flatMap(({ buffer, byteLength }) =>
+      buffer instanceof ArrayBuffer && buffer.byteLength === byteLength ? [buffer] : [],
+    ),
+)
 
-/**
- * Writes `next` over `was` in a file of the user's, which stays the same file: its rights, links
- * and attributes. Never through `writeFile`, which empties it first: a dev server could read it
- * then, and a full disk left it so. What a shorter text leaves over is blank until it's cut off.
- */
-async function overwrite(file: string, was: Buffer, next: Buffer) {
-  const handle = await open(file, 'r+')
-  try {
-    const blank = Buffer.alloc(Math.max(0, was.length - next.length), '\n')
-    await writeOver(handle, Buffer.concat([next, blank]))
-    if (blank.length > 0) await handle.truncate(next.length)
-  } catch (error) {
-    // The old text fits where it was, however full the disk.
-    await writeOver(handle, was)
-    await handle.truncate(was.length)
-    throw error
-  } finally {
-    await handle.close()
-  }
-}
+/** Windows and Linux count a file's time in steps of up to 16 ms: it can have been saved this much later. */
+const TIME_STEP_MS = 20
 
 /**
  * Rewrites the page copy `before` as `after` in `file`, as `replaceText` would; whether it
@@ -206,18 +199,18 @@ export async function rewriteText(
   after: string,
   place: TagPlace | null = null,
   since = Number.POSITIVE_INFINITY,
+  overwrite = (job: Overwrite) => writer.run(job),
 ): Promise<boolean> {
   try {
     if (!REWRITABLE.test(file)) return false
     const info = await stat(file)
-    if (info.size > MAX_SOURCE_BYTES || info.ctimeMs >= since) return false
+    if (info.size > MAX_SOURCE_BYTES || info.ctimeMs + TIME_STEP_MS >= since) return false
     const bytes = await readFile(file)
     // Written back as text, other bytes would be lost.
     if (!isUtf8(bytes)) return false
     const next = replaceText(bytes.toString('utf8'), before, after, place)
     if (next === null) return false
-    await overwrite(file, bytes, Buffer.from(next))
-    return true
+    return await overwrite({ file, was: bytes, next: Buffer.from(next) })
   } catch (error) {
     console.error('[gui] couldn’t write the text into its source', error)
     return false

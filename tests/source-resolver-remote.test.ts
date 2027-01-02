@@ -327,7 +327,7 @@ test('whether a script is built from a file, with some code in it', async () => 
   const ask = (text: string, status = 200) =>
     isBuiltFrom(
       'http://localhost:5173/src/App.jsx',
-      { code: 'function App() {}', source: 'the file' },
+      { code: 'function App() {}', source: 'the file', file: 'src/App.jsx' },
       (async () => new Response(text, { status })) as unknown as typeof fetch,
     )
   const script = 'import x\nfunction App() {}\n'
@@ -337,6 +337,63 @@ test('whether a script is built from a file, with some code in it', async () => 
   expect(await ask(script + map(undefined))).toBe(false)
   expect(await ask(script)).toBe(false)
   expect(await ask(script + map(['the file']), 500)).toBe(false)
+})
+
+test('whether an element is made where it was found, in the script as it’s served now', async () => {
+  const code = 'function App() { jsxDEV("p") }'
+  const line = `const a = 1; ${code}; jsxDEV("p")`
+  const map = (source: string, content = 'the file', other = 'another', its = 'src/b.jsx') => {
+    const map = new SourceMapGenerator({ file: 'a.js' })
+    for (const column of [13, line.indexOf('jsxDEV'), line.lastIndexOf('jsxDEV')])
+      map.addMapping({ source, original: { line: 4, column: 6 }, generated: { line: 2, column } })
+    const start = { line: 1, column: 0 }
+    map.addMapping({ source: its, original: start, generated: start })
+    map.setSourceContent(source, content)
+    map.setSourceContent(its, other)
+    return Buffer.from(map.toString()).toString('base64')
+  }
+  const ask = (more: object, its = map('src/a.jsx'), script = `\n${line}`) => {
+    const column = line.indexOf('jsxDEV') + 1
+    const within = [{ code, line: 2, column: line.indexOf('()') + 1 }]
+    const at = { line: 2, column, found: { line: 4, column: 7 }, within, ...more }
+    return isBuiltFrom(
+      'http://localhost:5173/a.js',
+      { code, source: 'the file', file: 'src/a.jsx', at },
+      (async () =>
+        new Response(
+          `${script}\n//# sourceMappingURL=data:application/json;base64,${its}`,
+        )) as unknown as typeof fetch,
+    )
+  }
+  expect(await ask({})).toBe(true)
+  // Found by an older map, somewhere else
+  expect(await ask({ found: { line: 5, column: 7 } })).toBe(false)
+  expect(await ask({ found: { line: 4, column: 8 } })).toBe(false)
+  // Before that code, after it, and past the script's end
+  for (const column of [1, line.lastIndexOf('jsxDEV') + 1])
+    expect(await ask({ column })).toBe(false)
+  expect(await ask({ line: 9 })).toBe(false)
+  expect(await ask({}, undefined, `\n ${line}`)).toBe(false)
+  expect(await ask({}, undefined, line)).toBe(false)
+  // Of another file, or of this one as it was while another reads as it does now
+  expect(await ask({}, map('src/c.jsx', 'the file', 'the file', 'src/a.jsx'))).toBe(false)
+  expect(await ask({}, map('src/a.jsx', 'the old file', 'the file'))).toBe(false)
+  // Where V8 says each kind of function is: at its bracket, or at its start
+  for (const [code, at] of [
+    ['async function (a) { jsxDEV() }', '(a)'],
+    ['({ a = (1) }) => jsxDEV()', '('],
+    ['async (a) => jsxDEV()', 'async'],
+    ['class App { render() { jsxDEV() } }', 'class'],
+  ]) {
+    const line = `/*${' '.repeat(40)}*/ ${code}`
+    const map = new SourceMapGenerator({ file: 'a.js' })
+    const generated = { line: 2, column: line.indexOf('jsxDEV') }
+    map.addMapping({ source: 'a.jsx', original: { line: 4, column: 6 }, generated })
+    map.setSourceContent('a.jsx', 'the file')
+    const within = [{ code, line: 2, column: line.indexOf(at) + 1 }]
+    const its = Buffer.from(map.toString()).toString('base64')
+    expect(await ask({ column: generated.column + 1, within }, its, `\n${line}`)).toBe(true)
+  }
 })
 
 test('an app at a name of its own has its scripts and maps read for it, from its own address only', async () => {

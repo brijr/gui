@@ -144,7 +144,7 @@ describe('REACT_INFO’s facts about the place', () => {
     const info = new Function('performance', `return ${REACT_INFO}`)({
       timeOrigin: 1000,
       getEntriesByType: () => [
-        { name: APP, startTime: 500 },
+        { name: APP, startTime: 500, decodedBodySize: 70 },
         { name: 'http://localhost:5173/src/Other.jsx', startTime: 900 },
       ],
     })
@@ -182,10 +182,34 @@ describe('REACT_INFO’s facts about the place', () => {
     expect(debugStack).toContain('App.jsx:9:3')
     expect(got).toMatchObject({
       since: 1000,
-      scripts: [{ url: APP, at: 1500 }],
+      scripts: [{ url: APP, at: 1500, size: 70 }],
       last: true,
       look: { tag: 'p', props: { className: 'new' }, text: 'Now' },
     })
+  })
+
+  test('the code of the component that drew it, and of those around that', async () => {
+    const [Page, Card, List] = [() => 'page', () => 'card', () => 'list']
+    const root = { type: Page, tag: 0 }
+    const card = { type: Card, tag: 0, _debugOwner: root }
+    const list = { type: { render: List }, tag: 11, _debugOwner: card }
+    const drawn = (_debugOwner: Any) =>
+      facts(
+        tree(
+          { type: 'main', memoizedProps: {} },
+          { type: 'p', _debugStack: stack(2), memoizedProps: {}, _debugOwner },
+        ),
+      )
+    const { drawnBy, facts: got } = await drawn(list)
+    expect(drawnBy).toEqual([List, Card, Page])
+    expect([got.code, ...got.around]).toEqual([List, Card, Page].map(String))
+    // A server component around it is a plain record; what's further out isn't looked at.
+    const served = { name: 'Page', env: 'Server' }
+    expect((await drawn({ ...card, _debugOwner: served })).drawnBy).toEqual([Card])
+    expect((await drawn(served)).facts).toMatchObject({ code: null, around: [] })
+    // The first is always the one that drew it.
+    const long = { type: new Function(`/*${'x'.repeat(200_000)}*/`), tag: 0, _debugOwner: card }
+    expect((await drawn(long)).facts).toMatchObject({ code: null, around: [] })
   })
 
   test('an element nothing holds: its place is the last only while it was drawn once', async () => {
